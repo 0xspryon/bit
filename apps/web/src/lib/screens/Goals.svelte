@@ -256,7 +256,7 @@
         </span>
       {/if}
     </td>
-    <td class={["updated", goal.needsAttention && "attention"]}>
+    <td class={["updated", goal.needsAttention && "warn"]}>
       {updatedText(goal.updatedAt)}
     </td>
     <td class="row-actions">
@@ -882,16 +882,19 @@
     text-transform: uppercase;
   }
   thead th:nth-child(1) {
-    width: 46%;
+    width: 44%;
   }
   thead th:nth-child(2) {
-    width: 20%;
+    width: 19%;
   }
   thead th:nth-child(3) {
-    width: 16%;
+    width: 15%;
   }
   thead th:nth-child(4) {
-    width: 8%;
+    width: 10%;
+  }
+  thead th:nth-child(5) {
+    width: 76px;
   }
   .actions-head {
     text-align: right !important;
@@ -963,8 +966,9 @@
   .updated {
     color: var(--text-faint);
     font: 400 12px/1 var(--font-mono);
+    white-space: nowrap;
   }
-  .updated.attention {
+  .updated.warn {
     color: var(--state-fg-warning);
   }
   .row-actions {

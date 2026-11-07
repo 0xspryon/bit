@@ -183,6 +183,7 @@
       <GoalSettingsForm
         settings={view.settings}
         definitions={view.definitions}
+        briefingCeilingChars={view.briefingCeilingChars}
         instances={app.harnesses}
         {editable}
         saving={settingsState.saving}

@@ -3189,11 +3189,13 @@ export class App {
     this.#clearPlanRounds();
     this.#clearGoalConversation();
     void this.refreshGoal(goalId);
+    // The Settings tab's record, and the strip's defaults version with it. Asked for before
+    // the harness-backed replays below: those can hold a connection for seconds, and a
+    // browser allows six per origin, so a read sent after them waits behind them.
+    void this.goalSettings.loadGoal(this.viewTargetId, goalId);
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
-    // The Settings tab's record, and the strip's defaults version with it.
-    void this.goalSettings.loadGoal(this.viewTargetId, goalId);
     // The prose, from the harness's own retention. Read on opening a goal because that is
     // the moment a reloaded tab has no narration of its own: everything on the activity
     // channel before this page connected is unrecoverable from the stream.

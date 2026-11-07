@@ -466,6 +466,7 @@ export const goalDefaultsView = (
   updatedBy: null,
   builtIn: builtInGoalSettings(),
   definitions: chainDefinitions(),
+  briefingCeilingChars: 120_000,
   ...over,
 });
 
@@ -480,6 +481,7 @@ export const goalSettingsView = (
   changedSince: [],
   defaultsVersion: 0,
   definitions: chainDefinitions(),
+  briefingCeilingChars: 120_000,
   ...over,
 });
 

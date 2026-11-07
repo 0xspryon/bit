@@ -652,6 +652,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
 const goalDefaultsView = (
   targetId: string,
   saved: StoredGoalDefaults | undefined,
+  briefingCeilingChars: number,
 ): GoalDefaultsView => ({
   targetId,
   settings: saved?.settings ?? builtInGoalSettings(),
@@ -660,12 +661,14 @@ const goalDefaultsView = (
   updatedBy: saved?.updatedBy ?? null,
   builtIn: builtInGoalSettings(),
   definitions: chainAgentDefinitionViews(),
+  briefingCeilingChars,
 });
 
 /** One goal's settings as its Settings tab reads them. */
 const goalSettingsView = (
   stored: StoredGoalSettings,
   defaultsVersion: number,
+  briefingCeilingChars: number,
 ): GoalSettingsView => ({
   goalId: stored.goalId,
   settings: stored.settings,
@@ -674,6 +677,7 @@ const goalSettingsView = (
   changedSince: stored.changedSince,
   defaultsVersion,
   definitions: chainAgentDefinitionViews(),
+  briefingCeilingChars,
 });
 
 /**
@@ -2516,7 +2520,11 @@ const fleetHandlers = HttpApiBuilder.group(
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
           store.goalDefaults(row.targetId),
         ).pipe(Effect.orDie);
-        return goalDefaultsView(row.targetId, saved);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        );
       }),
 
       /**
@@ -2537,7 +2545,11 @@ const fleetHandlers = HttpApiBuilder.group(
               .pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalDefaultsView(row.targetId, saved);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        );
       }),
 
       /** One goal's settings, where they came from and what changed since. */
@@ -2553,7 +2565,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        );
       }),
 
       /** Saves one goal's settings over the version the edit started from. */
@@ -2573,7 +2589,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        );
       }),
 
       /** Copies the target's current defaults over one goal's settings. */
@@ -2593,7 +2613,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        );
       }),
 
       /** One goal's saved settings become the target's goal defaults. */
@@ -2613,8 +2637,16 @@ const fleetHandlers = HttpApiBuilder.group(
           ),
         );
         return {
-          goal: goalSettingsView(saved.goal, saved.defaults.version),
-          defaults: goalDefaultsView(row.targetId, saved.defaults),
+          goal: goalSettingsView(
+            saved.goal,
+            saved.defaults.version,
+            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+          ),
+          defaults: goalDefaultsView(
+            row.targetId,
+            saved.defaults,
+            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+          ),
         };
       }),
 

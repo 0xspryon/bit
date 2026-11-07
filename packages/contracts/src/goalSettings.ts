@@ -49,8 +49,6 @@ export const MIN_INTENTS_PER_ROUND = 1;
 export const MAX_INTENTS_PER_ROUND = 50;
 export const MIN_CONCURRENT = 1;
 export const MAX_CONCURRENT = 20;
-/** The app-wide ceiling on a rendered goal briefing, as the settings form shows it. */
-export const BRIEFING_CEILING_CHARS = 120_000;
 
 /** A harness instance and a model in it; `null` is "the server's default" for either. */
 export const AgentChoice = Schema.Struct({
@@ -327,6 +325,11 @@ export const GoalDefaultsView = Schema.Struct({
   builtIn: GoalSettings,
   /** The definitions a chain can name, in the pill's order. */
   definitions: Schema.Array(ChainAgentDefinitionView),
+  /**
+   * The app-wide ceiling on a rendered goal briefing, in characters: the server's configured
+   * `GOAL_BRIEFING_MAX_CHARS`. Shown by the Briefing section, never set there.
+   */
+  briefingCeilingChars: Schema.Int,
 });
 export type GoalDefaultsView = typeof GoalDefaultsView.Type;
 
@@ -342,6 +345,8 @@ export const GoalSettingsView = Schema.Struct({
   /** The target's defaults version now, so the strip can say the goal is behind them. */
   defaultsVersion: Schema.Int,
   definitions: Schema.Array(ChainAgentDefinitionView),
+  /** See {@link GoalDefaultsView.briefingCeilingChars}. */
+  briefingCeilingChars: Schema.Int,
 });
 export type GoalSettingsView = typeof GoalSettingsView.Type;
 

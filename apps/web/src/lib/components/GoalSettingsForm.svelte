@@ -16,7 +16,6 @@
    * says so in one muted line rather than pretending.
    */
   import {
-    BRIEFING_CEILING_CHARS,
     MAX_CONCURRENT,
     MAX_INTENTS_PER_ROUND,
     MIN_CONCURRENT,
@@ -38,6 +37,7 @@
     instances,
     editable,
     showGoalAgent = false,
+    briefingCeilingChars,
     saving,
     refusal,
     saved,
@@ -52,6 +52,8 @@
     instances: readonly HarnessInstanceView[];
     editable: boolean;
     showGoalAgent?: boolean;
+    /** The server's configured ceiling on a rendered briefing. */
+    briefingCeilingChars: number;
     saving: boolean;
     refusal: SettingsRefusal | undefined;
     saved: string;
@@ -91,7 +93,11 @@
     onedit();
   }
 
-  const ceiling = `${String(Math.round(BRIEFING_CEILING_CHARS / 1000))}k`;
+  let ceiling = $derived(
+    briefingCeilingChars >= 1000
+      ? `${String(Math.round(briefingCeilingChars / 1000))}k`
+      : String(briefingCeilingChars),
+  );
 </script>
 
 {#snippet later()}
@@ -449,6 +455,7 @@
     font: 400 13px/1 var(--font-sans);
   }
   .switch {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 10px;

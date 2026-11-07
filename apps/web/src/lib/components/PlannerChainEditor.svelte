@@ -129,81 +129,89 @@
   }
 </script>
 
-<div class="chain">
-  {#if challengers.length > 0}
-    <ol class="rows" aria-label="Challengers">
-      {#each challengers as agent, index (index)}
-        <ChallengerRow
-          {agent}
-          {index}
-          name={capitalised(names[index] ?? "")}
-          count={challengers.length}
-          {definitions}
-          {instances}
-          {editable}
-          sameModelAs={sameModel[index] ?? []}
-          bind:grip={grips[index]}
-          onchange={(next) => replace(index, next)}
-          onremove={() => remove(index)}
-          onmove={(by) => void move(index, by)}
-          ondropfrom={(from) => void move(from, index - from)}
-        />
-      {/each}
-    </ol>
-  {/if}
+<!-- Positioned, so the off-screen live region below is laid out inside the scroller, not
+     at the document's foot where it would stretch the page. -->
+<div class="editor">
+  <div class="chain">
+    {#if challengers.length > 0}
+      <ol class="rows" aria-label="Challengers">
+        {#each challengers as agent, index (index)}
+          <ChallengerRow
+            {agent}
+            {index}
+            name={capitalised(names[index] ?? "")}
+            count={challengers.length}
+            {definitions}
+            {instances}
+            {editable}
+            sameModelAs={sameModel[index] ?? []}
+            bind:grip={grips[index]}
+            onchange={(next) => replace(index, next)}
+            onremove={() => remove(index)}
+            onmove={(by) => void move(index, by)}
+            ondropfrom={(from) => void move(from, index - from)}
+          />
+        {/each}
+      </ol>
+    {/if}
 
-  <div class="add-row">
-    <button
-      type="button"
-      class="add"
-      disabled={!editable || challengers.length >= MAX_CHALLENGERS}
-      title={challengers.length >= MAX_CHALLENGERS
-        ? `A chain holds at most ${String(MAX_CHALLENGERS)} challengers.`
-        : "Add a challenger before the main agent"}
-      onclick={() => void add()}
-    >
-      <IconPlus width="12" height="12" />
-      Add challenger
-    </button>
-  </div>
-
-  {#if main !== undefined}
-    <div class="main-row">
-      <span class="number">{chain.length}</span>
-      <span class="name">Main agent</span>
-      <span class="main-choice">
-        <AgentChoicePicker
-          value={{ harness: main.harness, model: main.model }}
-          {instances}
-          disabled={!editable}
-          label="Main agent harness and model"
-          subject="The main agent"
-          onchange={(next) =>
-            replace(chain.length - 1, {
-              ...main,
-              harness: next.harness,
-              model: next.model,
-            })}
-        />
-      </span>
-      <span class="last">Always last</span>
-      {#if (sameModel.at(-1) ?? []).length > 0}
-        <p class="warning">
-          <IconWarning width="12" height="12" />
-          Same model as {(sameModel.at(-1) ?? [])
-            .map(capitalised)
-            .join(" and ")} — a second look from the same model adds little.
-        </p>
-      {/if}
+    <div class="add-row">
+      <button
+        type="button"
+        class="add"
+        disabled={!editable || challengers.length >= MAX_CHALLENGERS}
+        title={challengers.length >= MAX_CHALLENGERS
+          ? `A chain holds at most ${String(MAX_CHALLENGERS)} challengers.`
+          : "Add a challenger before the main agent"}
+        onclick={() => void add()}
+      >
+        <IconPlus width="12" height="12" />
+        Add challenger
+      </button>
     </div>
-  {/if}
+
+    {#if main !== undefined}
+      <div class="main-row">
+        <span class="number">{chain.length}</span>
+        <span class="name">Main agent</span>
+        <span class="main-choice">
+          <AgentChoicePicker
+            value={{ harness: main.harness, model: main.model }}
+            {instances}
+            disabled={!editable}
+            label="Main agent harness and model"
+            subject="The main agent"
+            onchange={(next) =>
+              replace(chain.length - 1, {
+                ...main,
+                harness: next.harness,
+                model: next.model,
+              })}
+          />
+        </span>
+        <span class="last">Always last</span>
+        {#if (sameModel.at(-1) ?? []).length > 0}
+          <p class="warning">
+            <IconWarning width="12" height="12" />
+            Same model as {(sameModel.at(-1) ?? [])
+              .map(capitalised)
+              .join(" and ")} — a second look from the same model adds little.
+          </p>
+        {/if}
+      </div>
+    {/if}
+  </div>
+  <p class="later">
+    Challengers run from a later release: a round runs the main agent alone
+    today.
+  </p>
+  <p class="visually-hidden" role="status">{announcement}</p>
 </div>
-<p class="later">
-  Challengers run from a later release: a round runs the main agent alone today.
-</p>
-<p class="visually-hidden" role="status">{announcement}</p>
 
 <style>
+  .editor {
+    position: relative;
+  }
   .chain {
     border: 1px solid var(--border-base);
     border-radius: 10px;
