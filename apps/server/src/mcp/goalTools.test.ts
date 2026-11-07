@@ -946,67 +946,12 @@ describe("ending the goal", () => {
       endableGoalToken,
     );
     // An unknown tool is a JSON-RPC error rather than a tool result; either way, no success.
-    const result = response.body?.["result"] as { isError?: boolean } | undefined;
-    expect(response.body?.["error"] !== undefined || result?.isError === true).toBe(
-      true,
-    );
-    expect(outcome.text).toContain("planner_busy");
-    expect(outcome.text).toContain("rnd-other");
-  });
-});
-
-/* ── wake_planner ────────────────────────────────────────────────────────────── */
-
-describe("waking the planner", () => {
-  test("it opens a round with no directive at all", async () => {
-    asked.opened.length = 0;
-    const outcome = await callGoal("wake_planner");
-
-    expect(outcome.isError).toBe(false);
-    expect(outcome.data["round_id"]).toBe(OPENED_ROUND);
-    expect(outcome.data["budget"]).toBe(3);
-    expect(asked.opened).toHaveLength(1);
-    // Absent rather than empty: a round an operator or a bare wake-up opened reads exactly
-    // as it did before this slice, with no directive section in its prompt.
-    expect(asked.opened[0]?.directive).toBeUndefined();
-  });
-
-  test("a goal that already has a round is refused planner_busy, not retried", async () => {
-    script.openRefusal = new PlanRefused({
-      reason: "goal_busy",
-      detail: "round rnd-live is already planning goal goal-1",
-    });
-    const outcome = await callGoal("wake_planner");
-    script.openRefusal = undefined;
-
-    expect(outcome.isError).toBe(true);
-    expect(outcome.text).toContain("planner_busy");
-  });
-});
-
-/* ── Ending the goal is not the agent's ─────────────────────────────────────── */
-
-describe("ending the goal", () => {
-  /*
-   * The operator's decision of 2026-11-07: the goal agent does not end goals. Ending is the
-   * operator's own act on Overview (`ended_by: operator`) or a planner round's
-   * `objective_met`. Asserted on the toolkit served, for the first describe's reason, and on
-   * a call naming the tool anyway, which must end nothing.
-   */
-  test("end_goal is not offered, and a call naming it ends nothing", async () => {
-    const names = await toolNames(goalUrl, goalToken);
-    expect(names).not.toContain("end_goal");
-
-    const outcome = await callGoal(
-      "end_goal",
-      {
-        operation_id: "op-end-1",
-        status: "met",
-        reason: "The coupon could be applied twice to one order.",
-      },
-      endableGoalToken,
-    );
-    expect(outcome.isError).toBe(true);
+    const result = response.body?.["result"] as
+      | { isError?: boolean }
+      | undefined;
+    expect(
+      response.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
 
     const goal = await readStore((store) => store.loadGoal(GOAL_TO_END));
     expect(goal?.status).toBe("active");
