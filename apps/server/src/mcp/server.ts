@@ -42,8 +42,8 @@
  *
  * A worker attempt is offered `record_observation`, `record_asset` and `list_assets`; a
  * planner round is offered `add_intent`, `record_round_disposition`, the graph reads and
- * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner`, `end_goal` and
- * reads, and **no `add_intent`**; the scope importer is offered `add_scope_entry`,
+ * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner` and reads (no
+ * `end_goal`: ending a goal is the operator's), and **no `add_intent`**; the scope importer is offered `add_scope_entry`,
  * `record_imported_asset` and `read_scope`, and **nothing else is**. No role sees
  * another's. That is the slice-7 ruling extended to the fourth role, and the shape it takes
  * here is **one `McpServer` per path** — {@link MCP_PATH}, {@link PLANNER_MCP_PATH},
@@ -134,7 +134,7 @@ export const MCP_PATH = apiPath("mcp");
  */
 export const PLANNER_MCP_PATH = apiPath("planner/mcp");
 /**
- * Where a **goal agent**'s MCP client connects. `steer_planner` and `end_goal` live here.
+ * Where a **goal agent**'s MCP client connects. `steer_planner` and `wake_planner` live here.
  *
  * A third sibling path, for {@link PLANNER_MCP_PATH}'s reason. The three are peers rather
  * than a hierarchy because the roles are peers: no credential is a weaker form of another,

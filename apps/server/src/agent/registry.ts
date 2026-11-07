@@ -34,7 +34,12 @@
  * means re-scoping the session's MCP credential to the new agent's authority and sending the
  * new agent's prompt mid-session, with the new agent reading the transcript so far.
  */
-import type { AgentView } from "@bit/contracts";
+import {
+  CHALLENGER_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  type AgentView,
+  type ChainAgentDefinitionView,
+} from "@bit/contracts";
 
 import {
   assembleImporterFollowUpPrompt,
@@ -138,3 +143,39 @@ export const agentView = (
   label: agent.label,
   writes: agent.writes,
 });
+
+/* ── Planner chain definitions ─────────────────────────────────────────────── */
+
+/**
+ * The agent definitions a goal's planner chain may name, by id (Goals slice 1).
+ *
+ * A chain entry stores an id, never a copy of a definition, so a definition renamed or
+ * removed here leaves the settings that named it intact and flagged — the defaults page
+ * and the goal's Settings tab say which id no longer resolves — rather than failing a goal's
+ * creation or silently substituting another agent.
+ *
+ * **A challenger has an id and a name, and no prompt or authority yet.** Running a
+ * challenger is a later slice: the round runner stays single-agent, so nothing opens a
+ * session as one, and giving it a {@link AgentDefinition} (a prompt, an MCP grant) now would
+ * be a definition no code path exercises. The importer is listed because it is in the
+ * registry; the main agent is the planner round itself, always last and never picked.
+ */
+export const CHALLENGER_DEFINITION = {
+  id: CHALLENGER_DEFINITION_ID,
+  label: "Challenger",
+} as const;
+
+/** The planner round, which a chain names as its main agent. */
+export const MAIN_AGENT_DEFINITION = {
+  id: MAIN_AGENT_DEFINITION_ID,
+  label: "Planner",
+} as const;
+
+/** Every definition a chain may name, in the pill's order: challengers first, the main agent last. */
+export const chainAgentDefinitionViews = (
+  agents: readonly Pick<AgentDefinition<never>, "id" | "label">[] = AGENTS,
+): readonly ChainAgentDefinitionView[] => [
+  { id: CHALLENGER_DEFINITION.id, label: CHALLENGER_DEFINITION.label, main: false },
+  ...agents.map((agent) => ({ id: agent.id, label: agent.label, main: false })),
+  { id: MAIN_AGENT_DEFINITION.id, label: MAIN_AGENT_DEFINITION.label, main: true },
+];

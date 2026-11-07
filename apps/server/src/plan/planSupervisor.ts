@@ -82,6 +82,7 @@ import {
   bitMcpServerName,
   type PlanRoundStarted,
   type RunningRound,
+  mainAgentOf,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import {
@@ -1676,10 +1677,64 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   };
 
+  /**
+   * The round's harness and model, from the goal's settings when the caller named neither.
+   *
+   * Goals slice 1: a goal's planner chain ends in its **main agent**, and that agent's
+   * harness instance and model are what a round runs on. An explicit pick in the request
+   * still wins, which no caller makes today (the browser's Plan next and the goal agent's
+   * `wake_planner`/`steer_planner` name none), so in practice the settings decide.
+   *
+   * Read before the harness is resolved, so a main agent naming an instance this server
+   * cannot give is refused `harness_not_ready` by the resolver's own rule — never quietly
+   * swapped for the default, since the round row records what ran. `null` in the settings
+   * is "the server's default" and adds nothing to the request. A goal that is not there is
+   * left to the briefing step, which refuses it `goal_not_found` as before; a settings
+   * record this build cannot read refuses the round rather than planning on a harness the
+   * operator did not choose.
+   *
+   * **Single-agent.** Challengers before the main agent are stored and edited, and not run:
+   * running a chain is a later slice.
+   */
+  const withMainAgent = (
+    input: PlanInput,
+  ): Effect.Effect<PlanInput, PlanRefused> => {
+    if (input.instanceId !== undefined || input.model !== undefined) {
+      return Effect.succeed(input);
+    }
+    return Effect.scoped(
+      Effect.flatMap(stores.open(input.targetId), (store) =>
+        store.goalSettings(input.goalId),
+      ),
+    ).pipe(
+      Effect.map((stored): PlanInput => {
+        const main = mainAgentOf(stored.settings);
+        return {
+          ...input,
+          ...(main?.harness == null ? {} : { instanceId: main.harness }),
+          ...(main?.model == null ? {} : { model: main.model }),
+        };
+      }),
+      Effect.catch((error) =>
+        error._tag === "SettingsGoalMissing"
+          ? Effect.succeed(input)
+          : error._tag === "SettingsRowError"
+            ? Effect.fail(
+                new PlanRefused({
+                  reason: "store_unavailable",
+                  detail: `goal ${input.goalId}'s settings could not be read (${error.detail}), so no round was opened rather than one on a harness nobody chose`,
+                }),
+              )
+            : Effect.fail(refuse(error)),
+      ),
+    );
+  };
+
   const start: PlanSupervisor["Service"]["start"] = Effect.fn(
     "PlanSupervisor.start",
-  )(function* (input) {
+  )(function* (requested) {
     const roundId = identifier.newRoundId();
+    const input = yield* withMainAgent(requested);
 
     /**
      * Wait for the endpoints **before** claiming the goal.

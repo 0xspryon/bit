@@ -296,7 +296,11 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * `true`.
    */
   steer_planner: "plan.round.steered",
-  /** The agent ending its own goal, one `goal.ended`. One-way, so exactly one of each. */
+  /**
+   * The agent ending its own goal, one `goal.ended`. **Retired** (2026-11-07: ending a goal
+   * is the operator's), and kept so a replay of a conversation from before still collapses
+   * the call into its record.
+   */
   end_goal: "goal.ended",
   /**
    * The scope importer's two writes (`ScopeImportTool` in `scopeImport.ts`; D13, D14).

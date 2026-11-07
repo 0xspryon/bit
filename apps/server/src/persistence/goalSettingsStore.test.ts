@@ -1,0 +1,378 @@
+/**
+ * Goal settings and goal defaults against a real SQLite file (Goals slice 1).
+ *
+ * Every statement in `goalSettingsStore.ts` runs here at least once, because nothing checks
+ * an SQL identifier or placeholder at compile time. The claims:
+ *
+ * - a new goal **copies** the target's defaults (or the built-in record) and stamps where they
+ *   came from; editing the defaults later never changes it;
+ * - `version` guards both records: a save over a version that is no longer current is
+ *   refused naming both numbers, and nothing is written;
+ * - a defaults save is one `goal.defaults.saved` event on the target's log;
+ * - needs-attention is derived from the intents' statuses in one place;
+ * - a pin persists.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  CHALLENGER_DEFINITION_ID,
+  GoalSettings,
+  builtInGoalSettings,
+  type GoalSettings as GoalSettingsType,
+} from "@bit/contracts";
+import { Effect, Layer, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { SettingsConflict } from "./goalSettingsStore";
+import { sqliteLayer } from "./sql";
+import { ObservationStore, goalNeedsAttention } from "./store";
+
+type Store = ObservationStore["Service"];
+
+const directories: string[] = [];
+afterEach(() => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined) {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+const newDatabasePath = () => {
+  const directory = mkdtempSync(join(tmpdir(), "bit-goal-settings-"));
+  directories.push(directory);
+  return join(directory, "hunt.sqlite");
+};
+
+const withStore = <A, E>(
+  path: string,
+  use: (store: Store) => Effect.Effect<A, E, SqlClient.SqlClient>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(ObservationStore, use).pipe(
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(path)),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const TARGET = "shop";
+const HOST = { callerScope: "host/shop", targetId: TARGET };
+
+const open = (
+  store: Store,
+  goalId: string,
+  settingsFrom?: "defaults" | "built_in",
+) =>
+  store.openGoal(HOST, {
+    operationId: `op-${goalId}`,
+    goalId,
+    name: "",
+    description: "Check that a coupon can be applied only once per order",
+    ...(settingsFrom === undefined ? {} : { settingsFrom }),
+  });
+
+/** The built-in record with one challenger before the main agent, on a named model. */
+const withChallenger = (instruction: string): GoalSettingsType => {
+  const base = builtInGoalSettings();
+  return {
+    ...base,
+    plannerChain: [
+      {
+        agentDefinitionId: CHALLENGER_DEFINITION_ID,
+        harness: "opencode",
+        model: "openai/gpt-5.6-sol",
+        instruction,
+      },
+      ...base.plannerChain,
+    ],
+    intentsPerRound: 3,
+  };
+};
+
+const failureOf = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.flip(effect) as Effect.Effect<E, A>;
+
+describe("a new goal's settings", () => {
+  test("with no defaults saved, it copies the built-in record and is stamped built_in", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        return yield* store.goalSettings("g1");
+      }),
+    );
+    expect(read.settings).toEqual(builtInGoalSettings());
+    expect(read.origin).toBe("built_in");
+    expect(read.version).toBe(1);
+    expect(read.changedSince).toEqual([]);
+  });
+
+  test("it copies the target's defaults, stamped with their version, and a later defaults save leaves it alone", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        const saved = yield* store.saveGoalDefaults(
+          TARGET,
+          withChallenger("Look for a second way to reach the discount."),
+          0,
+        );
+        yield* open(store, "g1");
+        const copied = yield* store.goalSettings("g1");
+        // Edited after the goal was made: copy, never link.
+        yield* store.saveGoalDefaults(
+          TARGET,
+          withChallenger("Something else entirely."),
+          saved.version,
+        );
+        const after = yield* store.goalSettings("g1");
+        return { saved, copied, after };
+      }),
+    );
+    expect(outcome.saved.version).toBe(1);
+    expect(outcome.copied.settings.plannerChain[0]?.instruction).toBe(
+      "Look for a second way to reach the discount.",
+    );
+    expect(outcome.copied.origin).toMatchObject({ defaultsVersion: 1 });
+    expect(outcome.after.settings).toEqual(outcome.copied.settings);
+  });
+
+  test("Start from built-in defaults ignores the target's defaults", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* store.saveGoalDefaults(TARGET, withChallenger("x"), 0);
+        yield* open(store, "g1", "built_in");
+        return yield* store.goalSettings("g1");
+      }),
+    );
+    expect(read.settings).toEqual(builtInGoalSettings());
+    expect(read.origin).toBe("built_in");
+  });
+});
+
+describe("the version guard", () => {
+  test("a defaults save over a stale version is refused with both numbers, and writes nothing", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* store.saveGoalDefaults(TARGET, withChallenger("first tab"), 0);
+        // A second tab that loaded v0 and saves after the first tab did.
+        const refused = yield* failureOf(
+          store.saveGoalDefaults(TARGET, withChallenger("second tab"), 0),
+        );
+        const current = yield* store.goalDefaults(TARGET);
+        return { refused, current };
+      }),
+    );
+    expect(outcome.refused).toBeInstanceOf(SettingsConflict);
+    expect(outcome.refused).toMatchObject({
+      reason: "stale",
+      record: "defaults",
+      expected: 0,
+      current: 1,
+    });
+    expect(outcome.current?.version).toBe(1);
+    expect(outcome.current?.settings.plannerChain[0]?.instruction).toBe(
+      "first tab",
+    );
+  });
+
+  test("a goal's save bumps its version, reports what changed, and a stale one is refused", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        const saved = yield* store.saveGoalSettings(
+          "g1",
+          withChallenger("Try the coupon on a split order."),
+          1,
+        );
+        const refused = yield* failureOf(
+          store.saveGoalSettings("g1", builtInGoalSettings(), 1),
+        );
+        return { saved, refused };
+      }),
+    );
+    expect(outcome.saved.version).toBe(2);
+    expect(outcome.saved.changedSince).toEqual(["planner_chain", "planner"]);
+    expect(outcome.refused).toMatchObject({
+      reason: "stale",
+      record: "g1",
+      expected: 1,
+      current: 2,
+    });
+  });
+
+  test("an ended goal keeps the settings it ended with", async () => {
+    const refused = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        yield* store.endGoal(HOST, {
+          operationId: "op-end",
+          goalId: "g1",
+          status: "abandoned",
+          endedBy: "operator",
+          reason: "",
+        });
+        return yield* failureOf(
+          store.saveGoalSettings("g1", withChallenger("late"), 1),
+        );
+      }),
+    );
+    expect(refused).toMatchObject({ reason: "goal_ended", record: "g1" });
+  });
+
+  test("a goal that is not there is refused as missing", async () => {
+    const refused = await withStore(newDatabasePath(), (store) =>
+      failureOf(store.goalSettings("nope")),
+    );
+    expect(refused).toMatchObject({ _tag: "SettingsGoalMissing", goalId: "nope" });
+  });
+});
+
+describe("reset and save as defaults", () => {
+  test("reset copies the target's current defaults and clears what changed", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        yield* store.saveGoalSettings("g1", withChallenger("mine"), 1);
+        yield* store.saveGoalDefaults(TARGET, withChallenger("the team's"), 0);
+        return yield* store.resetGoalSettings(TARGET, "g1", 2);
+      }),
+    );
+    expect(read.version).toBe(3);
+    expect(read.settings.plannerChain[0]?.instruction).toBe("the team's");
+    expect(read.origin).toMatchObject({ defaultsVersion: 1 });
+    expect(read.changedSince).toEqual([]);
+  });
+
+  test("save as defaults writes the goal's settings as the next defaults version and re-stamps the goal", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        yield* store.saveGoalSettings("g1", withChallenger("worth sharing"), 1);
+        const both = yield* store.saveGoalSettingsAsDefaults(TARGET, "g1", 2, 0);
+        // A second goal created now copies what the first one saved.
+        yield* open(store, "g2");
+        const second = yield* store.goalSettings("g2");
+        const stale = yield* failureOf(
+          store.saveGoalSettingsAsDefaults(TARGET, "g1", both.goal.version, 0),
+        );
+        return { both, second, stale };
+      }),
+    );
+    expect(outcome.both.defaults.version).toBe(1);
+    expect(outcome.both.goal.origin).toMatchObject({ defaultsVersion: 1 });
+    expect(outcome.both.goal.changedSince).toEqual([]);
+    expect(outcome.second.settings.plannerChain[0]?.instruction).toBe(
+      "worth sharing",
+    );
+    expect(outcome.stale).toMatchObject({ reason: "stale", record: "defaults" });
+  });
+});
+
+describe("the target's event log", () => {
+  test("each defaults save is one goal.defaults.saved event, and a goal's own save is none", async () => {
+    const events = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        yield* store.saveGoalDefaults(TARGET, withChallenger("a"), 0);
+        yield* store.saveGoalDefaults(TARGET, withChallenger("b"), 1);
+        yield* store.saveGoalSettings("g1", withChallenger("c"), 1);
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          kind: string;
+          subject_id: string;
+          payload: string;
+        }>`SELECT kind, subject_id, payload FROM events ORDER BY sequence`;
+      }),
+    );
+    const saves = events.filter((event) => event.kind === "goal.defaults.saved");
+    expect(saves.map((event) => event.subject_id)).toEqual([TARGET, TARGET]);
+    expect(saves.map((event) => JSON.parse(event.payload).version)).toEqual([
+      1, 2,
+    ]);
+    expect(events.map((event) => event.kind)).toEqual([
+      "goal.added",
+      "goal.defaults.saved",
+      "goal.defaults.saved",
+    ]);
+  });
+});
+
+describe("the list's facts", () => {
+  test("needs attention is more than half of the open intents proposed, and never for an ended goal", () => {
+    const counts = (proposed: number, open: number, claimed: number) => ({
+      proposed,
+      open,
+      claimed,
+      answered: 4,
+      abandoned: 4,
+    });
+    expect(goalNeedsAttention("active", counts(0, 0, 0))).toBe(false);
+    expect(goalNeedsAttention("active", counts(1, 1, 0))).toBe(false);
+    expect(goalNeedsAttention("active", counts(2, 1, 0))).toBe(true);
+    expect(goalNeedsAttention("active", counts(2, 1, 1))).toBe(false);
+    expect(goalNeedsAttention("met", counts(3, 0, 0))).toBe(false);
+  });
+
+  test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+          VALUES ('i1', 'g1', ${TARGET}, 'Does a second checkout reuse the coupon?', 9000000000000, 'proposed'),
+                 ('i2', 'g1', ${TARGET}, 'Is the order total rounded per line?', 1, 'proposed'),
+                 ('i3', 'g1', ${TARGET}, 'Does a refund restore the coupon?', 1, 'open')`;
+        const before = yield* store.loadGoal("g1");
+        const pinned = yield* store.setGoalPinned("g1", true);
+        const missing = yield* store.setGoalPinned("nope", true);
+        const after = yield* store.loadGoal("g1");
+        return { before, pinned, missing, after };
+      }),
+    );
+    expect(outcome.before?.intentStatus).toEqual({
+      proposed: 2,
+      open: 1,
+      claimed: 0,
+      answered: 0,
+      abandoned: 0,
+    });
+    expect(outcome.before?.needsAttention).toBe(true);
+    expect(outcome.before?.pinned).toBe(false);
+    expect(outcome.before?.updatedAt).toBe(9000000000000);
+    expect(outcome.pinned).toBe(true);
+    expect(outcome.missing).toBe(false);
+    expect(outcome.after?.pinned).toBe(true);
+  });
+});
+
+describe("the one validator", () => {
+  const decode = Schema.decodeUnknownResult(GoalSettings);
+
+  test("the built-in record is valid, and a chain without its main agent last is not", () => {
+    expect(decode(builtInGoalSettings())._tag).toBe("Success");
+    const base = builtInGoalSettings();
+    const reversed = {
+      ...base,
+      plannerChain: [
+        ...base.plannerChain,
+        {
+          agentDefinitionId: CHALLENGER_DEFINITION_ID,
+          harness: null,
+          model: null,
+          instruction: "after the main agent",
+        },
+      ],
+    };
+    expect(decode(reversed)._tag).toBe("Failure");
+    expect(decode({ ...base, plannerChain: [] })._tag).toBe("Failure");
+    expect(decode({ ...base, intentsPerRound: 0 })._tag).toBe("Failure");
+    expect(decode({ ...base, maxConcurrent: 2.5 })._tag).toBe("Failure");
+  });
+});

@@ -1148,6 +1148,59 @@ const goalSessionModelOptions = statements(
 );
 
 /**
+ * The built-in goal settings as they stood when `0004` was written, as literal JSON.
+ *
+ * **A snapshot, not a reference.** `builtInGoalSettings()` in `@bit/contracts` may change in
+ * a later build; this migration must write the same bytes on every database it ever runs
+ * on, so it carries its own copy rather than importing the function. `migrations.test.ts`
+ * checks the two agree today, which is the only day they have to.
+ */
+export const BUILT_IN_GOAL_SETTINGS_0004 =
+  '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}';
+
+/**
+ * `0004` — goal settings and the target's goal defaults (Goals slice 1).
+ *
+ * - **`goal_defaults`**, one row per target and never a goal row, so nothing that reads
+ *   goals — counts, the switcher, Agent sessions, the event log — can mistake the defaults
+ *   for a goal. `version` starts at 1 on the first save and every save adds one; a save
+ *   over a version that is no longer current is refused, which is what keeps two tabs from
+ *   overwriting each other. No row means the target has saved none and new goals copy the
+ *   built-in record.
+ * - **`goals.settings`**, the goal's own copy, `NOT NULL` with the built-in snapshot as its
+ *   default. The default is what every goal that existed before this migration reads as —
+ *   a fact about those goals, which were planned on the server's default harness and model
+ *   with no approval step — and every insert after it writes the column explicitly.
+ * - **`goals.settings_origin`**, JSON: `"built_in"`, or `{defaultsVersion, copiedAt}` for a
+ *   goal that copied a target's defaults. Existing goals are `"built_in"`.
+ * - **`goals.settings_baseline`**, the record as it was copied, so the Settings tab can say
+ *   which sections changed since without keeping every defaults version forever.
+ * - **`goals.settings_version`**, the goal's own edit guard, as `goal_defaults.version` is
+ *   the defaults'.
+ * - **`goals.pinned`**, the list's pin, per goal.
+ */
+const goalSettings = statements(
+  `CREATE TABLE goal_defaults (
+     target_id TEXT PRIMARY KEY,
+     settings TEXT NOT NULL,
+     version INTEGER NOT NULL CHECK (version >= 1),
+     updated_at INTEGER NOT NULL,
+     updated_by TEXT NOT NULL CHECK (length(updated_by) > 0)
+   )`,
+  `ALTER TABLE goals
+     ADD COLUMN settings TEXT NOT NULL DEFAULT '${BUILT_IN_GOAL_SETTINGS_0004}'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_origin TEXT NOT NULL DEFAULT '"built_in"'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_baseline TEXT NOT NULL DEFAULT '${BUILT_IN_GOAL_SETTINGS_0004}'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_version INTEGER NOT NULL DEFAULT 1
+       CHECK (settings_version >= 1)`,
+  `ALTER TABLE goals
+     ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1169,6 +1222,7 @@ export const MIGRATIONS: Record<
   "0001_baseline": baseline,
   "0002_import_session_agent": importSessionAgent,
   "0003_goal_session_model_options": goalSessionModelOptions,
+  "0004_goal_settings": goalSettings,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

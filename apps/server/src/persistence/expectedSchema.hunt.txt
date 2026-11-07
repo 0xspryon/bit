@@ -64,10 +64,12 @@ CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL
 CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL )
 ## table events (on events)
 CREATE TABLE events ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, caller_scope TEXT, intent_id TEXT REFERENCES intents(id), attempt_id TEXT REFERENCES attempts(id), operation TEXT NOT NULL, operation_id TEXT, subject_id TEXT NOT NULL, recorded_at INTEGER NOT NULL )
+## table goal_defaults (on goal_defaults)
+CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
 ## table goal_sessions (on goal_sessions)
 CREATE TABLE goal_sessions ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, opened_at INTEGER NOT NULL, model TEXT , model_options TEXT)
 ## table goals (on goals)
-CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, description TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', ended_at INTEGER, ended_by TEXT, end_reason TEXT )
+CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, description TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', ended_at INTEGER, ended_by TEXT, end_reason TEXT , settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)))
 ## table host_scope_labels (on host_scope_labels)
 CREATE TABLE host_scope_labels ( target_id TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (target_id, host), CHECK (state IN ('in', 'out')), CHECK (length(host) > 0) )
 ## table import_sessions (on import_sessions)
@@ -186,6 +188,12 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   sequence INTEGER notnull=1 default=- pk=0
   subject_id TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+## columns goal_defaults
+  settings TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=0 default=- pk=1
+  updated_at INTEGER notnull=1 default=- pk=0
+  updated_by TEXT notnull=1 default=- pk=0
+  version INTEGER notnull=1 default=- pk=0
 ## columns goal_sessions
   goal_id TEXT notnull=0 default=- pk=1
   harness_instance_id TEXT notnull=0 default=- pk=0
@@ -202,6 +210,11 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   ended_by TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   name TEXT notnull=1 default='' pk=0
+  pinned INTEGER notnull=1 default=0 pk=0
+  settings TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
+  settings_baseline TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
+  settings_origin TEXT notnull=1 default='"built_in"' pk=0
+  settings_version INTEGER notnull=1 default=1 pk=0
   status TEXT notnull=1 default='active' pk=0
   target_id TEXT notnull=1 default=- pk=0
 ## columns host_scope_labels
@@ -357,6 +370,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_events_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure goal_defaults
+  index sqlite_autoindex_goal_defaults_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure goal_sessions
   index sqlite_autoindex_goal_sessions_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE

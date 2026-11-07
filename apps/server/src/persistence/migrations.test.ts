@@ -43,7 +43,14 @@ import { SqlClient } from "effect/sql";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
-import { MIGRATIONS, migrate, runMigrations } from "./migrations";
+import { builtInGoalSettings } from "@bit/contracts";
+
+import {
+  BUILT_IN_GOAL_SETTINGS_0004,
+  MIGRATIONS,
+  migrate,
+  runMigrations,
+} from "./migrations";
 import { DatabaseError, sqliteLayer } from "./sql";
 
 const directories: string[] = [];
@@ -319,6 +326,7 @@ describe("a fresh database", () => {
       "command_receipts",
       "effect_sql_migrations",
       "events",
+      "goal_defaults",
       "goal_sessions",
       "goals",
       "host_scope_labels",
@@ -355,6 +363,82 @@ describe("a fresh database", () => {
       "target_schema_state",
       "targets",
     ]);
+  });
+});
+
+describe("0004: goal settings", () => {
+  /** The chain as it stood before `0004`. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0004"),
+    ),
+  );
+
+  test("its snapshot of the built-in settings is today's built-in record", () => {
+    // The migration carries its own copy on purpose (it must write the same bytes forever);
+    // the two have to agree on the day it is written, which is the only day they must.
+    expect(JSON.parse(BUILT_IN_GOAL_SETTINGS_0004)).toEqual(
+      builtInGoalSettings(),
+    );
+  });
+
+  test("a goal that predates it reads as the built-in settings, built_in, version 1, unpinned", async () => {
+    const path = newDatabasePath();
+    const seeded = await runChain(path, before);
+    expect(seeded._tag).toBe("Success");
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO goals (id, target_id, description, created_at)
+          VALUES ('g-old', 't', 'A coupon applies twice to one order', 1)`,
+    );
+
+    const row = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const rows = yield* sql<{
+          settings: string;
+          settings_origin: string;
+          settings_baseline: string;
+          settings_version: number;
+          pinned: number;
+        }>`SELECT settings, settings_origin, settings_baseline, settings_version, pinned
+             FROM goals WHERE id = 'g-old'`;
+        const defaults = yield* sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_defaults`;
+        return { goal: rows[0], defaults: defaults[0]?.n };
+      }),
+    );
+
+    expect(JSON.parse(row.goal?.settings ?? "")).toEqual(builtInGoalSettings());
+    expect(JSON.parse(row.goal?.settings_baseline ?? "")).toEqual(
+      builtInGoalSettings(),
+    );
+    expect(row.goal?.settings_origin).toBe('"built_in"');
+    expect(row.goal?.settings_version).toBe(1);
+    expect(row.goal?.pinned).toBe(0);
+    // No target saved defaults before there were any: the table starts empty.
+    expect(row.defaults).toBe(0);
+  });
+
+  test("goal_defaults refuses a version below 1 and a blank editor", async () => {
+    const path = newDatabasePath();
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const zero = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 0, 1, 'operator')`,
+        );
+        const blank = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 1, 1, '')`,
+        );
+        return { zero: zero._tag, blank: blank._tag };
+      }),
+    );
+    expect(outcome).toEqual({ zero: "Failure", blank: "Failure" });
   });
 });
 

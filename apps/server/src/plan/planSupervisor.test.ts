@@ -49,6 +49,7 @@ import {
   Stream,
   type Duration,
 } from "effect";
+import { MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -1243,6 +1244,85 @@ describe("opening a planner round", () => {
         harness_session_id: outcome.first.harnessSessionId,
       },
     ]);
+  });
+});
+
+/* ── The goal's main agent chooses the harness and model ─────────────────────── */
+
+describe("the goal's settings", () => {
+  /** Sets `goalId`'s main agent to `harness`/`model`, through the store's own save. */
+  const mainAgent = (
+    goalId: string,
+    harness: string | null,
+    model: string | null,
+  ) =>
+    Effect.gen(function* () {
+      const stores = yield* TargetStores;
+      yield* withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const current = yield* store.goalSettings(goalId);
+          yield* store.saveGoalSettings(
+            goalId,
+            {
+              ...current.settings,
+              plannerChain: [
+                {
+                  agentDefinitionId: MAIN_AGENT_DEFINITION_ID,
+                  harness,
+                  model,
+                  instruction: "",
+                },
+              ],
+            },
+            current.version,
+          );
+        }),
+      ).pipe(Effect.orDie);
+    });
+
+  test("a round runs on the main agent's model when the request names none", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: undefined,
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", null, "openai/gpt-5.6-sol");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+    expect(started.modelId).toContain("gpt-5.6-sol");
+
+    await runtime.runPromise(releaseAll());
+    await runtime.dispose();
+  });
+
+  test("a main agent on an instance this server cannot give is refused, never swapped for the default", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", "nowhere:default", null);
+        const planner = yield* PlanSupervisor;
+        return yield* Effect.result(planner.start(input));
+      }).pipe(Effect.orDie),
+    );
+    if (refused._tag !== "Failure") throw new Error("expected refusal");
+    expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
+    expect(planRefused(refused.failure).detail).toContain("nowhere:default");
+    // Nothing was asked of a harness.
+    expect(recorder.order).toEqual([]);
+    await runtime.dispose();
   });
 });
 

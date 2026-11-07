@@ -2703,6 +2703,10 @@ describe("what a goal refusal is allowed to claim", () => {
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
+    intentStatus: { proposed: 0, open: 0, claimed: 0, answered: 0, abandoned: 0 },
+    pinned: false,
+    needsAttention: false,
+    updatedAt: 1,
   });
   const storeHolding = (goal: StoredGoal | undefined) => ({
     loadGoal: () => Effect.succeed(goal),

@@ -48,6 +48,7 @@ import {
   GoalEndedBy,
   GoalEndStatus,
   GoalStatus,
+  type IntentStatusCounts,
   IntentStatus,
   ModelOptionSelection,
   OpenGoalResult,
@@ -90,6 +91,10 @@ import { SqlClient, SqlSchema } from "effect/sql";
 import * as identifier from "./identifier";
 import { migrate } from "./migrations";
 import { DatabaseError, asDatabaseError, sqliteLayer } from "./sql";
+import {
+  makeGoalSettingsOperations,
+  type GoalSettingsOperations,
+} from "./goalSettingsStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -390,7 +395,7 @@ export type CallerIdentity =
  * **It is not the planner's path and never was a placeholder for it.** A planner round
  * presents a {@link RoundCaller} to {@link addRoundIntent}, which is where decision 10's
  * budget and duplicate rules live; a goal agent presents a {@link GoalCaller} to
- * `recordRoundSteer` and `endGoalAsAgent`. What remains host-authorised is the work the
+ * `recordRoundSteer` (and, until 2026-11-07, `endGoalAsAgent`). What remains host-authorised is the work the
  * *operator* does — creating a goal, abandoning an intent, opening a round from the browser
  * — and that is a different claim rather than an unfinished one. An earlier version of this
  * comment said `add_intent` would take a round caller "in slice 7"; it does.
@@ -772,7 +777,31 @@ export interface StoredGoal {
   readonly intentCount: number;
   readonly attemptCount: number;
   readonly observationCount: number;
+  /** The goal's intents by status. */
+  readonly intentStatus: IntentStatusCounts;
+  readonly pinned: boolean;
+  /** See {@link goalNeedsAttention}: derived here, read everywhere else. */
+  readonly needsAttention: boolean;
+  /** The latest moment the goal, an intent, an attempt or a round under it moved. */
+  readonly updatedAt: number;
 }
+
+/**
+ * Whether a goal waits on the operator. **The one derivation**: the list, the goal header
+ * and (later) the Chat tab's dot all read {@link StoredGoal.needsAttention}, which is this.
+ *
+ * True when more than half of the goal's open intents — `proposed`, `open` or `claimed`, the
+ * ones not yet settled — are `proposed` and so await the operator's approval. A goal that has
+ * ended needs nothing: whatever it proposed will not run.
+ */
+export const goalNeedsAttention = (
+  status: GoalStatus,
+  counts: IntentStatusCounts,
+): boolean => {
+  if (status !== "active") return false;
+  const open = counts.proposed + counts.open + counts.claimed;
+  return open > 0 && counts.proposed * 2 > open;
+};
 
 /**
  * An intent's advisory suggestion for how to run it, as stored.
@@ -1256,6 +1285,13 @@ const GoalRow = Schema.Struct({
   intent_count: Schema.Int,
   attempt_count: Schema.Int,
   observation_count: Schema.Int,
+  proposed_count: Schema.Int,
+  open_count: Schema.Int,
+  claimed_count: Schema.Int,
+  answered_count: Schema.Int,
+  abandoned_count: Schema.Int,
+  pinned: Schema.Int,
+  updated_at: Schema.Finite,
 });
 
 /**
@@ -1276,7 +1312,30 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id, goals.n
        WHERE intents.goal_id = goals.id) AS attempt_count,
     (SELECT COUNT(*) FROM observations INNER JOIN intents
          ON intents.id = observations.intent_id
-       WHERE intents.goal_id = goals.id) AS observation_count
+       WHERE intents.goal_id = goals.id) AS observation_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'proposed') AS proposed_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'open') AS open_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'claimed') AS claimed_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'answered') AS answered_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'abandoned') AS abandoned_count,
+    goals.pinned AS pinned,
+    MAX(
+      goals.created_at,
+      COALESCE(goals.ended_at, 0),
+      COALESCE((SELECT MAX(intents.created_at) FROM intents
+                 WHERE intents.goal_id = goals.id), 0),
+      COALESCE((SELECT MAX(MAX(attempts.started_at, COALESCE(attempts.ended_at, 0)))
+                  FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
+                 WHERE intents.goal_id = goals.id), 0),
+      COALESCE((SELECT MAX(MAX(planner_rounds.started_at,
+                               COALESCE(planner_rounds.ended_at, 0)))
+                  FROM planner_rounds WHERE planner_rounds.goal_id = goals.id), 0)
+    ) AS updated_at
   FROM goals`;
 
 const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
@@ -1292,7 +1351,24 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   intentCount: row.intent_count,
   attemptCount: row.attempt_count,
   observationCount: row.observation_count,
+  ...goalStatusFacts(row),
 });
+
+const goalStatusFacts = (row: typeof GoalRow.Type) => {
+  const intentStatus: IntentStatusCounts = {
+    proposed: row.proposed_count,
+    open: row.open_count,
+    claimed: row.claimed_count,
+    answered: row.answered_count,
+    abandoned: row.abandoned_count,
+  };
+  return {
+    intentStatus,
+    pinned: row.pinned === 1,
+    needsAttention: goalNeedsAttention(row.status, intentStatus),
+    updatedAt: row.updated_at,
+  };
+};
 
 const jsonModelOptions = Schema.fromJsonString(
   Schema.Array(ModelOptionSelection),
@@ -2131,6 +2207,11 @@ const makeStore = Effect.fnUntraced(function* () {
         ${input.subjectId}, ${input.recordedAt}
       )`.pipe(Effect.mapError(asDatabaseError("transaction")));
     return { eventId, sequence };
+  });
+
+  /** Goal settings and the target's defaults (`goalSettingsStore.ts`), on this connection. */
+  const settingsOperations = yield* makeGoalSettingsOperations({
+    appendEvent,
   });
 
   /**
@@ -4262,11 +4343,32 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
 
+          // Copied, never linked: the target's defaults (or the built-in record) as they
+          // stand inside this transaction, stamped as the goal's origin and baseline.
+          const copied = yield* settingsOperations.resolveForNewGoal(
+            host.targetId,
+            input.settingsFrom ?? "defaults",
+            createdAt,
+          ).pipe(
+            Effect.mapError((error) =>
+              error._tag === "SettingsRowError"
+                ? new StoredRowError({
+                    table: error.table,
+                    rowId: error.rowId,
+                    detail: error.detail,
+                    cause: error,
+                  })
+                : error,
+            ),
+          );
+
           yield* sql`INSERT INTO goals (
-              id, target_id, name, description, status, created_at
+              id, target_id, name, description, status, created_at,
+              settings, settings_origin, settings_baseline, settings_version
             ) VALUES (
               ${input.goalId}, ${host.targetId}, ${input.name},
-              ${input.description}, 'active', ${createdAt}
+              ${input.description}, 'active', ${createdAt},
+              ${copied.settings}, ${copied.origin}, ${copied.settings}, 1
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
           const result: OpenGoalResult = {
@@ -7404,56 +7506,6 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   );
 
-  /**
-   * Ends a goal as its own agent, through the goal agent's credential.
-   *
-   * The same write {@link endGoal} makes, reached by a different authority: the goal comes
-   * from the credential and is not an argument, so an agent cannot end a goal it is not
-   * the agent for, and `endedBy` is `goal_agent` by construction rather than by payload —
-   * exactly as the browser route's is `operator` by construction.
-   *
-   * **No `checkGoalAuthority` call, and the omission is deliberate.** That check would
-   * refuse an already-ended goal as `stale`, where {@link endGoalWithin}'s own check
-   * refuses it as a `conflict` naming what ended it — which is the better answer for an
-   * agent that is about to tell an operator what happened. The two refusals cover the same
-   * fact and this takes the more informative one; ownership of the goal by this target is
-   * checked inside the transaction either way.
-   */
-  const endGoalAsAgent = Effect.fn("ObservationStore.endGoalAsAgent")(
-    function* (
-      caller: CallerContext,
-      input: {
-        readonly operationId: string;
-        readonly status: GoalEndStatus;
-        readonly reason: string;
-      },
-    ) {
-      const agent = yield* goalCallerOrFail(caller, "end a goal");
-      const endedAt = yield* Clock.currentTimeMillis;
-      return yield* sql
-        .withTransaction(
-          endGoalWithin(
-            { callerScope: agent.callerScope, targetId: agent.targetId },
-            {
-              operationId: input.operationId,
-              goalId: agent.goalId,
-              status: input.status,
-              endedBy: "goal_agent",
-              reason: input.reason,
-            },
-            endedAt,
-          ),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            error._tag === "SqlError"
-              ? asDatabaseError("transaction")(error)
-              : error,
-          ),
-        );
-    },
-  );
-
   const selectAttemptsForGoal = SqlSchema.findAll({
     Request: Schema.String,
     Result: AttemptRow,
@@ -8740,7 +8792,11 @@ const makeStore = Effect.fnUntraced(function* () {
     } satisfies StoredCounts;
   });
 
+  const { resolveForNewGoal: _resolve, ...goalSettingsOperations } =
+    settingsOperations;
+
   return ObservationStore.of({
+    ...goalSettingsOperations,
     counts,
     recentRecoveries,
     seedAttempt,
@@ -8824,7 +8880,6 @@ const makeStore = Effect.fnUntraced(function* () {
     endImportSession,
     importSessionEnd,
     importSession,
-    endGoalAsAgent,
     attemptsForGoal,
   });
 });
@@ -8886,7 +8941,7 @@ export const decideRecovery = (
 
 export class ObservationStore extends Context.Service<
   ObservationStore,
-  {
+  Omit<GoalSettingsOperations, "resolveForNewGoal"> & {
     /** How much this file holds. One read-only statement, no transaction. */
     readonly counts: () => Effect.Effect<
       StoredCounts,
@@ -9685,23 +9740,6 @@ export class ObservationStore extends Context.Service<
       readonly model: string;
       readonly modelOptions: readonly ModelOptionSelection[] | undefined;
     }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
-    /**
-     * Ends the caller's own goal, recorded as `endedBy: "goal_agent"`.
-     *
-     * The goal comes from the credential and is not an argument, so this cannot reach
-     * another goal. Records state only: it interrupts nothing that is running.
-     */
-    readonly endGoalAsAgent: (
-      caller: CallerContext,
-      input: {
-        readonly operationId: string;
-        readonly status: GoalEndStatus;
-        readonly reason: string;
-      },
-    ) => Effect.Effect<
-      EndGoalResult & { readonly replayed: boolean },
-      MutationError | DatabaseError | StoredRowError
-    >;
     /**
      * Every attempt made under one goal, oldest first, as one join.
      *

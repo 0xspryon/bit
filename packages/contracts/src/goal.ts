@@ -29,6 +29,8 @@
  */
 import { Schema } from "effect";
 
+import { GoalSettingsSource } from "./goalSettings";
+
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
   description: "Epoch milliseconds.",
@@ -62,7 +64,9 @@ export type GoalEndStatus = typeof GoalEndStatus.Type;
  * - `operator` — a person, through the browser.
  * - `planner` — a planner round recorded `objective_met` on its disposition, which ends
  *   the goal in the same transaction (`record_round_disposition`).
- * - `goal_agent` — the goal conversation's own agent called `end_goal`.
+ * - `goal_agent` — the goal conversation's own agent called `end_goal`. **No longer
+ *   written:** the operator decided on 2026-11-07 that the goal agent does not end goals,
+ *   and the tool is gone. The literal stays because rows written before then hold it.
  *
  * **`goal_agent` is a third value rather than a second use of `planner`, and the reason is
  * that the two are different writers with different authority.** A planner round is
@@ -102,6 +106,13 @@ export const OpenGoalInput = Schema.Struct({
   name: Schema.String,
   /** The objective, in the operator's words. Never empty: a goal with no objective is noise. */
   description: Schema.NonEmptyString,
+  /**
+   * Where the goal's settings are copied from. Absent means `"defaults"`: the target's goal
+   * defaults, or the built-in ones while the target has saved none. Resolved inside the
+   * transaction that writes the goal, so a defaults save racing a create is either wholly
+   * before it or wholly after.
+   */
+  settingsFrom: Schema.optional(GoalSettingsSource),
 });
 export type OpenGoalInput = typeof OpenGoalInput.Type;
 
@@ -155,6 +166,19 @@ export const GoalCounts = Schema.Struct({
 });
 export type GoalCounts = typeof GoalCounts.Type;
 
+/**
+ * One goal's intents by status, for the list's Intents column and the Overview's glance.
+ * Every status the vocabulary has, zeros included, so a box never moves.
+ */
+export const IntentStatusCounts = Schema.Struct({
+  proposed: Schema.Int,
+  open: Schema.Int,
+  claimed: Schema.Int,
+  answered: Schema.Int,
+  abandoned: Schema.Int,
+});
+export type IntentStatusCounts = typeof IntentStatusCounts.Type;
+
 /** What a browser reads about one goal. */
 export const GoalView = Schema.Struct({
   goalId: Schema.String,
@@ -180,6 +204,17 @@ export const GoalView = Schema.Struct({
    */
   endReason: Schema.NullOr(Schema.String),
   counts: GoalCounts,
+  intentStatus: IntentStatusCounts,
+  /** Pinned goals sit in their own band at the top of the list. Per goal, persisted. */
+  pinned: Schema.Boolean,
+  /**
+   * The goal waits on the operator: more than half of its open intents (proposed, open or
+   * claimed) are proposed and await approval. Derived by the server in one place, and
+   * false for a goal that has ended.
+   */
+  needsAttention: Schema.Boolean,
+  /** The latest moment anything under the goal moved: its own row, an intent, an attempt or a round. */
+  updatedAt: EpochMillis,
 });
 export type GoalView = typeof GoalView.Type;
 
@@ -200,6 +235,12 @@ export const GoalDraft = Schema.Struct({
   name: Schema.optional(Schema.Trim),
   /** The objective. Required, and not blank. */
   description: Schema.Trim.check(Schema.isNonEmpty()),
+  /**
+   * Where the new goal's settings are copied from: the target's defaults (absent, and the
+   * split button's main action) or the built-in ones (its menu's "Start from built-in
+   * defaults").
+   */
+  settingsFrom: Schema.optional(GoalSettingsSource),
 });
 export type GoalDraft = typeof GoalDraft.Type;
 

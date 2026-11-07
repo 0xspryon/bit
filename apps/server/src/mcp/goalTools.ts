@@ -8,13 +8,12 @@
  * `mcp/server.ts` additionally refuses a credential whose tag is not the role an endpoint
  * serves.
  *
- * ## Eight tools, and the one that is deliberately absent
+ * ## Seven tools, and the ones that are deliberately absent
  *
  * | Tool | Writes |
  * | --- | --- |
  * | `steer_planner` | yes — delivers a directive into a live round, or opens one carrying it |
  * | `wake_planner` | yes — opens a planner round |
- * | `end_goal` | yes — ends the caller's own goal |
  * | `get_goal_briefing` | no |
  * | `list_intents` | no |
  * | `list_attempts` | no |
@@ -31,13 +30,17 @@
  * the store's refusal, because a tool the model can see and call is a tool it will describe
  * to the operator as available.
  *
+ * **There is no `end_goal` either, by the operator's decision of 2026-11-07.** Ending a goal
+ * is the operator's own act — Overview's "End goal…" and "Mark as complete", recorded
+ * `ended_by: operator` — and a planner round's `objective_met`. The goal agent talks about
+ * a goal; it does not close one. The test asserts its absence the same way.
+ *
  * ## Everything is scoped by the credential, including the goal
  *
  * There is no `goal_id` parameter anywhere in this file, exactly as there is none in
  * `plannerTools.ts`. The goal comes from {@link McpInvocation}, which the endpoint's auth
  * middleware builds from the presented bearer, so an agent naming another goal would be
- * describing a resource it has no way to address. `end_goal` in particular cannot reach a
- * goal other than its own, which is what makes it safe to expose at all.
+ * describing a resource it has no way to address.
  *
  * ## Refusals are results, not torn-down turns
  *
@@ -47,7 +50,6 @@
  * operator can act on, and a turn that died on a transport error is not.
  */
 import {
-  GoalEndStatus,
   FollowUpStatus,
   IntentStatus,
   PlanRefused,
@@ -379,64 +381,6 @@ export const WakePlanner = Tool.make("wake_planner", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
-/* ── end_goal ────────────────────────────────────────────────────────────────── */
-
-export const END_GOAL_DESCRIPTION = [
-  "End this goal. It is one-way: an ended goal is never reopened, and a different",
-  "conclusion later is a new goal.",
-  "",
-  "  met       — the objective is established by the evidence already recorded. Not",
-  "              'we think it probably is': the observations have to support it.",
-  "  abandoned — stopping without establishing it: out of scope, no longer wanted,",
-  "              superseded by something else.",
-  "",
-  "ONLY AT THE OPERATOR'S REQUEST, or when they have agreed to it in this",
-  "conversation. You are the surface they talk to, and ending their goal because you",
-  "judged it finished is a decision that is theirs to make.",
-  "",
-  "WHAT ENDING DOES: no further work is dispatched under the goal and no later planner",
-  "round is opened on it. WHAT IT DOES NOT DO: it does not stop an attempt that is",
-  "already running. That work was started and may still record something; stopping it",
-  "is a control the operator has and you do not.",
-  "",
-  "The reason is stored with the ending and is read by a person. Say what was",
-  "established, or why the goal is being dropped.",
-  "",
-  "This also ends your own authority: the goal's credential is refused by every write",
-  "after this, so end_goal is the last tool call you make. You can still talk.",
-].join("\n");
-
-export const EndGoalArgs = Schema.Struct({
-  operation_id: Schema.NonEmptyString.annotate({
-    description: "Stable operation identity. An exact retry replays.",
-  }),
-  status: GoalEndStatus.annotate({
-    description: "met or abandoned. See the tool description.",
-  }),
-  reason: Schema.NonEmptyString.annotate({
-    description:
-      "Why, in your own words. Stored with the ending and read by a person.",
-  }),
-});
-
-export const EndGoalOutcome = Schema.Struct({
-  goal_id: Schema.String,
-  status: GoalEndStatus,
-  /** Always `goal_agent` from this tool: who ended it is not an argument. */
-  ended_by: Schema.String,
-  ended_at: Schema.Finite,
-  /** True when this call replayed an earlier one rather than ending anything now. */
-  replayed: Schema.Boolean,
-});
-
-export const EndGoal = Tool.make("end_goal", {
-  description: END_GOAL_DESCRIPTION,
-  parameters: EndGoalArgs,
-  success: EndGoalOutcome,
-  failure: GoalToolRefused,
-  failureMode: "return",
-}).addDependency(McpInvocation);
-
 /* ── The reads ───────────────────────────────────────────────────────────────── */
 
 export const GoalBriefingOutcome = Schema.Struct({
@@ -635,7 +579,6 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
 export const GoalToolkit = Toolkit.make(
   SteerPlanner,
   WakePlanner,
-  EndGoal,
   GetGoalBriefing,
   ListIntents,
   ListAttempts,
@@ -1099,24 +1042,6 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           instance_id: started.instanceId,
           model_id: started.modelId,
           briefing_chars: started.briefingChars,
-        };
-      }),
-
-      end_goal: Effect.fn("end_goal")(function* (input) {
-        const caller = yield* goalCaller();
-        const ended = yield* onCallersStore(stores, caller.targetId, (store) =>
-          store.endGoalAsAgent(caller, {
-            operationId: input.operation_id,
-            status: input.status,
-            reason: input.reason,
-          }),
-        );
-        return {
-          goal_id: ended.goalId,
-          status: ended.status,
-          ended_by: ended.endedBy,
-          ended_at: ended.endedAt,
-          replayed: ended.replayed,
         };
       }),
 
