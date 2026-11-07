@@ -36,7 +36,7 @@
     onremove,
     onmove,
     ondropfrom,
-    grip = $bindable(null),
+    grip = $bindable(),
   }: {
     agent: ChainAgent;
     /** Its place in the chain, from 0. */
