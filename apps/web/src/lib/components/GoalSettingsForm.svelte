@@ -1,0 +1,532 @@
+<script lang="ts">
+  /**
+   * The goal settings sections (A9 H6, H7): **one component for a goal's Settings tab and the
+   * target's goal defaults page**, so the two never drift. The defaults page adds the Goal
+   * agent section (`showGoalAgent`); a goal's tab does not have one — its goal agent's harness
+   * and model are picked in the Chat tab's composer.
+   *
+   * **The draft is this form's.** It starts as a copy of `settings` (the parent re-keys the
+   * form when the saved record changes), every control edits the copy, and nothing reaches
+   * the server until Save. While the draft differs from the record a bar along the bottom
+   * says so, with Discard and Save; the same validator the server runs
+   * (`goalSettingsProblems`) says what would be refused before it is sent.
+   *
+   * **Honest about what runs.** The main agent's harness and model choose a planner round's
+   * today. The rest is stored with the record and applied by later slices; each such control
+   * says so in one muted line rather than pretending.
+   */
+  import {
+    BRIEFING_CEILING_CHARS,
+    MAX_CONCURRENT,
+    MAX_INTENTS_PER_ROUND,
+    MIN_CONCURRENT,
+    MIN_INTENTS_PER_ROUND,
+    goalSettingsProblems,
+    type ChainAgentDefinitionView,
+    type GoalSettings,
+    type HarnessInstanceView,
+  } from "@bit/contracts";
+
+  import AgentChoicePicker from "./AgentChoicePicker.svelte";
+  import Button from "./Button.svelte";
+  import PlannerChainEditor from "./PlannerChainEditor.svelte";
+  import type { SettingsRefusal } from "../goalSettings.svelte";
+
+  let {
+    settings,
+    definitions,
+    instances,
+    editable,
+    showGoalAgent = false,
+    saving,
+    refusal,
+    saved,
+    onsave,
+    onreload,
+    onedit,
+    dirty = $bindable(false),
+  }: {
+    /** The record as last saved. */
+    settings: GoalSettings;
+    definitions: readonly ChainAgentDefinitionView[];
+    instances: readonly HarnessInstanceView[];
+    editable: boolean;
+    showGoalAgent?: boolean;
+    saving: boolean;
+    refusal: SettingsRefusal | undefined;
+    saved: string;
+    onsave: (next: GoalSettings) => Promise<boolean>;
+    /** Reads the record again, dropping the draft: the answer to a stale save. */
+    onreload: () => void;
+    /** The draft changed: a stale refusal or a saved line is put away. */
+    onedit: () => void;
+    /** Whether the draft differs from the record. */
+    dirty?: boolean;
+  } = $props();
+
+  const copy = (value: GoalSettings): GoalSettings =>
+    JSON.parse(JSON.stringify(value)) as GoalSettings;
+
+  // svelte-ignore state_referenced_locally
+  let draft = $state<GoalSettings>(copy(settings));
+
+  $effect(() => {
+    dirty = JSON.stringify(draft) !== JSON.stringify(settings);
+  });
+
+  let problems = $derived(goalSettingsProblems(draft));
+
+  function edit(next: Partial<GoalSettings>): void {
+    draft = { ...draft, ...next };
+    onedit();
+  }
+
+  async function save(): Promise<void> {
+    if (problems.length > 0) return;
+    await onsave(copy(draft));
+  }
+
+  function discard(): void {
+    draft = copy(settings);
+    onedit();
+  }
+
+  const ceiling = `${String(Math.round(BRIEFING_CEILING_CHARS / 1000))}k`;
+</script>
+
+{#snippet later()}
+  <span class="later">Saved now; applied from a later release.</span>
+{/snippet}
+
+{#snippet toggle(
+  label: string,
+  checked: boolean,
+  onflip: (next: boolean) => void,
+  id: string,
+)}
+  <label class="switch" for={id}>
+    <input
+      {id}
+      type="checkbox"
+      role="switch"
+      {checked}
+      disabled={!editable}
+      onchange={(event) => onflip(event.currentTarget.checked)}
+    />
+    <span class="track" aria-hidden="true"></span>
+    {#if label !== ""}<span class="switch-label">{label}</span>{/if}
+  </label>
+{/snippet}
+
+<div class="form">
+  {#if showGoalAgent}
+    <section aria-labelledby="settings-goal-agent">
+      <h2 id="settings-goal-agent">Goal agent</h2>
+      <div class="field">
+        <div class="about">
+          <h3>Harness and model</h3>
+          <p>
+            Preselected in a new goal's chat; each goal changes it there.
+          </p>
+          {@render later()}
+        </div>
+        <div class="control">
+          <AgentChoicePicker
+            value={draft.goalAgent}
+            {instances}
+            disabled={!editable}
+            label="Goal agent harness and model"
+            subject="The goal agent"
+            onchange={(next) => edit({ goalAgent: next })}
+          />
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  <section aria-labelledby="settings-planner">
+    <h2 id="settings-planner">Planner</h2>
+    <div class="chain-field">
+      <div class="chain-head">
+        <h3>Planner chain</h3>
+        <span class="applies">
+          Applies from the next round · a running round keeps the chain it
+          started with
+        </span>
+      </div>
+      <p class="chain-about">
+        Each round runs these agents in order. Each starts a fresh session,
+        reads only the drafts of the agent before it, and saves its own. The
+        main agent closes the round and promotes it.
+      </p>
+      <PlannerChainEditor
+        chain={draft.plannerChain}
+        {definitions}
+        {instances}
+        {editable}
+        onchange={(next) => edit({ plannerChain: [...next] })}
+      />
+    </div>
+
+    <div class="field">
+      <div class="about">
+        <h3><label for="settings-intents-per-round">Intents per round</label></h3>
+        <p>How many intents the main agent may promote from one round.</p>
+        {@render later()}
+      </div>
+      <div class="control">
+        <input
+          id="settings-intents-per-round"
+          class="number"
+          type="number"
+          min={MIN_INTENTS_PER_ROUND}
+          max={MAX_INTENTS_PER_ROUND}
+          step="1"
+          disabled={!editable}
+          value={draft.intentsPerRound}
+          oninput={(event) =>
+            edit({ intentsPerRound: event.currentTarget.valueAsNumber })}
+        />
+      </div>
+    </div>
+
+    <div class="field">
+      <div class="about">
+        <h3>New intents need my approval</h3>
+        <p>
+          On: every promoted intent arrives as Proposed and waits for Approve.
+          Off: they arrive Open — except any the main agent flags as needing
+          approval.
+        </p>
+        {@render later()}
+      </div>
+      <div class="control">
+        {@render toggle(
+          "",
+          draft.requireApproval,
+          (next) => edit({ requireApproval: next }),
+          "settings-require-approval",
+        )}
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="settings-workers">
+    <h2 id="settings-workers">Workers</h2>
+    <div class="field">
+      <div class="about">
+        <h3>Default harness and model</h3>
+        <p>
+          Used only when the main agent does not choose a worker for an intent.
+        </p>
+        {@render later()}
+      </div>
+      <div class="control">
+        <AgentChoicePicker
+          value={draft.workerDefault}
+          {instances}
+          disabled={!editable}
+          label="Default worker harness and model"
+          subject="A worker"
+          onchange={(next) => edit({ workerDefault: next })}
+        />
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="settings-briefing">
+    <h2 id="settings-briefing">Briefing</h2>
+    <div class="field">
+      <div class="about">
+        <h3>Include in the briefing</h3>
+        <p>
+          What the first agent in each round is given. The ceiling is app-wide:
+          {ceiling} characters.
+        </p>
+        {@render later()}
+      </div>
+      <div class="control stack">
+        {@render toggle(
+          "Observations",
+          draft.briefing.observations,
+          (next) => edit({ briefing: { ...draft.briefing, observations: next } }),
+          "settings-briefing-observations",
+        )}
+        {@render toggle(
+          "Completed and rejected intents, with their conditions",
+          draft.briefing.closedIntents,
+          (next) =>
+            edit({ briefing: { ...draft.briefing, closedIntents: next } }),
+          "settings-briefing-closed",
+        )}
+        {@render toggle(
+          "Summaries of every worker attempt",
+          draft.briefing.attemptSummaries,
+          (next) =>
+            edit({ briefing: { ...draft.briefing, attemptSummaries: next } }),
+          "settings-briefing-attempts",
+        )}
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="settings-running">
+    <h2 id="settings-running">While the goal is running</h2>
+    <div class="field">
+      <div class="about">
+        <h3>Plan automatically</h3>
+        <p>Start the next planner round when running intents settle.</p>
+        {@render later()}
+      </div>
+      <div class="control">
+        {@render toggle(
+          "",
+          draft.planAutomatically,
+          (next) => edit({ planAutomatically: next }),
+          "settings-plan-automatically",
+        )}
+      </div>
+    </div>
+    <div class="field">
+      <div class="about">
+        <h3><label for="settings-max-concurrent">Run at most</label></h3>
+        <p>
+          The agent loop runs every eligible intent by itself; this caps how
+          many run at the same time.
+        </p>
+        {@render later()}
+      </div>
+      <div class="control inline">
+        <input
+          id="settings-max-concurrent"
+          class="number"
+          type="number"
+          min={MIN_CONCURRENT}
+          max={MAX_CONCURRENT}
+          step="1"
+          disabled={!editable}
+          value={draft.maxConcurrent}
+          oninput={(event) =>
+            edit({ maxConcurrent: event.currentTarget.valueAsNumber })}
+        />
+        <span class="unit">intents at once</span>
+      </div>
+    </div>
+  </section>
+</div>
+
+{#if dirty || refusal !== undefined || saved !== ""}
+  <div class="bar" role="region" aria-label="Unsaved settings">
+    {#if refusal !== undefined}
+      <p class="refusal" role="alert" title={refusal.detail}>
+        {refusal.detail}
+      </p>
+      {#if refusal.stale}
+        <Button size="sm" variant="outline" onclick={onreload}>Reload</Button>
+      {/if}
+    {:else if problems.length > 0}
+      <p class="refusal" role="alert">{problems.join(" ")}</p>
+    {:else if dirty}
+      <p class="status">Unsaved changes</p>
+    {:else}
+      <p class="status" role="status">{saved}</p>
+    {/if}
+    <span class="grow"></span>
+    {#if dirty}
+      <Button size="sm" variant="quiet" disabled={saving} onclick={discard}>
+        Discard
+      </Button>
+      <Button
+        size="sm"
+        variant="primary"
+        loading={saving}
+        disabled={problems.length > 0 || !editable}
+        onclick={() => void save()}
+      >
+        {saving ? "Saving…" : "Save"}
+      </Button>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .form {
+    display: flex;
+    flex-direction: column;
+    max-width: 900px;
+    padding-bottom: 24px;
+  }
+  section {
+    padding: 20px 0 4px;
+    border-top: 1px solid var(--border-muted);
+  }
+  section:first-child {
+    border-top: 0;
+    padding-top: 4px;
+  }
+  h2 {
+    margin: 0 0 16px;
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  h3 {
+    margin: 0;
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
+  }
+  .field {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    padding: 14px 0;
+    border-top: 1px solid var(--border-muted);
+  }
+  .chain-field + .field,
+  h2 + .field {
+    border-top: 0;
+  }
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .about p {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
+  }
+  .later,
+  .applies {
+    color: var(--text-faint);
+    font: 400 11px/15px var(--font-sans);
+  }
+  .control {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 28px;
+    min-width: 0;
+  }
+  .control.stack {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .chain-field {
+    padding-bottom: 14px;
+  }
+  .chain-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .chain-about {
+    max-width: 640px;
+    margin: 4px 0 12px;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
+  }
+  .number {
+    width: 80px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+    font: 400 13px/1 var(--font-mono);
+  }
+  .number:disabled {
+    opacity: 0.6;
+  }
+  .unit {
+    color: var(--text-muted);
+    font: 400 13px/1 var(--font-sans);
+  }
+  .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+  }
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+  }
+  .track {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--bg-layer-03);
+    transition: background var(--dur-hover) ease-out;
+  }
+  .track::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition: transform var(--dur-hover) ease-out;
+  }
+  .switch input:checked + .track {
+    background: var(--bg-inverse);
+  }
+  .switch input:checked + .track::after {
+    transform: translateX(14px);
+    background: var(--text-inverse);
+  }
+  .switch input:focus-visible + .track {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+  .switch input:disabled + .track {
+    opacity: 0.5;
+  }
+  .switch-label {
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-sans);
+  }
+  /* Every bottom bar in a screen is 41px tall (the brief's App shell). */
+  .bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 41px;
+    margin: 0 calc(-1 * var(--edge, 32px));
+    padding: 0 var(--edge, 32px);
+    box-sizing: border-box;
+    border-top: 1px solid var(--border-muted);
+    background: var(--bg-base);
+  }
+  .bar p {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    font: 400 12px/16px var(--font-sans);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .status {
+    color: var(--text-muted);
+  }
+  .refusal {
+    color: var(--state-fg-danger);
+  }
+  .grow {
+    flex: 1;
+  }
+</style>

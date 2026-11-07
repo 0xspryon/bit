@@ -49,6 +49,10 @@ import {
   type ConversationModelDraft,
   type GoalDraft,
   type GoalEndDraft,
+  type GoalPinDraft,
+  type GoalSettingsDraft,
+  type GoalSettingsResetDraft,
+  type SaveAsDefaultsDraft,
   type IntentAbandonDraft,
   type IntentDraft,
   type LiveFrame,
@@ -221,6 +225,9 @@ export const REFUSAL_TAGS = new Set([
   // answers the goals screen puts in a sentence next to the control that caused them.
   "GoalNotFound",
   "GoalRefused",
+  // A settings save over a version another tab has since replaced: the form says so and
+  // offers Reload. Transport trouble it is not.
+  "GoalSettingsConflict",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -676,6 +683,95 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.createGoal({ params: { targetId }, payload: draft }),
+      ),
+    ),
+
+  /** The target's goal defaults: what a new goal copies. */
+  goalDefaults: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalDefaults({ params: { targetId } }),
+      ),
+    ),
+
+  /** Saves the target's goal defaults over the version the edit started from. */
+  saveGoalDefaults: (
+    baseUrl: string,
+    targetId: string,
+    draft: GoalSettingsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalDefaults({ params: { targetId }, payload: draft }),
+      ),
+    ),
+
+  /** One goal's settings, where they came from and what changed since. */
+  goalSettings: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSettings({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /** Saves one goal's settings over the version the edit started from. */
+  saveGoalSettings: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalSettingsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalSettings({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Copies the target's current defaults over one goal's settings. */
+  resetGoalSettings: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalSettingsResetDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resetGoalSettings({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** One goal's saved settings become the target's goal defaults. */
+  saveGoalSettingsAsDefaults: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: SaveAsDefaultsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalSettingsAsDefaults({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Pins a goal to the top of the list, or unpins it. */
+  pinGoal: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalPinDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.pinGoal({ params: { targetId, goalId }, payload: draft }),
       ),
     ),
 

@@ -48,6 +48,32 @@
 import type { App, EstateFilter } from "./app.svelte";
 
 /**
+ * The tabs of a goal's page (A9), each its own URL. Overview is the landing tab and has the
+ * short path; every other tab is one more segment: `/t/<id>/goals/<goalId>/chat`.
+ */
+export const GOAL_TABS = [
+  "overview",
+  "chat",
+  "planner",
+  "intents",
+  "briefing",
+  "settings",
+] as const;
+
+export type GoalTab = (typeof GOAL_TABS)[number];
+
+/** The tab a goal opens on, and what a path naming no tab (or an unknown one) means. */
+export const DEFAULT_GOAL_TAB: GoalTab = "overview";
+
+/**
+ * The goal defaults page's segment under `goals` (H7): `/t/<id>/goals/defaults`.
+ *
+ * It sits where a goal id would, and cannot collide with one: the server mints goal ids as
+ * `goal_<…>`, so no goal is ever called `defaults`.
+ */
+const GOAL_DEFAULTS = "defaults";
+
+/**
  * The sections that are nothing but a section.
  *
  * Every nav id from `navGroups` except two, plus `settings` — which is a `navItem` value
@@ -106,7 +132,11 @@ export type Place =
       readonly kind: "goal";
       readonly targetId: string;
       readonly goalId: string;
+      /** Which of the goal page's tabs is showing. */
+      readonly tab: GoalTab;
     }
+  /** The target's goal defaults page (H7): a settings record, not a goal. */
+  | { readonly kind: "goalDefaults"; readonly targetId: string }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
   /** The Auto-load page on one of the importer's sessions: the AI asset chat. */
@@ -207,9 +237,10 @@ export const placeOf = (app: App): Place => {
   if (targetId === "") return TARGETS;
 
   if (app.navItem === "goals") {
+    if (app.goalDefaultsOpen) return { kind: "goalDefaults", targetId };
     return app.openGoalId === ""
       ? { kind: "target", targetId }
-      : { kind: "goal", targetId, goalId: app.openGoalId };
+      : { kind: "goal", targetId, goalId: app.openGoalId, tab: app.openGoalTab };
   }
 
   if (app.navItem === "assets") {
@@ -291,7 +322,11 @@ export const pathOf = (place: Place): string => {
     case "section":
       return `${target}/${place.section}`;
     case "goal":
-      return `${target}/goals/${segment(place.goalId)}`;
+      return place.tab === DEFAULT_GOAL_TAB
+        ? `${target}/goals/${segment(place.goalId)}`
+        : `${target}/goals/${segment(place.goalId)}/${place.tab}`;
+    case "goalDefaults":
+      return `${target}/goals/${GOAL_DEFAULTS}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -334,9 +369,11 @@ export const parsePath = (path: string): Place => {
   const third = parts[3] ?? "";
 
   if (second === "goals") {
-    return third === ""
-      ? { kind: "target", targetId }
-      : { kind: "goal", targetId, goalId: third };
+    if (third === "") return { kind: "target", targetId };
+    if (third === GOAL_DEFAULTS) return { kind: "goalDefaults", targetId };
+    // A tab this app does not have is the goal on its landing tab: one level out.
+    const tab = GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
+    return { kind: "goal", targetId, goalId: third, tab };
   }
 
   if (second === "assets") {
@@ -448,9 +485,24 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
     case "section":
       app.toSection(place.section);
       return SETTLED;
-    case "goal":
+    case "goalDefaults":
       app.toSection("goals");
-      app.openGoal(place.goalId);
+      app.openGoalDefaults();
+      return SETTLED;
+    case "goal":
+      // Another tab of the goal already open is a tab change and nothing more: reopening
+      // it would re-read every panel and drop the conversation this tab holds, which a
+      // Back between two tabs of one goal must not do.
+      if (
+        app.navItem === "goals" &&
+        !app.goalDefaultsOpen &&
+        app.openGoalId === place.goalId
+      ) {
+        app.openGoalTab = place.tab;
+        return SETTLED;
+      }
+      app.toSection("goals");
+      app.openGoal(place.goalId, place.tab);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

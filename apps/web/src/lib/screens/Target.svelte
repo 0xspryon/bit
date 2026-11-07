@@ -35,6 +35,7 @@
   import Button from "../components/Button.svelte";
   import ComposeBox from "../components/ComposeBox.svelte";
   import Goal from "./Goal.svelte";
+  import GoalDefaults from "./GoalDefaults.svelte";
   import AgentSessions from "./AgentSessions.svelte";
   import Assets from "./Assets.svelte";
   import AutoLoad from "./AutoLoad.svelte";
@@ -78,7 +79,9 @@
     {/if}
 
     {#if app.navItem === "goals"}
-      {#if app.openGoalId === ""}
+      {#if app.goalDefaultsOpen}
+        <GoalDefaults {app} />
+      {:else if app.openGoalId === ""}
         <Goals {app} />
       {:else}
         <Goal {app} />

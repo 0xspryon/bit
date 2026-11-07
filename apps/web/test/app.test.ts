@@ -1243,9 +1243,11 @@ describe("goals", () => {
 
     const sent = fake.calls.find((call) => call.method === "createGoal");
     expect(sent?.args[1]).toBe("acme-corp");
+    // The split button's main action: the copy comes from the target's goal defaults.
     expect(sent?.args[2]).toEqual({
       name: "Auth bypass",
       description: "Can the limiter be bypassed?",
+      settingsFrom: "defaults",
     });
     expect(app.goalDialogOpen).toBe(false);
     expect(app.goals.map((goal) => goal.goalId)).toEqual([

@@ -1,19 +1,24 @@
 <script lang="ts">
   /**
-   * A goal's status as a chip.
+   * A goal's status as a chip (A9 H1c): the title bar shows it for a goal that is no longer
+   * running — "Completed" with a check, "Ended" with a flag. A running goal shows none: its
+   * tabs already say so.
    *
-   * Monochrome, and the word carries the meaning: "Active", "Met" and "Abandoned" are three
-   * different words. Open is a filled chip and ended is an outline, so the one distinction
-   * a list is scanned for — still going, or over — reads at a glance without a colour.
-   * Colour stays with Blockers and errors, where it means something needs you.
+   * Monochrome, and the word carries the meaning. Colour stays with what needs the operator.
    */
   import type { GoalStatus } from "@bit/contracts";
+  import { IconCheck, IconFlag } from "../icons";
   import { statusLabel } from "../goalFormat";
 
   let { status }: { status: GoalStatus } = $props();
 </script>
 
 <span class={["chip", status === "active" ? "open" : "ended"]}>
+  {#if status === "met"}
+    <IconCheck width="11" height="11" />
+  {:else if status === "abandoned"}
+    <IconFlag width="11" height="11" />
+  {/if}
   {statusLabel(status)}
 </span>
 
@@ -22,20 +27,13 @@
     display: inline-flex;
     flex: none;
     align-items: center;
-    border-radius: 3px;
-    font: 500 10px/14px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    white-space: nowrap;
-  }
-  .open {
-    padding: 2px 7px;
-    background: var(--bg-layer-02);
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 12px;
     color: var(--text-base);
-  }
-  .ended {
-    padding: 1px 6px;
-    border: 1px solid var(--border-strong);
-    color: var(--text-muted);
+    font: 500 12px/1 var(--font-sans);
+    white-space: nowrap;
   }
 </style>

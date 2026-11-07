@@ -1,26 +1,52 @@
 <script lang="ts">
   /**
-   * The open target's goals: the list, and the dialog that makes one.
+   * The open target's goals (A8): pinned first, then the rest, with search, a status filter
+   * and pages; and the way to make one.
    *
-   * A goal is an objective within this target's investigation — the thing intents and a
-   * planner will later hang off. Nothing plans yet, so what this page does is the part
-   * that exists: create a goal, see the target's goals, open one. It reads
-   * `app.goals`, which holds exactly one target's rows (`app.goalsTargetId` says whose),
-   * so switching targets cannot leave another engagement's objectives on this page.
+   * **New goal starts from the target's goal defaults** — the split button's main action —
+   * and its menu holds "Start from built-in defaults" (the main agent alone). Beside it,
+   * Defaults opens the defaults page (H7). There is no template row: the defaults are a
+   * settings record, not a goal, so nothing that lists goals lists them (the brief's open
+   * item over the board's older template design).
    *
-   * Three states are kept apart on purpose, because "no goals" is a fact and "not read
-   * yet" and "could not read" are not: an empty-state sentence shown while the request is
-   * in flight would tell the operator, falsely and for a moment, that their target has
-   * nothing in it.
+   * Each row: the goal's title, its intents by status, its status with the one generic
+   * "Needs your attention" line under it (the server's derivation, never this page's), when
+   * it last moved, and View and Pin. Pause/Resume is a later slice and is not drawn; Archive
+   * and Delete are not designed to work yet and are left out rather than drawn disabled.
+   *
+   * Three states are kept apart on purpose, because "no goals" is a fact and "not read yet"
+   * and "could not read" are not: an empty-state sentence shown while the request is in
+   * flight would tell the operator, falsely and for a moment, that their target has nothing
+   * in it. And a filtered list that matches nothing says so with what it filtered by, so a
+   * short list never reads as an empty target.
    */
+  import type { GoalView } from "@bit/contracts";
+  import { untrack } from "svelte";
+
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
   import Field from "../components/Field.svelte";
-  import GoalStatusChip from "../components/GoalStatusChip.svelte";
+  import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import PageFrame from "../components/PageFrame.svelte";
-  import { IconPlus } from "../icons";
-  import { countsLine, goalTitle, whenText } from "../goalFormat";
+  import {
+    IconAngleDown,
+    IconAngleLeft,
+    IconAngleRight,
+    IconCheck,
+    IconClose,
+    IconEye,
+    IconFilter,
+    IconFlag,
+    IconPin,
+    IconPlus,
+    IconSearch,
+    IconSliders,
+    IconWarning,
+  } from "../icons";
+  import { goalTitle, statusLabel } from "../goalFormat";
+  import { pathOf } from "../place";
+  import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -28,23 +54,283 @@
   /** Only this target's rows, whatever else the store holds from an earlier visit. */
   let goals = $derived(app.goalsTargetId === app.viewTargetId ? app.goals : []);
 
-  /** The right-hand facts: what is under the goal, if anything, then when it began. */
-  const facts = (goal: (typeof goals)[number]) =>
-    [countsLine(goal.counts), `created ${whenText(goal.createdAt)}`]
-      .filter((part) => part !== "")
-      .join(" · ");
+  /** What the New goal dialog's footer says about the settings the goal will copy. */
+  let defaults = $derived(
+    app.goalSettings.defaultsTargetId === app.viewTargetId
+      ? app.goalSettings.defaults
+      : undefined,
+  );
+  $effect(() => {
+    const target = app.viewTargetId;
+    if (target === "") return;
+    untrack(() => void app.goalSettings.loadDefaults(target));
+  });
+
+  /* ── Search, filter, pages: how this list is being looked at ─────────────── */
+
+  type StatusFilter = "running" | "completed" | "ended" | "attention";
+  const FILTERS: readonly { id: StatusFilter; label: string }[] = [
+    { id: "running", label: "Running" },
+    { id: "completed", label: "Completed" },
+    { id: "ended", label: "Ended" },
+    { id: "attention", label: "Needs attention" },
+  ];
+  const PAGE_SIZES = [10, 25, 50] as const;
+
+  let query = $state("");
+  let filters = $state<StatusFilter[]>([]);
+  let filterOpen = $state(false);
+  let page = $state(1);
+  let pageSize = $state<number>(25);
+  let search = $state<HTMLInputElement | undefined>(undefined);
+  let filterButton = $state<HTMLButtonElement | undefined>(undefined);
+  let filterRoot = $state<HTMLElement | undefined>(undefined);
+
+  const matchesFilter = (goal: GoalView, filter: StatusFilter): boolean => {
+    switch (filter) {
+      case "running":
+        return goal.status === "active";
+      case "completed":
+        return goal.status === "met";
+      case "ended":
+        return goal.status === "abandoned";
+      case "attention":
+        return goal.needsAttention;
+    }
+  };
+
+  /** Every word of the search, in the title or the objective. */
+  const matchesQuery = (goal: GoalView): boolean => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const text = `${goal.name} ${goal.description}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  };
+
+  let filtering = $derived(query.trim() !== "" || filters.length > 0);
+  let matching = $derived(
+    goals.filter(
+      (goal) =>
+        matchesQuery(goal) &&
+        (filters.length === 0 ||
+          filters.some((filter) => matchesFilter(goal, filter))),
+    ),
+  );
+  /** Pinned first, then the rest; within each, the most recently updated first. */
+  let ordered = $derived(
+    [...matching].sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        b.updatedAt - a.updatedAt ||
+        a.goalId.localeCompare(b.goalId),
+    ),
+  );
+  let pages = $derived(Math.max(1, Math.ceil(ordered.length / pageSize)));
+  let shown = $derived(
+    ordered.slice((page - 1) * pageSize, page * pageSize),
+  );
+  let pinnedShown = $derived(shown.filter((goal) => goal.pinned));
+  let otherShown = $derived(shown.filter((goal) => !goal.pinned));
+  let pinnedTotal = $derived(ordered.filter((goal) => goal.pinned).length);
+
+  /** Changing what is matched starts again at page 1 (G2's note). */
+  function setQuery(next: string): void {
+    query = next;
+    page = 1;
+  }
+  function toggleFilter(filter: StatusFilter): void {
+    filters = filters.includes(filter)
+      ? filters.filter((each) => each !== filter)
+      : [...filters, filter];
+    page = 1;
+  }
+  function clearFilters(): void {
+    query = "";
+    filters = [];
+    page = 1;
+  }
+
+  let filterText = $derived(
+    filters.length === 0
+      ? "All statuses"
+      : FILTERS.filter((each) => filters.includes(each.id))
+          .map((each) => each.label)
+          .join(", "),
+  );
+
+  const countOf = (filter: StatusFilter) =>
+    goals.filter((goal) => matchesFilter(goal, filter)).length;
+
+  /* ── Row facts ─────────────────────────────────────────────────────────── */
+
+  const intentsLine = (goal: GoalView): string => {
+    const parts = (
+      [
+        ["proposed", goal.intentStatus.proposed],
+        ["open", goal.intentStatus.open],
+        ["claimed", goal.intentStatus.claimed],
+        ["answered", goal.intentStatus.answered],
+        ["abandoned", goal.intentStatus.abandoned],
+      ] as const
+    )
+      .filter(([, count]) => count > 0)
+      .map(([word, count]) => `${String(count)} ${word}`);
+    return parts.length === 0 ? "No intents yet" : parts.join(" · ");
+  };
+
+  const updatedText = (at: number): string => {
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+    if (minutes < 1) return "now";
+    if (minutes < 60) return `${String(minutes)} min`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${String(hours)} h`;
+    return new Date(at).toLocaleDateString(undefined, {
+      day: "2-digit",
+      month: "2-digit",
+    });
+  };
+
+  const placeOf = (goal: GoalView) => ({
+    kind: "goal" as const,
+    targetId: goal.targetId,
+    goalId: goal.goalId,
+    tab: "overview" as const,
+  });
+
+  function open(goal: GoalView, event: MouseEvent): void {
+    if (!routedInApp(event)) return;
+    event.preventDefault();
+    app.openGoal(goal.goalId);
+  }
+
+  /** `/` focuses the search, as the board's hint says, unless the operator is typing. */
+  function onWindowKey(event: KeyboardEvent): void {
+    if (event.key !== "/" || event.defaultPrevented) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+    if (app.goalDialogOpen) return;
+    event.preventDefault();
+    search?.focus();
+  }
+
+  let first = $derived((page - 1) * pageSize + 1);
+  let last = $derived(Math.min(page * pageSize, ordered.length));
 </script>
+
+<svelte:window
+  onkeydown={onWindowKey}
+  onpointerdown={(event) => {
+    if (!filterOpen || filterRoot === undefined) return;
+    if (event.target instanceof Node && filterRoot.contains(event.target)) return;
+    filterOpen = false;
+  }}
+/>
+
+{#snippet row(goal: GoalView)}
+  {@const title = goalTitle(goal)}
+  {@const href = pathOf(placeOf(goal))}
+  <tr class={["row", goal.status !== "active" && "ended"]}>
+    <td class="title-cell">
+      <a class="title" {href} onclick={(event) => open(goal, event)}>{title}</a>
+    </td>
+    <td class="intents">{intentsLine(goal)}</td>
+    <td class="status">
+      <span class="state">
+        {#if goal.status === "active"}
+          <span class="dot" aria-hidden="true"></span>
+        {:else if goal.status === "met"}
+          <IconCheck width="11" height="11" />
+        {:else}
+          <IconFlag width="11" height="11" />
+        {/if}
+        {statusLabel(goal.status)}
+      </span>
+      {#if goal.needsAttention}
+        <span class="attention">
+          <IconWarning width="11" height="11" />
+          Needs your attention
+        </span>
+      {/if}
+    </td>
+    <td class={["updated", goal.needsAttention && "attention"]}>
+      {updatedText(goal.updatedAt)}
+    </td>
+    <td class="row-actions">
+      <a
+        class="icon"
+        {href}
+        aria-label="View {title}"
+        title="View goal"
+        onclick={(event) => open(goal, event)}
+      >
+        <IconEye width="14" height="14" />
+      </a>
+      <button
+        type="button"
+        class={["icon", goal.pinned && "pressed"]}
+        aria-pressed={goal.pinned}
+        aria-label={goal.pinned ? `Unpin ${title}` : `Pin ${title}`}
+        title={goal.pinned ? "Unpin goal" : "Pin goal"}
+        disabled={app.goalPinning === goal.goalId}
+        onclick={() => void app.pinGoal(goal.goalId, !goal.pinned)}
+      >
+        <IconPin width="13" height="13" />
+      </button>
+    </td>
+  </tr>
+{/snippet}
 
 <PageFrame
   title="Goals"
-  description="What this target's investigation is trying to establish. A goal stays open until you end it."
+  description="What the agents are working towards on this target. A new goal starts from the goal defaults; pinned goals come first."
   centered={app.drawerHidden}
 >
   {#snippet actions()}
-    <Button variant="primary" size="page" onclick={() => app.openGoalDialog()}>
-      <IconPlus width="14" height="14" />
-      New goal
+    <Button size="page" variant="outline" onclick={() => app.openGoalDefaults()}>
+      <IconSliders width="14" height="14" />
+      Defaults
     </Button>
+    <span class="split">
+      <button
+        type="button"
+        class="split-main"
+        title="New goal, starting from this target's goal defaults"
+        onclick={() => app.openGoalDialog("defaults")}
+      >
+        <IconPlus width="14" height="14" />
+        New goal
+      </button>
+      <MenuButton
+        label="More ways to start a goal"
+        title="More ways to start a goal"
+        triggerClass="split-more"
+        align="end"
+        width={280}
+        items={[
+          {
+            id: "built_in",
+            label: "Start from built-in defaults",
+            hint: "Main agent only, with the server's default harness and model",
+          },
+          {
+            id: "defaults",
+            label: "Edit goal defaults",
+            hint: "The settings every new goal starts with",
+          },
+        ]}
+        onpick={(id) => {
+          if (id === "built_in") app.openGoalDialog("built_in");
+          else app.openGoalDefaults();
+        }}
+      >
+        {#snippet trigger()}<IconAngleDown width="13" height="13" />{/snippet}
+      </MenuButton>
+    </span>
   {/snippet}
 
   {#snippet body()}
@@ -63,35 +349,225 @@
       <div class="empty">
         <p class="empty-lead">No goals in this target yet.</p>
         <p class="empty-more">
-          A goal is an objective — "find out whether the login limiter can be
-          bypassed". Write one and it stays here, open, until you end it.
+          A goal is an objective — "check that a coupon can be applied only
+          once per order". Write one and it stays here, open, until you end it.
         </p>
-        <Button variant="primary" onclick={() => app.openGoalDialog()}>
+        <Button variant="primary" onclick={() => app.openGoalDialog("defaults")}>
           New goal
         </Button>
       </div>
     {:else}
-      <ul class="rows" aria-label="Goals">
-        {#each goals as goal (goal.goalId)}
-          <li>
+      <div class="list">
+        <div class="toolbar">
+          <label class="search">
+            <IconSearch width="13" height="13" />
+            <span class="visually-hidden">Search goals</span>
+            <input
+              bind:this={search}
+              type="search"
+              placeholder="Search goals"
+              value={query}
+              oninput={(event) => setQuery(event.currentTarget.value)}
+            />
+            {#if query !== ""}
+              <button
+                type="button"
+                class="clear"
+                aria-label="Clear the search"
+                title="Clear the search"
+                onclick={() => {
+                  setQuery("");
+                  search?.focus();
+                }}
+              >
+                <IconClose width="11" height="11" />
+              </button>
+            {:else}
+              <kbd aria-hidden="true">/</kbd>
+            {/if}
+          </label>
+
+          <span class="filter" bind:this={filterRoot}>
             <button
-              class={["row", goal.status !== "active" && "ended"]}
-              onclick={() => app.openGoal(goal.goalId)}
+              bind:this={filterButton}
+              type="button"
+              class={["filter-button", filters.length > 0 && "on"]}
+              aria-haspopup="true"
+              aria-expanded={filterOpen}
+              onclick={() => (filterOpen = !filterOpen)}
             >
-              <span class="main">
-                <span class="title-line">
-                  <span class="title">{goalTitle(goal)}</span>
-                  <GoalStatusChip status={goal.status} />
-                </span>
-                {#if goal.name !== ""}
-                  <span class="objective">{goal.description}</span>
-                {/if}
-              </span>
-              <span class="meta">{facts(goal)}</span>
+              <IconFilter width="11" height="11" />
+              <span class="filter-label">Status:</span>
+              <span class="filter-value">{filterText}</span>
+              <IconAngleDown width="11" height="11" />
             </button>
-          </li>
-        {/each}
-      </ul>
+            {#if filterOpen}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div
+                class="filter-pop"
+                role="group"
+                aria-label="Filter by status"
+                tabindex="-1"
+                onkeydown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    filterOpen = false;
+                    filterButton?.focus();
+                  }
+                }}
+              >
+                {#each FILTERS as each, index (each.id)}
+                  {#if index === FILTERS.length - 1}
+                    <span class="rule" role="separator"></span>
+                  {/if}
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={filters.includes(each.id)}
+                      onchange={() => toggleFilter(each.id)}
+                    />
+                    <span>{each.label}</span>
+                    <span class="n">{countOf(each.id)}</span>
+                  </label>
+                {/each}
+                <div class="pop-foot">
+                  <button
+                    type="button"
+                    class="link"
+                    onclick={() => {
+                      filters = [];
+                      page = 1;
+                    }}>Clear</button
+                  >
+                  <span>Applies as you tick</span>
+                </div>
+              </div>
+            {/if}
+          </span>
+          <span class="grow"></span>
+          {#if filtering}
+            <button type="button" class="link" onclick={clearFilters}>
+              Clear filters
+            </button>
+          {/if}
+        </div>
+
+        {#if ordered.length === 0}
+          <p class="no-match" role="status">
+            No goals match{query.trim() === ""
+              ? ""
+              : ` “${query.trim()}”`}{filters.length === 0
+              ? ""
+              : ` with status ${filterText}`}.
+            <button type="button" class="link" onclick={clearFilters}>
+              Clear filters
+            </button>
+          </p>
+        {:else}
+          <table class="table">
+            <thead>
+              <tr>
+                <th scope="col">Goal</th>
+                <th scope="col">Intents</th>
+                <th scope="col">Status</th>
+                <th scope="col">Updated</th>
+                <th scope="col" class="actions-head">Actions</th>
+              </tr>
+            </thead>
+            {#if pinnedShown.length > 0}
+              <tbody aria-label="Pinned">
+                <tr class="band">
+                  <th colspan="5" scope="colgroup">
+                    <IconPin width="10" height="10" /> Pinned
+                    <span class="n">{pinnedTotal}</span>
+                  </th>
+                </tr>
+                {#each pinnedShown as goal (goal.goalId)}
+                  {@render row(goal)}
+                {/each}
+              </tbody>
+            {/if}
+            {#if otherShown.length > 0}
+              <tbody aria-label="All other goals">
+                {#if pinnedTotal > 0}
+                  <tr class="band">
+                    <th colspan="5" scope="colgroup">
+                      All other goals
+                      <span class="n">{ordered.length - pinnedTotal}</span>
+                    </th>
+                  </tr>
+                {/if}
+                {#each otherShown as goal (goal.goalId)}
+                  {@render row(goal)}
+                {/each}
+              </tbody>
+            {/if}
+          </table>
+          {#if filtering}
+            <p class="matched">
+              {ordered.length} of {goals.length} goals match{query.trim() === ""
+                ? ""
+                : ` “${query.trim()}”`}{filters.length === 0
+                ? ""
+                : ` with status ${filterText}`}.
+            </p>
+          {/if}
+        {/if}
+
+        <div class="pager">
+          <span class="range">
+            {#if ordered.length > 0}
+              {first}–{last} of {ordered.length}{filtering ? " matching" : ""}
+            {/if}
+          </span>
+          <span class="grow"></span>
+          <label class="size">
+            Rows per page
+            <select
+              value={pageSize}
+              onchange={(event) => {
+                pageSize = Number(event.currentTarget.value);
+                page = 1;
+              }}
+            >
+              {#each PAGE_SIZES as size (size)}
+                <option value={size}>{size}</option>
+              {/each}
+            </select>
+          </label>
+          <nav class="pages" aria-label="Pages">
+            <button
+              type="button"
+              class="icon"
+              aria-label="Previous page"
+              title="Previous page"
+              disabled={page <= 1}
+              onclick={() => (page -= 1)}
+            >
+              <IconAngleLeft width="12" height="12" />
+            </button>
+            {#each Array.from({ length: pages }, (_, index) => index + 1) as each (each)}
+              <button
+                type="button"
+                class={["page", each === page && "current"]}
+                aria-current={each === page ? "page" : undefined}
+                aria-label="Page {each}"
+                onclick={() => (page = each)}>{each}</button
+              >
+            {/each}
+            <button
+              type="button"
+              class="icon"
+              aria-label="Next page"
+              title="Next page"
+              disabled={page >= pages}
+              onclick={() => (page += 1)}
+            >
+              <IconAngleRight width="12" height="12" />
+            </button>
+          </nav>
+        </div>
+      </div>
     {/if}
   {/snippet}
 </PageFrame>
@@ -109,7 +585,7 @@
         <Field
           id="goal-name"
           label="Name (optional)"
-          placeholder="Auth bypass"
+          placeholder="Coupon reuse"
           bind:value={app.goalName}
           disabled={app.goalCreating}
         />
@@ -131,6 +607,17 @@
             </p>
           {/if}
         </div>
+        <p class="source">
+          {#if app.goalSettingsFrom === "built_in"}
+            Starts from the built-in defaults: the main agent alone, on the
+            server's default harness and model.
+          {:else if defaults !== undefined && defaults.version > 0}
+            Starts from a copy of this target's goal defaults (v{defaults.version}).
+          {:else}
+            Starts from a copy of this target's goal defaults, which are the
+            built-in ones until you save some.
+          {/if}
+        </p>
       </form>
     {/snippet}
 
@@ -185,69 +672,383 @@
     line-height: var(--lh-base);
     color: var(--text-muted);
   }
-  /* A list, not a table: no rules between rows. Spacing and hover separate them. */
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    list-style: none;
-    /* The rows' hover surface bleeds out of the page's edge by their own padding, so their
-       text is on it. */
-    margin: 0 -12px;
-    padding: 0;
+
+  /* ── The split button: New goal, and its chevron ─────────────────────── */
+  .split {
+    display: inline-flex;
+    align-items: stretch;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--bg-inverse);
   }
-  .row {
-    display: flex;
+  .split-main {
+    display: inline-flex;
     align-items: center;
-    gap: 20px;
-    width: 100%;
-    padding: 14px 12px;
+    gap: 8px;
+    padding: 0 14px;
     border: 0;
-    border-radius: var(--radius-md);
+    border-radius: 8px 0 0 8px;
     background: transparent;
-    color: inherit;
-    text-align: left;
+    color: var(--text-inverse);
+    font: 600 13px/1 var(--font-sans);
     cursor: pointer;
   }
-  .row:hover {
-    background: var(--overlay-hover);
+  .split :global(.split-more) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 34px;
+    border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--text-inverse) 25%, transparent);
+    border-radius: 0 8px 8px 0;
+    background: transparent;
+    color: var(--text-inverse);
+    cursor: pointer;
   }
-  .main {
+  .split-main:hover,
+  .split :global(.split-more:hover) {
+    background: color-mix(in srgb, var(--text-inverse) 8%, transparent);
+  }
+  .split-main:focus-visible,
+  .split :global(.split-more:focus-visible) {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  /* ── The list ───────────────────────────────────────────────────────── */
+  .list {
     display: flex;
-    flex: 1;
     flex-direction: column;
-    gap: 4px;
-    min-width: 0;
+    min-height: 100%;
   }
-  .title-line {
+  .toolbar {
     display: flex;
     align-items: center;
     gap: 10px;
+    margin-bottom: 12px;
+  }
+  .search {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    width: 340px;
+    max-width: 40%;
+    height: 32px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: var(--bg-layer-01);
+    color: var(--icon-muted);
+  }
+  .search:focus-within {
+    border-color: var(--border-strong);
+  }
+  .search input {
+    flex: 1;
     min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-base);
+    font: 400 13px/1 var(--font-sans);
+    outline: none;
+  }
+  .search input::-webkit-search-cancel-button {
+    display: none;
+  }
+  kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--border-base);
+    border-radius: 4px;
+    color: var(--text-faint);
+    font: 400 11px/14px var(--font-mono);
+  }
+  .clear {
+    display: inline-flex;
+    padding: 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--icon-muted);
+    cursor: pointer;
+  }
+  .filter {
+    position: relative;
+  }
+  .filter-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--icon-muted);
+    font: 400 13px/1 var(--font-sans);
+    cursor: pointer;
+  }
+  .filter-button.on {
+    border-color: var(--border-strong);
+  }
+  .filter-label {
+    color: var(--text-muted);
+  }
+  .filter-value {
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .filter-pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 300px;
+    padding: 6px;
+    border: 1px solid var(--border-base);
+    border-radius: 10px;
+    background: var(--bg-layer-01);
+    box-shadow: var(--elevation-floating);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-sans);
+    cursor: pointer;
+  }
+  .check:hover {
+    background: var(--overlay-hover);
+  }
+  .check .n {
+    margin-left: auto;
+  }
+  .n {
+    color: var(--text-faint);
+    font: 400 11px/1 var(--font-mono);
+  }
+  .rule {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--border-muted);
+  }
+  .pop-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px 2px;
+    border-top: 1px solid var(--border-muted);
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: 500 12px/16px var(--font-sans);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .grow {
+    flex: 1;
+  }
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  thead th {
+    padding: 0 12px 10px;
+    border-bottom: 1px solid var(--border-muted);
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-align: left;
+    text-transform: uppercase;
+  }
+  thead th:nth-child(1) {
+    width: 46%;
+  }
+  thead th:nth-child(2) {
+    width: 20%;
+  }
+  thead th:nth-child(3) {
+    width: 16%;
+  }
+  thead th:nth-child(4) {
+    width: 8%;
+  }
+  .actions-head {
+    text-align: right !important;
+  }
+  .band th {
+    padding: 16px 12px 8px;
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-align: left;
+    text-transform: uppercase;
+  }
+  .row td {
+    padding: 14px 12px;
+    border-bottom: 1px solid var(--border-muted);
+    vertical-align: middle;
+  }
+  .row:hover td {
+    background: var(--overlay-hover);
   }
   .title {
-    min-width: 0;
+    display: -webkit-box;
     overflow: hidden;
     color: var(--text-base);
-    font: 600 14px/20px var(--font-sans);
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    font: 600 13px/20px var(--font-sans);
+    text-decoration: none;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .title:hover {
+    text-decoration: underline;
   }
   .ended .title {
     color: var(--text-muted);
+    font-weight: 500;
   }
-  .objective {
-    overflow: hidden;
-    color: var(--text-muted);
-    font: 400 13px/19px var(--font-mono);
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .meta {
-    flex: none;
+  .intents {
     color: var(--text-muted);
     font: 400 12px/18px var(--font-mono);
+  }
+  .status {
+    font: 500 13px/18px var(--font-sans);
+  }
+  .state,
+  .attention {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .state {
+    color: var(--text-base);
+  }
+  .ended .state {
+    color: var(--text-muted);
+  }
+  .attention {
+    margin-top: 2px;
+    color: var(--state-fg-warning);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-base);
+  }
+  .updated {
+    color: var(--text-faint);
+    font: 400 12px/1 var(--font-mono);
+  }
+  .updated.attention {
+    color: var(--state-fg-warning);
+  }
+  .row-actions {
     text-align: right;
+    white-space: nowrap;
+  }
+  .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--icon-muted);
+    vertical-align: middle;
+    cursor: pointer;
+  }
+  .icon:hover:not(:disabled) {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .icon.pressed {
+    background: var(--bg-layer-02);
+    color: var(--text-base);
+  }
+  .icon:disabled {
+    color: var(--icon-faint);
+    cursor: default;
+  }
+  .icon:focus-visible,
+  .title:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .no-match,
+  .matched {
+    margin: 12px 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  /* Every bottom bar in a screen is 41px tall. */
+  .pager {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 41px;
+    margin-top: auto;
+    border-top: 1px solid var(--border-muted);
+    background: var(--bg-base);
+  }
+  .range {
+    color: var(--text-muted);
+    font: 400 12px/1 var(--font-mono);
+  }
+  .size {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-muted);
+    font: 400 12px/1 var(--font-sans);
+  }
+  .size select {
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 400 12px/1 var(--font-mono);
+  }
+  .pages {
+    display: inline-flex;
+    gap: 2px;
+  }
+  .page {
+    min-width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 400 12px/1 var(--font-mono);
+    cursor: pointer;
+  }
+  .page.current {
+    background: var(--bg-layer-02);
+    color: var(--text-base);
   }
   form {
     display: flex;
@@ -259,7 +1060,7 @@
     flex-direction: column;
     gap: 8px;
   }
-  label {
+  .area label {
     font: 530 13px/var(--lh-compact) var(--font-sans);
     color: var(--text-base);
   }
@@ -273,16 +1074,9 @@
     color: var(--text-base);
     font: 400 16px/24px var(--font-sans);
     resize: vertical;
-    transition: border-color var(--dur-hover) ease-out;
   }
   textarea::placeholder {
     color: var(--text-faint);
-  }
-  textarea:hover:not(:disabled) {
-    border-color: var(--border-strong);
-  }
-  textarea:disabled {
-    opacity: 0.55;
   }
   textarea[aria-invalid="true"] {
     border-color: var(--state-border-danger);
@@ -292,5 +1086,10 @@
     color: var(--state-fg-danger);
     font-size: 12px;
     line-height: var(--lh-compact);
+  }
+  .source {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
   }
 </style>

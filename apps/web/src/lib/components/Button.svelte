@@ -10,6 +10,7 @@
     expanded,
     onclick,
     type = "button",
+    title,
     children,
   }: {
     variant?: "primary" | "neutral" | "quiet" | "outline" | "danger";
@@ -22,6 +23,8 @@
     expanded?: boolean;
     onclick?: () => void;
     type?: "button" | "submit";
+    /** A tooltip: why a disabled button is disabled, or what a terse one does. */
+    title?: string | undefined;
     children: Snippet;
   } = $props();
 </script>
@@ -29,6 +32,7 @@
 <button
   {type}
   {onclick}
+  {title}
   aria-expanded={expanded}
   disabled={disabled || loading}
   class={["btn", variant, size, full && "full", loading && "loading"]}

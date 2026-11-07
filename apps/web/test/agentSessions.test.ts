@@ -109,7 +109,7 @@ describe("the tally and where a row leads", () => {
         { kind: "goal", sessionId: "ses_2", subjectId: "goal_1" },
         TARGET,
       ),
-    ).toEqual({ kind: "goal", targetId: TARGET, goalId: "goal_1" });
+    ).toEqual({ kind: "goal", targetId: TARGET, goalId: "goal_1", tab: "chat" });
   });
 
   test("and those are the paths an operator can copy out of a row", () => {
@@ -124,7 +124,10 @@ describe("the tally and where a row leads", () => {
     expect(chat === null ? "" : pathOf(chat)).toBe(
       "/t/acme-corp/assets/chat/ses_1",
     );
-    expect(goal === null ? "" : pathOf(goal)).toBe("/t/acme-corp/goals/goal_1");
+    // A goal's conversation lands on its Chat tab (A9).
+    expect(goal === null ? "" : pathOf(goal)).toBe(
+      "/t/acme-corp/goals/goal_1/chat",
+    );
   });
 });
 
@@ -412,6 +415,6 @@ describe("labels and the pager", () => {
         { kind: "planner", sessionId: "s", subjectId: "g" },
         TARGET,
       ),
-    ).toEqual({ kind: "goal", targetId: TARGET, goalId: "g" });
+    ).toEqual({ kind: "goal", targetId: TARGET, goalId: "g", tab: "planner" });
   });
 });

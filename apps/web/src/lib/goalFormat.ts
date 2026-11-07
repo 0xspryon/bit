@@ -27,12 +27,16 @@ export const goalTitle = (goal: Pick<GoalView, "name" | "description">) =>
   goal.name === "" ? goal.description : goal.name;
 
 /**
- * The words for a status. The stored words are the contract's; these are what a person
- * reads. `met` is "Met" and not "Done" or "Complete": the goal's objective was
- * established, and that is a narrower claim than the work being over.
+ * The words for a status, as A8/A9 set them. The stored words are the contract's; these are
+ * what a person reads: `active` is "Running", `met` is "Completed" (the objective was
+ * established) and `abandoned` is "Ended" (stopped without being established).
  */
 export const statusLabel = (status: GoalStatus): string =>
-  status === "active" ? "Active" : status === "met" ? "Met" : "Abandoned";
+  status === "active"
+    ? "Running"
+    : status === "met"
+      ? "Completed"
+      : "Ended";
 
 const plural = (count: number, one: string, many: string) =>
   `${String(count)} ${count === 1 ? one : many}`;

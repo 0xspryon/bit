@@ -34,6 +34,7 @@ import {
   type AttemptTranscript,
   LIVE_SILENCE_LIMIT_SECONDS,
   type GoalEndStatus,
+  type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
   type GoalNarrationView,
@@ -89,6 +90,8 @@ import {
   type SentTurn,
 } from "./chat";
 import { server, type ServerClient } from "./client";
+import { GoalSettingsState } from "./goalSettings.svelte";
+import { DEFAULT_GOAL_TAB, type GoalTab } from "./place";
 import type { LoadedFile } from "./attachmentFiles";
 import { ComposerFiles, FILES_WITHOUT_WORDS } from "./composerFiles.svelte";
 import { importerTurnAccepted, indexedSession } from "./importerChat";
@@ -666,6 +669,34 @@ export class App {
   goalsDetail = $state("");
   /** The goal being looked at, or `""` for the list. */
   openGoalId = $state("");
+  /** Which tab of the open goal's page is showing (A9): each is its own URL. */
+  openGoalTab = $state<GoalTab>(DEFAULT_GOAL_TAB);
+  /**
+   * The target's goal defaults page is open (H7): a settings record under Goals, with no
+   * goal open. `openGoalId` is `""` while it is.
+   */
+  goalDefaultsOpen = $state(false);
+  /** One goal's settings and the target's goal defaults, as the server last said. */
+  readonly goalSettings = new GoalSettingsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** Where the New goal dialog's goal copies its settings from: the split button's choice. */
+  goalSettingsFrom = $state<GoalSettingsSource>("defaults");
+  /** A pin or unpin is with the server for this goal id. */
+  goalPinning = $state("");
 
   /* ── The Agent sessions list (importer conversation design, S8) ───────────── */
 
@@ -2525,6 +2556,11 @@ export class App {
     this.goalsState = "idle";
     this.goalsDetail = "";
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.goalDefaultsOpen = false;
+    this.goalSettings.clear();
+    this.goalSettingsFrom = "defaults";
+    this.goalPinning = "";
     this.goalDialogOpen = false;
     this.goalName = "";
     this.goalObjective = "";
@@ -3137,9 +3173,11 @@ export class App {
    * same goal a moment ago; the read then replaces it, because a run that finished since
    * the list was loaded has changed the numbers under it.
    */
-  openGoal(goalId: string) {
+  openGoal(goalId: string, tab: GoalTab = DEFAULT_GOAL_TAB) {
     this.#retireArrivalNote();
+    this.goalDefaultsOpen = false;
     this.openGoalId = goalId;
+    this.openGoalTab = tab;
     this.goalEndOpen = false;
     this.goalEndStatus = "met";
     this.goalEndReason = "";
@@ -3154,6 +3192,8 @@ export class App {
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
+    // The Settings tab's record, and the strip's defaults version with it.
+    void this.goalSettings.loadGoal(this.viewTargetId, goalId);
     // The prose, from the harness's own retention. Read on opening a goal because that is
     // the moment a reloaded tab has no narration of its own: everything on the activity
     // channel before this page connected is unrecoverable from the stream.
@@ -3470,6 +3510,9 @@ export class App {
 
   closeGoal() {
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.goalDefaultsOpen = false;
+    this.goalSettings.clearGoal();
     this.goalEndOpen = false;
     this.goalEndDetail = "";
     this.#clearIntents();
@@ -3502,7 +3545,8 @@ export class App {
       : [goal, ...this.goals];
   }
 
-  openGoalDialog() {
+  openGoalDialog(from: GoalSettingsSource = "defaults") {
+    this.goalSettingsFrom = from;
     this.goalDialogOpen = true;
     this.goalName = "";
     this.goalObjective = "";
@@ -3536,6 +3580,7 @@ export class App {
       const call = await this.client.createGoal(this.serverUrl, targetId, {
         name: this.goalName.trim(),
         description,
+        settingsFrom: this.goalSettingsFrom,
       });
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
@@ -3567,6 +3612,52 @@ export class App {
       void this.refreshTarget(targetId);
     } finally {
       this.goalCreating = false;
+    }
+  }
+
+  /** Shows another tab of the open goal. The URL follows, one history entry per tab. */
+  showGoalTab(tab: GoalTab) {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = tab;
+  }
+
+  /**
+   * Opens the target's goal defaults page (H7): no goal is open while it is, so nothing that
+   * reads the open goal — the crumb's switcher, the tabs — draws.
+   */
+  openGoalDefaults() {
+    this.#retireArrivalNote();
+    this.navItem = "goals";
+    this.closeGoal();
+    this.goalDefaultsOpen = true;
+    void this.goalSettings.loadDefaults(this.viewTargetId);
+  }
+
+  /** Leaves the defaults page for the goal list. */
+  closeGoalDefaults() {
+    this.goalDefaultsOpen = false;
+  }
+
+  /**
+   * Pins a goal to the top of the list, or unpins it. The server's answer replaces the row,
+   * so the list re-sorts on the tick it lands; a refusal leaves the row as it was.
+   */
+  async pinGoal(goalId: string, pinned: boolean) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.goalPinning !== "") return;
+    this.goalPinning = goalId;
+    try {
+      const call = await this.client.pinGoal(this.serverUrl, targetId, goalId, {
+        pinned,
+      });
+      if (this.viewTargetId !== targetId) return;
+      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      if (call._tag === "Ok") this.#placeGoal(call.value);
+    } finally {
+      this.goalPinning = "";
     }
   }
 
