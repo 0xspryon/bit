@@ -240,7 +240,12 @@ export const placeOf = (app: App): Place => {
     if (app.goalDefaultsOpen) return { kind: "goalDefaults", targetId };
     return app.openGoalId === ""
       ? { kind: "target", targetId }
-      : { kind: "goal", targetId, goalId: app.openGoalId, tab: app.openGoalTab };
+      : {
+          kind: "goal",
+          targetId,
+          goalId: app.openGoalId,
+          tab: app.openGoalTab,
+        };
   }
 
   if (app.navItem === "assets") {
@@ -372,7 +377,8 @@ export const parsePath = (path: string): Place => {
     if (third === "") return { kind: "target", targetId };
     if (third === GOAL_DEFAULTS) return { kind: "goalDefaults", targetId };
     // A tab this app does not have is the goal on its landing tab: one level out.
-    const tab = GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
+    const tab =
+      GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
     return { kind: "goal", targetId, goalId: third, tab };
   }
 

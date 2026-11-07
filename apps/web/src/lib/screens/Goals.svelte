@@ -125,9 +125,7 @@
     ),
   );
   let pages = $derived(Math.max(1, Math.ceil(ordered.length / pageSize)));
-  let shown = $derived(
-    ordered.slice((page - 1) * pageSize, page * pageSize),
-  );
+  let shown = $derived(ordered.slice((page - 1) * pageSize, page * pageSize));
   let pinnedShown = $derived(shown.filter((goal) => goal.pinned));
   let otherShown = $derived(shown.filter((goal) => !goal.pinned));
   let pinnedTotal = $derived(ordered.filter((goal) => goal.pinned).length);
@@ -226,7 +224,8 @@
   onkeydown={onWindowKey}
   onpointerdown={(event) => {
     if (!filterOpen || filterRoot === undefined) return;
-    if (event.target instanceof Node && filterRoot.contains(event.target)) return;
+    if (event.target instanceof Node && filterRoot.contains(event.target))
+      return;
     filterOpen = false;
   }}
 />
@@ -291,7 +290,11 @@
   centered={app.drawerHidden}
 >
   {#snippet actions()}
-    <Button size="page" variant="outline" onclick={() => app.openGoalDefaults()}>
+    <Button
+      size="page"
+      variant="outline"
+      onclick={() => app.openGoalDefaults()}
+    >
       <IconSliders width="14" height="14" />
       Defaults
     </Button>
@@ -349,10 +352,13 @@
       <div class="empty">
         <p class="empty-lead">No goals in this target yet.</p>
         <p class="empty-more">
-          A goal is an objective — "check that a coupon can be applied only
-          once per order". Write one and it stays here, open, until you end it.
+          A goal is an objective — "check that a coupon can be applied only once
+          per order". Write one and it stays here, open, until you end it.
         </p>
-        <Button variant="primary" onclick={() => app.openGoalDialog("defaults")}>
+        <Button
+          variant="primary"
+          onclick={() => app.openGoalDialog("defaults")}
+        >
           New goal
         </Button>
       </div>
@@ -700,7 +706,8 @@
     width: 32px;
     height: 34px;
     border: 0;
-    border-left: 1px solid color-mix(in srgb, var(--text-inverse) 25%, transparent);
+    border-left: 1px solid
+      color-mix(in srgb, var(--text-inverse) 25%, transparent);
     border-radius: 0 8px 8px 0;
     background: transparent;
     color: var(--text-inverse);

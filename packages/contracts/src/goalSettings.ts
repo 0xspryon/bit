@@ -109,7 +109,9 @@ export const goalSettingsProblems = (
   if (last === undefined) {
     problems.push("The planner chain needs its main agent.");
   } else if (last.agentDefinitionId !== MAIN_AGENT_DEFINITION_ID) {
-    problems.push("The main agent must be the last agent in the planner chain.");
+    problems.push(
+      "The main agent must be the last agent in the planner chain.",
+    );
   }
   const mains = chain.filter(
     (agent) => agent.agentDefinitionId === MAIN_AGENT_DEFINITION_ID,
@@ -135,7 +137,11 @@ export const goalSettingsProblems = (
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
-    !whole(settings.intentsPerRound, MIN_INTENTS_PER_ROUND, MAX_INTENTS_PER_ROUND)
+    !whole(
+      settings.intentsPerRound,
+      MIN_INTENTS_PER_ROUND,
+      MAX_INTENTS_PER_ROUND,
+    )
   ) {
     problems.push(
       `Intents per round is a whole number from ${String(MIN_INTENTS_PER_ROUND)} to ${String(MAX_INTENTS_PER_ROUND)}.`,
@@ -163,9 +169,8 @@ export const mainAgentOf = (settings: GoalSettings): ChainAgent | undefined =>
   settings.plannerChain.at(-1);
 
 /** The challengers of a chain: everything before the main agent. */
-export const challengersOf = (
-  settings: GoalSettings,
-): readonly ChainAgent[] => settings.plannerChain.slice(0, -1);
+export const challengersOf = (settings: GoalSettings): readonly ChainAgent[] =>
+  settings.plannerChain.slice(0, -1);
 
 /**
  * The built-in defaults: the main agent alone on the server's default harness and model.
@@ -193,7 +198,11 @@ export const builtInGoalSettings = (): GoalSettings => ({
   intentsPerRound: 5,
   requireApproval: false,
   workerDefault: { harness: null, model: null },
-  briefing: { observations: true, closedIntents: true, attemptSummaries: false },
+  briefing: {
+    observations: true,
+    closedIntents: true,
+    attemptSummaries: false,
+  },
   planAutomatically: false,
   maxConcurrent: 1,
 });

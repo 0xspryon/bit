@@ -270,13 +270,15 @@ export const makeGoalSettingsOperations = Effect.fnUntraced(function* (deps: {
     });
 
   const transaction = <A, E>(effect: Effect.Effect<A, E>) =>
-    sql.withTransaction(effect).pipe(
-      Effect.mapError((error) =>
-        (error as { _tag?: string })._tag === "SqlError"
-          ? asDatabaseError("transaction")(error as never)
-          : (error as Exclude<E, { _tag: "SqlError" }>),
-      ),
-    );
+    sql
+      .withTransaction(effect)
+      .pipe(
+        Effect.mapError((error) =>
+          (error as { _tag?: string })._tag === "SqlError"
+            ? asDatabaseError("transaction")(error as never)
+            : (error as Exclude<E, { _tag: "SqlError" }>),
+        ),
+      );
 
   /** Writes the defaults row at `expected + 1` and logs the save. In the caller's transaction. */
   const writeDefaults = (

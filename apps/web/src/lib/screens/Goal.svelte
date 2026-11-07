@@ -72,9 +72,7 @@
     if (to === undefined) return;
     event.preventDefault();
     app.showGoalTab(to);
-    queueMicrotask(() =>
-      document.getElementById(`goal-tab-${to}`)?.focus(),
-    );
+    queueMicrotask(() => document.getElementById(`goal-tab-${to}`)?.focus());
   }
 </script>
 

@@ -2129,12 +2129,16 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * Saves the target's goal defaults over the version the edit started from. Each save
      * bumps the version and is recorded on the target's event log as `goal.defaults.saved`.
      */
-    HttpApiEndpoint.put("saveGoalDefaults", "/targets/:targetId/goal-defaults", {
-      params: { targetId: Schema.String },
-      payload: GoalSettingsDraft,
-      success: GoalDefaultsView,
-      error: [GoalSettingsConflict, TargetNotFound, TargetUnavailable],
-    }),
+    HttpApiEndpoint.put(
+      "saveGoalDefaults",
+      "/targets/:targetId/goal-defaults",
+      {
+        params: { targetId: Schema.String },
+        payload: GoalSettingsDraft,
+        success: GoalDefaultsView,
+        error: [GoalSettingsConflict, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /** One goal's settings, with where they came from and what changed since. */
     HttpApiEndpoint.get(
       "goalSettings",

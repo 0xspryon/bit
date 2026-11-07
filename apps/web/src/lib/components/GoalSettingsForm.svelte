@@ -125,9 +125,7 @@
       <div class="field">
         <div class="about">
           <h3>Harness and model</h3>
-          <p>
-            Preselected in a new goal's chat; each goal changes it there.
-          </p>
+          <p>Preselected in a new goal's chat; each goal changes it there.</p>
           {@render later()}
         </div>
         <div class="control">
@@ -170,7 +168,9 @@
 
     <div class="field">
       <div class="about">
-        <h3><label for="settings-intents-per-round">Intents per round</label></h3>
+        <h3>
+          <label for="settings-intents-per-round">Intents per round</label>
+        </h3>
         <p>How many intents the main agent may promote from one round.</p>
         {@render later()}
       </div>
@@ -249,7 +249,8 @@
         {@render toggle(
           "Observations",
           draft.briefing.observations,
-          (next) => edit({ briefing: { ...draft.briefing, observations: next } }),
+          (next) =>
+            edit({ briefing: { ...draft.briefing, observations: next } }),
           "settings-briefing-observations",
         )}
         {@render toggle(

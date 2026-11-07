@@ -62,7 +62,8 @@
     {#if settingsState.goalState === "failed"}
       <Banner tone="danger">{settingsState.goalDetail}</Banner>
       <Button
-        onclick={() => void settingsState.loadGoal(app.viewTargetId, app.openGoalId)}
+        onclick={() =>
+          void settingsState.loadGoal(app.viewTargetId, app.openGoalId)}
       >
         Try again
       </Button>

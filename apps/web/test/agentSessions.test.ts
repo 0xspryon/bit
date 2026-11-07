@@ -109,7 +109,12 @@ describe("the tally and where a row leads", () => {
         { kind: "goal", sessionId: "ses_2", subjectId: "goal_1" },
         TARGET,
       ),
-    ).toEqual({ kind: "goal", targetId: TARGET, goalId: "goal_1", tab: "chat" });
+    ).toEqual({
+      kind: "goal",
+      targetId: TARGET,
+      goalId: "goal_1",
+      tab: "chat",
+    });
   });
 
   test("and those are the paths an operator can copy out of a row", () => {

@@ -947,8 +947,7 @@ describe("ending the goal", () => {
     );
     // An unknown tool is a JSON-RPC error rather than a tool result; either way, no success.
     const result = response.body?.["result"] as
-      | { isError?: boolean }
-      | undefined;
+      { isError?: boolean } | undefined;
     expect(
       response.body?.["error"] !== undefined || result?.isError === true,
     ).toBe(true);

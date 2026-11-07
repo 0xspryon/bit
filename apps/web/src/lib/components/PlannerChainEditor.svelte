@@ -52,8 +52,9 @@
           ?.label ?? agent.agentDefinitionId;
       const nth = chain
         .slice(0, index + 1)
-        .filter((other) => other.agentDefinitionId === agent.agentDefinitionId)
-        .length;
+        .filter(
+          (other) => other.agentDefinitionId === agent.agentDefinitionId,
+        ).length;
       return `${label} ${String(nth)}`;
     }),
   );
@@ -74,7 +75,9 @@
       if (model === "") return [];
       return chain
         .map((other, at) => ({ other, at }))
-        .filter(({ other, at }) => at !== index && resolvedModel(other) === model)
+        .filter(
+          ({ other, at }) => at !== index && resolvedModel(other) === model,
+        )
         .map(({ at }) =>
           at === chain.length - 1 ? "the main agent" : (names[at] ?? ""),
         );
@@ -124,7 +127,6 @@
     onchange(chain.filter((_, at) => at !== index));
     announcement = `Removed ${names[index] ?? "the challenger"}.`;
   }
-
 </script>
 
 <div class="chain">
@@ -132,20 +134,20 @@
     <ol class="rows" aria-label="Challengers">
       {#each challengers as agent, index (index)}
         <ChallengerRow
-            {agent}
-            {index}
-            name={capitalised(names[index] ?? "")}
-            count={challengers.length}
-            {definitions}
-            {instances}
-            {editable}
-            sameModelAs={sameModel[index] ?? []}
-            bind:grip={grips[index]}
-            onchange={(next) => replace(index, next)}
-            onremove={() => remove(index)}
-            onmove={(by) => void move(index, by)}
-            ondropfrom={(from) => void move(from, index - from)}
-          />
+          {agent}
+          {index}
+          name={capitalised(names[index] ?? "")}
+          count={challengers.length}
+          {definitions}
+          {instances}
+          {editable}
+          sameModelAs={sameModel[index] ?? []}
+          bind:grip={grips[index]}
+          onchange={(next) => replace(index, next)}
+          onremove={() => remove(index)}
+          onmove={(by) => void move(index, by)}
+          ondropfrom={(from) => void move(from, index - from)}
+        />
       {/each}
     </ol>
   {/if}

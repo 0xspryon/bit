@@ -383,7 +383,8 @@
         {/snippet}
       </CrumbPicker>
       <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf">{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span>
+      <span class="crumb-leaf">{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
+      >
     {/if}
 
     {#if goalPageShown && app.goalDefaultsOpen}

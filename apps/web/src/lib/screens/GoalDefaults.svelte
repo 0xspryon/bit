@@ -24,7 +24,9 @@
 
   let settingsState = $derived(app.goalSettings);
   let view = $derived(
-    settingsState.defaultsTargetId === app.viewTargetId ? settingsState.defaults : undefined,
+    settingsState.defaultsTargetId === app.viewTargetId
+      ? settingsState.defaults
+      : undefined,
   );
   let dirty = $state(false);
   let confirming = $state(false);
@@ -78,7 +80,9 @@
     {#if view === undefined}
       {#if settingsState.defaultsState === "failed"}
         <Banner tone="danger">{settingsState.defaultsDetail}</Banner>
-        <Button onclick={() => void settingsState.loadDefaults(app.viewTargetId)}>
+        <Button
+          onclick={() => void settingsState.loadDefaults(app.viewTargetId)}
+        >
           Try again
         </Button>
       {:else}
@@ -100,8 +104,8 @@
             ? "an agent definition"
             : "agent definitions"} this server no longer has: {missing
             .map((id) => `'${id}'`)
-            .join(", ")}. A goal created now copies the chain as it is; pick another
-          definition on the flagged row and save.
+            .join(", ")}. A goal created now copies the chain as it is; pick
+          another definition on the flagged row and save.
         </Banner>
       {/if}
 
@@ -141,8 +145,8 @@
         >
           {#snippet body()}
             <p class="confirm">
-              The goal defaults become the built-in ones: the main agent alone, on
-              the server's default harness and model. It is saved as the next
+              The goal defaults become the built-in ones: the main agent alone,
+              on the server's default harness and model. It is saved as the next
               version; goals that already exist keep their own settings.
             </p>
           {/snippet}

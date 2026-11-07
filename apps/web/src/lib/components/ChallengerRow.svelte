@@ -97,7 +97,8 @@
     },
     sending: false,
     blocked: !editable,
-    placeholder: "What should this challenger look for that the main agent might miss?",
+    placeholder:
+      "What should this challenger look for that the main agent might miss?",
     send: () => undefined,
     notices: [],
   });
@@ -138,7 +139,8 @@
       }}
       ondragstart={(event) => {
         event.dataTransfer?.setData("text/x-bit-chain-index", String(index));
-        if (event.dataTransfer !== null) event.dataTransfer.effectAllowed = "move";
+        if (event.dataTransfer !== null)
+          event.dataTransfer.effectAllowed = "move";
       }}
     >
       <IconGrip width="12" height="12" />

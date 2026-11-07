@@ -230,7 +230,10 @@ describe("the version guard", () => {
     const refused = await withStore(newDatabasePath(), (store) =>
       failureOf(store.goalSettings("nope")),
     );
-    expect(refused).toMatchObject({ _tag: "SettingsGoalMissing", goalId: "nope" });
+    expect(refused).toMatchObject({
+      _tag: "SettingsGoalMissing",
+      goalId: "nope",
+    });
   });
 });
 
@@ -255,7 +258,12 @@ describe("reset and save as defaults", () => {
       Effect.gen(function* () {
         yield* open(store, "g1");
         yield* store.saveGoalSettings("g1", withChallenger("worth sharing"), 1);
-        const both = yield* store.saveGoalSettingsAsDefaults(TARGET, "g1", 2, 0);
+        const both = yield* store.saveGoalSettingsAsDefaults(
+          TARGET,
+          "g1",
+          2,
+          0,
+        );
         // A second goal created now copies what the first one saved.
         yield* open(store, "g2");
         const second = yield* store.goalSettings("g2");
@@ -271,7 +279,10 @@ describe("reset and save as defaults", () => {
     expect(outcome.second.settings.plannerChain[0]?.instruction).toBe(
       "worth sharing",
     );
-    expect(outcome.stale).toMatchObject({ reason: "stale", record: "defaults" });
+    expect(outcome.stale).toMatchObject({
+      reason: "stale",
+      record: "defaults",
+    });
   });
 });
 
@@ -291,7 +302,9 @@ describe("the target's event log", () => {
         }>`SELECT kind, subject_id, payload FROM events ORDER BY sequence`;
       }),
     );
-    const saves = events.filter((event) => event.kind === "goal.defaults.saved");
+    const saves = events.filter(
+      (event) => event.kind === "goal.defaults.saved",
+    );
     expect(saves.map((event) => event.subject_id)).toEqual([TARGET, TARGET]);
     expect(saves.map((event) => JSON.parse(event.payload).version)).toEqual([
       1, 2,

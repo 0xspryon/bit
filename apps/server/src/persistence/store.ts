@@ -46,7 +46,6 @@ import {
   AddIntentResult,
   EndGoalResult,
   GoalEndedBy,
-  GoalEndStatus,
   GoalStatus,
   type IntentStatusCounts,
   IntentStatus,
@@ -4345,22 +4344,24 @@ const makeStore = Effect.fnUntraced(function* () {
 
           // Copied, never linked: the target's defaults (or the built-in record) as they
           // stand inside this transaction, stamped as the goal's origin and baseline.
-          const copied = yield* settingsOperations.resolveForNewGoal(
-            host.targetId,
-            input.settingsFrom ?? "defaults",
-            createdAt,
-          ).pipe(
-            Effect.mapError((error) =>
-              error._tag === "SettingsRowError"
-                ? new StoredRowError({
-                    table: error.table,
-                    rowId: error.rowId,
-                    detail: error.detail,
-                    cause: error,
-                  })
-                : error,
-            ),
-          );
+          const copied = yield* settingsOperations
+            .resolveForNewGoal(
+              host.targetId,
+              input.settingsFrom ?? "defaults",
+              createdAt,
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error._tag === "SettingsRowError"
+                  ? new StoredRowError({
+                      table: error.table,
+                      rowId: error.rowId,
+                      detail: error.detail,
+                      cause: error,
+                    })
+                  : error,
+              ),
+            );
 
           yield* sql`INSERT INTO goals (
               id, target_id, name, description, status, created_at,
@@ -8792,8 +8793,19 @@ const makeStore = Effect.fnUntraced(function* () {
     } satisfies StoredCounts;
   });
 
-  const { resolveForNewGoal: _resolve, ...goalSettingsOperations } =
-    settingsOperations;
+  // Everything but the create-time resolution, which only `openGoal` above calls.
+  const goalSettingsOperations: Omit<
+    typeof settingsOperations,
+    "resolveForNewGoal"
+  > = {
+    goalDefaults: settingsOperations.goalDefaults,
+    saveGoalDefaults: settingsOperations.saveGoalDefaults,
+    goalSettings: settingsOperations.goalSettings,
+    saveGoalSettings: settingsOperations.saveGoalSettings,
+    resetGoalSettings: settingsOperations.resetGoalSettings,
+    saveGoalSettingsAsDefaults: settingsOperations.saveGoalSettingsAsDefaults,
+    setGoalPinned: settingsOperations.setGoalPinned,
+  };
 
   return ObservationStore.of({
     ...goalSettingsOperations,

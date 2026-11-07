@@ -151,7 +151,9 @@
         >
         <span
           >{goal.counts.observations}
-          {goal.counts.observations === 1 ? "observation" : "observations"}</span
+          {goal.counts.observations === 1
+            ? "observation"
+            : "observations"}</span
         >
       </p>
     </section>
@@ -204,15 +206,15 @@
           {#if ending}
             <p>
               Ending is one-way. The goal agent's session closes and no new
-              planner rounds start; a run already going keeps going until you stop
-              it. The goal moves to <strong>Ended</strong> and keeps everything
+              planner rounds start; a run already going keeps going until you
+              stop it. The goal moves to <strong>Ended</strong> and keeps everything
               recorded so far. If it was achieved, mark it complete instead.
             </p>
           {:else}
             <p>
               Completing is one-way. The goal agent's session closes and no new
-              planner rounds start; a run already going keeps going until you stop
-              it. The goal moves to <strong>Completed</strong> and keeps everything
+              planner rounds start; a run already going keeps going until you
+              stop it. The goal moves to <strong>Completed</strong> and keeps everything
               recorded so far.
             </p>
           {/if}

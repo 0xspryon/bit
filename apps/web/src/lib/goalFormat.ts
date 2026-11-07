@@ -32,11 +32,7 @@ export const goalTitle = (goal: Pick<GoalView, "name" | "description">) =>
  * established) and `abandoned` is "Ended" (stopped without being established).
  */
 export const statusLabel = (status: GoalStatus): string =>
-  status === "active"
-    ? "Running"
-    : status === "met"
-      ? "Completed"
-      : "Ended";
+  status === "active" ? "Running" : status === "met" ? "Completed" : "Ended";
 
 const plural = (count: number, one: string, many: string) =>
   `${String(count)} ${count === 1 ? one : many}`;

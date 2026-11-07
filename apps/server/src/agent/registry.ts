@@ -175,7 +175,15 @@ export const MAIN_AGENT_DEFINITION = {
 export const chainAgentDefinitionViews = (
   agents: readonly Pick<AgentDefinition<never>, "id" | "label">[] = AGENTS,
 ): readonly ChainAgentDefinitionView[] => [
-  { id: CHALLENGER_DEFINITION.id, label: CHALLENGER_DEFINITION.label, main: false },
+  {
+    id: CHALLENGER_DEFINITION.id,
+    label: CHALLENGER_DEFINITION.label,
+    main: false,
+  },
   ...agents.map((agent) => ({ id: agent.id, label: agent.label, main: false })),
-  { id: MAIN_AGENT_DEFINITION.id, label: MAIN_AGENT_DEFINITION.label, main: true },
+  {
+    id: MAIN_AGENT_DEFINITION.id,
+    label: MAIN_AGENT_DEFINITION.label,
+    main: true,
+  },
 ];
