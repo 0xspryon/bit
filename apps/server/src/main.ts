@@ -344,7 +344,7 @@ const prepareFleet = Effect.gen(function* () {
   // otherwise one is generated on the first boot against this fleet root, stored in
   // `control.sqlite` as an argon2id hash, and printed here exactly once — nothing keeps
   // the plaintext, so nothing can print it again. Why the variable is read and deleted
-  // before anything spawns a child is on `http/browserSessions.ts`.
+  // before anything spawns a child is on the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
   const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
   if (CONFIGURED_PASSWORD !== undefined) {
     console.log(`server password: taken from ${CATALOGUE.password.name}`);

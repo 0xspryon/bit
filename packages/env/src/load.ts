@@ -63,10 +63,14 @@ export const renderProblems = (
         problem.value === undefined
           ? "(secret, not shown)"
           : `'${problem.value}'`;
+      // HARNESS has no default value: unset means every driver this build has.
+      // CONTINUATION's default is the state "unset" itself, so naming it adds nothing.
       const fix =
-        problem.fallback === undefined
-          ? "Fix the value or unset it."
-          : `Fix the value, or unset it for the default (${problem.fallback}).`;
+        problem.name === "HARNESS"
+          ? "Fix the value, or unset it to allow every harness."
+          : problem.fallback === undefined || problem.fallback === "unset"
+            ? "Fix the value or unset it."
+            : `Fix the value, or unset it for the default (${problem.fallback}).`;
       return `  ${problem.name}=${value}: expected ${problem.expected}. ${fix}`;
     }),
   ].join("\n");

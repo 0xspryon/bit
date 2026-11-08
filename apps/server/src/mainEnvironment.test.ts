@@ -299,6 +299,35 @@ describe("the catalogue is the only list of bit's variables", () => {
     ).toEqual([]);
   });
 
+  test("no server code reaches Bun's spawn by another name", () => {
+    /*
+     * The test above reads `Bun.spawn(` / `Bun.spawnSync(` as text, so the same call made
+     * through `import { spawnSync } from "bun"` or `const { spawn } = Bun` would slip past
+     * it — and hand its child the startup environment, password included (slice 1
+     * review, 2026-11-08). Server code spawns through `Bun.spawn*` written out, where the
+     * test above can see whether it passes `env`, or through `node:child_process`.
+     */
+    const viaImport =
+      /\bimport\s*\{[^}]*\bspawn(?:Sync)?\b[^}]*\}\s*from\s*["']bun["']/;
+    const viaDestructure = /\{[^}]*\bspawn(?:Sync)?\b[^}]*\}\s*=\s*Bun\b/;
+    const viaNamespace = /\bimport\s+\*\s+as\s+\w+\s+from\s*["']bun["']/;
+    const offenders = sources()
+      .filter((source) => !source.isTest && !source.isSpike)
+      .filter((source) => source.path.startsWith("apps/server/src/"))
+      .filter(
+        (source) =>
+          viaImport.test(source.text) ||
+          viaDestructure.test(source.text) ||
+          viaNamespace.test(source.text),
+      )
+      .map((source) => source.path);
+    expect(offenders).toEqual([]);
+    // The patterns catch what they claim to.
+    expect(viaImport.test(`import { spawnSync as s2 } from "bun";`)).toBe(true);
+    expect(viaDestructure.test(`const { spawn } = Bun;`)).toBe(true);
+    expect(viaNamespace.test(`import * as B from "bun";`)).toBe(true);
+  });
+
   test("HARNESS accepts exactly the drivers this build has, and 0", () => {
     expect<readonly string[]>(HARNESS_CHOICES).toEqual([...KNOWN_DRIVERS, "0"]);
   });

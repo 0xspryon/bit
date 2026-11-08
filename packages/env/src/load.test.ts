@@ -207,7 +207,7 @@ describe("a malformed variable stops startup", () => {
 
   test("a list names the entries that are not choices", () => {
     expect(refusal({ HARNESS: "opencode,opencod" }).message).toContain(
-      "HARNESS='opencode,opencod': expected a comma-separated list of opencode, claude-code, 0 ('opencod' is not). Fix the value or unset it.",
+      "HARNESS='opencode,opencod': expected a comma-separated list of opencode, claude-code, 0 ('opencod' is not). Fix the value, or unset it to allow every harness.",
     );
   });
 
