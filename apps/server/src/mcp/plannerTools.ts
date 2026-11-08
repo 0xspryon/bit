@@ -782,12 +782,14 @@ export const AskOperatorArgs = Schema.Struct({
     description:
       "The question, in one or two sentences the operator can answer.",
   }),
-  suggested_answers: Schema.optional(
-    Schema.Array(Schema.NonEmptyString),
+  // `optionalKey` over `NullOr`: null and absent are both accepted, and the JSON schema
+  // names null once (slice 4b nits).
+  suggested_answers: Schema.optionalKey(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
   ).annotate({
     description: "Short answers the operator can pick, in order. May be empty.",
   }),
-  intent_ids: Schema.optional(
+  intent_ids: Schema.optionalKey(
     Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
   ).annotate({
     description: "Intents of this goal the question concerns. May be empty.",
@@ -849,7 +851,7 @@ export const ResolveNoteArgs = Schema.Struct({
     description:
       "Why. Required for declined; for adopted, how the note was taken up.",
   }),
-  intent_ids: Schema.optional(
+  intent_ids: Schema.optionalKey(
     Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
   ).annotate({
     description:
