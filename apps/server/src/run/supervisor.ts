@@ -124,7 +124,8 @@ import {
   type StoredIntentSuggestion,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
-import { renderScopeBlock } from "@bit/prompts";
+import { renderScopeBlock, workerAttemptMessage } from "@bit/prompts";
+import { briefText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -1720,6 +1721,22 @@ const make = Effect.fnUntraced(function* (options?: {
       );
       if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
       const choice = chosen.success;
+      /**
+       * **This target's worker attempt brief, as it stands now** (goal-loop slice 3): its
+       * edit, or bit's — an edit saved a second ago is in this attempt. One read outside any
+       * transaction, before the folder is claimed; rendered below once the scope and the
+       * continuation are known. A failure refuses the run rather than sending bit's text in
+       * place of an edit the operator made.
+       */
+      const briefTemplate = yield* Effect.result(
+        Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            briefText(store, input.targetId, "worker-attempt"),
+          ),
+        ),
+      );
+      if (briefTemplate._tag === "Failure")
+        return yield* refuse(briefTemplate.failure);
       if (choice.fallback !== null) {
         yield* Effect.logWarning(
           "an intent suggested a harness this server could not give it; the default was used",
@@ -1779,23 +1796,19 @@ const make = Effect.fnUntraced(function* (options?: {
         goal: claim.goal,
         question: claim.question,
         /*
-         * The question verbatim when there is nothing in scope, so a pre-`0022` target's
-         * worker gets exactly the prompt it got before. Otherwise the block, a blank line,
-         * and then the question — the block first, because it is the frame the question is
-         * to be answered inside, and the question last for the reason every assembler in
-         * this codebase puts the operator's or the task's own words last.
-         *
-         * A continuation's note sits between them, for both reasons at once: it is framing
-         * ("you are carrying on from an attempt that was interrupted, and here is what it
-         * did"), and it must not displace the question from the end.
+         * The worker attempt brief (`@bit/prompts`'s `worker.ts`), in bit's
+         * `worker-attempt` tag: the scope block first, because it is the frame the
+         * question is to be answered inside; then the data rule; then a continuation's
+         * note, which is framing too and must not displace the question from the end; and
+         * the question last, for the reason every message bit sends puts the task's own
+         * words last. Blocks with nothing to say — nothing in scope, nothing interrupted —
+         * leave no line.
          */
-        task: [
-          ...(scopeBlock === undefined ? [] : [scopeBlock]),
-          ...(continuation === undefined || continuation.note === ""
-            ? []
-            : [continuation.note]),
-          claim.question,
-        ].join("\n\n"),
+        task: workerAttemptMessage(briefTemplate.success, {
+          question: claim.question,
+          scopeBlock,
+          continuationNote: continuation?.note,
+        }),
         fallback: choice.fallback,
         ...(continuation === undefined
           ? {}

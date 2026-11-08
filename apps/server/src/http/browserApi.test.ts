@@ -1603,9 +1603,26 @@ describe("the harness listing", () => {
   });
 });
 
-describe("the agent registry", () => {
-  test("lists the importer with its label and what it writes, and nothing of its prompt or grant", async () => {
-    const listed = await read(await signedIn("/agents"));
+describe("a target's agents and prompts (goal-loop slice 3)", () => {
+  const targetId = "agents-one";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  test("lists this target's importer with its label and what it writes, and nothing of its prompt or grant", async () => {
+    const listed = await read(await signedIn(`/targets/${targetId}/agents`));
     expect(listed.status).toBe(200);
     expect(listed.body).toEqual({
       agents: [
@@ -1622,9 +1639,167 @@ describe("the agent registry", () => {
   });
 
   test("the listing needs a session like everything else", async () => {
-    const refused = await read(await call("/agents"));
+    const refused = await read(await call(`/targets/${targetId}/agents`));
     expect(refused.status).toBe(401);
     expect(refused.body["_tag"]).toBe("Unauthenticated");
+  });
+
+  test("the index says where every definition's and brief's text comes from", async () => {
+    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
+    expect(index.status).toBe(200);
+    const definitions = index.body["definitions"] as ReadonlyArray<{
+      id: string;
+      state: string;
+    }>;
+    expect(definitions.map((row) => [row.id, row.state])).toEqual([
+      ["importer", "built_in"],
+      ["goal-agent", "built_in"],
+      ["main-agent", "built_in"],
+      ["challenger", "built_in"],
+      ["worker", "built_in"],
+    ]);
+    const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
+    expect(briefs.map((row) => row.id)).toEqual([
+      "planner-round",
+      "worker-attempt",
+    ]);
+  });
+
+  test("a definition saves, refuses a stale or invalid save, and resets to bit's text", async () => {
+    const path = `/targets/${targetId}/prompts/definitions/main-agent`;
+    const before = await read(await signedIn(path));
+    expect(before.status).toBe(200);
+    expect(before.body).toMatchObject({ state: "built_in", version: 0 });
+    const moments = before.body["moments"] as {
+      opening: ReadonlyArray<{ kind: string; text?: string }>;
+    };
+    const edited = moments.opening.map((part, index) =>
+      index === 0 && part.kind === "text"
+        ? { ...part, text: `EDITED. ${part.text ?? ""}` }
+        : part,
+    );
+
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: 0,
+          description: "Closes the round, our way.",
+          moments: { opening: edited },
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      state: "edited",
+      version: 1,
+      description: "Closes the round, our way.",
+      editedBy: "operator",
+    });
+
+    // Saved in another tab since this one opened it: refused, naming who and when.
+    const stale = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: 0,
+          description: "Something else.",
+          moments: { opening: edited },
+        },
+      }),
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({
+      _tag: "PromptConflict",
+      expected: 0,
+      current: 1,
+      savedBy: "operator",
+    });
+
+    // A required variable taken out: refused with the problem, nothing changed.
+    const invalid = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: 1,
+          description: "Closes the round, our way.",
+          moments: {
+            opening: edited.map((part) =>
+              part.kind === "text"
+                ? {
+                    ...part,
+                    text: (part.text ?? "").replaceAll(
+                      "{{ V.round_intents_limit }}",
+                      "five",
+                    ),
+                  }
+                : part,
+            ),
+          },
+        },
+      }),
+    );
+    expect(invalid.status).toBe(400);
+    expect(invalid.body["_tag"]).toBe("PromptInvalid");
+    expect(
+      (
+        invalid.body["problems"] as ReadonlyArray<{
+          kind: string;
+          name: string;
+        }>
+      ).map((problem) => [problem.kind, problem.name]),
+    ).toEqual([["missing_variable", "round_intents_limit"]]);
+
+    // The settings routes read this target's descriptions.
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    expect(
+      (
+        defaults.body["definitions"] as ReadonlyArray<{
+          id: string;
+          description: string;
+        }>
+      ).find((definition) => definition.id === "main-agent")?.description,
+    ).toBe("Closes the round, our way.");
+
+    const reset = await read(
+      await signedIn(`${path}/reset`, { method: "POST", body: { version: 1 } }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body).toMatchObject({ state: "built_in", version: 2 });
+    expect(reset.body["moments"]).toEqual(before.body["moments"]);
+  });
+
+  test("a brief saves and resets the same way, and unknown ids are 404", async () => {
+    const path = `/targets/${targetId}/prompts/briefs/worker-attempt`;
+    const before = await read(await signedIn(path));
+    expect(before.status).toBe(200);
+    const text = before.body["text"] as ReadonlyArray<{ kind: string }>;
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: 0,
+          text: [
+            ...text,
+            { kind: "text", text: "Say which request you sent first." },
+          ],
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({ state: "edited", version: 1 });
+    const reset = await read(
+      await signedIn(`${path}/reset`, { method: "POST", body: { version: 1 } }),
+    );
+    expect(reset.body).toMatchObject({ state: "built_in", version: 2 });
+
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/prompts/definitions/quota-probe`),
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.body["_tag"]).toBe("PromptNotFound");
   });
 });
 

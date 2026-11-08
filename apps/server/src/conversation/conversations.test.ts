@@ -429,7 +429,8 @@ const world = (options: WorldOptions = {}) =>
         new ProbeNotFound(`no probe '${id}' on '${targetId}', so ${clause}`),
       openRefused: (failure) => new ProbeRefused("open", failure.message),
       refused: (reason, detail) => new ProbeRefused(reason, detail),
-      followUp: (meta, text) => `follow-up to "${meta.opener}": ${text}`,
+      followUp: (entry, text) =>
+        Effect.succeed(`follow-up to "${entry.meta.opener}": ${text}`),
       reopen: ({ send, row }) =>
         Effect.gen(function* () {
           reopened.push(send.conversationId);

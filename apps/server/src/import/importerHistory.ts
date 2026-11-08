@@ -57,17 +57,18 @@
  * kilobytes of rules with the operator's sentence at the bottom; replayed as it stands, the
  * framing is the dominant content of the operator's own chat.
  *
- * So the framing is trimmed and the words are kept, and **there is nothing to guess**:
- * `import/importerPrompt.ts` ends its framing with `IMPORTER_PROMPT_DELIMITER`, a fixed
- * string it writes itself, and appends the operator's text after it unaltered — so
- * {@link operatorTextOf} is an exact split. It is the same technique the goal replay uses
- * one directory over, for the same reason.
+ * So the framing is trimmed and the words are kept, and **there is nothing to guess**: bit
+ * wraps every message it sends in a `<bit_message kind="…">` tag and appends the operator's
+ * text after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `splitBitMessage` is
+ * an exact split, whatever the target's edited text says. It is the same technique the goal
+ * and round replays use, for the same reason (goal-loop slice 3; before it each surface
+ * matched a delimiter line of its own text).
  *
- * **It is not only the first entry.** A session this process has resumed gets
- * `assembleImporterResumePrompt`, which puts its own three lines above the same delimiter,
- * so a conversation that has been reconnected has framing on more than one of its `user`
- * entries. The trim is per entry and the delimiter is the same string, so nothing here
- * needed to change — but the note must not promise that only the first message was
+ * **It is not only the first entry.** A session this process has resumed gets the
+ * importer's resume text in its own tag, and a target that wrote follow-up framing gets one
+ * on every later message, so a conversation can have framing on more than one of its `user`
+ * entries. The trim is per entry, so nothing here needed to change — but the note must not
+ * promise that only the first message was
  * trimmed, and it does not.
  */
 
@@ -80,7 +81,7 @@ import {
 } from "@bit/contracts";
 import { Effect, type Duration } from "effect";
 
-import { operatorTextOf, type ImporterPromptInput } from "./importerPrompt";
+import { splitBitMessage, type ImporterPromptInput } from "@bit/prompts";
 import { agentById, type AgentDefinition } from "../agent/registry";
 import {
   SESSION_NOT_FOUND_TAG,
@@ -348,8 +349,8 @@ const standing = (
  * message that does not match.
  *
  * **"Your messages", not "your first message".** It is the first one on a session that was
- * opened once and never reconnected; a resumed session carries framing above the same
- * delimiter on the first message of each authority period, so the count is *n*. A sentence
+ * opened once and never reconnected; a resumed session carries bit's tagged framing on the
+ * first message of each authority period, so the count is *n*. A sentence
  * naming only the first would be the understatement this note exists to prevent.
  */
 const FRAMING_NOTE =
@@ -632,16 +633,20 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
    *
    * Before the projection and before the limit, for the goal replay's reason in the same
    * position: an entry whose text is about to change size should change size before a budget
-   * is spent on it. An entry with no delimiter in it is untouched — which is every entry
-   * but the openers, and is also the whole of an import started from links alone, whose
-   * opening prompt has no operator message below the line at all.
+   * is spent on it. An entry bit did not tag is untouched — every entry but the openers,
+   * unless the target wrote follow-up framing. An import started from links alone has no
+   * operator words after its tag, and its framing is shown untagged, as before the tag.
    */
-  const trimmed = fetched.success.map((entry) => {
-    const operator = operatorTextOf(entry.text);
-    return operator === undefined ? entry : { ...entry, text: operator };
+  const split = fetched.success.map((entry) => splitBitMessage(entry.text));
+  const trimmed = fetched.success.map((entry, index) => {
+    const message = split[index];
+    if (message === undefined) return entry;
+    // An opener started from links alone carries no words of the operator's: its framing
+    // is shown, untagged, as it was before the tag existed.
+    return { ...entry, text: message.operatorText ?? message.framing };
   });
-  const framingOmitted = trimmed.some(
-    (entry, index) => entry.text !== fetched.success[index]?.text,
+  const framingOmitted = split.some(
+    (message) => message?.operatorText !== undefined,
   );
   /*
    * The conversation as the live stream's own items (A6 F10): the operator's words, the

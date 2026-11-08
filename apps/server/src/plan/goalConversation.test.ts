@@ -60,7 +60,11 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GoalConversations } from "./goalConversation";
-import { GOAL_PROMPT_DELIMITER, operatorTextOf } from "./goalPrompt";
+import { OPERATOR_MESSAGE_FOLLOWS, splitBitMessage } from "@bit/prompts";
+
+/** The operator's words after bit's tag, as the replay splits them. */
+const operatorTextOf = (text: string): string | undefined =>
+  splitBitMessage(text)?.operatorText;
 
 const TARGET = "alpha";
 const GOAL = "goal_1";
@@ -665,7 +669,7 @@ test("a message arriving before the preamble waits for it rather than overtaking
     "steer",
   ]);
   // And the framing really is in that first prompt, so "open" is not just a label.
-  expect(first.recorder.prompts[0]?.text).toContain(GOAL_PROMPT_DELIMITER);
+  expect(first.recorder.prompts[0]?.text).toContain(OPERATOR_MESSAGE_FOLLOWS);
   // One session, and the second message reached it rather than being dropped or refused:
   // waiting is the fix, not rejecting.
   expect(first.recorder.created).toHaveLength(1);

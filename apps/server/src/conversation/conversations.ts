@@ -294,8 +294,15 @@ export interface ConversationBinding<
     reason: ConversationRefusalReason,
     detail: string,
   ) => Refused;
-  /** How a later message is framed for the agent: the agent's own follow-up prompt. */
-  readonly followUp: (meta: Meta, text: string) => string;
+  /**
+   * How a later message is framed for the agent: the agent's own follow-up prompt, from the
+   * target's text as it stands when the message is sent. Fails with the owner's refusal
+   * when that text cannot be read; nothing is delivered then.
+   */
+  readonly followUp: (
+    entry: LiveAgentSession<Meta>,
+    text: string,
+  ) => Effect.Effect<string, Refused>;
   /**
    * A message to a period this process does not hold and the operator did not end: the
    * owner opens its successor (a resume or a fresh session) through {@link begin}, with
@@ -956,13 +963,9 @@ export const makeConversations = <
       uploads?: readonly ReadUpload[],
     ) {
       const extra = yield* hooks.delivering(entry, text);
+      const framed = yield* binding.followUp(entry, text);
       const delivered = yield* Effect.result(
-        sessions.deliver(
-          entry,
-          binding.followUp(entry.meta, text),
-          urgency,
-          uploads,
-        ),
+        sessions.deliver(entry, framed, urgency, uploads),
       );
       if (
         delivered._tag === "Failure" &&

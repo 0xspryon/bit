@@ -11,55 +11,62 @@
  *
  * - **`id`**, stable, because a row stores it. Renaming one strands every session recorded
  *   under the old id: {@link agentById} answers `undefined` for it and the reopen refuses.
- * - **`label`** and **`writes`**, which are all the browser sees of it (`AgentView`).
+ * - **`label`** and **`writes`**, which are all the browser sees of it (`AgentView`). Both
+ *   come from its role (`@bit/prompts`'s `roleSpec`), never from its text.
  * - **`prompt`**, the three messages a conversation can receive that are this server's
  *   rather than the operator's: the opener, a later message, and the first message into a
- *   session taken back over after a restart. Code, today: the importer's opener is assembled
- *   from the target, its pages and the operator's first words (`import/importerPrompt.ts`),
- *   and its text is unchanged by being reached through here.
+ *   session taken back over after a restart. Each takes **the target's text for that
+ *   moment** — its edit, or bit's — read when the message is sent (`agent/promptTexts.ts`),
+ *   and renders it inside bit's `<bit_message>` tag (goal-loop slice 3).
  * - **`authority`**, the MCP grant its credential carries: the caller kind the credential is
  *   minted as, which is what an endpoint admits (`mcp/server.ts`'s `serves`), and the tools
- *   that endpoint serves. The tool list is read off the toolkit itself, not written out
- *   again here, so it cannot claim a tool the endpoint does not serve or miss one it does.
+ *   that endpoint serves — both from the role list in `@bit/prompts`, the single source the
+ *   endpoint is built from too. A definition's text cannot change either.
  *
  * ## One entry, and why the opener's input is the importer's
  *
  * The only conversation that records an agent is the importer's, so the only opener input
  * there is today is {@link ImporterPromptInput}. A definition is generic over it so that an
- * agent opened on something else declares its own input rather than bending this one; the
- * registry's own type pins the importer's because that is what its one caller passes.
+ * agent opened on something else declares its own input rather than bending this one.
  *
- * V2(chat): agents are defined in code and pinned per session. Proper V2: prompts stored as
- * editable, versioned data (the agent dashboard), and switching agent per message — which
- * means re-scoping the session's MCP credential to the new agent's authority and sending the
- * new agent's prompt mid-session, with the new agent reading the transcript so far.
+ * V2(chat): switching agent per message — re-scoping the session's MCP credential to the new
+ * agent's authority and sending the new agent's prompt mid-session — is still not built.
+ * Editable text arrived in goal-loop slice 3, without versions: every message is built from
+ * the text as last saved.
  */
 import {
-  CHALLENGER_DEFINITION_ID,
-  GOAL_AGENT_DEFINITION_ID,
-  MAIN_AGENT_DEFINITION_ID,
-  WORKER_DEFINITION_ID,
   type AgentDefinitionView,
   type AgentView,
+  type PromptTemplate,
 } from "@bit/contracts";
-
 import {
-  assembleImporterFollowUpPrompt,
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
+  BUILT_IN_DEFINITIONS,
+  IMPORTER_DEFINITION_ID,
+  ROLE_CALLER,
+  ROLE_TOOLS,
+  importerFollowUpMessage,
+  importerOpeningMessage,
+  importerResumeMessage,
+  roleSpec,
   type ImporterPromptInput,
-} from "../import/importerPrompt";
-import { ImporterToolkit } from "../mcp/importerTools";
+} from "@bit/prompts";
+
 import type { CallerContext } from "../persistence/store";
 
 /** The messages a conversation receives that this server writes rather than the operator. */
 export interface AgentPrompt<Opening> {
   /** The first message into a new session: the agent's whole framing, sent once. */
-  readonly opening: (input: Opening) => string;
+  readonly opening: (template: PromptTemplate, input: Opening) => string;
   /** A later message into the same session. The framing is already in its history. */
-  readonly followUp: (input: { readonly message: string }) => string;
+  readonly followUp: (
+    template: PromptTemplate,
+    input: { readonly message: string },
+  ) => string;
   /** The first message into a session resumed under a new grant after a restart. */
-  readonly resume: (input: { readonly message: string }) => string;
+  readonly resume: (
+    template: PromptTemplate,
+    input: { readonly message: string },
+  ) => string;
 }
 
 /** The MCP grant an agent's session credential carries. */
@@ -70,7 +77,7 @@ export interface AgentAuthority {
    * endpoint — and therefore which toolkit — the session can reach at all.
    */
   readonly role: CallerContext["_tag"];
-  /** The tools that endpoint serves, by their bare names, in the toolkit's order. */
+  /** The tools that endpoint serves, by their bare names, in the role list's order. */
   readonly tools: readonly string[];
 }
 
@@ -86,22 +93,22 @@ export interface AgentDefinition<Opening> {
 /**
  * The scope importer: reads a bug bounty program's pages and writes the scope it finds.
  *
- * Its authority is the importer endpoint's toolkit, unchanged: `add_scope_entry`,
- * `record_imported_asset` and `read_scope`, and no other tool anywhere (D13).
+ * Its authority is the importer role's: `add_scope_entry`, `record_imported_asset` and
+ * `read_scope`, and no other tool anywhere (D13).
  */
 export const IMPORTER_AGENT: AgentDefinition<ImporterPromptInput> = {
-  id: "importer",
-  label: "Importer",
-  writes:
-    "Scope entries and the hosts they name, from the program pages you give it",
+  id: IMPORTER_DEFINITION_ID,
+  label: roleSpec("importer").label,
+  writes: roleSpec("importer").writes,
   prompt: {
-    opening: assembleImporterPrompt,
-    followUp: assembleImporterFollowUpPrompt,
-    resume: assembleImporterResumePrompt,
+    opening: importerOpeningMessage,
+    followUp: (template, input) =>
+      importerFollowUpMessage(template, input.message),
+    resume: (template, input) => importerResumeMessage(template, input.message),
   },
   authority: {
-    role: "importer",
-    tools: Object.keys(ImporterToolkit.tools),
+    role: ROLE_CALLER.importer,
+    tools: ROLE_TOOLS.importer,
   },
 };
 
@@ -148,54 +155,31 @@ export const agentView = (
 
 /* ── Goal agent definitions ───────────────────────────────────────────────── */
 
+/** The roles a goal's settings may name a definition of, in the order menus list them. */
+const SETTINGS_ROLE_ORDER = ["challenger", "main", "worker", "goal"] as const;
+
 /**
- * The agent definitions a goal's settings may name, by id (goal-loop slice 2).
+ * bit's own definitions a goal's settings may name, by id (goal-loop slice 2), read off
+ * `@bit/prompts`'s catalogue so the two cannot drift.
  *
- * A settings record stores an id, never a copy of a definition, so a definition removed here
+ * A settings record stores an id, never a copy of a definition, so a definition removed
  * leaves the settings that named it intact and flagged — Target settings › Goal defaults and
  * the goal's Settings tab say which id no longer resolves — rather than failing a goal's
  * creation or silently substituting another agent.
  *
- * **The built-ins only.** A target's own challenger and worker definitions (`challenger-…`,
- * `worker-…`) are editable data in slice 3, which also gives each its words; until then a
- * challenger has an id and a description and no prompt, because running a chain is slice 4.
+ * The lookup every settings save checks ids against is `agent/promptTexts.ts`'s
+ * `agentDefinitionsFor`, which starts from these and reads the target's stored edits
+ * (goal-loop slice 3): a target's own descriptions today, its own challengers and workers
+ * when slices 4 and 5 add them.
  */
-export const BUILT_IN_GOAL_AGENT_DEFINITIONS: readonly AgentDefinitionView[] = [
-  {
-    id: CHALLENGER_DEFINITION_ID,
-    role: "challenger",
-    description:
-      "Reads every earlier stage's drafts and drafts what they missed.",
-    builtIn: true,
-  },
-  {
-    id: MAIN_AGENT_DEFINITION_ID,
-    role: "main",
-    description:
-      "Reads the briefing and every stage's drafts, closes the round and promotes its intents.",
-    builtIn: true,
-  },
-  {
-    id: WORKER_DEFINITION_ID,
-    role: "worker",
-    description:
-      "Runs one intent against the target and records what it observed.",
-    builtIn: true,
-  },
-  {
-    id: GOAL_AGENT_DEFINITION_ID,
-    role: "goal",
-    description:
-      "Talks with you about the goal and passes ideas to the planner.",
-    builtIn: true,
-  },
-];
-
-/**
- * The agent definitions one target's goal settings may name. **The one lookup** every save
- * route checks definition ids against: today the built-ins, for every target; once a target
- * has definitions of its own (goal-loop slice 3) they join here and nowhere else.
- */
-export const agentDefinitionsFor = (
-  _targetId: string,
-): readonly AgentDefinitionView[] => BUILT_IN_GOAL_AGENT_DEFINITIONS;
+export const BUILT_IN_GOAL_AGENT_DEFINITIONS: readonly AgentDefinitionView[] =
+  SETTINGS_ROLE_ORDER.flatMap((role) =>
+    BUILT_IN_DEFINITIONS.filter((definition) => definition.role === role).map(
+      (definition) => ({
+        id: definition.id,
+        role,
+        description: definition.description,
+        builtIn: true,
+      }),
+    ),
+  );

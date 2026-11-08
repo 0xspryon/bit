@@ -24,10 +24,17 @@ import type { StoredRound } from "../persistence/store";
 
 import { roundNarration } from "./roundNarration";
 import {
-  assembleRoundPrompt,
-  assembleSteerPrompt,
-  ROUND_PROMPT_MARKER,
-} from "./roundPrompt";
+  builtInRoundMessage,
+  steerMessage,
+  steerText,
+  untagged,
+} from "@bit/prompts";
+
+const assembleRoundPrompt = builtInRoundMessage;
+const assembleSteerPrompt = steerMessage;
+/** The round opening's first sentence, which no longer identifies anything. */
+const ROUND_PROMPT_MARKER =
+  "You are a planner round in bit, a security-testing tool.";
 
 const AT = 1_700_000_000_000;
 
@@ -35,10 +42,9 @@ const AT = 1_700_000_000_000;
  * The text a real round's prompt has, built from the module the filter is written against.
  *
  * **Not a hand-typed excerpt, and that is the lesson `mcpToolName.ts` already records**: the
- * replay recognises the prompt by its own opening sentence, so a fixture that typed an
- * approximation of that sentence would be asserting the implementation against a string the
- * system never produces. Built here, it cannot drift from `assembleRoundPrompt`, and if the
- * preamble's first line ever changes these tests fail rather than silently testing nothing.
+ * replay recognises the prompt by bit's tag, so a fixture that typed an approximation of the
+ * tag would be asserting the implementation against a string the system never produces.
+ * Built here, from bit's own text (`@bit/prompts`), it cannot drift from what is sent.
  */
 const PROMPT = assembleRoundPrompt({
   goalId: "goal_1",
@@ -314,7 +320,9 @@ describe("what is left out of a replay, and said", () => {
       );
       expect(user).toHaveLength(1);
       // The steer, by its own text. "One survived" was true of the broken rule too.
-      expect(user[0]?.body).toBe(STEER);
+      // Shown as it read before the tag: its words, not the envelope.
+      expect(user[0]?.body).toBe(steerText("focus on the lockout path"));
+      expect(user[0]?.body).toBe(untagged(STEER));
       expect(user[0]?.body).not.toContain(ROUND_PROMPT_MARKER);
     }
   });
@@ -341,25 +349,24 @@ describe("what is left out of a replay, and said", () => {
     expect(answer.note).not.toContain("not replayed here");
   });
 
-  test("a user entry from another goal's prompt is not mistaken for this round's", async () => {
-    // The discriminator is the marker **and** this round's goal id, so a session lineage
-    // reused across goals cannot have one goal's prompt dropped out of another's replay.
+  test("the prompt is recognised by bit's tag, never by its words", async () => {
+    // The operator may now edit the main agent's opening, first sentence and all, so text
+    // that merely reads like the opening — here, the opening without its tag — is not
+    // dropped, and a tagged prompt whose words were all rewritten is.
     const answer = await read({}, () =>
       Effect.succeed([
+        { type: "user", text: untagged(PROMPT), error: undefined },
         {
           type: "user",
-          text: assembleRoundPrompt({
-            goalId: "goal_other",
-            budget: 5,
-            briefing: "A DIFFERENT GOAL",
-          }).prompt,
+          text: '<bit_message kind="planner-round">\nRewritten from the first word.\n</bit_message>',
           error: undefined,
         },
       ]),
     );
 
-    expect(answer.promptOmitted).toBe(false);
+    expect(answer.promptOmitted).toBe(true);
     expect(answer.items).toHaveLength(1);
+    expect(answer.items[0]?.body).toBe(untagged(PROMPT));
   });
 
   test("a round that made calls and said nothing is still `harness`, not `none`", async () => {

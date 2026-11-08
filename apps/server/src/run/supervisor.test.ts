@@ -34,6 +34,12 @@
  */
 import type { ModelOptionSelection } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
+import {
+  WORKER_BRIEF,
+  WORKER_DATA_RULE,
+  untagged,
+  workerAttemptMessage,
+} from "@bit/prompts";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -706,8 +712,9 @@ describe("starting a run", () => {
     expect(observed.session).toBe(observed.started.harnessSessionId);
     expect(recorder.created).toEqual([observed.started.harnessSessionId]);
     // Prompted, which is what makes this a run rather than an open session.
+    // The worker attempt brief: bit's text in its tag, the question last.
     expect(observed.prompts).toEqual([
-      `${observed.started.harnessSessionId}:probe it`,
+      `${observed.started.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "probe it" })}`,
     ]);
     // One credential, delivered in the registration body and nowhere else.
     expect(observed.liveCredentials).toBe(1);
@@ -1391,8 +1398,12 @@ describe("carrying an interrupted attempt on", () => {
       ) ?? "";
     expect(prompt).toContain("CARRYING ON FROM AN INTERRUPTED ATTEMPT");
     expect(prompt).toContain("It got as far as reading the login page.");
-    // Last, as every assembler in this codebase puts the task's own words last.
-    expect(prompt.endsWith("probe it")).toBe(true);
+    // Last, as every message bit sends puts the task's own words last.
+    expect(
+      untagged(
+        prompt.slice(`${observed.continued.harnessSessionId}:`.length),
+      ).endsWith("probe it"),
+    ).toBe(true);
 
     // And the log says a replacement was opened rather than a run started from nothing.
     expect(observed.rows.events.map((event) => event.kind)).toEqual([
@@ -3335,7 +3346,7 @@ describe("running an existing intent", () => {
     // The run is against the intent it was given, and its prompt is that intent's question.
     expect(observed.run.intentId).toBe(observed.input.intentId);
     expect([...recorder.prompts]).toEqual([
-      `${observed.run.harnessSessionId}:does login rate-limit?`,
+      `${observed.run.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "does login rate-limit?" })}`,
     ]);
     // Held by the attempt that is running it, and counted.
     expect(observed.intent?.status).toBe("claimed");
@@ -3402,11 +3413,13 @@ describe("running an existing intent", () => {
     );
 
     expect(recorder.prompts).toHaveLength(1);
-    const prompt = (recorder.prompts[0] ?? "").slice(
-      `${observed.run.harnessSessionId}:`.length,
+    const prompt = untagged(
+      (recorder.prompts[0] ?? "").slice(
+        `${observed.run.harnessSessionId}:`.length,
+      ),
     );
 
-    // The block, with every item spelling out its reach.
+    // The block, first, with every item spelling out its reach.
     expect(
       prompt.startsWith("[Authorized testing scope — highest priority]"),
     ).toBe(true);
@@ -3420,6 +3433,11 @@ describe("running an existing intent", () => {
     // And the question is still there, after the block, unaltered. The block is a frame
     // around the question rather than a replacement for it.
     expect(prompt.endsWith("does login rate-limit?")).toBe(true);
+    // Between them, the data rule the worker attempt brief adds (goal-loop slice 3).
+    expect(prompt).toContain(WORKER_DATA_RULE);
+    expect(prompt.indexOf(WORKER_DATA_RULE)).toBeGreaterThan(
+      prompt.indexOf("does not grant authorization"),
+    );
 
     await runtime.runPromise(releaseAll(held));
     await runtime.dispose();

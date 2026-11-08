@@ -110,12 +110,14 @@ import {
   buildGoalBriefing,
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
+import { MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
 import {
-  assembleRoundPrompt,
-  assembleSteerPrompt,
-  type AssembledRoundPrompt,
-} from "./roundPrompt";
-import { renderScopeBlock } from "@bit/prompts";
+  renderScopeBlock,
+  roundMessage,
+  steerMessage,
+  type RoundMessage as AssembledRoundPrompt,
+} from "@bit/prompts";
+import { briefText, definitionText } from "../agent/promptTexts";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
 import { FleetStore } from "../persistence/fleet";
 import * as identifier from "../persistence/identifier";
@@ -1856,7 +1858,33 @@ const make = Effect.fnUntraced(function* (options?: {
             audience: "planner",
           });
 
-    const assembled = assembleRoundPrompt({
+    /**
+     * **This target's text for the round, as it stands now** (goal-loop slice 3): the main
+     * agent's opening and the planner round brief, each its edit or bit's — so an edit
+     * saved a second ago is in this round, on a running goal too (no versions). One read
+     * outside any transaction; the render below happens after it. Unlike the scope, a
+     * failure here refuses the round: sending bit's text in place of an edit the operator
+     * made would be a silent substitution.
+     */
+    const texts = yield* Effect.result(
+      stores.open(input.targetId).pipe(
+        Effect.flatMap((store) =>
+          Effect.all({
+            opening: definitionText(
+              store,
+              input.targetId,
+              MAIN_AGENT_DEFINITION_ID,
+              "opening",
+            ),
+            brief: briefText(store, input.targetId, "planner-round"),
+          }),
+        ),
+        Effect.scoped,
+      ),
+    );
+    if (texts._tag === "Failure") return yield* refuse(texts.failure);
+
+    const assembled = roundMessage(texts.success, {
       goalId: input.goalId,
       budget,
       briefing: prepared.success.rendered,
@@ -2023,9 +2051,10 @@ const make = Effect.fnUntraced(function* (options?: {
         const accepted = yield* Effect.result(
           live.harness.prompt(
             live.harnessSessionId,
-            // Wrapped so the planner knows who is speaking and that its rules still hold.
-            // `plan/roundPrompt.ts` carries the reasoning and the marker a replay matches.
-            assembleSteerPrompt(input.directive),
+            // Wrapped so the planner knows who is speaking and that its rules still hold,
+            // in bit's `planner-steer` tag (`@bit/prompts`'s `round.ts`), which a replay
+            // recognises.
+            steerMessage(input.directive),
             {
               _tag: "steer",
               urgency: input.urgency,

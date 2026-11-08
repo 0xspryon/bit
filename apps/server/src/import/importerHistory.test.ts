@@ -39,9 +39,20 @@ import {
   type RecordedImportSession,
 } from "./importerHistory";
 import {
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-} from "./importerPrompt";
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  importerOpeningMessage,
+  importerResumeMessage,
+  untagged,
+  type ImporterPromptInput,
+} from "@bit/prompts";
+
+/** The importer's opener as bit sends it with its built-in text. */
+const assembleImporterPrompt = (input: ImporterPromptInput) =>
+  importerOpeningMessage(IMPORTER_OPENING, input);
+/** The importer's resume as bit sends it with its built-in text. */
+const assembleImporterResumePrompt = (input: { readonly message: string }) =>
+  importerResumeMessage(IMPORTER_RESUME, input.message);
 
 const TARGET = "acme-corp";
 const IMPORT = "imp_1";
@@ -355,8 +366,9 @@ describe("the operator's words, with this server's framing taken off", () => {
     expect(view.note).not.toContain("Your messages are shown");
   });
 
-  test("an import started from links alone has no operator message below the line, and keeps its prompt", async () => {
-    // Its opening prompt has no delimiter at all: there is nothing of the operator's in it.
+  test("an import started from links alone has no operator message after the tag, and keeps its prompt", async () => {
+    // Nothing follows its tag: there is nothing of the operator's in it, so its framing is
+    // shown untagged, as the whole prompt was before the tag existed.
     const opener = assembleImporterPrompt({
       targetName: "Acme Corp",
       links: ["https://hackerone.com/acme/policy"],
@@ -364,7 +376,7 @@ describe("the operator's words, with this server's framing taken off", () => {
     const view = await read({
       messages: [entry({ type: "user", text: opener })],
     });
-    expect(bodies(view)).toEqual([opener]);
+    expect(bodies(view)).toEqual([untagged(opener)]);
     expect(view.note).not.toContain("Your messages are shown");
   });
 });

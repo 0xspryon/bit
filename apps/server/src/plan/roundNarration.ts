@@ -50,7 +50,7 @@ import type { RoundNarration } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
-import { isRoundPromptText } from "./roundPrompt";
+import { isBitMessage, splitBitMessage } from "@bit/prompts";
 import type { StoredRound } from "../persistence/store";
 import { projectReplay } from "../run/liveTranscript";
 
@@ -214,7 +214,7 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * thing on the screen and the one message that is never the planner speaking; the same
    * bytes are already on the page in the briefing panel.
    *
-   * **It is found by its own first line, not by position and not by kind.** Claude Code
+   * **It is found by its tag, not by position and not by kind.** Claude Code
    * replays it first; OpenCode's `message.list` answers in whatever order it answers in,
    * and a round replayed from it read `idle`, `assistant`, `user(the prompt)` — the prompt
    * **last**. So position is out, and the rule was "the first non-blank `user` entry
@@ -224,9 +224,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * (DECISIONS.md §24.1), and on OpenCode's ordering it can sort *before* the prompt — in
    * which case that rule dropped the directive and replayed the whole briefing into the
    * chat, which is both halves of the failure at once. So the prompt is recognised by what
-   * it is: {@link isRoundPromptText}, the preamble's own first sentence plus this round's
-   * goal id. A steer carries `STEER_PROMPT_MARKER` instead and is kept, wherever it sits
-   * and however many there are.
+   * it is: bit's own `planner-round` message, by its `<bit_message>` tag (goal-loop slice 3)
+   * — not by its first sentence, which the operator may now edit. A steer is bit's too, in a
+   * `planner-steer` tag, and is kept, wherever it sits and however many there are, shown
+   * without its tag.
    *
    * *What remains* is projected into the live stream's own items (A6 F10) — replies,
    * thinking, tool calls with their results, and each steer as a `turn.other` labelled
@@ -234,21 +235,29 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * is counted in `omittedBlank`.
    */
   const promptAt = fetched.success.findIndex(
-    // A `user` entry carrying **our prompt's own opening sentence**. The type is still
-    // checked, because an assistant turn quoting the preamble back is not the prompt; and
-    // Claude Code's `tool_result` blocks are `user` entries that the reduction leaves
-    // empty, which this cannot match either. Nothing here guesses: an entry that is not
-    // our prompt is kept, including every steer.
+    // A `user` entry carrying **bit's round tag**. The type is still checked, because an
+    // assistant turn quoting the prompt back is not the prompt; and Claude Code's
+    // `tool_result` blocks are `user` entries that the reduction leaves empty, which this
+    // cannot match either. Nothing here guesses: an entry that is not our prompt is kept,
+    // including every steer.
     (entry) =>
-      entry.type === "user" && isRoundPromptText(entry.text, round.goalId),
+      entry.type === "user" && isBitMessage(entry.text, "planner-round"),
   );
-  const withoutPrompt =
+  const withoutPrompt = (
     promptAt < 0
       ? fetched.success
       : [
           ...fetched.success.slice(0, promptAt),
           ...fetched.success.slice(promptAt + 1),
-        ];
+        ]
+  ).map((entry) => {
+    // A steer reads as it did before the tag: its words, without the envelope.
+    const steer =
+      entry.type === "user" ? splitBitMessage(entry.text) : undefined;
+    return steer?.kind === "planner-steer"
+      ? { ...entry, text: steer.framing }
+      : entry;
+  });
   const promptOmitted = promptAt >= 0;
   const { items, blank } = projectReplay({
     entries: withoutPrompt,

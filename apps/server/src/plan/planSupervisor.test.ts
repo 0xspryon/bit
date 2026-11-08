@@ -76,7 +76,11 @@ import {
   type PlanInput,
   type PlanRefused,
 } from "./planSupervisor";
-import { assembleRoundPrompt, roundPromptOverhead } from "./roundPrompt";
+import {
+  builtInRoundMessage as assembleRoundPrompt,
+  roundMessageOverhead as roundPromptOverhead,
+  untagged,
+} from "@bit/prompts";
 import { renderScopeBlock } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -701,7 +705,7 @@ describe("the prompt a round is opened with", () => {
         ),
       ).pipe(Effect.orDie),
     );
-    expect(prompt.endsWith(briefing.rendered)).toBe(true);
+    expect(untagged(prompt).endsWith(briefing.rendered)).toBe(true);
     expect(prompt).toContain(
       "Work out whether the login limiter can be bypassed.",
     );
@@ -790,7 +794,7 @@ describe("the prompt a round is opened with", () => {
         ),
       ).pipe(Effect.orDie),
     );
-    expect(prompt.endsWith(briefing.rendered)).toBe(true);
+    expect(untagged(prompt).endsWith(briefing.rendered)).toBe(true);
     expect(briefing.rendered).not.toContain("Authorized testing scope");
     expect(prompt.indexOf("[Authorized testing scope")).toBeLessThan(
       prompt.indexOf("THE RECORD FOLLOWS"),
