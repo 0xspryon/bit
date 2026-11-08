@@ -997,7 +997,7 @@ describe("intents", () => {
   });
 
   test("a pause made elsewhere re-reads the open goal (4b L4)", async () => {
-    const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
+    const [, fake] = await onGoal([{ intentId: "intent-a" }]);
     fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
     const before = fake.countOf("goal");
     fake.watch.send(

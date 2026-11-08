@@ -87,7 +87,6 @@ import {
   type SettingsCatalogue,
   type SettingsCheckScope,
   type HarnessInstanceView,
-  type IntentView,
   type HostScopeLabel,
   type PlanRoundView,
   type RoundNoteView,
@@ -147,7 +146,6 @@ import {
   type MutationError,
   type StoredAssetWithProvenance,
   type StoredGoal,
-  type StoredIntent,
   type StoredRound,
   type StoredSteer,
 } from "../persistence/store";
