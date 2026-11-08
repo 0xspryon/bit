@@ -2898,6 +2898,143 @@ describe("a target's goals", () => {
     expect(reset.body["settings"]).toEqual(broken);
   });
 
+  test("a pill of the wrong shape is refused whether its harness is up or down, on both routes, in short messages", async () => {
+    const created = await read(
+      await create(first, { title: "Pill shapes are checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        { definitionId: "challenger", brief: "Race two checkouts.", pill },
+        base.plannerChain[0],
+      ],
+    });
+    const shapes: ReadonlyArray<
+      readonly [string, (harness: string) => object]
+    > = [
+      [
+        "a 50,000-character thinking level",
+        (harness) => ({ harness, model: null, thinking: "x".repeat(50_000) }),
+      ],
+      [
+        "control characters in the model",
+        (harness) => ({
+          harness,
+          model: "bad\u0000model\u001b[31m\r\nnext",
+          thinking: null,
+        }),
+      ],
+      [
+        "a 1 MB model id",
+        (harness) => ({
+          harness,
+          model: "m".repeat(1_000_000),
+          thinking: null,
+        }),
+      ],
+      ["an empty model", (harness) => ({ harness, model: "", thinking: null })],
+      [
+        "an empty thinking level",
+        (harness) => ({ harness, model: null, thinking: "  " }),
+      ],
+      [
+        "a thinking level that is not a token",
+        (harness) => ({ harness, model: null, thinking: "very high!" }),
+      ],
+      [
+        "a 65-character harness id",
+        () => ({ harness: "h".repeat(65), model: null, thinking: null }),
+      ],
+    ];
+    for (const harness of ["absent-harness", STUB_INSTANCE.instanceId]) {
+      for (const [what, pill] of shapes) {
+        for (const route of [
+          `/targets/${first}/goal-defaults`,
+          `/targets/${first}/goals/${goalId}/settings`,
+        ]) {
+          const current = await read(await signedIn(route));
+          const response = await signedIn(route, {
+            method: "PUT",
+            body: {
+              settings: withPill(pill(harness)),
+              version: current.body["version"],
+            },
+          });
+          const raw = await response.text();
+          expect([harness, what, route, response.status]).toEqual([
+            harness,
+            what,
+            route,
+            400,
+          ]);
+          const body = JSON.parse(raw) as {
+            _tag: string;
+            problems: ReadonlyArray<{ path: string; message: string }>;
+          };
+          expect(body._tag).toBe("GoalSettingsInvalid");
+          expect(body.problems.map((problem) => problem.path)).toEqual([
+            "plannerChain.0.pill",
+          ]);
+          // Never an echo of the value: every message stays short, the body small.
+          for (const problem of body.problems) {
+            expect(problem.message.length).toBeLessThan(220);
+          }
+          expect(raw.length).toBeLessThan(1_000);
+        }
+      }
+    }
+  });
+
+  test("Save as defaults from a goal with a broken goal agent succeeds and leaves the defaults' goal agent alone", async () => {
+    const created = await read(
+      await create(first, {
+        title: "Save as defaults ignores the goal agent.",
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    // A goal agent this server cannot run, and the goal's own save does not check it.
+    const broken = {
+      ...builtInGoalSettings(),
+      goalAgent: { harness: "never-configured", model: "x/y", thinking: null },
+    };
+    const goalSave = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+        method: "PUT",
+        body: { settings: broken, version: 1 },
+      }),
+    );
+    expect(goalSave.status).toBe(200);
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const beforeSettings = before.body["settings"] as { goalAgent: unknown };
+    const saved = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: {
+            goalVersion: goalSave.body["version"],
+            defaultsVersion: before.body["version"],
+          },
+        },
+      ),
+    );
+    expect(saved.status).toBe(200);
+    const after = await read(await signedIn(`/targets/${first}/goal-defaults`));
+    expect(after.body["version"]).toBe(Number(before.body["version"]) + 1);
+    expect(
+      (after.body["settings"] as { goalAgent: unknown }).goalAgent,
+    ).toEqual(beforeSettings.goalAgent);
+    // H6's strip never names the goal agent as a change.
+    const goal = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(goal.body["changedSince"]).not.toContain("goal_agent");
+  });
+
   test("the briefing ceiling is readable, and is the server's configured one", async () => {
     const ceiling = await read(await signedIn(`/briefing-ceiling`));
     expect(ceiling.status).toBe(200);

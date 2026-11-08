@@ -179,6 +179,76 @@ export interface SettingsCatalogue {
 /** A problem, or a warning that does not block a save. */
 type Finding = SettingsProblem & { readonly warning?: true };
 
+/** The longest a pill's harness instance id may be. */
+export const MAX_PILL_HARNESS_CHARS = 64;
+/** The longest a pill's model id may be. */
+export const MAX_PILL_MODEL_CHARS = 200;
+/** The longest a pill's thinking level may be. */
+export const MAX_PILL_THINKING_CHARS = 32;
+/** How much of a value a problem message quotes before cutting it short with "…". */
+export const QUOTED_VALUE_CHARS = 60;
+
+/** C0 controls, DEL and C1 controls: never part of an id an operator typed or picked. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/** A thinking level is a short token: `low`, `xhigh`, `max`, `default`. */
+const THINKING_TOKEN = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * A value as a problem message quotes it: control characters shown as `?`, and cut to
+ * {@link QUOTED_VALUE_CHARS} with "…", so a refusal never echoes a megabyte back.
+ */
+export const quoted = (value: string): string => {
+  const visible = value.replace(new RegExp(CONTROL.source, "g"), "?");
+  return visible.length <= QUOTED_VALUE_CHARS
+    ? `'${visible}'`
+    : `'${visible.slice(0, QUOTED_VALUE_CHARS)}…'`;
+};
+
+/**
+ * What is wrong with a pill's shape, whatever the harness's state: each part that is set
+ * must be non-empty once trimmed, hold no control characters, and fit its length cap; a
+ * thinking level must also be a simple token. Runs before the catalogue check — and before
+ * its lenient branch for a harness that is down — so no value of any shape is stored just
+ * because there was nothing to check it against.
+ */
+const pillShapeProblems = (
+  pill: ModelPill,
+  path: string,
+  name: string,
+): Finding[] => {
+  const found: Finding[] = [];
+  const part = (
+    value: string | null,
+    what: string,
+    max: number,
+    token: boolean,
+  ) => {
+    if (value === null) return;
+    if (value.trim() === "") {
+      found.push({ path, message: `${name}'s ${what} is empty.` });
+    } else if (CONTROL.test(value)) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} holds control characters.`,
+      });
+    } else if (value.length > max) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} is over ${String(max)} characters.`,
+      });
+    } else if (token && !THINKING_TOKEN.test(value)) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} is not a thinking level: use letters, digits, '-', '_' or '.'.`,
+      });
+    }
+  };
+  part(pill.harness, "harness", MAX_PILL_HARNESS_CHARS, false);
+  part(pill.model, "model", MAX_PILL_MODEL_CHARS, false);
+  part(pill.thinking, "thinking level", MAX_PILL_THINKING_CHARS, true);
+  return found;
+};
+
 /**
  * Everything wrong with a pill against the catalogue. A `null` part is the server's default
  * and always valid; a named harness must be configured here, a named model must be in that
@@ -198,6 +268,8 @@ const pillProblems = (
   name: string,
   instances: SettingsCatalogue["instances"],
 ): Finding[] => {
+  const shape = pillShapeProblems(pill, path, name);
+  if (shape.length > 0) return shape;
   const instance =
     pill.harness === null
       ? (instances.find((each) => each.isDefault) ?? instances[0])
@@ -213,7 +285,7 @@ const pillProblems = (
             message:
               pill.harness === null
                 ? `${name} names a model, but this server configures no harness to run it on.`
-                : `${name} names the harness '${pill.harness}', which this server does not configure.`,
+                : `${name} names the harness ${quoted(pill.harness)}, which this server does not configure.`,
           },
         ];
   }
@@ -236,7 +308,7 @@ const pillProblems = (
     return [
       {
         path,
-        message: `${name} names the model '${pill.model}', which ${instance.instanceId} does not list.`,
+        message: `${name} names the model ${quoted(pill.model)}, which ${instance.instanceId} does not list.`,
       },
     ];
   }
@@ -246,7 +318,7 @@ const pillProblems = (
     return [
       {
         path,
-        message: `${name} sets the thinking level '${pill.thinking}', but ${modelId} offers no thinking levels.`,
+        message: `${name} sets the thinking level ${quoted(pill.thinking)}, but ${quoted(modelId)} offers no thinking levels.`,
       },
     ];
   }
@@ -255,7 +327,7 @@ const pillProblems = (
     : [
         {
           path,
-          message: `${name} sets the thinking level '${pill.thinking}', which ${modelId} does not offer (it offers ${levels.join(", ")}).`,
+          message: `${name} sets the thinking level ${quoted(pill.thinking)}, which ${quoted(modelId)} does not offer (it offers ${levels.slice(0, 8).join(", ")}${levels.length > 8 ? ", …" : ""}).`,
         },
       ];
 };
@@ -339,7 +411,7 @@ export const goalSettingsCheck = (
     } else if (!known(agent.definitionId, "challenger")) {
       add(
         `${at}.definitionId`,
-        `${name} names the challenger definition '${agent.definitionId}', which this target does not have.`,
+        `${name} names the challenger definition ${quoted(agent.definitionId)}, which this target does not have.`,
       );
     }
     if (agent.brief.trim() === "") {
@@ -386,7 +458,7 @@ export const goalSettingsCheck = (
   } else if (!known(settings.defaultWorker.definitionId, "worker")) {
     add(
       "defaultWorker.definitionId",
-      `The default worker names the worker definition '${settings.defaultWorker.definitionId}', which this target does not have.`,
+      `The default worker names the worker definition ${quoted(settings.defaultWorker.definitionId)}, which this target does not have.`,
     );
   }
   if (catalogue !== undefined) {

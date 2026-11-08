@@ -684,7 +684,11 @@ const goalSettingsView = (
   settings: stored.settings,
   version: stored.version,
   origin: stored.origin,
-  changedSince: stored.changedSince,
+  // H6 does not show the goal agent (it is chosen in the Chat tab), so its strip never
+  // says the goal agent changed.
+  changedSince: stored.changedSince.filter(
+    (section) => section !== "goal_agent",
+  ),
   defaultsVersion,
   definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
   // The goal agent is picked in the Chat tab's composer and checked there, not on H6.
@@ -2715,13 +2719,15 @@ const fleetHandlers = HttpApiBuilder.group(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
-              // What would become the defaults is the goal's saved record: checked as any
-              // defaults save is, since every new goal will copy it.
+              // What would become the defaults is the goal's saved record, checked as any
+              // defaults save is since every new goal will copy it — except the goal agent,
+              // which H6 does not show and the store does not copy (the defaults keep theirs).
               const current = yield* store.goalSettings(params.goalId);
               yield* checkSettings(
                 "defaults",
                 current.settings,
                 settingsCatalogue(row.targetId),
+                { goalAgent: false },
               );
               return yield* store.saveGoalSettingsAsDefaults(
                 row.targetId,

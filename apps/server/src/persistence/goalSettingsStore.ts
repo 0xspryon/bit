@@ -464,9 +464,15 @@ export const makeGoalSettingsOperations = Effect.fnUntraced(function* (deps: {
         if (current.version !== goalVersion) {
           return yield* stale(goalId, goalVersion, current.version);
         }
+        // Everything but the goal agent: H6 does not show it (it is chosen in the Chat
+        // tab), so Save as defaults from H6 never writes it. The defaults keep their own.
+        const before = yield* goalDefaults(targetId);
         const defaults = yield* writeDefaults(
           targetId,
-          current.settings,
+          {
+            ...current.settings,
+            goalAgent: (before?.settings ?? builtInGoalSettings()).goalAgent,
+          },
           defaultsVersion,
           `goal:${goalId}`,
         );

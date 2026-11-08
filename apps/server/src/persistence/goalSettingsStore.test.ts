@@ -23,6 +23,7 @@ import {
   builtInGoalSettings,
   goalSettingsCheck,
   goalSettingsProblems,
+  quoted,
   type GoalSettings as GoalSettingsType,
   type SettingsCatalogue,
 } from "@bit/contracts";
@@ -630,6 +631,75 @@ describe("the check while a harness is down", () => {
     expect(
       goalSettingsProblems(settings, catalogue).map((problem) => problem.path),
     ).toEqual(["goalAgent"]);
+  });
+});
+
+describe("a pill's shape", () => {
+  const catalogue: SettingsCatalogue = {
+    definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+    instances: [
+      {
+        instanceId: "opencode",
+        displayName: "OpenCode",
+        isDefault: true,
+        ready: false,
+        catalogueKnown: false,
+        defaultModel: "openai/gpt-5.6-sol",
+        models: [{ id: "openai/gpt-5.6-sol" }],
+      },
+    ],
+  };
+  const withWorkerPill = (pill: object) => ({
+    ...builtInGoalSettings(),
+    defaultWorker: { definitionId: "worker", pill },
+  });
+  const pill = (
+    harness: string | null,
+    model: string | null,
+    thinking: string | null,
+  ) => ({ harness, model, thinking });
+
+  test("is checked before the lenient branch: a harness that is down does not let any shape through", () => {
+    const refused = [
+      pill("opencode", null, "x".repeat(50_000)),
+      pill("opencode", "bad\u0000model\u001b\r\n", null),
+      pill("opencode", "m".repeat(1_000_000), null),
+      pill("opencode", "", null),
+      pill("opencode", null, " "),
+      pill("opencode", null, "very high!"),
+      pill("h".repeat(65), null, null),
+      pill("opencode", "x/\u0085", null),
+    ];
+    for (const each of refused) {
+      const found = goalSettingsCheck(
+        withWorkerPill(each) as GoalSettingsType,
+        catalogue,
+      );
+      expect(found.problems.map((problem) => problem.path)).toEqual([
+        "defaultWorker.pill",
+      ]);
+      expect(found.warnings).toEqual([]);
+      for (const problem of found.problems) {
+        expect(problem.message.length).toBeLessThan(220);
+        expect(problem.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+      }
+    }
+    // A sound shape on a harness that is down is still only a warning.
+    const fine = goalSettingsCheck(
+      withWorkerPill(
+        pill("opencode", "anthropic/claude-opus-5", "xhigh"),
+      ) as GoalSettingsType,
+      catalogue,
+    );
+    expect(fine.problems).toEqual([]);
+    expect(fine.warnings.length).toBe(1);
+  });
+
+  test("a quoted value is cut to 60 characters with an ellipsis, control characters shown as ?", () => {
+    expect(quoted("short")).toBe("'short'");
+    expect(quoted("a\u0000b")).toBe("'a?b'");
+    const long = quoted("y".repeat(500));
+    expect(long).toBe(`'${"y".repeat(60)}…'`);
   });
 });
 
