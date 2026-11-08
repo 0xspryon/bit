@@ -95,8 +95,15 @@ export type PromptBriefId = typeof PromptBriefId.Type;
  * - `edited` — bit's, changed on this target (Reset puts bit's back).
  * - `changed` — edited here, and bit has since shipped new text for it: the edit stays in
  *   use until the operator takes bit's new text.
+ * - `unreadable` — this target's stored edit does not decode in this build. Its messages
+ *   are refused (never silently sent as bit's text) until Reset overwrites it.
  */
-export const PromptState = Schema.Literals(["built_in", "edited", "changed"]);
+export const PromptState = Schema.Literals([
+  "built_in",
+  "edited",
+  "changed",
+  "unreadable",
+]);
 export type PromptState = typeof PromptState.Type;
 
 /** One thing that blocks a save (A10 T7). Anything flagged blocks saving. */
@@ -110,6 +117,8 @@ export const PromptProblem = Schema.Struct({
     "unknown_block",
     "unknown_moment",
     "description",
+    /** The text spells bit's own tag, which only the app may write (`<bit_message`). */
+    "reserved_tag",
   ]),
   /** The moment the problem is in; absent for a brief and for the description. */
   moment: Schema.optional(PromptMoment),
@@ -118,6 +127,26 @@ export const PromptProblem = Schema.Struct({
   message: Schema.String,
 });
 export type PromptProblem = typeof PromptProblem.Type;
+
+/**
+ * The parts of a definition that are stored, and tracked, one by one: its description and
+ * each moment's text. A part nobody edited follows bit's text, including bit's later changes.
+ */
+export const PROMPT_PART_NAMES = [
+  "description",
+  "opening",
+  "followUp",
+  "resume",
+] as const;
+export const PromptPartName = Schema.Literals(PROMPT_PART_NAMES);
+export type PromptPartName = typeof PromptPartName.Type;
+
+/** Where one part's text comes from. */
+export const PromptPartState = Schema.Struct({
+  part: PromptPartName,
+  state: PromptState,
+});
+export type PromptPartState = typeof PromptPartState.Type;
 
 /** One row of Target settings › Agents (A10 T2). */
 export const AgentDefinitionSummary = Schema.Struct({
@@ -131,6 +160,10 @@ export const AgentDefinitionSummary = Schema.Struct({
   /** When this target's edit was saved. Null for bit's own text. */
   editedAt: Schema.NullOr(EpochMillis),
   editedBy: Schema.NullOr(Schema.String),
+  /** The concurrency token the row was read at: "Use bit's new text" sends it. */
+  version: Schema.Int,
+  /** Where each part's text comes from: "Use bit's new text" sends the `changed` ones. */
+  parts: Schema.Array(PromptPartState),
 });
 export type AgentDefinitionSummary = typeof AgentDefinitionSummary.Type;
 
@@ -140,6 +173,8 @@ export const BriefSummary = Schema.Struct({
   state: PromptState,
   editedAt: Schema.NullOr(EpochMillis),
   editedBy: Schema.NullOr(Schema.String),
+  /** The concurrency token the row was read at. */
+  version: Schema.Int,
 });
 export type BriefSummary = typeof BriefSummary.Type;
 
@@ -162,10 +197,11 @@ const EditFields = {
   version: Schema.Int,
   editedAt: Schema.NullOr(EpochMillis),
   editedBy: Schema.NullOr(Schema.String),
-  /** A hash of bit's current text, computed rather than hand-bumped. */
-  builtInRevision: Schema.String,
-  /** The revision of bit's text the edit started from. Null for bit's own text. */
-  basedOnRevision: Schema.NullOr(Schema.String),
+  /**
+   * Why this target's stored edit cannot be read, when it cannot (`state` is then
+   * `unreadable` and the text shown is bit's). Reset overwrites it without reading it.
+   */
+  unreadable: Schema.NullOr(Schema.String),
 };
 
 /** One agent definition, as its editor reads it (A10 T3). */
@@ -179,6 +215,8 @@ export const AgentDefinitionDetail = Schema.Struct({
   moments: PromptMoments,
   /** bit's own text, for Reset and for Compare. */
   builtIn: PromptMoments,
+  /** Where each part's text comes from: description, then each moment the role has. */
+  parts: Schema.Array(PromptPartState),
 });
 export type AgentDefinitionDetail = typeof AgentDefinitionDetail.Type;
 
@@ -196,6 +234,10 @@ export const BriefDetail = Schema.Struct({
   id: PromptBriefId,
   text: PromptTemplate,
   builtIn: PromptTemplate,
+  /** A hash of bit's current text, computed rather than hand-bumped. */
+  builtInRevision: Schema.String,
+  /** The revision of bit's text the edit started from. Null for bit's own text. */
+  basedOnRevision: Schema.NullOr(Schema.String),
 });
 export type BriefDetail = typeof BriefDetail.Type;
 
@@ -207,7 +249,14 @@ export const BriefDraft = Schema.Struct({
 export type BriefDraft = typeof BriefDraft.Type;
 
 /** Reset to bit's text, or Use bit's new text: both overwrite the edit with bit's. */
-export const PromptResetDraft = Schema.Struct({ version: Schema.Int });
+export const PromptResetDraft = Schema.Struct({
+  version: Schema.Int,
+  /**
+   * Only these parts take bit's text — "Use bit's new text" sends the parts bit changed.
+   * Absent: every part (Reset to built-in). Ignored for a brief, which has one part.
+   */
+  parts: Schema.optional(Schema.Array(PromptPartName)),
+});
 export type PromptResetDraft = typeof PromptResetDraft.Type;
 
 /** A save the checks refuse (A10 T7): every problem, in the editor's words. */

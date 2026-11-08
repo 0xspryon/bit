@@ -74,6 +74,35 @@ export interface RenderValues {
   readonly blocks: Readonly<Partial<Record<PromptBlockId, string>>>;
 }
 
+/**
+ * bit's own tag, as anything other than bit could spell it: `<bit_message` or
+ * `</bit_message`, any case, with whitespace allowed after `<` and around `/`.
+ */
+const TAG_SPELLING = /<(\s*\/?\s*bit_message)/gi;
+
+/**
+ * A filled value with bit's tag made inert: every `<` that would open `<bit_message` or
+ * `</bit_message` becomes `&lt;` (slice 3, fix 1).
+ *
+ * **Why.** Values are mostly not the operator's: a briefing is what workers recorded, a
+ * directive is the goal agent's, a question is a planner's, a continuation note is a
+ * transcript summary. Inside bit's tag, a value holding `</bit_message>` would close the
+ * tag early — hiding a round's prompt from its replay, or forging the line where bit's words
+ * end and the operator's begin. Every variable's and every locked block's value goes through
+ * this, so the only `<bit_message` / `</bit_message>` in a message bit sends is the tag the
+ * app wrote round it.
+ *
+ * `&lt;` rather than a zero-width character: it is visible, a model reads it as the angle
+ * bracket it stands for, and nothing in it can be mistaken for the tag. Values with no tag
+ * spelling in them — every value bit has ever sent — are unchanged byte for byte.
+ */
+export const neutraliseTag = (value: string): string =>
+  value.replace(TAG_SPELLING, "&lt;$1");
+
+/** Whether operator-written text spells bit's tag, which only the app may write. */
+export const spellsReservedTag = (value: string): boolean =>
+  new RegExp(TAG_SPELLING.source, "i").test(value);
+
 /** One piece of a rendered template, for the preview's tinting (T5). */
 export type RenderedSegment =
   | { readonly kind: "text"; readonly text: string }
@@ -137,7 +166,7 @@ const lineSegments = (
     segments.push({
       kind: "variable",
       name,
-      text: values.variables[name] ?? "",
+      text: neutraliseTag(values.variables[name] ?? ""),
     });
     at = start + match[0].length;
   }
@@ -160,7 +189,7 @@ export const renderSegments = (
   const lines: (readonly RenderedSegment[])[] = [];
   for (const part of template) {
     if (part.kind === "block") {
-      const value = values.blocks[part.block] ?? "";
+      const value = neutraliseTag(values.blocks[part.block] ?? "");
       if (value !== "")
         lines.push([{ kind: "block", block: part.block, text: value }]);
       continue;
@@ -195,7 +224,8 @@ export type TemplateProblem =
   | { readonly kind: "too_long"; readonly chars: number }
   | { readonly kind: "missing_block"; readonly name: PromptBlockId }
   | { readonly kind: "duplicate_block"; readonly name: PromptBlockId }
-  | { readonly kind: "unknown_block"; readonly name: PromptBlockId };
+  | { readonly kind: "unknown_block"; readonly name: PromptBlockId }
+  | { readonly kind: "reserved_tag" };
 
 /** How many characters a template's own text holds, blocks not counted. */
 export const templateChars = (template: PromptTemplate): number =>
@@ -214,6 +244,8 @@ export const templateChars = (template: PromptTemplate): number =>
  * - A block missing, twice, or not this template's. The editor cannot produce these — a
  *   block cannot be deleted or typed — so they are a crafted request, refused all the same.
  * - Text longer than {@link MAX_TEMPLATE_CHARS}.
+ * - Text that spells bit's own tag (`<bit_message`, `</bit_message`): the tag round a message
+ *   is the app's, and an operator's template that wrote one could end bit's words early.
  *
  * An unknown variable is **not** a problem: it stays plain text.
  */
@@ -260,7 +292,71 @@ export const validate = (
   }
   const chars = templateChars(template);
   if (chars > MAX_TEMPLATE_CHARS) problems.push({ kind: "too_long", chars });
+  if (
+    template.some(
+      (part) => part.kind === "text" && spellsReservedTag(part.text),
+    )
+  )
+    problems.push({ kind: "reserved_tag" });
   return problems;
+};
+
+/**
+ * A stored template with its locked blocks as the spec declares them now (rule 3: a locked
+ * block can never be missing).
+ *
+ * An edit saved before bit added a block lacks it, and one saved before bit retired a block
+ * carries it. So, at render time and when the editor loads:
+ *
+ * - a block the spec no longer declares is dropped, and a repeated one keeps its first place;
+ * - a declared block the template lacks is put **at bit's position**: right after the nearest
+ *   block before it in bit's text that the template has, else right before the nearest one
+ *   after it, else where bit's text has it — first if it is bit's first part, last otherwise.
+ *
+ * The operator's text is never touched, and a template already in step comes back as it is.
+ * An empty-allowed template with no parts (a follow-up with no framing) stays empty.
+ */
+export const withLockedBlocks = (
+  template: PromptTemplate,
+  spec: Pick<TemplateSpec, "blocks" | "emptyAllowed">,
+  builtIn: PromptTemplate,
+): PromptTemplate => {
+  if (template.length === 0 && spec.emptyAllowed === true) return template;
+  const declared = new Set(spec.blocks.map((item) => item.id));
+  const seen = new Set<PromptBlockId>();
+  const out: PromptPart[] = [];
+  for (const part of template) {
+    if (part.kind === "block") {
+      if (!declared.has(part.block) || seen.has(part.block)) continue;
+      seen.add(part.block);
+    }
+    out.push(part);
+  }
+  const order = builtIn.flatMap((part) =>
+    part.kind === "block" ? [part.block] : [],
+  );
+  for (const item of spec.blocks) {
+    if (seen.has(item.id)) continue;
+    const at = order.indexOf(item.id);
+    const before = order
+      .slice(0, Math.max(at, 0))
+      .reverse()
+      .find((id) => seen.has(id));
+    const after = order.slice(at + 1).find((id) => seen.has(id));
+    const indexOf = (id: PromptBlockId) =>
+      out.findIndex((part) => part.kind === "block" && part.block === id);
+    const position =
+      before !== undefined
+        ? indexOf(before) + 1
+        : after !== undefined
+          ? indexOf(after)
+          : builtIn[0]?.kind === "block" && builtIn[0].block === item.id
+            ? 0
+            : out.length;
+    out.splice(position, 0, block(item.id));
+    seen.add(item.id);
+  }
+  return out;
 };
 
 /**

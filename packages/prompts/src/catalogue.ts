@@ -37,6 +37,7 @@ import {
   type PromptBriefId,
   type PromptMoment,
   type PromptMoments,
+  type PromptPartName,
   type PromptRole,
   type PromptTemplate,
 } from "@bit/contracts";
@@ -72,6 +73,7 @@ import {
 import { wrapBitMessage, type BitMessageKind } from "./tag";
 import {
   hashText,
+  neutraliseTag,
   render,
   type RenderValues,
   type TemplateSpec,
@@ -276,6 +278,24 @@ export const definitionRevision = (
     `${salt}${JSON.stringify(definition.moments.map((spec) => [spec.moment, spec.builtIn]))}`,
   );
 
+/**
+ * The revision of bit's text for **one part** of a definition — its description, or one
+ * moment — so "bit's text changed since your edit" is tracked for the parts the operator
+ * actually edited (slice 3, fix 1). `undefined` for a moment the definition does not have.
+ */
+export const partRevision = (
+  definition: DefinitionSpec,
+  part: PromptPartName,
+  salt = "",
+): string | undefined => {
+  if (part === "description")
+    return hashText(`${salt}description:${definition.description}`);
+  const spec = momentOf(definition, part);
+  return spec === undefined
+    ? undefined
+    : hashText(`${salt}${JSON.stringify(spec.builtIn)}`);
+};
+
 /** The revision of bit's text for a brief. See {@link definitionRevision}. */
 export const briefRevision = (brief: BriefSpec, salt = ""): string =>
   hashText(`${salt}${JSON.stringify(brief.builtIn)}`);
@@ -434,7 +454,12 @@ export const roundMessageOverhead = (
 
 /** A steer into a running round: bit's words and the goal agent's directive, in one tag. */
 export const steerMessage = (directive: string): string =>
-  wrapBitMessage({ kind: "planner-steer", framing: steerText(directive) });
+  // The directive is the goal agent's words: its tag spellings are made inert, as every
+  // value inside a tag is (`neutraliseTag`).
+  wrapBitMessage({
+    kind: "planner-steer",
+    framing: steerText(neutraliseTag(directive)),
+  });
 
 /** A worker's attempt brief, as sent. */
 export const workerAttemptMessage = (

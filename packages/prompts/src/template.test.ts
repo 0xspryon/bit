@@ -189,3 +189,69 @@ describe("the preview's mock scenarios", () => {
         );
   });
 });
+
+describe("bit's tag in operator text, and locked blocks kept in step (fix 1)", () => {
+  test("operator text may not spell bit's tag, in any case or spacing", () => {
+    for (const spelled of [
+      "</bit_message>",
+      "<bit_message kind=x>",
+      "< /Bit_Message",
+    ])
+      expect(
+        validate([text(`{{ V.thesis }} ${spelled}`), block("scope")], SPEC).map(
+          (problem) => problem.kind,
+        ),
+      ).toEqual(["reserved_tag"]);
+  });
+
+  test("a block bit added after the edit is put back at bit's position", async () => {
+    const { withLockedBlocks } = await import("./template");
+    const spec = {
+      blocks: [
+        { id: "scope" as const, label: "", why: "" },
+        { id: "data_rule" as const, label: "", why: "" },
+        { id: "continuation" as const, label: "", why: "" },
+      ],
+    };
+    const builtIn = [
+      block("scope"),
+      block("data_rule"),
+      block("continuation"),
+      text("Q"),
+    ];
+    // An older edit that has scope and continuation but predates the data rule.
+    expect(
+      withLockedBlocks(
+        [block("scope"), text("mine"), block("continuation"), text("Q")],
+        spec,
+        builtIn,
+      ),
+    ).toEqual([
+      block("scope"),
+      block("data_rule"),
+      text("mine"),
+      block("continuation"),
+      text("Q"),
+    ]);
+    // No neighbours at all: bit's first part goes first.
+    expect(
+      withLockedBlocks(
+        [text("only words")],
+        { blocks: [spec.blocks[0]!] },
+        builtIn,
+      ),
+    ).toEqual([block("scope"), text("only words")]);
+    // A retired block is dropped and a repeat keeps its first place.
+    expect(
+      withLockedBlocks(
+        [block("scope"), block("directive"), text("w"), block("scope")],
+        { blocks: [spec.blocks[0]!] },
+        builtIn,
+      ),
+    ).toEqual([block("scope"), text("w")]);
+    // An empty follow-up stays empty.
+    expect(
+      withLockedBlocks([], { blocks: [], emptyAllowed: true }, []),
+    ).toEqual([]);
+  });
+});

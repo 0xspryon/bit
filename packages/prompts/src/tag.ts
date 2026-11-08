@@ -94,22 +94,50 @@ export interface SplitBitMessage {
 }
 
 /**
+ * The kinds whose whole message is bit's: nothing of the operator's ever follows the tag.
+ * Their framing ends at the **last** closing tag, which must end the message.
+ */
+const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
+  "planner-round",
+  "planner-steer",
+  "worker-attempt",
+]);
+
+const OPENING = /^<bit_message kind="([A-Za-z.-]+)">\n/;
+
+const knownKind = (kind: string | undefined): BitMessageKind | undefined =>
+  BIT_MESSAGE_KINDS.find((known) => known === kind);
+
+/**
  * A stored message taken apart at the tag, or `undefined` when it is not one bit tagged —
  * an operator's bare message, or an entry from a build before the tag.
  *
- * Exact rather than a guess: the message must **begin** with an opening tag of a known
- * kind, and the framing ends at the **first** closing tag after it. That is safe because
- * what bit puts inside the tag is its own words and values the operator gave (a target's
- * name, a goal's title, page addresses, which cannot hold a newline); a planner round's
- * briefing can hold anything a worker wrote, but nothing follows a round's tag, so where its
- * framing ends changes nothing a replay shows.
+ * Exact rather than a guess, and it does not rely on what is inside the tag being harmless:
+ *
+ * - The message must **begin** with an opening tag of a known kind.
+ * - **Every value bit puts inside a tag has the tag neutralised** (`neutraliseTag`: a worker's
+ *   briefing text, a goal agent's directive, a planner's question, a continuation note, a
+ *   goal's title), and an operator's saved template may not spell it at all (`validate`'s
+ *   `reserved_tag`). So the only closing tag inside bit's words is the one bit wrote.
+ * - For a kind that never carries an operator's words ({@link BIT_ONLY_KINDS}) the framing
+ *   runs to the **last** closing tag, which must end the message: even a value that somehow
+ *   slipped a closing tag through cannot end a round's prompt early.
+ * - For a kind that does, the framing ends at the **first** closing tag, because what follows
+ *   it is the operator's own words, unaltered and unescaped — they may contain anything,
+ *   including the tag, and it changes nothing about where bit's words end.
  */
 export const splitBitMessage = (text: string): SplitBitMessage | undefined => {
-  const head = /^<bit_message kind="([A-Za-z.-]+)">\n/.exec(text);
+  const head = OPENING.exec(text);
   if (head === null) return undefined;
-  const kind = BIT_MESSAGE_KINDS.find((known) => known === head[1]);
+  const kind = knownKind(head[1]);
   if (kind === undefined) return undefined;
   const start = head[0].length;
+  if (BIT_ONLY_KINDS.has(kind)) {
+    if (!text.endsWith(CLOSING)) return undefined;
+    const close = text.length - CLOSING.length;
+    if (close < start - 1) return undefined;
+    return { kind, framing: text.slice(start, close), operatorText: undefined };
+  }
   // The framing is never empty, so the closing tag is at least one character in.
   const close = text.indexOf(CLOSING, start);
   if (close < 0) return undefined;
@@ -118,6 +146,119 @@ export const splitBitMessage = (text: string): SplitBitMessage | undefined => {
   if (rest === "") return { kind, framing, operatorText: undefined };
   if (!rest.startsWith("\n\n")) return undefined;
   return { kind, framing, operatorText: rest.slice(2) };
+};
+
+/** One piece of a stored entry: bit's tagged words, or words that are not bit's. */
+export type BitMessagePiece =
+  | {
+      readonly kind: "bit";
+      readonly messageKind: BitMessageKind;
+      readonly framing: string;
+    }
+  | { readonly kind: "other"; readonly text: string };
+
+const OPENING_ANYWHERE = /(?:^|\n)<bit_message kind="([A-Za-z.-]+)">\n/g;
+
+/**
+ * A stored entry taken apart into bit's tagged messages and everything else, in order.
+ *
+ * One entry can hold several sends: Claude Code merges messages delivered together — a Send
+ * now and the queued ones behind it — into **one** `user` entry joined by a newline (A6). A
+ * merged entry of two tagged follow-ups reads `<tag>…</tag>\n\nfirst\n<tag>…</tag>\n\nsecond`,
+ * and every tag in it is bit's, not only the first. So a tag is recognised wherever it
+ * starts a line; its framing ends at its closing tag (the last one before the next tag or the
+ * end, for a bit-only kind); and the blank line after it, and the newline that joined the
+ * next send, belong to the join rather than to anybody's words.
+ *
+ * An entry with no tag in it is one `other` piece. Callers pass `user` entries only: an
+ * assistant quoting a tag back is not bit speaking.
+ */
+export const bitMessagePieces = (text: string): readonly BitMessagePiece[] => {
+  const pieces: BitMessagePiece[] = [];
+  const pushOther = (value: string) => {
+    if (value !== "") pieces.push({ kind: "other", text: value });
+  };
+  let at = 0;
+  while (at <= text.length) {
+    OPENING_ANYWHERE.lastIndex = at;
+    let match: RegExpExecArray | null = null;
+    for (
+      let found = OPENING_ANYWHERE.exec(text);
+      found !== null;
+      found = OPENING_ANYWHERE.exec(text)
+    ) {
+      if (knownKind(found[1]) !== undefined) {
+        match = found;
+        break;
+      }
+    }
+    if (match === null) {
+      pushOther(text.slice(at));
+      break;
+    }
+    const lineStart = match[0].startsWith("\n") ? match.index + 1 : match.index;
+    // The newline that joined this send to the one before is the join's, not its words.
+    pushOther(text.slice(at, match.index));
+    const kind = knownKind(match[1]) as BitMessageKind;
+    const start = match.index + match[0].length;
+    // Where the next tag starts, so a bit-only kind's last closing tag is its own.
+    OPENING_ANYWHERE.lastIndex = start;
+    let nextTag = text.length;
+    for (
+      let found = OPENING_ANYWHERE.exec(text);
+      found !== null;
+      found = OPENING_ANYWHERE.exec(text)
+    ) {
+      if (knownKind(found[1]) !== undefined) {
+        nextTag = found.index;
+        break;
+      }
+    }
+    const close = BIT_ONLY_KINDS.has(kind)
+      ? text.lastIndexOf(CLOSING, nextTag - CLOSING.length)
+      : text.indexOf(CLOSING, start - 1);
+    if (close < start - 1) {
+      // An opening with no closing tag: not bit's shape, so nothing is taken off.
+      pushOther(text.slice(lineStart));
+      break;
+    }
+    pieces.push({
+      kind: "bit",
+      messageKind: kind,
+      framing: text.slice(start, Math.max(close, start)),
+    });
+    at = close + CLOSING.length;
+    if (text.startsWith("\n\n", at)) at += 2;
+    if (at >= text.length) break;
+  }
+  return pieces;
+};
+
+/**
+ * What a replay shows of one stored `user` entry: the words that are not bit's, joined as the
+ * harness joined them, or `undefined` when bit tagged nothing in it (show it as it is).
+ * `framingOnly` is bit's framing, untagged, for an entry that is nothing but bit's words.
+ */
+export const operatorWordsOf = (
+  text: string,
+):
+  | {
+      readonly words: string | undefined;
+      readonly framing: string;
+      readonly kinds: readonly BitMessageKind[];
+    }
+  | undefined => {
+  const pieces = bitMessagePieces(text);
+  const bits = pieces.flatMap((piece) => (piece.kind === "bit" ? [piece] : []));
+  if (bits.length === 0) return undefined;
+  const others = pieces.flatMap((piece) =>
+    piece.kind === "other" ? [piece.text] : [],
+  );
+  return {
+    words: others.length === 0 ? undefined : others.join("\n"),
+    framing: bits.map((piece) => piece.framing).join("\n"),
+    kinds: bits.map((piece) => piece.messageKind),
+  };
 };
 
 /** Whether a stored message is one bit tagged as `kind`. */

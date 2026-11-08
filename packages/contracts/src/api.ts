@@ -44,7 +44,6 @@ import {
   AgentDefinitionDraft,
   BriefDetail,
   BriefDraft,
-  PromptBriefId,
   PromptConflict,
   PromptInvalid,
   PromptNotFound,
@@ -2262,7 +2261,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     ),
     /** One handoff brief, as its editor reads it (A10 T4). */
     HttpApiEndpoint.get("brief", "/targets/:targetId/prompts/briefs/:briefId", {
-      params: { targetId: Schema.String, briefId: PromptBriefId },
+      // A string, not the literal set: an id bit does not send yet is a typed 404
+      // (`PromptNotFound`), not a decode failure.
+      params: { targetId: Schema.String, briefId: Schema.String },
       success: BriefDetail,
       error: [PromptNotFound, TargetNotFound, TargetUnavailable],
     }),
@@ -2271,7 +2272,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "saveBrief",
       "/targets/:targetId/prompts/briefs/:briefId",
       {
-        params: { targetId: Schema.String, briefId: PromptBriefId },
+        // A string, not the literal set: an id bit does not send yet is a typed 404
+        // (`PromptNotFound`), not a decode failure.
+        params: { targetId: Schema.String, briefId: Schema.String },
         payload: BriefDraft,
         success: BriefDetail,
         error: [
@@ -2288,7 +2291,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "resetBrief",
       "/targets/:targetId/prompts/briefs/:briefId/reset",
       {
-        params: { targetId: Schema.String, briefId: PromptBriefId },
+        // A string, not the literal set: an id bit does not send yet is a typed 404
+        // (`PromptNotFound`), not a decode failure.
+        params: { targetId: Schema.String, briefId: Schema.String },
         payload: PromptResetDraft,
         success: BriefDetail,
         error: [
