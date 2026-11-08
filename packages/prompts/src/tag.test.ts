@@ -211,6 +211,15 @@ describe("several sends merged into one entry (L9)", () => {
     expect(operatorWordsOf(merged)?.words).toBeUndefined();
   });
 
+  test("a bit-only tag merged with the operator's words keeps no join newline (4b L1)", () => {
+    // Claude Code merges a queued Answer brief and the operator's next message into one
+    // entry joined by a single newline.
+    const merged = `${steerMessage("one")}\nthe operator's words`;
+    expect(operatorWordsOf(merged)?.words).toBe("the operator's words");
+    const pieces = bitMessagePieces(merged);
+    expect(pieces.map((piece) => piece.kind)).toEqual(["bit", "other"]);
+  });
+
   test("an empty follow-up framing stays untagged", () => {
     expect(importerFollowUpMessage(IMPORTER_FOLLOW_UP, "hi")).toBe("hi");
     expect(operatorWordsOf("hi")).toBeUndefined();

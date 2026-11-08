@@ -38,52 +38,92 @@ const EpochMillis = Schema.Finite.annotate({
 });
 
 /**
- * Where an intent is in its life.
+ * Where an intent is in its life (goal-loop slice 5a).
  *
- * - `proposed` — suggested by a planner and not yet accepted. **Defined and never written
- *   in this build**: there is no planner, and every intent an operator adds is `open`. It
- *   is in the vocabulary now so that adding a planner does not change what the column
- *   means.
- * - `open` — available. Nothing is working it, and a run may claim it.
- * - `claimed` — a run holds it. Exactly one attempt does, named by
- *   {@link IntentView.claimedByAttemptId}; a second claim is refused naming that attempt.
- * - `answered` — an attempt **succeeded and left at least one observation** under it.
- *   Terminal. It is the only status that asserts evidence, which is why the rule that
- *   produces it needs both halves: a `succeeded` attempt that recorded nothing is an
- *   absence of evidence, and treating it as an answer would turn that absence into
- *   evidence.
- * - `abandoned` — an operator dropped it. Terminal, and set only by that explicit act:
- *   a failed run is not a reason to give up a direction, it is a reason it is open again.
+ * - `proposed` — promoted by a planner round and waiting for the operator's approval.
+ * - `open` — available. Nothing is working it; "Run this intent" starts its chain.
+ * - `claimed` — its worker chain is running. Exactly one attempt holds it at a time, named by
+ *   {@link IntentView.claimedByAttemptId}; between two workers the finished attempt keeps the
+ *   claim while its handoff summary is taken, so nothing else can start the intent.
+ * - `completed_positive`, `completed_inconclusive`, `completed_negative` — **the intent's
+ *   outcome, derived from its observations** ({@link deriveIntentOutcome}). A positive
+ *   observation completes it as soon as the attempt that recorded it ends; otherwise it
+ *   completes when its last worker ends. Each speaks to the intent's thesis under the
+ *   conditions tested, never more: a negative is not "not vulnerable" (DECISIONS.md §4).
+ * - `closed_by_planner` — a planner round's main agent closed the draft citing attempts that
+ *   already answer it. Not a test result.
+ * - `rejected` — the operator decided it must not be tested, with a reason. Not a result.
  *
- * **What settlement does to a claim.** When the claiming attempt settles, the claim is
- * released and the intent returns to `open`, unless the attempt `succeeded` and at least
- * one observation exists under the intent, in which case it becomes `answered`. A
- * `failed`, `interrupted` or `uncertain` attempt never produces `answered`.
+ * `answered` and `abandoned` (before slice 5a) were migrated: an answered intent's outcome
+ * was derived from its observations and an abandoned one became rejected (migration 0009).
  */
 export const IntentStatus = Schema.Literals([
   "proposed",
   "open",
   "claimed",
-  "answered",
-  "abandoned",
+  "completed_positive",
+  "completed_inconclusive",
+  "completed_negative",
   "closed_by_planner",
+  "rejected",
 ]);
 export type IntentStatus = typeof IntentStatus.Type;
+
+/** The three outcomes a completed intent can have. */
+export type IntentOutcomeStatus = Extract<
+  IntentStatus,
+  "completed_positive" | "completed_inconclusive" | "completed_negative"
+>;
+
+/** Whether a status is a completed outcome. */
+export const isIntentCompleted = (
+  status: IntentStatus,
+): status is IntentOutcomeStatus => status.startsWith("completed_");
+
+/**
+ * An intent's outcome from its observations' outcomes: at least one positive is
+ * `completed_positive`; otherwise at least one inconclusive is `completed_inconclusive`;
+ * otherwise `completed_negative`. **`null` when there is no observation at all**: a chain
+ * that recorded nothing has no outcome to derive, and absence of evidence is never turned
+ * into a negative.
+ */
+export const deriveIntentOutcome = (
+  outcomes: readonly ObservationOutcome[],
+): IntentOutcomeStatus | null => {
+  if (outcomes.length === 0) return null;
+  if (outcomes.includes("positive")) return "completed_positive";
+  if (outcomes.includes("inconclusive")) return "completed_inconclusive";
+  return "completed_negative";
+};
+
+/** The statuses whose intent may be reopened: an outcome, a rejection, a planner closure. */
+export const isIntentReopenable = (status: IntentStatus): boolean =>
+  isIntentCompleted(status) ||
+  status === "rejected" ||
+  status === "closed_by_planner";
 
 /**
  * One worker the main agent chose for an intent, in the order they run (goal-loop slice 4a).
  *
- * Stored now and run as a chain in slice 5: worker 1 first, the next one only when the
- * previous did not come back definitively positive. `from` says where the choice came from:
+ * Run as a chain since slice 5a: worker 1 first, the next one only when the previous did not
+ * come back positive, each continuing from the last one's handoff summary. `from` says where the choice came from:
  * a chain stage that drafted or changed the intent (its harness › model › thinking, on the
  * round's default worker definition), or the goal's default worker.
  */
 export const IntentWorker = Schema.Struct({
   definitionId: Schema.String,
   pill: ModelPill,
-  from: Schema.Literals(["stage", "default"]),
+  /**
+   * `stage` and `default` are the main agent's choices (slice 4a); `operator` is a worker the
+   * operator suggested with Suggest a worker… (slice 5a), appended to the end of the chain.
+   */
+  from: Schema.Literals(["stage", "default", "operator"]),
   /** The chain stage the choice came from (1-based), or `null` for the default worker. */
   stage: Schema.NullOr(Schema.Int),
+  /** The operator's optional reason for a suggested worker. */
+  why: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** When the operator suggested it. */
+  suggestedAt: Schema.optionalKey(EpochMillis),
 });
 export type IntentWorker = typeof IntentWorker.Type;
 
@@ -199,23 +239,37 @@ export const AddIntentResult = Schema.Struct({
 });
 export type AddIntentResult = typeof AddIntentResult.Type;
 
-/** What abandoning one intent needs. Host-facing, like {@link AddIntentInput}. */
-export const AbandonIntentInput = Schema.Struct({
+/**
+ * What rejecting one intent needs (goal-loop slice 5a). Host-facing, like {@link AddIntentInput}.
+ *
+ * Rejected is the operator's call that an intent must not be tested — it could cause lasting
+ * harm, or it targets something out of scope — and **it needs a reason**: the intent keeps its
+ * history and is labelled rejected under its test conditions, so a later reader must be able
+ * to tell why.
+ */
+export const RejectIntentInput = Schema.Struct({
   /** Stable operation identity. An exact retry replays; conflicting reuse is refused. */
   operationId: Schema.NonEmptyString,
   intentId: Schema.NonEmptyString,
-  /** Why, in the operator's words. Empty means none given; it is stored as given. */
-  reason: Schema.String,
+  /** Why, in the operator's words. Required. */
+  reason: Schema.NonEmptyString,
 });
-export type AbandonIntentInput = typeof AbandonIntentInput.Type;
+export type RejectIntentInput = typeof RejectIntentInput.Type;
 
-/** What abandoning an intent returns. */
-export const AbandonIntentResult = Schema.Struct({
+/** What rejecting an intent returns. */
+export const RejectIntentResult = Schema.Struct({
   intentId: Schema.String,
   /** True when this call replayed an existing receipt rather than writing anew. */
   replayed: Schema.Boolean,
 });
-export type AbandonIntentResult = typeof AbandonIntentResult.Type;
+export type RejectIntentResult = typeof RejectIntentResult.Type;
+
+/** Why an intent is rejected, and when. */
+export const IntentRejection = Schema.Struct({
+  reason: Schema.String,
+  at: EpochMillis,
+});
+export type IntentRejection = typeof IntentRejection.Type;
 
 /**
  * An intent's suggestion for how it would like to be run, as a browser reads it.
@@ -230,6 +284,96 @@ export const IntentSuggestion = Schema.Struct({
   modelOptions: Schema.NullOr(Schema.Array(ModelOptionSelection)),
 });
 export type IntentSuggestion = typeof IntentSuggestion.Type;
+
+/** How an attempt ran, as the Intents tab and the planner read it (goal-loop slice 5a). */
+export const AttemptRunStatus = Schema.Literals([
+  "running",
+  "succeeded",
+  "failed",
+  "interrupted",
+  "uncertain",
+]);
+export type AttemptRunStatus = typeof AttemptRunStatus.Type;
+
+/**
+ * What became of an attempt's handoff summary.
+ *
+ * - `pending` — asked for; the finishing worker is writing it.
+ * - `stored` — the worker wrote it: {@link IntentAttemptHandoff.summary}.
+ * - `missing` — it could not be had (the session is gone, the harness refused, a timeout):
+ *   {@link IntentAttemptHandoff.reason} says which, and the next worker reads the attempt
+ *   itself with `read_attempt`.
+ * - `not_asked` — none is asked of this attempt: it failed, it was stopped, it recorded a
+ *   positive, or it was the last worker. `reason` says which.
+ */
+export const HandoffState = Schema.Literals([
+  "pending",
+  "stored",
+  "missing",
+  "not_asked",
+]);
+export type HandoffState = typeof HandoffState.Type;
+
+export const IntentAttemptHandoff = Schema.Struct({
+  state: HandoffState,
+  summary: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+});
+export type IntentAttemptHandoff = typeof IntentAttemptHandoff.Type;
+
+/** One steer the main agent delivered into an attempt (goal-loop slice 5a, decision 4). */
+export const AttemptSteerView = Schema.Struct({
+  messageId: Schema.String,
+  roundId: Schema.String,
+  /** The round's place in its goal, from 1; null when the round is not found. */
+  roundNumber: Schema.NullOr(Schema.Int),
+  message: Schema.String,
+  deliveredAt: EpochMillis,
+});
+export type AttemptSteerView = typeof AttemptSteerView.Type;
+
+/** One attempt against an intent, as its details show it. */
+export const IntentAttemptView = Schema.Struct({
+  attemptId: Schema.String,
+  /** Its place among the intent's attempts, from 1, oldest first. */
+  number: Schema.Int,
+  status: AttemptRunStatus,
+  /** The worker of the chain it ran as (0-based), or null for an attempt outside a chain. */
+  chainIndex: Schema.NullOr(Schema.Int),
+  /** What actually ran: the harness instance, the model and the thinking level. */
+  pill: ModelPill,
+  harnessSessionId: Schema.NullOr(Schema.String),
+  startedAt: EpochMillis,
+  endedAt: Schema.NullOr(EpochMillis),
+  /**
+   * Its own result, from the observations it recorded ({@link deriveIntentOutcome}'s rule,
+   * over this attempt's alone), or null when it recorded none.
+   */
+  result: Schema.NullOr(ObservationOutcome),
+  observationCount: Schema.Int,
+  /** The conditions its observations were tested under, joined; empty when it recorded none. */
+  conditions: Schema.String,
+  handoff: Schema.NullOr(IntentAttemptHandoff),
+  /** Set when the operator stopped it with Stop worker…: the reason is optional. */
+  stop: Schema.NullOr(
+    Schema.Struct({ reason: Schema.NullOr(Schema.String), at: EpochMillis }),
+  ),
+  /** Why it failed, for an attempt that failed for a technical reason. */
+  failure: Schema.NullOr(Schema.String),
+  /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */
+  resumedFrom: Schema.NullOr(Schema.String),
+  steers: Schema.Array(AttemptSteerView),
+});
+export type IntentAttemptView = typeof IntentAttemptView.Type;
+
+/** One line of an intent's history (H4): who did what, and when. */
+export const IntentHistoryEntry = Schema.Struct({
+  at: EpochMillis,
+  /** `you` — the operator; `planner` — a planner round; `loop` — the worker chain. */
+  who: Schema.Literals(["you", "planner", "loop"]),
+  text: Schema.String,
+});
+export type IntentHistoryEntry = typeof IntentHistoryEntry.Type;
 
 /** What a browser reads about one intent. */
 export const IntentView = Schema.Struct({
@@ -257,6 +401,23 @@ export const IntentView = Schema.Struct({
   workers: Schema.Array(IntentWorker),
   /** Set while it is `closed_by_planner`: what the main agent cited. */
   closure: Schema.NullOr(IntentClosure),
+  /** Set while it is `rejected`: the operator's reason. */
+  rejection: Schema.NullOr(IntentRejection),
+  /**
+   * The chain its workers run in, in order (goal-loop slice 5a): the main agent's workers —
+   * or the goal's default worker when it chose none — then any the operator suggested.
+   */
+  chain: Schema.Array(IntentWorker),
+  /**
+   * The chain's next worker (0-based) while the chain is running, or null when it is not.
+   * Equal to `chain.length` between the last worker and the outcome.
+   */
+  chainNext: Schema.NullOr(Schema.Int),
+  /** Every attempt against it, oldest first. */
+  attemptList: Schema.Array(IntentAttemptView),
+  history: Schema.Array(IntentHistoryEntry),
+  /** When it reached its current outcome, for a completed intent. */
+  completedAt: Schema.NullOr(EpochMillis),
 });
 export type IntentView = typeof IntentView.Type;
 
@@ -283,12 +444,37 @@ export const IntentDraft = Schema.Struct({
 });
 export type IntentDraft = typeof IntentDraft.Type;
 
-/** What the abandon control submits. The ender is the operator by construction. */
-export const IntentAbandonDraft = Schema.Struct({
-  /** Why, in the operator's words. Empty means none given. */
-  reason: Schema.String,
+/** What Reject… submits. The rejecter is the operator by construction; the reason is required. */
+export const IntentRejectDraft = Schema.Struct({
+  reason: Schema.Trim.check(Schema.isNonEmpty()),
 });
-export type IntentAbandonDraft = typeof IntentAbandonDraft.Type;
+export type IntentRejectDraft = typeof IntentRejectDraft.Type;
+
+/** What Suggest a worker… submits (H4f): a worker for the end of the intent's chain. */
+export const SuggestWorkerDraft = Schema.Struct({
+  definitionId: Schema.NonEmptyString,
+  pill: ModelPill,
+  /** Optional: why this worker. Empty or absent means none given. */
+  why: Schema.optional(Schema.String),
+});
+export type SuggestWorkerDraft = typeof SuggestWorkerDraft.Type;
+
+/** What Stop worker… submits (H4g): the reason is optional. */
+export const StopWorkerDraft = Schema.Struct({
+  reason: Schema.optional(Schema.String),
+});
+export type StopWorkerDraft = typeof StopWorkerDraft.Type;
+
+/**
+ * What Resume in another worker… submits (H4g): the stopped or uncertain attempt to resume
+ * from, and which of the intent's chain workers runs next (0-based). The new attempt gets the
+ * "Next-worker handoff" brief and read-only access to the earlier attempts.
+ */
+export const ResumeIntentDraft = Schema.Struct({
+  fromAttemptId: Schema.NonEmptyString,
+  workerIndex: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type ResumeIntentDraft = typeof ResumeIntentDraft.Type;
 
 /**
  * One untested dimension an observation recorded, as a picker offers it.

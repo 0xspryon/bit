@@ -172,10 +172,14 @@ export const IntentStatusCounts = Schema.Struct({
   proposed: Schema.Int,
   open: Schema.Int,
   claimed: Schema.Int,
-  answered: Schema.Int,
-  abandoned: Schema.Int,
+  /** Completed intents by outcome (goal-loop slice 5a). */
+  completedPositive: Schema.Int,
+  completedInconclusive: Schema.Int,
+  completedNegative: Schema.Int,
   /** Drafts a planner round's main agent closed by citing attempts (goal-loop slice 4a). */
   closedByPlanner: Schema.Int,
+  /** Intents the operator rejected (slice 5a; `abandoned` before it). */
+  rejected: Schema.Int,
 });
 export type IntentStatusCounts = typeof IntentStatusCounts.Type;
 

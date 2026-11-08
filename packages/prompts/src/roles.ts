@@ -20,9 +20,12 @@
  * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
  *   promotes intents, closes drafts that attempts already answer, resolves the operator's
  *   notes, may ask the operator a question (slice 4b), and records the round's
- *   disposition. Endpoint `planner/mcp`, credential `round`.
- * - `worker` — runs one intent and records what it observed. Endpoint `mcp`, credential
- *   `attempt`.
+ *   disposition. It may steer a running worker attempt of its own goal (`steer_attempt`,
+ *   once per attempt per round) and read one (`read_attempt`), and never stops one (slice
+ *   5a). Endpoint `planner/mcp`, credential `round`.
+ * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
+ *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's. Endpoint
+ *   `mcp`, credential `attempt`.
  * - `challenger` — a stage of the planner chain before the main agent (goal-loop slice 4a):
  *   saves drafts and appends suggestions to earlier ones, and reads the graph. It cannot
  *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
@@ -57,8 +60,16 @@ export const ROLE_TOOLS = {
     "list_observations",
     "list_open_questions",
     "list_harnesses",
+    "steer_attempt",
+    "read_attempt",
   ],
-  worker: ["record_observation", "record_asset", "list_assets"],
+  worker: [
+    "record_observation",
+    "record_asset",
+    "list_assets",
+    "list_attempts",
+    "read_attempt",
+  ],
   challenger: [
     "save_draft",
     "append_suggestion",
@@ -115,7 +126,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "main",
     label: "Planner main agent",
     writes:
-      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, and the round's disposition",
+      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, steers into running workers, and the round's disposition",
     tools: ROLE_TOOLS.main,
   },
   {

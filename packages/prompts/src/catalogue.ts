@@ -22,11 +22,11 @@
  *
  * - **Quota probe** (definition): arrives with quotas, goal-loop slice 7.
  * - **Briefs whose moment does not exist yet**, each with the slice that brings its moment:
- *   next-worker handoff, handoff summary request (slice 5); resume after pause, pause
- *   wind-down request (slice 6); quota probe (slice 7). Sent today: the planner round brief,
- *   the planner notes (inside every stage's briefing while a note is unresolved, slice 4b),
- *   the challenger stage brief, the worker attempt brief, and answer the planner's question
- *   (Overview's Answer, slice 4b).
+ *   resume after pause, pause wind-down request (slice 6); quota probe (slice 7). Sent
+ *   today: the planner round brief, the planner notes (inside every stage's briefing while a
+ *   note is unresolved, slice 4b), the challenger stage brief, the worker attempt brief,
+ *   answer the planner's question (Overview's Answer, slice 4b), and the worker chain's
+ *   next-worker handoff and handoff summary request (slice 5a).
  *
  * ## Custom challengers (goal-loop slice 4a)
  *
@@ -102,9 +102,18 @@ import {
   type TemplateSpec,
 } from "./template";
 import {
+  HANDOFF_BRIEF,
+  HANDOFF_BRIEF_SPEC,
+  SUMMARY_REQUEST_BRIEF,
+  SUMMARY_REQUEST_SPEC,
   WORKER_BRIEF,
   WORKER_BRIEF_SPEC,
+  attemptSteerText,
+  handoffBriefValues,
+  summaryRequestValues,
   workerBriefValues,
+  type HandoffBriefInput,
+  type SummaryRequestInput,
   type WorkerBriefInput,
 } from "./worker";
 
@@ -241,7 +250,7 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
       "Runs one intent against the target and records what it observed.",
     moments: [],
     noMomentsNote:
-      "bit sends a worker no opening of its own yet: what it is told is the Worker attempt brief. A worker's own text arrives with goal-loop slice 5.",
+      "bit sends a worker no opening of its own: what it is told is the Worker attempt brief, or the Next-worker handoff when it continues an intent's chain. Its tools include list_attempts and read_attempt, which read the earlier attempts of its own intent and no other.",
   },
 ];
 
@@ -307,6 +316,32 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     kind: "answer-question",
     builtIn: ANSWER_QUESTION_BRIEF,
     ...ANSWER_QUESTION_BRIEF_SPEC,
+  },
+  {
+    id: "next-worker-handoff",
+    name: "Next-worker handoff",
+    description:
+      "What the next worker on an intent is told about the attempt before it: how it ended, its handoff summary and its last requests.",
+    sentWhen:
+      "An attempt ends without a positive result and the intent has another worker, or you resume a stopped attempt in another worker",
+    fromTo: "Worker → next Worker",
+    to: "worker",
+    kind: "worker-handoff",
+    builtIn: HANDOFF_BRIEF,
+    ...HANDOFF_BRIEF_SPEC,
+  },
+  {
+    id: "handoff-summary-request",
+    name: "Handoff summary request",
+    description:
+      "Asks the finishing worker, in its own session, for a summary the next worker continues from.",
+    sentWhen:
+      "An attempt ends without a positive result and the intent has another worker. Skipped when the attempt failed or was stopped: the next worker reads its transcript instead",
+    fromTo: "App → the finishing worker",
+    to: "worker",
+    kind: "handoff-summary-request",
+    builtIn: SUMMARY_REQUEST_BRIEF,
+    ...SUMMARY_REQUEST_SPEC,
   },
 ];
 
@@ -647,4 +682,39 @@ export const answerQuestionMessage = (
       briefSpec("answer-question"),
       answerQuestionValues(input),
     ),
+  });
+
+/** The next worker's message (goal-loop slice 5a): the "Next-worker handoff" brief, in its tag. */
+export const handoffMessage = (
+  template: PromptTemplate,
+  input: HandoffBriefInput,
+): string =>
+  wrapBitMessage({
+    kind: "worker-handoff",
+    framing: render(
+      template,
+      briefSpec("next-worker-handoff"),
+      handoffBriefValues(input),
+    ),
+  });
+
+/** What the finishing worker is asked for its handoff summary (goal-loop slice 5a). */
+export const summaryRequestMessage = (
+  template: PromptTemplate,
+  input: SummaryRequestInput,
+): string =>
+  wrapBitMessage({
+    kind: "handoff-summary-request",
+    framing: render(
+      template,
+      briefSpec("handoff-summary-request"),
+      summaryRequestValues(input),
+    ),
+  });
+
+/** A steer from the main agent into a running attempt, in its own tag (decision 4). */
+export const attemptSteerMessage = (message: string): string =>
+  wrapBitMessage({
+    kind: "attempt-steer",
+    framing: attemptSteerText(neutraliseTag(message)),
   });

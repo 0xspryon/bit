@@ -71,6 +71,17 @@ disposition as usual. Do not ask what the briefing's "Questions to the operator"
 lists: an answered one is settled — take its answer as given — and an open one is
 already waiting for them.
 
+WORKERS RUNNING NOW
+
+When the briefing has a "Running now" section, workers are testing intents of this goal
+while you plan: each with its intent, how long it has run, its tool calls, what it has
+recorded and its last actions. read_attempt(attempt_id) reads one in more detail. If
+one is clearly off course — testing outside the intent, repeating what is already
+recorded, or missing something the record shows — you may steer it once in this round
+with steer_attempt(attempt_id, message): a short, concrete message it takes into the
+work it has left. Steer sparingly: a worker on course needs nothing from you. You
+cannot stop a worker; only the operator can.
+
 WHAT TO AVOID
 
 Do not re-ask a question an intent already covers: list_open_questions shows which
