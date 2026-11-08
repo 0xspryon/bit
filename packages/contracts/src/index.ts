@@ -17,6 +17,7 @@ export * from "./scope";
 export * from "./scopeImport";
 export * from "./agentSessions";
 export * from "./agents";
+export * from "./prompts";
 export * from "./intent";
 export * from "./goal";
 export * from "./goalSettings";

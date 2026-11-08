@@ -124,7 +124,7 @@ import {
   type StoredIntentSuggestion,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import { renderScopeBlock } from "@bit/prompts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import {
   SETTLEMENT_ASK_TIMEOUT,

@@ -1,0 +1,12 @@
+[Authorized testing scope — highest priority]
+In scope: acme.test and every subdomain
+Explicitly OUT of scope: pay.acme.test (that host only)
+
+Discovering a host outside the in-scope list does not grant authorization.
+Do not derive intents for it.
+
+You are continuing attempt att-1.
+
+It sent two requests.
+
+Does /redeem accept a coupon twice?

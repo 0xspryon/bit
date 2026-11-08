@@ -1,0 +1,123 @@
+/**
+ * The roles an agent definition can have, and **the single source of each role's MCP tools**.
+ *
+ * ## A prompt can never grant a tool
+ *
+ * A role's tools come from this list and nothing else. The server builds each role's MCP
+ * endpoint from it (`apps/server/src/mcp/roleToolkit.ts`: one toolkit per role, its tools
+ * taken from {@link ROLE_TOOLS} in this order) and mints the role's credential for that
+ * endpoint; Target settings shows the list read-only (A10 T3), generated from here. What a
+ * definition's text says about tools changes none of it. A test on the server fails if a
+ * name listed here has no handler, or a handler is not listed here.
+ *
+ * ## The roles
+ *
+ * - `importer` — reads a program's pages and writes the scope it finds (D13). Endpoint
+ *   `importer/mcp`, credential `importer`.
+ * - `goal` — the goal chat's agent: steers the planner and reads the record; it cannot
+ *   create an intent or end the goal. Endpoint `goal/mcp`, credential `goal`.
+ * - `main` — the planner round's main agent: creates intents and records the round's
+ *   disposition. Endpoint `planner/mcp`, credential `round`.
+ * - `worker` — runs one intent and records what it observed. Endpoint `mcp`, credential
+ *   `attempt`.
+ * - `challenger` — a stage of the planner chain before the main agent. **No flow runs one
+ *   yet** (goal-loop slice 4), so it has no tools, no endpoint and no text: it exists so a
+ *   goal's settings can name it.
+ *
+ * Browser-safe: no imports beyond the contracts.
+ */
+import type { PromptRole } from "@bit/contracts";
+
+/** Each role's MCP tools, by bare name, in the order its endpoint lists them. */
+export const ROLE_TOOLS = {
+  importer: ["add_scope_entry", "record_imported_asset", "read_scope"],
+  goal: [
+    "steer_planner",
+    "wake_planner",
+    "get_goal_briefing",
+    "list_intents",
+    "list_attempts",
+    "list_observations",
+    "list_open_questions",
+  ],
+  main: [
+    "add_intent",
+    "record_round_disposition",
+    "list_intents",
+    "list_observations",
+    "list_open_questions",
+    "list_harnesses",
+  ],
+  worker: ["record_observation", "record_asset", "list_assets"],
+  challenger: [],
+} as const satisfies Record<PromptRole, readonly string[]>;
+
+/** One role's tool names, as a type. */
+export type RoleToolName<Role extends PromptRole> =
+  (typeof ROLE_TOOLS)[Role][number];
+
+/**
+ * The credential kind a role's session is minted as, which is the MCP endpoint that admits
+ * it. Spelled as the server's `CallerContext` tags; `undefined` for a role with no endpoint.
+ */
+export const ROLE_CALLER = {
+  importer: "importer",
+  goal: "goal",
+  main: "round",
+  worker: "attempt",
+  challenger: undefined,
+} as const satisfies Record<PromptRole, string | undefined>;
+
+/** What the browser shows of a role. */
+export interface RoleSpec {
+  readonly id: PromptRole;
+  /** Its name in the index's Role column and on the role chip. */
+  readonly label: string;
+  /** What it can write, in one line: the agent chip's list shows it (`AgentView.writes`). */
+  readonly writes: string;
+  readonly tools: readonly string[];
+}
+
+/** Every role, in the order the index groups them. */
+export const ROLES: readonly RoleSpec[] = [
+  {
+    id: "importer",
+    label: "Importer",
+    writes:
+      "Scope entries and the hosts they name, from the program pages you give it",
+    tools: ROLE_TOOLS.importer,
+  },
+  {
+    id: "goal",
+    label: "Goal agent",
+    writes: "Steers for the planner; it reads the goal's record and creates nothing",
+    tools: ROLE_TOOLS.goal,
+  },
+  {
+    id: "main",
+    label: "Planner main agent",
+    writes: "Intents, and the round's disposition",
+    tools: ROLE_TOOLS.main,
+  },
+  {
+    id: "challenger",
+    label: "Challenger",
+    writes: "Nothing yet: no flow runs a challenger",
+    tools: ROLE_TOOLS.challenger,
+  },
+  {
+    id: "worker",
+    label: "Worker",
+    writes: "Observations, and the assets it finds",
+    tools: ROLE_TOOLS.worker,
+  },
+];
+
+/** One role's spec. */
+export const roleSpec = (role: PromptRole): RoleSpec =>
+  ROLES.find((spec) => spec.id === role) ?? {
+    id: role,
+    label: role,
+    writes: "",
+    tools: [],
+  };

@@ -24,6 +24,7 @@
         "@anthropic-ai/claude-agent-sdk": "0.3.310",
         "@bit/contracts": "workspace:*",
         "@bit/env": "workspace:*",
+        "@bit/prompts": "workspace:*",
         "@effect/sql-sqlite-bun": "4.0.6",
         "@opencode/client": "2.2.5",
         "@opencode/schema": "2.2.5",
@@ -37,6 +38,7 @@
       "name": "@bit/web",
       "dependencies": {
         "@bit/contracts": "workspace:*",
+        "@bit/prompts": "workspace:*",
         "@fontsource-variable/inter": "5.3.0",
         "@fontsource/ibm-plex-mono": "5.3.0",
         "@shikijs/core": "4.6.0",
@@ -84,6 +86,15 @@
         "@types/bun": "1.4.3",
       },
     },
+    "packages/prompts": {
+      "name": "@bit/prompts",
+      "dependencies": {
+        "@bit/contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.3",
+      },
+    },
   },
   "overrides": {
     "effect": "4.0.6",
@@ -118,6 +129,8 @@
     "@bit/contracts": ["@bit/contracts@workspace:packages/contracts"],
 
     "@bit/env": ["@bit/env@workspace:packages/env"],
+
+    "@bit/prompts": ["@bit/prompts@workspace:packages/prompts"],
 
     "@bit/server": ["@bit/server@workspace:apps/server"],
 

@@ -145,7 +145,7 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import { renderScopeBlock } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {

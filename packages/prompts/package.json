@@ -1,0 +1,19 @@
+{
+  "name": "@bit/prompts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@bit/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3"
+  }
+}

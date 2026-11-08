@@ -115,7 +115,7 @@ import {
   assembleSteerPrompt,
   type AssembledRoundPrompt,
 } from "./roundPrompt";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import { renderScopeBlock } from "@bit/prompts";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
 import { FleetStore } from "../persistence/fleet";
 import * as identifier from "../persistence/identifier";

@@ -77,7 +77,7 @@ import {
   type PlanRefused,
 } from "./planSupervisor";
 import { assembleRoundPrompt, roundPromptOverhead } from "./roundPrompt";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import { renderScopeBlock } from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
