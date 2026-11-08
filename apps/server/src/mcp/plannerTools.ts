@@ -119,6 +119,11 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "stale",
       "unavailable",
       "invalid",
+      "unknown_draft",
+      "draft_used",
+      "own_draft",
+      "worker_stage",
+      "citation",
     ]),
     detail: Schema.String,
     /**
@@ -138,6 +143,19 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
 }
 
 /** A refusal with no duplicate to name, which is all of them but one. */
+/** The chain store's reasons that a planner tool answers with as they are (fix 1, L5). */
+export const CHAIN_REASONS = [
+  "invalid",
+  "conflict",
+  "unauthorized",
+  "stale",
+  "unknown_draft",
+  "draft_used",
+  "own_draft",
+  "worker_stage",
+  "citation",
+] as const;
+
 const refused = (
   reason: Exclude<PlannerToolRefused["reason"], "duplicate">,
   detail: string,
@@ -801,13 +819,8 @@ const asRefusal = (error: {
       return refused(
         error.reason === "limit"
           ? "budget_spent"
-          : error.reason === "invalid"
-            ? "invalid"
-            : error.reason === "conflict"
-              ? "conflict"
-              : error.reason === "unauthorized"
-                ? "unauthorized"
-                : "stale",
+          : (CHAIN_REASONS.find((reason) => reason === error.reason) ??
+              "stale"),
         error.detail ?? error.message ?? "that write was refused",
       );
     case "RoundIntentRefused":

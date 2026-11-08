@@ -1028,6 +1028,8 @@ describe("a challenger stage's grant is its tool list", () => {
     // A retry replays: nothing saved twice.
     const again = await draft(1);
     expect(again.data["replayed"]).toBe(true);
+    expect(again.data["limit"]).toBe(2);
+    expect(again.data["limit"]).toBe(2);
     expect((await draft(2)).isError).toBe(false);
     const third = await draft(3);
     expect(third.isError).toBe(true);
@@ -1039,7 +1041,7 @@ describe("a challenger stage's grant is its tool list", () => {
       text: "narrow it",
     });
     expect(own.isError).toBe(true);
-    expect(own.data["reason"]).toBe("invalid");
+    expect(own.data["reason"]).toBe("own_draft");
 
     // The stage ends: its writes are refused durably, before any credential is revoked.
     await runtime.runPromise(
@@ -1085,6 +1087,7 @@ describe("a challenger stage's grant is its tool list", () => {
       chainRoundToken,
     );
     expect(wrongWorker.isError).toBe(true);
+    expect(wrongWorker.data["reason"]).toBe("worker_stage");
     const closed = await callPlanner(
       "close_draft",
       {
@@ -1096,8 +1099,9 @@ describe("a challenger stage's grant is its tool list", () => {
       },
       chainRoundToken,
     );
-    // attempt-1 is under another goal, so citing it is refused.
+    // attempt-1 is under another goal, so citing it is refused, with its own reason.
     expect(closed.isError).toBe(true);
+    expect(closed.data["reason"]).toBe("citation");
 
     const intents = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>

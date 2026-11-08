@@ -195,6 +195,34 @@ as always. The instruction is:
 ${directive}
 `;
 
+/**
+ * The goal agent's steers sent while this round's challengers ran (goal-loop slice 4a, fix
+ * 1): a steer never reaches a challenger; it waits here for the main agent, in order.
+ */
+export const queuedSteersText = (steers: readonly string[]): string =>
+  `${STEER_PROMPT_MARKER}${steers.length === 1 ? "" : "S"}
+
+While this round's challengers ran, the goal's own agent — the operator's
+conversation about this goal — sent ${steers.length === 1 ? "an instruction" : `${String(steers.length)} instructions`} for you, the main
+agent. Take ${steers.length === 1 ? "it" : "them"} into account within the rules above, and say in your
+disposition what you did with ${steers.length === 1 ? "it" : "them"}.
+
+${steers.map((steer, index) => (steers.length === 1 ? steer : `${String(index + 1)}. ${steer}`)).join("\n\n")}
+`;
+
+/** The directive block: the round's opening directive, then any queued steers. */
+export const directiveBlockFor = (input: {
+  readonly directive?: string | undefined;
+  readonly queuedSteers?: readonly string[] | undefined;
+}): string => {
+  const queued = input.queuedSteers ?? [];
+  const parts = [
+    ...(input.directive === undefined ? [] : [directiveBlock(input.directive)]),
+    ...(queued.length === 0 ? [] : [queuedSteersText(queued)]),
+  ];
+  return parts.join("\n");
+};
+
 /* ── A challenger ────────────────────────────────────────────────────────── */
 
 export const CHALLENGER_OPENING_SPEC: TemplateSpec = {
@@ -404,6 +432,8 @@ export interface RoundPromptInput {
   readonly directive?: string | undefined;
   /** The scope block (`renderScopeBlock`), or nothing when this target has none. */
   readonly scopeBlock?: string | undefined;
+  /** Steers the goal agent sent while the challengers ran, for the main agent, in order. */
+  readonly queuedSteers?: readonly string[] | undefined;
 }
 
 /** The main agent's opening values for one round. */
@@ -417,8 +447,7 @@ export const mainOpeningValues = (input: RoundPromptInput) => ({
     data_rule: `${PLANNER_DATA_RULE}\n`,
     // The block owns the blank line after it, so its absence takes that line with it.
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
-    directive:
-      input.directive === undefined ? "" : directiveBlock(input.directive),
+    directive: directiveBlockFor(input),
   },
 });
 

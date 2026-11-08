@@ -246,11 +246,14 @@ export const STEER_PLANNER_DESCRIPTION = [
   "Tell the planner what to take into account. This is how anything the operator",
   "wants investigated actually becomes work: you do not create intents yourself.",
   "",
-  "If a planner round is working this goal right now, the directive is injected into",
-  "that round's own session, so it keeps everything it already has — the briefing it",
-  "was given, the intents it has added, its budget. If no round is running, a new one",
-  "is opened and your directive is part of the prompt it starts with. The result says",
-  "which of the two happened; both are a real answer and neither needs a follow-up.",
+  "A round is a chain: challengers draft first, then the round's MAIN AGENT decides what",
+  "runs. A directive only ever goes to the main agent. If its main agent is working now,",
+  "the directive is injected into its session. If the round's challengers are still",
+  "running, the directive is QUEUED for that round's main agent and is part of the",
+  "message it starts with — challengers never see it. If no round is running, a new one",
+  "is opened and your directive is part of its main agent's opening. The result's `how`",
+  "says which happened (steered, queued or opened); each is a real answer and none needs",
+  "a follow-up. Tell the operator plainly, e.g. 'queued for the main agent of round 3'.",
   "",
   "urgency decides what happens to work already in flight.",
   "  queued     — the default. The round finishes the tool call or the reasoning it is",
@@ -302,14 +305,17 @@ export const SteerPlannerArgs = Schema.Struct({
 export const SteerPlannerOutcome = Schema.Struct({
   /** The round the directive reached, whether it was live or opened for it. */
   round_id: Schema.String,
+  /** That round's number in the goal, from 1, for "queued for the main agent of round N". */
+  round_number: Schema.optional(Schema.Int),
   goal_id: Schema.String,
   /**
    * Which branch was taken.
    *
-   * `steered` — a round was live and the directive went into its session.
+   * `steered` — a round's main agent was working and the directive went into its session.
+   * `queued` — a round's challengers were running; the directive waits for its main agent.
    * `opened` — no round was live, so one was opened whose prompt carries the directive.
    */
-  how: Schema.Literals(["steered", "opened"]),
+  how: Schema.Literals(["steered", "opened", "queued"]),
   urgency: Schema.Literals(["queued", "preemptive"]),
   /**
    * False when this `operation_id` had already reached the planner: nothing was sent again.
@@ -954,7 +960,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                * forgotten on the other, which is the shape of the defect this fixes. A failure is
                * reported rather than raised; the caller decides what to say about it.
                */
-              const record = (how: "steered" | "opened", roundId: string) =>
+              const record = (
+                how: "steered" | "opened" | "queued",
+                roundId: string,
+              ) =>
                 Effect.result(
                   onCallersStore(stores, caller.targetId, (store) =>
                     store.recordRoundSteer(caller, {
@@ -1008,7 +1017,23 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               }
 
               const steered = attempt.success;
-              const recorded = yield* record("steered", steered.roundId);
+              const how: "queued" | "steered" =
+                steered._tag === "queued" ? "queued" : "steered";
+              // The round's place in the goal, so the agent can say "round N".
+              const roundNumber = yield* Effect.result(
+                onCallersStore(stores, caller.targetId, (store) =>
+                  Effect.map(store.roundsForGoal(caller.goalId), (rounds) =>
+                    Math.max(
+                      1,
+                      rounds.length -
+                        rounds.findIndex(
+                          (round) => round.roundId === steered.roundId,
+                        ),
+                    ),
+                  ),
+                ),
+              );
+              const recorded = yield* record(how, steered.roundId);
               if (recorded._tag === "Failure") {
                 yield* Effect.logError(
                   "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
@@ -1023,8 +1048,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               }
               return {
                 round_id: steered.roundId,
+                ...(roundNumber._tag === "Success"
+                  ? { round_number: roundNumber.success }
+                  : {}),
                 goal_id: caller.goalId,
-                how: "steered" as const,
+                how,
                 urgency,
                 delivered: steered.delivered,
                 recorded: recorded._tag === "Success",

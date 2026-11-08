@@ -73,6 +73,10 @@ export const decodeRoundChain = Schema.decodeUnknownOption(RoundChainJson);
  * - `invalid` — the draft named does not exist in this round, or is the caller's own;
  * - `limit` — the stage has saved as many drafts as the round allows;
  * - `conflict` — an operation id reused with different input.
+ * - `unknown_draft`, `draft_used`, `own_draft` — the draft named is not this round's, was
+ *   already promoted or closed, or is the caller's own (fix 1, L5: one code per rule);
+ * - `worker_stage` — a worker stage that did not draft or change the intent;
+ * - `citation` — a closed draft cites no attempt, or one outside the goal.
  */
 export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
   "ChainWriteRefused",
@@ -83,6 +87,11 @@ export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
       "invalid",
       "limit",
       "conflict",
+      "unknown_draft",
+      "draft_used",
+      "own_draft",
+      "worker_stage",
+      "citation",
     ]),
     detail: Schema.String,
   },
@@ -641,7 +650,22 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
             roundId: writer.roundId,
             stage: writer.stage,
           }).pipe(Effect.mapError(dbFailure("transaction")));
-          return { draftId, replayed: true, saved: count.saved, limit: 0 };
+          // The round's real limit, read without the stage's fences: a retry after the
+          // stage ended still answers what the stage was allowed (fix 1, L10).
+          const row = yield* selectAuthority({
+            roundId: writer.roundId,
+            stage: writer.stage,
+          }).pipe(Effect.mapError(dbFailure("transaction")));
+          const chain =
+            Option.isNone(row) || row.value.chain === null
+              ? Option.none()
+              : decodeRoundChain(row.value.chain);
+          return {
+            draftId,
+            replayed: true,
+            saved: count.saved,
+            limit: Option.isSome(chain) ? chain.value.intentsPerRound : 0,
+          };
         }
         const { limit } = yield* checkStage(writer, "save a draft");
         const count = yield* DraftCount({
@@ -731,13 +755,13 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         }).pipe(Effect.mapError(dbFailure("transaction")));
         if (Option.isNone(draft)) {
           return yield* new ChainWriteRefused({
-            reason: "invalid",
+            reason: "unknown_draft",
             detail: `no draft ${input.draftId} was saved in this round; read_drafts lists the drafts you may suggest on`,
           });
         }
         if (draft.value.stage >= writer.stage) {
           return yield* new ChainWriteRefused({
-            reason: "invalid",
+            reason: "own_draft",
             detail: `draft ${input.draftId} is this stage's own; suggestions go on an EARLIER stage's draft. Save a new draft instead, or change nothing`,
           });
         }

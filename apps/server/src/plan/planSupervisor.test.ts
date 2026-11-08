@@ -611,6 +611,11 @@ const readAfterShutdown = (root: string) => {
           "SELECT goal_id, harness_session_id FROM planner_lineages",
         )
         .all(),
+      stages: database
+        .query<{ status: string; failure: string | null }, []>(
+          "SELECT status, failure FROM round_stages ORDER BY round_id, stage",
+        )
+        .all(),
     };
   } finally {
     database.close();
@@ -1948,6 +1953,10 @@ describe("stopping a round", () => {
       "plan.round.started",
       "plan.round.settled",
     ]);
+    // Said as what it was: the server stopping, not an operator's Stop round.
+    expect(rows.stages.map((stage) => [stage.status, stage.failure])).toEqual([
+      ["interrupted", "the server stopped while this stage ran"],
+    ]);
     const credentials = await registry;
     expect(
       await Effect.runPromise(
@@ -2772,6 +2781,120 @@ describe("a round runs its chain", () => {
     );
     expect(recorder.options).toEqual([[{ id: "effort", value: "high" }]]);
     expect(stages[0]?.ran?.thinking).toBe("high");
+    await runtime.dispose();
+  });
+
+  test("a steer while a challenger runs is queued for the main agent's opening; while the main agent runs it reaches its session", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_steer");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_steer"), (stored) =>
+              store.saveGoalSettings(
+                "goal_steer",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "Draft.",
+                      pill: { harness: null, model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const queued = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-1",
+        });
+        const again = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-1",
+        });
+        yield* release(started.harnessSessionId);
+        const stages = yield* waitFor(
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.roundStages(started.roundId),
+            ),
+          ).pipe(Effect.orDie),
+          (each) => each[1]?.status === "running",
+        );
+        const steered = yield* waitFor(
+          planner
+            .steer({
+              goalId: "goal_steer",
+              directive: "And the coupon after that.",
+              urgency: "queued",
+              messageId: "msg-2",
+            })
+            .pipe(Effect.orDie),
+          (answer) => answer._tag === "steered",
+        );
+        const mainMessage = yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.stageMessage(started.roundId, 2),
+          ),
+        ).pipe(Effect.orDie);
+        const challengerMessage = yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.stageMessage(started.roundId, 1),
+          ),
+        ).pipe(Effect.orDie);
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const after = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Too late.",
+          urgency: "queued",
+          messageId: "msg-3",
+        });
+        return {
+          queued,
+          again,
+          steered,
+          mainMessage,
+          challengerMessage,
+          mainSession: stages[1]?.harnessSessionId,
+          after,
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.queued._tag).toBe("queued");
+    expect(outcome.again).toMatchObject({ _tag: "queued", delivered: false });
+    expect(outcome.mainMessage).toContain("Look at the refund path first.");
+    expect(outcome.mainMessage?.split("Look at the refund path first.").length).toBe(2);
+    expect(outcome.challengerMessage).not.toContain("refund path");
+    expect(outcome.steered).toMatchObject({
+      _tag: "steered",
+      harnessSessionId: outcome.mainSession,
+    });
+    // Only the one steered while the main agent ran went in as a steer, into its session.
+    expect(
+      recorder.steers.map((each) => `${each.sessionId}:${each.messageId}`),
+    ).toEqual([`${outcome.mainSession ?? ""}:msg-2`]);
+    expect(outcome.after._tag).toBe("noLiveRound");
     await runtime.dispose();
   });
 

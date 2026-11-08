@@ -4344,14 +4344,14 @@ const makeStore = Effect.fnUntraced(function* () {
         const drafts = yield* chainOperations.roundDrafts(planner.roundId);
         const draft = drafts.find((each) => each.draftId === promotion.draftId);
         if (draft === undefined) {
-          return yield* new MutationError({
-            reason: "invalid",
+          return yield* new ChainWriteRefused({
+            reason: "unknown_draft",
             detail: `no draft ${promotion.draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts, and nothing was created`,
           });
         }
         if (draft.intentId !== null) {
-          return yield* new MutationError({
-            reason: "invalid",
+          return yield* new ChainWriteRefused({
+            reason: "draft_used",
             detail: `draft ${promotion.draftId} was already promoted or closed as intent ${draft.intentId}; a draft becomes at most one intent, and nothing was created`,
           });
         }
@@ -4367,8 +4367,8 @@ const makeStore = Effect.fnUntraced(function* () {
       for (const number of promotion.workerStages) {
         const stage = stages.find((each) => each.stage === number);
         if (stage === undefined || !allowed.has(number)) {
-          return yield* new MutationError({
-            reason: "invalid",
+          return yield* new ChainWriteRefused({
+            reason: "worker_stage",
             detail: `stage ${String(number)} may not run this intent: its workers are picked from the stage that drafted it, the stages that appended a suggestion to it, and your own (${[...allowed].sort((a, b) => a - b).join(", ") || "none"}). Leave worker_stages empty for the goal's default worker. Nothing was created`,
           });
         }
@@ -4459,20 +4459,20 @@ const makeStore = Effect.fnUntraced(function* () {
           const drafts = yield* chainOperations.roundDrafts(planner.roundId);
           const draft = drafts.find((each) => each.draftId === input.draftId);
           if (draft === undefined) {
-            return yield* new MutationError({
-              reason: "invalid",
+            return yield* new ChainWriteRefused({
+              reason: "unknown_draft",
               detail: `no draft ${input.draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts`,
             });
           }
           if (draft.intentId !== null) {
-            return yield* new MutationError({
-              reason: "invalid",
+            return yield* new ChainWriteRefused({
+              reason: "draft_used",
               detail: `draft ${input.draftId} was already promoted or closed as intent ${draft.intentId}`,
             });
           }
           if (input.attemptIds.length === 0) {
-            return yield* new MutationError({
-              reason: "invalid",
+            return yield* new ChainWriteRefused({
+              reason: "citation",
               detail:
                 "closing a draft cites the attempts already in the graph that answer it; name at least one attempt id (list_intents and list_observations show them)",
             });
@@ -4486,8 +4486,8 @@ const makeStore = Effect.fnUntraced(function* () {
               Effect.mapError(asDatabaseError("transaction")),
             );
             if (found[0]?.goal_id !== planner.goalId) {
-              return yield* new MutationError({
-                reason: "invalid",
+              return yield* new ChainWriteRefused({
+                reason: "citation",
                 detail: `'${attemptId}' is not an attempt under this goal; cite the attempts whose observations answer the draft`,
               });
             }
@@ -8084,7 +8084,7 @@ const makeStore = Effect.fnUntraced(function* () {
      * round must not reach it a second time as a steer, and a caller replaying the receipt
      * has to be told which of the two happened the first time.
      */
-    how: Schema.Literals(["steered", "opened"]),
+    how: Schema.Literals(["steered", "opened", "queued"]),
     urgency: Schema.Literals(["queued", "preemptive"]),
     messageId: Schema.String,
     steeredAt: Schema.Finite,
@@ -8163,7 +8163,7 @@ const makeStore = Effect.fnUntraced(function* () {
       input: {
         readonly operationId: string;
         readonly roundId: string;
-        readonly how: "steered" | "opened";
+        readonly how: "steered" | "opened" | "queued";
         readonly urgency: "queued" | "preemptive";
         readonly messageId: string;
       },
@@ -8220,7 +8220,8 @@ const makeStore = Effect.fnUntraced(function* () {
             // The event, on the `steered` branch only: an `opened` round was not
             // redirected and an event saying it was would be the one claim a later reader
             // cannot check against anything else.
-            if (input.how === "steered") {
+            // A queued steer (slice 4a, fix 1) redirects the round's main agent too.
+            if (input.how !== "opened") {
               yield* appendEvent({
                 kind: "plan.round.steered",
                 targetId: agent.targetId,
@@ -8240,6 +8241,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   goalId: agent.goalId,
                   urgency: input.urgency,
                   messageId: input.messageId,
+                  queued: input.how === "queued",
                 },
                 recordedAt: steeredAt,
               });
@@ -9795,7 +9797,11 @@ export class ObservationStore extends Context.Service<
           /** How many intents it has now added, this one included. */
           readonly intentsAdded: number;
         },
-        MutationError | RoundIntentRefused | DatabaseError | StoredRowError
+        | MutationError
+        | RoundIntentRefused
+        | ChainWriteRefused
+        | DatabaseError
+        | StoredRowError
       >;
       /**
        * Creates a goal, receipt-keyed like {@link addIntent}. See the implementation for
@@ -10300,7 +10306,7 @@ export class ObservationStore extends Context.Service<
            * the receipt, because a round that started with the directive in its prompt was
            * never redirected. Both are the operation's one delivery.
            */
-          readonly how: "steered" | "opened";
+          readonly how: "steered" | "opened" | "queued";
           readonly urgency: "queued" | "preemptive";
           readonly messageId: string;
         },
@@ -10308,7 +10314,7 @@ export class ObservationStore extends Context.Service<
         {
           readonly roundId: string;
           readonly goalId: string;
-          readonly how: "steered" | "opened";
+          readonly how: "steered" | "opened" | "queued";
           readonly urgency: "queued" | "preemptive";
           readonly messageId: string;
           readonly steeredAt: number;
@@ -10329,7 +10335,7 @@ export class ObservationStore extends Context.Service<
         | {
             readonly roundId: string;
             readonly goalId: string;
-            readonly how: "steered" | "opened";
+            readonly how: "steered" | "opened" | "queued";
             readonly urgency: "queued" | "preemptive";
             readonly messageId: string;
             readonly steeredAt: number;

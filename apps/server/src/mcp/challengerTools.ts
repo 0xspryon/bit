@@ -26,6 +26,7 @@ import {
   ListOpenQuestions,
   PlannerToolRefused,
   ReadDrafts,
+  CHAIN_REASONS,
   graphReads,
   readDraftsOf,
 } from "./plannerTools";
@@ -144,12 +145,7 @@ const asRefusal = (error: {
     const reason =
       error.reason === "limit"
         ? "budget_spent"
-        : error.reason === "invalid" ||
-            error.reason === "conflict" ||
-            error.reason === "unauthorized" ||
-            error.reason === "stale"
-          ? error.reason
-          : "stale";
+        : (CHAIN_REASONS.find((known) => known === error.reason) ?? "stale");
     return new PlannerToolRefused({
       reason,
       detail: error.detail ?? "that write was refused",
