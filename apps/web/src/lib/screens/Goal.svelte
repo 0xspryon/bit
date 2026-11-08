@@ -125,7 +125,11 @@
 
     <div
       id="goal-panel"
-      class={["panel", tab === "settings" && "settings"]}
+      class={[
+        "panel",
+        tab === "settings" && "settings",
+        tab === "planner" && "flush",
+      ]}
       role="tabpanel"
       aria-labelledby="goal-tab-{tab}"
     >
@@ -134,7 +138,7 @@
       {:else if tab === "chat"}
         <div class="narrow"><GoalAgentChat {app} /></div>
       {:else if tab === "planner"}
-        <div class="wide"><PlannerTab {app} /></div>
+        <PlannerTab {app} />
       {:else if tab === "intents"}
         <div class="narrow stack">
           {#if goal.status === "running"}
@@ -251,11 +255,14 @@
   .panel.settings {
     padding-bottom: 0;
   }
+  /* The Planner tab is the whole body: its round list runs full height (A9 H3). */
+  .panel.flush {
+    display: flex;
+    padding: 0;
+    overflow: hidden;
+  }
   .narrow {
     max-width: 760px;
-  }
-  .wide {
-    max-width: 1180px;
   }
   .stack {
     display: flex;

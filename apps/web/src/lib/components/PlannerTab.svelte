@@ -15,10 +15,19 @@
    *
    * Worker stops are not stage output and have no row here yet: nothing stops a worker on
    * the planner's behalf until a later slice gives it that tool.
+   *
+   * **Layout and keyboard (fix 1, H3, L7, M1).** The round list runs the tab's full height
+   * under Plan next; the round's heading, the stage's panel tabs and Stop round share one
+   * toolbar; the stepper's stages carry the design's status icons. The stepper and the
+   * panel tabs are each an ARIA tablist with a roving tabindex: the arrows, Home and End
+   * move the selection and focus together. Stop round puts focus on Plan next once the round
+   * is stopped, or on the round's heading when Plan next is not offered — never the page.
+   * Not yet: the T9 opening preview.
    */
   import { bareToolName, bitMcpServerName } from "@bit/contracts";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
+  import { IconCheck, IconClose, IconLock, IconPlay } from "../icons";
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
   import Markdown from "./Markdown.svelte";
@@ -125,6 +134,64 @@
     }
   };
 
+  /** Where an arrow key, Home or End moves a tablist's selection to; `undefined` for others. */
+  const tabTarget = (
+    key: string,
+    at: number,
+    count: number,
+  ): number | undefined => {
+    if (count === 0) return undefined;
+    switch (key) {
+      case "ArrowRight":
+        return (at + 1) % count;
+      case "ArrowLeft":
+        return (at - 1 + count) % count;
+      case "Home":
+        return 0;
+      case "End":
+        return count - 1;
+      default:
+        return undefined;
+    }
+  };
+  const onStepKey = (event: KeyboardEvent): void => {
+    const to = tabTarget(
+      event.key,
+      stages.findIndex((each) => each.stage === stage?.stage),
+      stages.length,
+    );
+    const next = to === undefined ? undefined : stages[to];
+    if (next === undefined) return;
+    event.preventDefault();
+    view.pickStage(next);
+    void tick().then(() =>
+      document.getElementById(`stage-step-${String(next.stage)}`)?.focus(),
+    );
+  };
+  const onPanelKey = (event: KeyboardEvent): void => {
+    const to = tabTarget(event.key, panels.indexOf(panel), panels.length);
+    const next = to === undefined ? undefined : panels[to];
+    if (next === undefined) return;
+    event.preventDefault();
+    view.panel = next;
+    void tick().then(() =>
+      document.getElementById(`stage-tab-${next}`)?.focus(),
+    );
+  };
+
+  let side: HTMLElement | undefined = $state();
+  let roundHeading: HTMLElement | undefined = $state();
+  /** Stop round, then focus on Plan next, or the round's heading (M1). */
+  const stop = async (roundId: string): Promise<void> => {
+    await app.stopRound(roundId);
+    await tick();
+    const next = side?.querySelector<HTMLButtonElement>(
+      ".side-head button:not(:disabled)",
+    );
+    if (next !== null && next !== undefined) next.focus();
+    else roundHeading?.focus();
+  };
+
   /** A stage's tool, without bit's MCP namespacing (`bit-<round>-s<n>`). */
   let serverName = $derived(
     selected === undefined || stage === undefined
@@ -154,381 +221,461 @@
 <section class="planner" aria-labelledby="planner-heading">
   <h2 id="planner-heading" class="sr-only">Planner</h2>
 
-  <div class="bar">
-    {#if goal !== undefined && goal.status === "running"}
-      <Button
-        variant="primary"
-        loading={app.planStarting}
-        disabled={inFlight !== undefined}
-        title={inFlight === undefined
-          ? undefined
-          : "A round is planning this goal; one planner works a goal at a time."}
-        onclick={() => void app.plan()}
-      >
-        {app.planStarting ? "Opening a round…" : "Plan next"}
-      </Button>
-      <span class="hint">uses the planner chain in Settings</span>
-    {:else if goal !== undefined && goal.status === "paused"}
-      <span class="hint"
-        >This goal is paused: it starts no new rounds until it is resumed.</span
-      >
-    {:else if goal !== undefined}
-      <span class="hint"
-        >This goal is finished, so no further rounds are opened on it. Its
-        rounds are below.</span
-      >
-    {/if}
-  </div>
-
-  {#if app.planDetail !== ""}
-    <p class="error" role="alert">{app.planDetail}</p>
-    {#if app.planRefusalSize !== undefined && app.planRefusalCeiling !== undefined}
-      <p class="hint">
-        The briefing is {number.format(app.planRefusalSize)} characters, over the
-        {number.format(app.planRefusalCeiling)}-character ceiling. No round was
-        opened: a planner is never given a shortened briefing.
-      </p>
-    {/if}
-  {/if}
-
-  {#if app.planRoundsState === "failed"}
-    <p class="error" role="alert">{app.planRoundsDetail}</p>
-  {:else if rounds.length === 0}
-    <p class="hint" role="status">
-      {app.planRoundsState === "loading"
-        ? "Reading this goal's rounds…"
-        : "No round has been opened on this goal yet."}
-    </p>
-  {:else}
-    <div class="layout">
-      <ol class="rounds" aria-label="Rounds">
-        {#each rounds as round (round.roundId)}
-          {@const chosen = round.roundId === selected?.roundId}
-          <li>
-            <button
-              type="button"
-              class={["round", chosen && "chosen"]}
-              aria-current={chosen ? "true" : undefined}
-              onclick={() => {
-                view.pickRound(round.roundId);
-              }}
-            >
-              <span class="round-head">
-                <span class="round-name">Round {round.number}</span>
-                <span class={["round-status", round.status]}
-                  >{round.status === "settled"
-                    ? "settled"
-                    : round.status === "running"
-                      ? "running"
-                      : round.status === "interrupted"
-                        ? "stopped"
-                        : "uncertain"}</span
-                >
-                <span class="when">{whenText(round.startedAt)}</span>
-              </span>
-              <span class="strip" aria-hidden="true">
-                {#if round.stages.length === 0}
-                  <span class="segment done"></span>
-                {:else}
-                  {#each round.stages as each (each.stage)}
-                    <span class={["segment", each.status]}></span>
-                  {/each}
-                {/if}
-              </span>
-              <span class="round-shape">{roundShape(round)}</span>
-              <span
-                class={["round-progress", round.nothingNew === true && "quiet"]}
-                >{roundProgress(round)}</span
-              >
-            </button>
-          </li>
-        {/each}
-      </ol>
-
-      {#if selected !== undefined}
-        <div class="detail">
-          <div class="detail-head">
-            <h3>
-              Round {selected.number}
-              <span class="sub"
-                >{selected.status === "running" ? "started" : "settled"}
-                {whenText(selected.endedAt ?? selected.startedAt)}</span
-              >
-            </h3>
-            {#if inFlight?.roundId === selected.roundId}
-              <Button
-                variant="danger"
-                size="sm"
-                loading={app.roundStopping === selected.roundId}
-                onclick={() => void app.stopRound(selected.roundId)}
-              >
-                Stop round
-              </Button>
-            {/if}
-          </div>
-          {#if app.roundStopDetail !== ""}
-            <p class="error" role="alert">{app.roundStopDetail}</p>
-          {/if}
-          {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
-            <p class="rationale">{selected.dispositionRationale}</p>
-          {/if}
-
-          {#if stages.length === 0}
-            <p class="hint">
-              This round ran before the planner chain: its main agent was its
-              only stage, and its prose is the harness's (the goal's older
-              rounds keep only their conclusion and the intents they added).
-            </p>
-          {:else}
-            <ol class="stepper" aria-label="The round's stages">
-              {#each stages as each (each.stage)}
-                {@const chosen = each.stage === stage?.stage}
-                <li>
-                  <button
-                    type="button"
-                    class={["step", each.status, chosen && "chosen"]}
-                    aria-current={chosen ? "step" : undefined}
-                    onclick={() => {
-                      view.pickStage(each);
-                    }}
-                  >
-                    <span class="step-name">{stageLabel(each)}</span>
-                    <span class="step-definition">{each.definitionId}</span>
-                    <span class="step-model"
-                      >{stageModel(each)} · {stageStatusWord(each.status)}</span
-                    >
-                  </button>
-                </li>
-              {/each}
-            </ol>
-
-            {#if stage !== undefined}
-              <div class="stage-tabs" role="tablist" aria-label="This stage">
-                {#each panels as each (each)}
-                  <button
-                    type="button"
-                    role="tab"
-                    id="stage-tab-{each}"
-                    aria-selected={panel === each}
-                    aria-controls="stage-panel"
-                    class={["tab", panel === each && "selected"]}
-                    onclick={() => {
-                      view.panel = each;
-                    }}>{panelLabel(each)}</button
-                  >
-                {/each}
-              </div>
-
-              <div
-                id="stage-panel"
-                class="panel"
-                role="tabpanel"
-                aria-labelledby="stage-tab-{panel}"
-              >
-                {#if panel === "transcript"}
-                  <p class="marker">{stageMarker(stage)}</p>
-                  {#if stage.kind === "challenger" && stage.brief !== ""}
-                    <p class="brief">Its brief: “{stage.brief}”</p>
-                  {/if}
-                  {#if stage.status === "skipped" && stage.failure !== null}
-                    <p class="skipped" role="status">
-                      Skipped: {stage.failure}. The chain carried on.
-                    </p>
-                  {:else if stage.status === "waiting"}
-                    <p class="hint">
-                      Waiting for the stages before it. It starts in a fresh
-                      session once they end.
-                    </p>
-                  {:else if stage.status === "not_run"}
-                    <p class="hint">
-                      Not run: the round ended before its turn.
-                    </p>
-                  {/if}
-                  {#if view.narration?.key === stageKey}
-                    {#if view.narration.state === "failed"}
-                      <p class="error">{view.narration.detail}</p>
-                    {:else if view.narration.state === "ready"}
-                      {#if view.narration.value.items.length === 0}
-                        <p class="hint">{view.narration.value.note}</p>
-                      {:else}
-                        <ol class="items">
-                          {#each view.narration.value.items as item (item.id)}
-                            <li class={["item", item.kind.replace(".", "-")]}>
-                              <span class="item-label"
-                                >{itemLabel(item.kind, item.toolName)}</span
-                              >
-                              {#if item.kind === "turn.reply"}
-                                <div class="reply">
-                                  <Markdown text={item.body} />
-                                </div>
-                              {:else if item.body !== ""}
-                                <pre class="body">{item.body}</pre>
-                              {/if}
-                            </li>
-                          {/each}
-                        </ol>
-                        <p class="note">{view.narration.value.note}</p>
-                      {/if}
-                    {:else}
-                      <p class="hint" role="status">Reading its transcript…</p>
-                    {/if}
-                  {/if}
-                {:else if panel === "drafts"}
-                  {#if roundDrafts === undefined}
-                    <p class="hint" role="status">
-                      {view.drafts?.state === "failed"
-                        ? view.drafts.detail
-                        : "Reading this round's drafts…"}
-                    </p>
-                  {:else if stageDrafts.length === 0}
-                    <p class="hint">
-                      {stage.status === "done"
-                        ? "This stage saved no drafts: it found nothing new."
-                        : "No drafts saved by this stage."}
-                    </p>
-                  {:else}
-                    <ol class="drafts">
-                      {#each stageDrafts as draft (draft.draftId)}
-                        {@const became = roundDrafts.promoted.find(
-                          (intent) => intent.intentId === draft.intentId,
-                        )}
-                        <li class="draft">
-                          <p class="thesis">{draft.thesis}</p>
-                          <dl class="facts">
-                            <dt>Conditions</dt>
-                            <dd>{draft.conditions}</dd>
-                            <dt>Requests</dt>
-                            <dd>{draft.requests}</dd>
-                            <dt>Why new</dt>
-                            <dd>{draft.whyNew}</dd>
-                            {#each draft.suggestions as suggestion (suggestion.suggestionId)}
-                              <dt>Challenger {suggestion.stage}</dt>
-                              <dd>Suggests: {suggestion.text}</dd>
-                            {/each}
-                          </dl>
-                          <p class="outcome">
-                            {became === undefined
-                              ? selected.status === "running"
-                                ? "Waiting for the main agent."
-                                : "Not promoted."
-                              : promotedChip(became)}
-                          </p>
-                        </li>
-                      {/each}
-                    </ol>
-                  {/if}
-                {:else if panel === "promoted"}
-                  <p class="hint">
-                    What the main agent did with every stage's drafts: it
-                    promotes the round, decides for each intent whether it needs
-                    your approval and which worker runs it, and closes a draft
-                    that attempts already in the graph answer.
-                  </p>
-                  {#if roundDrafts === undefined}
-                    <p class="hint" role="status">
-                      {view.drafts?.state === "failed"
-                        ? view.drafts.detail
-                        : "Reading what it promoted…"}
-                    </p>
-                  {:else if roundDrafts.promoted.length === 0}
-                    <p class="hint">Nothing was promoted or closed.</p>
-                  {:else}
-                    <ol class="drafts">
-                      {#each roundDrafts.promoted as intent (intent.intentId)}
-                        {@const draft = roundDrafts.drafts.find(
-                          (each) => each.draftId === intent.promotion?.draftId,
-                        )}
-                        <li class="draft">
-                          <div class="promoted-head">
-                            <p class="thesis">{intent.question}</p>
-                            <span
-                              class={[
-                                "chip",
-                                intent.status === "proposed" && "approval",
-                                intent.status === "closed_by_planner" &&
-                                  "closed",
-                              ]}>{promotedChip(intent)}</span
-                            >
-                          </div>
-                          <dl class="facts">
-                            {#if draft !== undefined}
-                              <dt>Challenger {draft.stage}</dt>
-                              <dd>Drafted it: {draft.thesis}</dd>
-                            {/if}
-                            <dt>Main agent</dt>
-                            <dd>
-                              {intent.promotion?.note ??
-                                (draft === undefined
-                                  ? "Wrote it itself."
-                                  : "Promoted it.")}
-                              {#if intent.status === "proposed" && intent.promotion?.approvalReason != null}
-                                Needs your approval: {intent.promotion.approvalReason.replace(
-                                  /[.\s]+$/,
-                                  "",
-                                )}.
-                              {/if}
-                              {#if intent.workers.length > 0}
-                                Worker: {workersText(intent.workers)}.
-                              {/if}
-                            </dd>
-                            {#if intent.closure !== null}
-                              <dt>Cites</dt>
-                              <dd>
-                                {intent.closure.attemptIds
-                                  .map((id) => `Attempt ${id}`)
-                                  .join(", ")} · under: {intent.closure
-                                  .conditions}. My call, not a test result — you
-                                can reopen it on the Intents tab.
-                              </dd>
-                            {/if}
-                          </dl>
-                        </li>
-                      {/each}
-                    </ol>
-                  {/if}
-                {:else if panel === "briefing"}
-                  {#if view.briefing?.key === stageKey && view.briefing.state === "ready"}
-                    {#if view.briefing.value.text === ""}
-                      <p class="hint">
-                        Nothing was sent to this stage: it never started.
-                      </p>
-                    {:else}
-                      <div class="briefing-bar">
-                        <span class="hint"
-                          >Exactly what this stage was sent, stored when it ran
-                          ·
-                          {number.format(view.briefing.value.chars)} characters</span
-                        >
-                        <CopyButton
-                          text={view.briefing.value.text}
-                          label="Copy this stage's briefing"
-                        />
-                      </div>
-                      <pre class="briefing">{view.briefing.value.text}</pre>
-                    {/if}
-                  {:else if view.briefing?.key === stageKey && view.briefing.state === "failed"}
-                    <p class="error">{view.briefing.detail}</p>
-                  {:else}
-                    <p class="hint" role="status">Reading its briefing…</p>
-                  {/if}
-                {/if}
-              </div>
-            {/if}
-          {/if}
-        </div>
+  <aside class="side" bind:this={side}>
+    <div class="side-head">
+      {#if goal !== undefined && goal.status === "running"}
+        <Button
+          variant="primary"
+          size="sm"
+          loading={app.planStarting}
+          disabled={inFlight !== undefined}
+          title={inFlight === undefined
+            ? undefined
+            : "A round is planning this goal; one planner works a goal at a time."}
+          onclick={() => void app.plan()}
+        >
+          <span class="with-icon"
+            ><IconPlay width="10" height="10" aria-hidden="true" />{app.planStarting
+              ? "Opening a round…"
+              : "Plan next"}</span
+          >
+        </Button>
+        <span class="hint">uses the planner chain in Settings</span>
+      {:else if goal !== undefined && goal.status === "paused"}
+        <span class="hint"
+          >This goal is paused: it starts no new rounds until it is resumed.</span
+        >
+      {:else if goal !== undefined}
+        <span class="hint"
+          >This goal is finished, so no further rounds are opened on it. Its
+          rounds are below.</span
+        >
       {/if}
     </div>
-  {/if}
 
-  <p class="footer">The planner can't be prompted.</p>
+    {#if app.planDetail !== ""}
+      <div class="side-note">
+        <p class="error" role="alert">{app.planDetail}</p>
+        {#if app.planRefusalSize !== undefined && app.planRefusalCeiling !== undefined}
+          <p class="hint">
+            The briefing is {number.format(app.planRefusalSize)} characters, over
+            the
+            {number.format(app.planRefusalCeiling)}-character ceiling. No round
+            was opened: a planner is never given a shortened briefing.
+          </p>
+        {/if}
+      </div>
+    {/if}
+
+    {#if app.planRoundsState === "failed"}
+      <p class="side-note error" role="alert">{app.planRoundsDetail}</p>
+    {:else if rounds.length === 0}
+      <p class="side-note hint" role="status">
+        {app.planRoundsState === "loading"
+          ? "Reading this goal's rounds…"
+          : "No round has been opened on this goal yet."}
+      </p>
+    {:else}
+    <ol class="rounds" aria-label="Rounds">
+      {#each rounds as round (round.roundId)}
+        {@const chosen = round.roundId === selected?.roundId}
+        <li>
+          <button
+            type="button"
+            class={["round", chosen && "chosen"]}
+            aria-current={chosen ? "true" : undefined}
+            onclick={() => {
+              view.pickRound(round.roundId);
+            }}
+          >
+            <span class="round-head">
+              <span class="round-name">Round {round.number}</span>
+              <span class={["round-status", round.status]}
+                >{round.status === "settled"
+                  ? "settled"
+                  : round.status === "running"
+                    ? "running"
+                    : round.status === "interrupted"
+                      ? "stopped"
+                      : "uncertain"}</span
+              >
+              <span class="when">{whenText(round.startedAt)}</span>
+            </span>
+            <span class="strip" aria-hidden="true">
+              {#if round.stages.length === 0}
+                <span class="segment done"></span>
+              {:else}
+                {#each round.stages as each (each.stage)}
+                  <span class={["segment", each.status]}></span>
+                {/each}
+              {/if}
+            </span>
+            <span class="round-shape">{roundShape(round)}</span>
+            <span
+              class={["round-progress", round.nothingNew === true && "quiet"]}
+              >{roundProgress(round)}</span
+            >
+          </button>
+        </li>
+      {/each}
+    </ol>
+    {/if}
+  </aside>
+
+  <div class="detail">
+    {#if selected !== undefined}
+      <div class="toolbar">
+        <h3 tabindex="-1" bind:this={roundHeading}>
+          Round {selected.number}
+          <span class="sub"
+            >{selected.status === "running" ? "started" : "settled"}
+            {whenText(selected.endedAt ?? selected.startedAt)}</span
+          >
+        </h3>
+        <span class="spacer"></span>
+        {#if stages.length > 0 && stage !== undefined}
+          <div
+            class="stage-tabs"
+            role="tablist"
+            aria-label="This stage"
+            tabindex="-1"
+            onkeydown={onPanelKey}
+          >
+            {#each panels as each (each)}
+              <button
+                type="button"
+                role="tab"
+                id="stage-tab-{each}"
+                aria-selected={panel === each}
+                aria-controls="stage-panel"
+                tabindex={panel === each ? 0 : -1}
+                class={["tab", panel === each && "selected"]}
+                onclick={() => {
+                  view.panel = each;
+                }}>{panelLabel(each)}</button
+              >
+            {/each}
+          </div>
+        {/if}
+        {#if inFlight?.roundId === selected.roundId}
+          <Button
+            variant="danger"
+            size="sm"
+            ariaLabel={`Stop round ${String(selected.number)}`}
+            loading={app.roundStopping === selected.roundId}
+            onclick={() => void stop(selected.roundId)}
+          >
+            <span class="with-icon"
+              ><span class="stop-glyph" aria-hidden="true"></span>Stop round</span
+            >
+          </Button>
+        {/if}
+      </div>
+      {#if app.roundStopDetail !== ""}
+        <p class="error pad" role="alert">{app.roundStopDetail}</p>
+      {/if}
+      {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
+        <p class="rationale pad">{selected.dispositionRationale}</p>
+      {/if}
+
+      {#if stages.length === 0}
+        <p class="hint pad">
+          This round ran before the planner chain: its main agent was its only
+          stage, and its prose is the harness's (the goal's older rounds keep
+          only their conclusion and the intents they added).
+        </p>
+      {:else}
+        <div
+          class="stepper"
+          role="tablist"
+          aria-label="The round's stages"
+          tabindex="-1"
+          onkeydown={onStepKey}
+        >
+          {#each stages as each (each.stage)}
+            {@const chosen = each.stage === stage?.stage}
+            <button
+              type="button"
+              role="tab"
+              id="stage-step-{each.stage}"
+              class={["step", each.status, chosen && "chosen"]}
+              aria-selected={chosen}
+              aria-controls="stage-panel"
+              tabindex={chosen ? 0 : -1}
+              onclick={() => {
+                view.pickStage(each);
+              }}
+            >
+              <span class="step-icon" aria-hidden="true">
+                {#if each.status === "done"}
+                  <IconCheck width="11" height="11" />
+                {:else if each.status === "interrupted"}
+                  <IconClose width="11" height="11" />
+                {:else}
+                  <span class={["glyph", each.status]}></span>
+                {/if}
+              </span>
+              <span class="step-text">
+                <span class="step-name">{stageLabel(each)}</span>
+                <span class="step-definition">{each.definitionId}</span>
+                <span class="step-model"
+                  >{stageModel(each)} · {stageStatusWord(each.status)}</span
+                >
+              </span>
+            </button>
+          {/each}
+        </div>
+
+        {#if stage !== undefined}
+          <div
+            id="stage-panel"
+            class="panel"
+            role="tabpanel"
+            aria-labelledby="stage-tab-{panel}"
+          >
+            {#if panel === "transcript"}
+              <p class="marker">{stageMarker(stage, stages)}</p>
+              {#if stage.kind === "challenger" && stage.brief !== ""}
+                <p class="brief">Its brief: “{stage.brief}”</p>
+              {/if}
+              {#if stage.status === "skipped" && stage.failure !== null}
+                <p class="skipped" role="status">
+                  Skipped: {stage.failure}. The chain carried on.
+                </p>
+              {:else if stage.status === "waiting"}
+                <p class="hint">
+                  Waiting for the stages before it. It starts in a fresh
+                  session once they end.
+                </p>
+              {:else if stage.status === "not_run"}
+                <p class="hint">
+                  Not run: the round ended before its turn.
+                </p>
+              {/if}
+              {#if view.narration?.key === stageKey}
+                {#if view.narration.state === "failed"}
+                  <p class="error">{view.narration.detail}</p>
+                {:else if view.narration.state === "ready"}
+                  {#if view.narration.value.items.length === 0}
+                    <p class="hint">{view.narration.value.note}</p>
+                  {:else}
+                    <ol class="items">
+                      {#each view.narration.value.items as item (item.id)}
+                        <li class={["item", item.kind.replace(".", "-")]}>
+                          <span class="item-label"
+                            >{itemLabel(item.kind, item.toolName)}</span
+                          >
+                          {#if item.kind === "turn.reply"}
+                            <div class="reply">
+                              <Markdown text={item.body} />
+                            </div>
+                          {:else if item.body !== ""}
+                            <pre class="body">{item.body}</pre>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ol>
+                    <p class="note">{view.narration.value.note}</p>
+                  {/if}
+                {:else}
+                  <p class="hint" role="status">Reading its transcript…</p>
+                {/if}
+              {/if}
+            {:else if panel === "drafts"}
+              {#if roundDrafts === undefined}
+                <p class="hint" role="status">
+                  {view.drafts?.state === "failed"
+                    ? view.drafts.detail
+                    : "Reading this round's drafts…"}
+                </p>
+              {:else if stageDrafts.length === 0}
+                <p class="hint">
+                  {stage.status === "done"
+                    ? "This stage saved no drafts: it found nothing new."
+                    : "No drafts saved by this stage."}
+                </p>
+              {:else}
+                <ol class="drafts">
+                  {#each stageDrafts as draft (draft.draftId)}
+                    {@const became = roundDrafts.promoted.find(
+                      (intent) => intent.intentId === draft.intentId,
+                    )}
+                    <li class="draft">
+                      <p class="thesis">{draft.thesis}</p>
+                      <dl class="facts">
+                        <dt>Conditions</dt>
+                        <dd>{draft.conditions}</dd>
+                        <dt>Requests</dt>
+                        <dd>{draft.requests}</dd>
+                        <dt>Why new</dt>
+                        <dd>{draft.whyNew}</dd>
+                        {#each draft.suggestions as suggestion (suggestion.suggestionId)}
+                          <dt>Challenger {suggestion.stage}</dt>
+                          <dd>Suggests: {suggestion.text}</dd>
+                        {/each}
+                      </dl>
+                      <p class="outcome">
+                        {became === undefined
+                          ? selected.status === "running"
+                            ? "Waiting for the main agent."
+                            : "Not promoted."
+                          : promotedChip(became)}
+                      </p>
+                    </li>
+                  {/each}
+                </ol>
+              {/if}
+            {:else if panel === "promoted"}
+              <p class="hint">
+                What the main agent did with every stage's drafts: it
+                promotes the round, decides for each intent whether it needs
+                your approval and which worker runs it, and closes a draft
+                that attempts already in the graph answer.
+              </p>
+              {#if roundDrafts === undefined}
+                <p class="hint" role="status">
+                  {view.drafts?.state === "failed"
+                    ? view.drafts.detail
+                    : "Reading what it promoted…"}
+                </p>
+              {:else if roundDrafts.promoted.length === 0}
+                <p class="hint">Nothing was promoted or closed.</p>
+              {:else}
+                <ol class="drafts">
+                  {#each roundDrafts.promoted as intent (intent.intentId)}
+                    {@const draft = roundDrafts.drafts.find(
+                      (each) => each.draftId === intent.promotion?.draftId,
+                    )}
+                    <li class="draft">
+                      <div class="promoted-head">
+                        <p class="thesis">{intent.question}</p>
+                        <span
+                          class={[
+                            "chip",
+                            intent.status === "proposed" && "approval",
+                            intent.status === "closed_by_planner" &&
+                              "closed",
+                          ]}>{promotedChip(intent)}</span
+                        >
+                      </div>
+                      <dl class="facts">
+                        {#if draft !== undefined}
+                          <dt>Challenger {draft.stage}</dt>
+                          <dd>Drafted it: {draft.thesis}</dd>
+                        {/if}
+                        <dt>Main agent</dt>
+                        <dd>
+                          {intent.promotion?.note ??
+                            (draft === undefined
+                              ? "Wrote it itself."
+                              : "Promoted it.")}
+                          {#if intent.status === "proposed" && intent.promotion?.approvalReason != null}
+                            Needs your approval: {intent.promotion.approvalReason.replace(
+                              /[.\s]+$/,
+                              "",
+                            )}.
+                          {/if}
+                          {#if intent.workers.length > 0}
+                            Worker: {workersText(intent.workers)}.
+                          {/if}
+                        </dd>
+                        {#if intent.closure !== null}
+                          <dt>Cites</dt>
+                          <dd>
+                            {intent.closure.attemptIds
+                              .map((id) => `Attempt ${id}`)
+                              .join(", ")} · under: {intent.closure
+                              .conditions}. My call, not a test result — you
+                            can reopen it on the Intents tab.
+                          </dd>
+                        {/if}
+                      </dl>
+                    </li>
+                  {/each}
+                </ol>
+              {/if}
+            {:else if panel === "briefing"}
+              {#if view.briefing?.key === stageKey && view.briefing.state === "ready"}
+                {#if view.briefing.value.text === ""}
+                  <p class="hint">
+                    Nothing was sent to this stage: it never started.
+                  </p>
+                {:else}
+                  <div class="briefing-bar">
+                    <span class="hint"
+                      >Exactly what this stage was sent, stored when it ran
+                      ·
+                      {number.format(view.briefing.value.chars)} characters</span
+                    >
+                    <CopyButton
+                      text={view.briefing.value.text}
+                      label="Copy this stage's briefing"
+                    />
+                  </div>
+                  <pre class="briefing">{view.briefing.value.text}</pre>
+                {/if}
+              {:else if view.briefing?.key === stageKey && view.briefing.state === "failed"}
+                <p class="error">{view.briefing.detail}</p>
+              {:else}
+                <p class="hint" role="status">Reading its briefing…</p>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      {/if}
+    {/if}
+    <p class="footer">
+      <IconLock width="11" height="11" aria-hidden="true" />
+      The planner can't be prompted. To steer a running round, tell the goal
+      agent in Chat.
+    </p>
+  </div>
 </section>
 
 <style>
+  /*
+   * H3: the round list is a full-height column with its own scroll; the detail beside it
+   * keeps its toolbar and stepper in place and scrolls the panel. The goal page gives this
+   * tab the whole of its body (Goal.svelte's `flush` panel).
+   */
   .planner {
+    display: grid;
+    flex: 1;
+    grid-template-columns: clamp(240px, 26%, 320px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+  }
+  .side {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    min-width: 0;
+    min-height: 0;
+    border-right: 1px solid var(--border-muted);
+  }
+  .side-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-muted);
+  }
+  .side-note {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 14px 0;
+  }
+  .with-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .stop-glyph {
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid currentColor;
+    border-radius: 2px;
   }
   .sr-only {
     position: absolute;
@@ -537,12 +684,6 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
   }
   p {
     margin: 0;
@@ -556,18 +697,15 @@
     font-size: 12px;
     color: var(--state-fg-danger);
   }
-  .layout {
-    display: grid;
-    grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
-    gap: 16px;
-    align-items: start;
-  }
   .rounds {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 6px;
+    min-height: 0;
     margin: 0;
-    padding: 0;
+    padding: 10px;
+    overflow: auto;
     list-style: none;
   }
   .round {
@@ -671,16 +809,29 @@
     flex-direction: column;
     gap: 10px;
     min-width: 0;
+    min-height: 0;
   }
-  .detail-head {
+  .toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 12px 20px 0;
+  }
+  .pad {
+    padding: 0 20px;
+  }
+  .spacer {
+    flex: 1;
   }
   h3 {
     margin: 0;
     font: 600 14px/var(--lh-compact) var(--font-sans);
+  }
+  h3:focus-visible {
+    border-radius: 3px;
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
   }
   .sub {
     margin-left: 6px;
@@ -697,17 +848,17 @@
   }
   .stepper {
     display: flex;
+    flex: none;
     gap: 6px;
-    margin: 0;
-    padding: 0 0 4px;
-    list-style: none;
+    padding: 0 20px 4px;
     overflow-x: auto;
   }
   .step {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 150px;
+    flex: none;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 170px;
     padding: 7px 9px;
     border: 1px solid var(--border-base);
     border-radius: var(--radius-md);
@@ -724,6 +875,44 @@
   .step.skipped {
     border-style: dashed;
   }
+  .step-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .step-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 16px;
+    color: var(--text-muted);
+  }
+  .step.done .step-icon {
+    color: var(--state-fg-success);
+  }
+  .step.interrupted .step-icon {
+    color: var(--state-fg-danger);
+  }
+  .glyph {
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+  }
+  .glyph.running {
+    border-color: var(--state-fg-info);
+    background: var(--state-fg-info);
+  }
+  .glyph.skipped {
+    border-style: dashed;
+    border-color: var(--state-fg-warning, var(--text-muted));
+  }
+  .glyph.not_run {
+    opacity: 0.5;
+  }
   .step-name {
     font: 600 12px/var(--lh-compact) var(--font-sans);
   }
@@ -739,28 +928,38 @@
     color: var(--state-fg-info);
   }
   .stage-tabs {
-    display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--border-base);
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--border-muted);
+    border-radius: 8px;
+    outline: none;
+  }
+  .stepper {
+    outline: none;
   }
   .tab {
-    padding: 6px 10px;
+    padding: 4px 10px;
     border: none;
-    border-bottom: 2px solid transparent;
+    border-radius: 6px;
     background: none;
     color: var(--text-muted);
     font: 530 12px/var(--lh-compact) var(--font-sans);
+    white-space: nowrap;
     cursor: pointer;
   }
   .tab.selected {
-    border-bottom-color: var(--border-focus);
+    background: var(--bg-layer-02);
     color: var(--text-base);
   }
   .panel {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 8px;
     min-width: 0;
+    min-height: 0;
+    padding: 4px 20px 16px;
+    overflow: auto;
   }
   .marker {
     font-size: 12px;
@@ -885,12 +1084,27 @@
     color: var(--text-muted);
   }
   .footer {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding: 10px 20px;
+    border-top: 1px solid var(--border-muted);
     font-size: 12px;
     color: var(--text-faint);
   }
   @media (max-width: 900px) {
-    .layout {
+    .planner {
       grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      overflow: auto;
+    }
+    .side {
+      border-right: none;
+      border-bottom: 1px solid var(--border-muted);
+    }
+    .rounds {
+      max-height: 220px;
     }
   }
 </style>

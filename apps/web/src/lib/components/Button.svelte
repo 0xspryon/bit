@@ -12,6 +12,7 @@
     type = "button",
     title,
     unavailable,
+    ariaLabel,
     children,
   }: {
     variant?: "primary" | "neutral" | "quiet" | "outline" | "danger";
@@ -32,6 +33,11 @@
      * A native `disabled` would drop it from the tab order and leave the reason in `title`.
      */
     unavailable?: string | undefined;
+    /**
+     * The accessible name, when the visible words need the row they act on: a list's
+     * "Archive" is "Archive challenger-boundary" to a screen reader (slice 4a fix 1, L8).
+     */
+    ariaLabel?: string | undefined;
     children: Snippet;
   } = $props();
   const describedBy = $props.id();
@@ -41,6 +47,7 @@
   type={unavailable === undefined ? type : "button"}
   onclick={unavailable === undefined ? onclick : undefined}
   {title}
+  aria-label={ariaLabel}
   aria-expanded={expanded}
   aria-disabled={unavailable === undefined ? undefined : "true"}
   aria-describedby={unavailable === undefined ? undefined : describedBy}
