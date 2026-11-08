@@ -90,7 +90,8 @@ export const ROLES: readonly RoleSpec[] = [
   {
     id: "goal",
     label: "Goal agent",
-    writes: "Steers for the planner; it reads the goal's record and creates nothing",
+    writes:
+      "Steers for the planner; it reads the goal's record and creates nothing",
     tools: ROLE_TOOLS.goal,
   },
   {

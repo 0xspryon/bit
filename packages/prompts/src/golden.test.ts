@@ -51,29 +51,44 @@ const builtIn = (id: string, moment: "opening" | "followUp" | "resume") => {
 describe("bit's built-in text renders what the old builders did", () => {
   for (const [name, input] of Object.entries(IMPORTER_OPENINGS)) {
     test(`the importer's opening: ${name}`, async () => {
-      const sent = importerOpeningMessage(builtIn("importer", "opening"), input);
+      const sent = importerOpeningMessage(
+        builtIn("importer", "opening"),
+        input,
+      );
       expect(splitBitMessage(sent)?.kind).toBe("importer.opening");
       expect(untagged(sent)).toBe(await golden(`importer-opening.${name}`));
     });
   }
 
   test("the importer's resume", async () => {
-    const sent = importerResumeMessage(builtIn("importer", "resume"), OPERATOR_MESSAGE);
+    const sent = importerResumeMessage(
+      builtIn("importer", "resume"),
+      OPERATOR_MESSAGE,
+    );
     expect(splitBitMessage(sent)?.operatorText).toBe(OPERATOR_MESSAGE);
     expect(untagged(sent)).toBe(await golden("importer-resume"));
   });
 
   test("the importer's follow-up is the operator's words, bare and untagged", async () => {
-    const sent = importerFollowUpMessage(builtIn("importer", "followUp"), OPERATOR_MESSAGE);
+    const sent = importerFollowUpMessage(
+      builtIn("importer", "followUp"),
+      OPERATOR_MESSAGE,
+    );
     expect(sent).toBe(await golden("importer-follow-up"));
     expect(splitBitMessage(sent)).toBeUndefined();
   });
 
   test("the goal agent's opening and resume", async () => {
-    const opening = goalOpeningMessage(builtIn("goal-agent", "opening"), GOAL_OPENING);
+    const opening = goalOpeningMessage(
+      builtIn("goal-agent", "opening"),
+      GOAL_OPENING,
+    );
     expect(untagged(opening)).toBe(await golden("goal-opening"));
     expect(splitBitMessage(opening)?.operatorText).toBe(GOAL_OPENING.message);
-    const resume = goalResumeMessage(builtIn("goal-agent", "resume"), OPERATOR_MESSAGE);
+    const resume = goalResumeMessage(
+      builtIn("goal-agent", "resume"),
+      OPERATOR_MESSAGE,
+    );
     expect(untagged(resume)).toBe(await golden("goal-resume"));
   });
 

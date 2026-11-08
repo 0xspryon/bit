@@ -189,7 +189,9 @@ export const mainOpeningValues = (input: RoundPromptInput) => ({
 });
 
 /** The round brief's values for one round. */
-export const roundBriefValues = (input: Pick<RoundPromptInput, "briefing">) => ({
+export const roundBriefValues = (
+  input: Pick<RoundPromptInput, "briefing">,
+) => ({
   variables: { briefing: input.briefing },
   blocks: {},
 });

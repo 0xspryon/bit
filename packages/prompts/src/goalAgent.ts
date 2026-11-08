@@ -62,7 +62,8 @@ export const GOAL_OPENING_SPEC: TemplateSpec = {
     {
       name: "goal_title",
       required: true,
-      description: "The goal's full title: what the operator is trying to establish",
+      description:
+        "The goal's full title: what the operator is trying to establish",
       mock: "A single-use coupon can be redeemed only once.",
     },
     {

@@ -20,34 +20,35 @@ export const SCOPE = [
   "Do not derive intents for it.",
 ].join("\n");
 
-export const IMPORTER_OPENINGS: Readonly<Record<string, ImporterPromptInput>> = {
-  "one-link": { targetName: "Acme Corp", links: ["https://h1.test/acme"] },
-  "two-links": {
-    targetName: "Acme Corp",
-    links: ["https://h1.test/acme", "https://acme.test/policy"],
-  },
-  "three-links-message": {
-    targetName: "Acme Corp",
-    links: ["https://a.test/1", "https://a.test/2", "https://a.test/3"],
-    message: "Please also check the wildcard rules.\nThanks.",
-  },
-  "one-link-message": {
-    targetName: "acme",
-    links: ["https://h1.test/acme"],
-    message: "go",
-  },
-  "no-links-message": {
-    targetName: "Acme Corp",
-    links: [],
-    message: "Start here:\nhttps://h1.test/acme",
-  },
-  "no-links-earlier": {
-    targetName: "Acme Corp",
-    links: [],
-    earlierPages: ["https://h1.test/acme", "https://acme.test/policy"],
-    message: "Did you get the API hosts?",
-  },
-};
+export const IMPORTER_OPENINGS: Readonly<Record<string, ImporterPromptInput>> =
+  {
+    "one-link": { targetName: "Acme Corp", links: ["https://h1.test/acme"] },
+    "two-links": {
+      targetName: "Acme Corp",
+      links: ["https://h1.test/acme", "https://acme.test/policy"],
+    },
+    "three-links-message": {
+      targetName: "Acme Corp",
+      links: ["https://a.test/1", "https://a.test/2", "https://a.test/3"],
+      message: "Please also check the wildcard rules.\nThanks.",
+    },
+    "one-link-message": {
+      targetName: "acme",
+      links: ["https://h1.test/acme"],
+      message: "go",
+    },
+    "no-links-message": {
+      targetName: "Acme Corp",
+      links: [],
+      message: "Start here:\nhttps://h1.test/acme",
+    },
+    "no-links-earlier": {
+      targetName: "Acme Corp",
+      links: [],
+      earlierPages: ["https://h1.test/acme", "https://acme.test/policy"],
+      message: "Did you get the API hosts?",
+    },
+  };
 
 export const OPERATOR_MESSAGE = "are you still there?\nline two";
 
@@ -84,11 +85,15 @@ export const ROUNDS: Readonly<Record<string, RoundPromptInput>> = {
 
 export const WORKERS: Readonly<Record<string, WorkerBriefInput>> = {
   bare: { question: "Does /redeem accept a coupon twice?" },
-  "with-scope": { question: "Does /redeem accept a coupon twice?", scopeBlock: SCOPE },
+  "with-scope": {
+    question: "Does /redeem accept a coupon twice?",
+    scopeBlock: SCOPE,
+  },
   continued: {
     question: "Does /redeem accept a coupon twice?",
     scopeBlock: SCOPE,
-    continuationNote: "You are continuing attempt att-1.\n\nIt sent two requests.",
+    continuationNote:
+      "You are continuing attempt att-1.\n\nIt sent two requests.",
   },
   "continued-no-scope": {
     question: "Q?",

@@ -9,7 +9,10 @@
  */
 import type { PromptBriefId, PromptMoment } from "@bit/contracts";
 
-import { GOAL_AGENT_DEFINITION_ID, MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
+import {
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+} from "@bit/contracts";
 
 import { IMPORTER_DEFINITION_ID } from "./catalogue";
 import { goalOpeningValues } from "./goalAgent";
@@ -76,13 +79,19 @@ export const definitionScenarios = (
   moment: PromptMoment,
 ): readonly PreviewScenario[] => {
   if (definitionId === IMPORTER_DEFINITION_ID && moment === "opening") {
-    const two = ["https://bounty.bit-demo.test/scope", "https://bounty.bit-demo.test/policy"];
+    const two = [
+      "https://bounty.bit-demo.test/scope",
+      "https://bounty.bit-demo.test/policy",
+    ];
     return [
       {
         id: "two-pages",
         label: "Two pages",
         detail: "Two program pages pasted into the form, no message.",
-        values: importerOpeningValues({ targetName: SAMPLE_TARGET, links: two }),
+        values: importerOpeningValues({
+          targetName: SAMPLE_TARGET,
+          links: two,
+        }),
       },
       {
         id: "one-page",
@@ -109,7 +118,8 @@ export const definitionScenarios = (
       {
         id: "earlier-session",
         label: "Continuing an earlier session",
-        detail: "A fresh session for a conversation whose earlier session was given pages.",
+        detail:
+          "A fresh session for a conversation whose earlier session was given pages.",
         values: importerOpeningValues({
           targetName: SAMPLE_TARGET,
           links: [],
@@ -159,7 +169,11 @@ export const definitionScenarios = (
     ];
   }
   if (definitionId === MAIN_AGENT_DEFINITION_ID && moment === "opening") {
-    const round = { goalId: SAMPLE_GOAL_ID, budget: 5, briefing: SAMPLE_BRIEFING };
+    const round = {
+      goalId: SAMPLE_GOAL_ID,
+      budget: 5,
+      briefing: SAMPLE_BRIEFING,
+    };
     return [
       {
         id: "sample-round",
@@ -190,7 +204,9 @@ export const definitionScenarios = (
 };
 
 /** The scenarios for one brief. */
-export const briefScenarios = (id: PromptBriefId): readonly PreviewScenario[] => {
+export const briefScenarios = (
+  id: PromptBriefId,
+): readonly PreviewScenario[] => {
   if (id === "planner-round") {
     return [
       {

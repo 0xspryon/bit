@@ -160,7 +160,8 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
   {
     id: GOAL_AGENT_DEFINITION_ID,
     role: "goal",
-    description: "Talks with you about the goal and passes ideas to the planner.",
+    description:
+      "Talks with you about the goal and passes ideas to the planner.",
     moments: [
       {
         moment: "opening",
@@ -196,7 +197,8 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
   {
     id: CHALLENGER_DEFINITION_ID,
     role: "challenger",
-    description: "Reads every earlier stage's drafts and drafts what they missed.",
+    description:
+      "Reads every earlier stage's drafts and drafts what they missed.",
     moments: [],
     // Goal-loop slice 4 runs the planner chain, and with it the challenger's text.
     hiddenUntil: "goal-loop slice 4",
@@ -204,7 +206,8 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
   {
     id: WORKER_DEFINITION_ID,
     role: "worker",
-    description: "Runs one intent against the target and records what it observed.",
+    description:
+      "Runs one intent against the target and records what it observed.",
     moments: [],
     noMomentsNote:
       "bit sends a worker no opening of its own yet: what it is told is the Worker attempt brief. A worker's own text arrives with goal-loop slice 5.",
@@ -281,7 +284,8 @@ export const briefRevision = (brief: BriefSpec, salt = ""): string =>
 
 const momentSpec = (definitionId: string, moment: PromptMoment): MomentSpec => {
   const definition = builtInDefinition(definitionId);
-  const spec = definition === undefined ? undefined : momentOf(definition, moment);
+  const spec =
+    definition === undefined ? undefined : momentOf(definition, moment);
   if (spec === undefined)
     throw new Error(`no built-in moment ${definitionId}.${moment}`);
   return spec;
@@ -415,6 +419,19 @@ export const roundMessage = (
   };
 };
 
+/** A round's message with bit's own text: what a target that edited neither sends. */
+export const builtInRoundMessage = (input: RoundPromptInput): RoundMessage =>
+  roundMessage({ opening: MAIN_OPENING, brief: ROUND_BRIEF }, input);
+
+/**
+ * How many characters bit's own framing adds to a round's briefing, for a given goal id,
+ * budget and scope block: the message's length with an empty briefing. Derived, so a test
+ * can assert the arithmetic rather than trust it.
+ */
+export const roundMessageOverhead = (
+  input: Omit<RoundPromptInput, "briefing">,
+): number => builtInRoundMessage({ ...input, briefing: "" }).promptChars;
+
 /** A steer into a running round: bit's words and the goal agent's directive, in one tag. */
 export const steerMessage = (directive: string): string =>
   wrapBitMessage({ kind: "planner-steer", framing: steerText(directive) });
@@ -426,5 +443,9 @@ export const workerAttemptMessage = (
 ): string =>
   wrapBitMessage({
     kind: "worker-attempt",
-    framing: render(template, briefSpec("worker-attempt"), workerBriefValues(input)),
+    framing: render(
+      template,
+      briefSpec("worker-attempt"),
+      workerBriefValues(input),
+    ),
   });

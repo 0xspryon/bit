@@ -78,7 +78,11 @@ export interface RenderValues {
 export type RenderedSegment =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "variable"; readonly name: string; readonly text: string }
-  | { readonly kind: "block"; readonly block: PromptBlockId; readonly text: string };
+  | {
+      readonly kind: "block";
+      readonly block: PromptBlockId;
+      readonly text: string;
+    };
 
 /** The longest a template's text may be, in characters, all parts together. */
 export const MAX_TEMPLATE_CHARS = 60_000;
@@ -94,10 +98,16 @@ export const placeholdersIn = (text: string): readonly string[] =>
   [...text.matchAll(PLACEHOLDER)].map((match) => match[1] ?? "");
 
 /** A text part, for writing built-ins. */
-export const text = (value: string): PromptPart => ({ kind: "text", text: value });
+export const text = (value: string): PromptPart => ({
+  kind: "text",
+  text: value,
+});
 
 /** A locked block, for writing built-ins. */
-export const block = (id: PromptBlockId): PromptPart => ({ kind: "block", block: id });
+export const block = (id: PromptBlockId): PromptPart => ({
+  kind: "block",
+  block: id,
+});
 
 /**
  * One text line's segments, or `undefined` when it is a section variable alone on its line
@@ -122,7 +132,8 @@ const lineSegments = (
     // Not a declared variable: left exactly as typed (T7's `intent.thesys`).
     if (spec === undefined) continue;
     const start = match.index;
-    if (start > at) segments.push({ kind: "text", text: line.slice(at, start) });
+    if (start > at)
+      segments.push({ kind: "text", text: line.slice(at, start) });
     segments.push({
       kind: "variable",
       name,
@@ -143,12 +154,15 @@ export const renderSegments = (
   spec: Pick<TemplateSpec, "variables">,
   values: RenderValues,
 ): readonly RenderedSegment[] => {
-  const known = new Map(spec.variables.map((variable) => [variable.name, variable]));
+  const known = new Map(
+    spec.variables.map((variable) => [variable.name, variable]),
+  );
   const lines: (readonly RenderedSegment[])[] = [];
   for (const part of template) {
     if (part.kind === "block") {
       const value = values.blocks[part.block] ?? "";
-      if (value !== "") lines.push([{ kind: "block", block: part.block, text: value }]);
+      if (value !== "")
+        lines.push([{ kind: "block", block: part.block, text: value }]);
       continue;
     }
     for (const line of part.text.split("\n")) {
@@ -209,7 +223,9 @@ export const validate = (
 ): readonly TemplateProblem[] => {
   const problems: TemplateProblem[] = [];
   const used = new Set(
-    template.flatMap((part) => (part.kind === "text" ? placeholdersIn(part.text) : [])),
+    template.flatMap((part) =>
+      part.kind === "text" ? placeholdersIn(part.text) : [],
+    ),
   );
   const empty = template.every(
     (part) => part.kind === "block" || part.text.trim() === "",
@@ -232,7 +248,10 @@ export const validate = (
   for (const item of spec.blocks) {
     const count = counts.get(item.id) ?? 0;
     // An empty-allowed template that is empty carries no blocks at all.
-    if (count === 0 && !(empty && spec.emptyAllowed === true && template.length === 0))
+    if (
+      count === 0 &&
+      !(empty && spec.emptyAllowed === true && template.length === 0)
+    )
       problems.push({ kind: "missing_block", name: item.id });
     if (count > 1) problems.push({ kind: "duplicate_block", name: item.id });
   }

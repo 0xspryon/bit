@@ -351,6 +351,26 @@ const GOAL_BRIEFING_MAX_CHARS = entry<number, true>({
   bitOnly: true,
 });
 
+/**
+ * A test seam: simulates bit shipping new text for every built-in agent definition and
+ * handoff brief (goal-loop slice 3).
+ *
+ * A built-in's revision is a hash of its text (`@bit/prompts`), so the only way an
+ * operator's edit ever reads "bit's text changed since your edit" is a new build with
+ * different words. Set to any text, this is mixed into every revision, so a running dev
+ * stack can show that state and its **Use bit's new text** without a second build. Unset in
+ * every real run; nothing but the revisions reads it.
+ */
+const BIT_PROMPT_REVISION_SALT = entry<string, true>({
+  name: "BIT_PROMPT_REVISION_SALT",
+  type: string,
+  default: "",
+  description:
+    "Test seam: any text here changes the revision of every built-in prompt, as if bit had shipped new text. Leave unset.",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -430,6 +450,7 @@ export const CATALOGUE = {
   continueOnStart: CONTINUE_ON_START,
   plannerRoundBudget: PLANNER_ROUND_BUDGET,
   goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+  promptRevisionSalt: BIT_PROMPT_REVISION_SALT,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

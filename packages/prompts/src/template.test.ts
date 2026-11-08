@@ -36,19 +36,24 @@ describe("render", () => {
 
   test("parts are lines; an absent block leaves no line, a present one is whole lines", () => {
     const template = [text("one\n"), block("scope"), text("two")];
-    expect(render(template, SPEC, { variables: {}, blocks: {} })).toBe("one\n\ntwo");
-    expect(render(template, SPEC, { variables: {}, blocks: { scope: "S1\nS2" } })).toBe(
-      "one\n\nS1\nS2\ntwo",
+    expect(render(template, SPEC, { variables: {}, blocks: {} })).toBe(
+      "one\n\ntwo",
     );
+    expect(
+      render(template, SPEC, { variables: {}, blocks: { scope: "S1\nS2" } }),
+    ).toBe("one\n\nS1\nS2\ntwo");
   });
 
   test("an empty section alone on its line leaves no line; an empty plain variable stays", () => {
     const template = [text("a\n{{ V.rule }}\n{{ V.name }}\nb")];
-    expect(render(template, SPEC, { variables: { rule: "", name: "" }, blocks: {} })).toBe(
-      "a\n\nb",
-    );
     expect(
-      render(template, SPEC, { variables: { rule: "R\n", name: "n" }, blocks: {} }),
+      render(template, SPEC, { variables: { rule: "", name: "" }, blocks: {} }),
+    ).toBe("a\n\nb");
+    expect(
+      render(template, SPEC, {
+        variables: { rule: "R\n", name: "n" },
+        blocks: {},
+      }),
     ).toBe("a\nR\n\nn\nb");
   });
 
@@ -56,8 +61,15 @@ describe("render", () => {
     const template = [text("x {{ V.thesis }}"), block("scope")];
     const values = { variables: { thesis: "T" }, blocks: { scope: "S" } };
     const segments = renderSegments(template, SPEC, values);
-    expect(segments.map((segment) => segment.text).join("")).toBe(render(template, SPEC, values));
-    expect(segments.map((segment) => segment.kind)).toEqual(["text", "variable", "text", "block"]);
+    expect(segments.map((segment) => segment.text).join("")).toBe(
+      render(template, SPEC, values),
+    );
+    expect(segments.map((segment) => segment.kind)).toEqual([
+      "text",
+      "variable",
+      "text",
+      "block",
+    ]);
   });
 });
 
@@ -69,9 +81,9 @@ describe("validate (A10 T7)", () => {
   });
 
   test("a missing required variable is flagged; a typo of it is not a variable", () => {
-    expect(validate([text("Test {{ V.thesys }}"), block("scope")], SPEC)).toEqual([
-      { kind: "missing_variable", name: "thesis" },
-    ]);
+    expect(
+      validate([text("Test {{ V.thesys }}"), block("scope")], SPEC),
+    ).toEqual([{ kind: "missing_variable", name: "thesis" }]);
   });
 
   test("locked blocks alone are an empty prompt", () => {
@@ -96,40 +108,60 @@ describe("validate (A10 T7)", () => {
   });
 
   test("text past the limit is refused", () => {
-    const long = [text(`{{ V.thesis }}${"x".repeat(MAX_TEMPLATE_CHARS)}`), block("scope")];
-    expect(validate(long, SPEC).map((problem) => problem.kind)).toEqual(["too_long"]);
+    const long = [
+      text(`{{ V.thesis }}${"x".repeat(MAX_TEMPLATE_CHARS)}`),
+      block("scope"),
+    ];
+    expect(validate(long, SPEC).map((problem) => problem.kind)).toEqual([
+      "too_long",
+    ]);
   });
 
   test("every built-in passes its own checks", () => {
     for (const definition of BUILT_IN_DEFINITIONS)
       for (const moment of definition.moments)
-        expect([definition.id, moment.moment, validate(moment.builtIn, moment)]).toEqual([
+        expect([
           definition.id,
           moment.moment,
-          [],
-        ]);
-    for (const brief of BUILT_IN_BRIEFS) expect([brief.id, validate(brief.builtIn, brief)]).toEqual([brief.id, []]);
+          validate(moment.builtIn, moment),
+        ]).toEqual([definition.id, moment.moment, []]);
+    for (const brief of BUILT_IN_BRIEFS)
+      expect([brief.id, validate(brief.builtIn, brief)]).toEqual([
+        brief.id,
+        [],
+      ]);
   });
 });
 
 describe("normalise and revisions", () => {
   test("adjacent text parts merge, and an empty follow-up is no parts", () => {
-    expect(normalise([text("a"), text("b"), block("scope")])).toEqual([text("a\nb"), block("scope")]);
+    expect(normalise([text("a"), text("b"), block("scope")])).toEqual([
+      text("a\nb"),
+      block("scope"),
+    ]);
     expect(normalise([text("  ")], { emptyAllowed: true })).toEqual([]);
   });
 
   test("a revision is computed from the text and moves with it, or with the seam's salt", () => {
     const definition = BUILT_IN_DEFINITIONS[0];
     const brief = BUILT_IN_BRIEFS[0];
-    if (definition === undefined || brief === undefined) throw new Error("no built-ins");
+    if (definition === undefined || brief === undefined)
+      throw new Error("no built-ins");
     expect(definitionRevision(definition)).toMatch(/^[0-9a-f]{14}$/);
     expect(definitionRevision(definition)).toBe(definitionRevision(definition));
-    expect(definitionRevision(definition, "seam")).not.toBe(definitionRevision(definition));
+    expect(definitionRevision(definition, "seam")).not.toBe(
+      definitionRevision(definition),
+    );
     const changed = {
       ...definition,
-      moments: definition.moments.map((moment) => ({ ...moment, builtIn: [text("other")] })),
+      moments: definition.moments.map((moment) => ({
+        ...moment,
+        builtIn: [text("other")],
+      })),
     };
-    expect(definitionRevision(changed)).not.toBe(definitionRevision(definition));
+    expect(definitionRevision(changed)).not.toBe(
+      definitionRevision(definition),
+    );
     expect(briefRevision(brief)).not.toBe(briefRevision(brief, "seam"));
   });
 });
@@ -152,6 +184,8 @@ describe("the preview's mock scenarios", () => {
       }
     for (const brief of BUILT_IN_BRIEFS)
       for (const scenario of briefScenarios(brief.id))
-        expect(render(brief.builtIn, brief, scenario.values)).not.toContain("{{ V.");
+        expect(render(brief.builtIn, brief, scenario.values)).not.toContain(
+          "{{ V.",
+        );
   });
 });
