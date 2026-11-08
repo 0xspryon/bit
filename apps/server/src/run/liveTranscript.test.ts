@@ -685,6 +685,23 @@ describe("projecting the record", () => {
     expect(item.attemptId).toBeNull();
   });
 
+  test("a goal paused, resumed, or its target's defaults saved, reads in words", () => {
+    const paused = projectEvent(
+      event({ kind: "goal.paused", subjectId: "goal-7", payload: {} }),
+    );
+    expect(paused.headline).toBe("Goal paused");
+    expect(paused.body).toContain("no new planner rounds or attempts start");
+    const saved = projectEvent(
+      event({
+        kind: "goal.defaults.saved",
+        subjectId: "acme",
+        payload: { version: 3 },
+      }),
+    );
+    expect(saved.headline).toBe("Goal defaults saved");
+    expect(saved.body).toContain("v3");
+  });
+
   test("a goal being ended says how, by whom and why", () => {
     const withReason = projectEvent(
       event({

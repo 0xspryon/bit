@@ -917,20 +917,18 @@
     text-align: left;
     text-transform: uppercase;
   }
-  thead th:nth-child(1) {
-    width: 44%;
-  }
+  /* The goal column takes what the others leave; Actions holds A8's five fixed buttons. */
   thead th:nth-child(2) {
-    width: 19%;
+    width: 17%;
   }
   thead th:nth-child(3) {
-    width: 15%;
+    width: 17%;
   }
   thead th:nth-child(4) {
-    width: 10%;
+    width: 8%;
   }
   thead th:nth-child(5) {
-    width: 76px;
+    width: 168px;
   }
   .actions-head {
     text-align: right !important;
@@ -1008,6 +1006,7 @@
     color: var(--state-fg-warning);
   }
   .row-actions {
+    padding-right: 4px !important;
     text-align: right;
     white-space: nowrap;
   }

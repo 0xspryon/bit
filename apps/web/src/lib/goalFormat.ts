@@ -25,7 +25,7 @@ export const goalTitle = (goal: Pick<GoalView, "title">) => goal.title;
  * A goal's title cut short for a crumb: its first sentence, then an ellipsis past `max`
  * characters. The full title is always on the page and in the crumb's own title.
  */
-export const shortGoalTitle = (title: string, max = 48): string => {
+export const shortGoalTitle = (title: string, max = 60): string => {
   const first = /^(.+?[.!?])(\s|$)/.exec(title.trim())?.[1] ?? title.trim();
   return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}…`;
 };

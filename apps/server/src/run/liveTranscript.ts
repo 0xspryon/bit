@@ -570,6 +570,29 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    // A goal paused or resumed, and a save of the target's goal defaults (goal-loop slice
+    // 2): records an operator reads, with no item kind of their own, so `record.other`
+    // with words rather than the raw kind.
+    case "goal.paused":
+    case "goal.resumed":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: event.kind === "goal.paused" ? "Goal paused" : "Goal resumed",
+        body:
+          event.kind === "goal.paused"
+            ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
+            : "The goal was resumed: planner rounds and attempts may start again.",
+        outcome: null,
+      };
+    case "goal.defaults.saved":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "Goal defaults saved",
+        body: `The target's goal defaults were saved as v${String(count(event.payload, "version"))}. Goals that already exist keep their own settings.`,
+        outcome: null,
+      };
     default:
       return {
         ...base,
