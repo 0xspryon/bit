@@ -1089,7 +1089,20 @@
     position: sticky;
     z-index: 2;
     background: var(--bg-base);
-    box-shadow: 0 1px 0 var(--bg-base);
+  }
+  /*
+   * The scroller keeps 28px of padding under its content (PageFrame's body), and a sticky
+   * pager stops above that padding: rows scrolling through the strip below it would show.
+   * This covers the strip, so nothing shows through underneath the pager.
+   */
+  .pager::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    height: 28px;
+    background: var(--bg-base);
   }
   .range {
     color: var(--text-muted);
