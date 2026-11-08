@@ -542,6 +542,43 @@ describe("the three absences", () => {
   });
 });
 
+describe("a chain stage without a session (slice 4a fix 1, L1)", () => {
+  const readStage = (
+    status: "waiting" | "skipped" | "not_run" | "interrupted",
+    failure: string | null = null,
+  ) =>
+    Effect.runPromise(
+      roundNarration({
+        resolver: HarnessResolver.fromEntries([
+          { instance: STUB_INSTANCE, harness: stubHarness({}) },
+        ]),
+        round: round({ harnessSessionId: null }),
+        stage: { label: "Challenger 2", status, failure },
+      }),
+    );
+
+  test("each says why in the stage's own words, never a round's", async () => {
+    const waiting = await readStage("waiting");
+    expect(waiting.source).toBe("pending");
+    expect(waiting.note).toBe(
+      "Challenger 2 is waiting for the stages before it: its session opens when they end, and what it says will appear here.",
+    );
+    const skipped = await readStage(
+      "skipped",
+      "its session would not open: the model refused",
+    );
+    expect(skipped.source).toBe("none");
+    expect(skipped.note).toBe(
+      "Challenger 2 never opened a harness session (its session would not open: the model refused), so the chain skipped it and it has no transcript.",
+    );
+    expect((await readStage("not_run")).note).toBe(
+      "Challenger 2 never ran: the round ended before its turn, so it has no transcript.",
+    );
+    for (const answer of [waiting, skipped, await readStage("interrupted")])
+      expect(answer.note).not.toContain("round never opened");
+  });
+});
+
 describe("the instance a round ran on", () => {
   test("a foreign instance is not asked about, and says why", async () => {
     // The same inference `recovery/harnessStatus.ts` refuses: asking the harness we do have

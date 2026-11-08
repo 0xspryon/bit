@@ -4205,6 +4205,17 @@ const fleetHandlers = HttpApiBuilder.group(
             harnessSessionId: stage?.harnessSessionId ?? null,
             harnessInstanceId: stage?.ran?.instanceId ?? null,
           },
+          stage:
+            stage === undefined
+              ? undefined
+              : {
+                  label:
+                    stage.kind === "main"
+                      ? "The main agent"
+                      : `Challenger ${String(stage.stage)}`,
+                  status: stage.status,
+                  failure: stage.failure,
+                },
         });
       }),
 

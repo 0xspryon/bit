@@ -121,12 +121,43 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    */
   readonly resolver: HarnessResolver["Service"];
   readonly round: StoredRound;
+  /**
+   * Set when this is one stage of a planner chain (goal-loop slice 4a): the stage's own
+   * session is narrated, and a stage without one says why in its own words — waiting,
+   * skipped, not reached, stopped (fix 1, L1) — rather than in a round's.
+   */
+  readonly stage?:
+    | {
+        readonly label: string;
+        readonly status:
+          | "waiting"
+          | "running"
+          | "done"
+          | "skipped"
+          | "interrupted"
+          | "not_run";
+        readonly failure: string | null;
+      }
+    | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
 }) {
   const round = input.round;
   const limit = input.limit ?? ROUND_NARRATION_READ_LIMIT;
   const running = round.status === "running";
+
+  if (
+    input.stage !== undefined &&
+    (round.harnessSessionId === null || round.harnessSessionId === "")
+  ) {
+    const stage = input.stage;
+    const waiting = stage.status === "waiting" || stage.status === "running";
+    return empty(
+      round,
+      waiting ? "pending" : "none",
+      stageWithoutSession(stage.label, stage.status, stage.failure),
+    );
+  }
 
   if (round.harnessSessionId === null || round.harnessSessionId === "") {
     return empty(
@@ -325,3 +356,31 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     promptOmitted,
   } satisfies RoundNarration;
 });
+
+/** Why a stage has no transcript, in that stage's own words (slice 4a fix 1, L1). */
+const stageWithoutSession = (
+  label: string,
+  status:
+    | "waiting"
+    | "running"
+    | "done"
+    | "skipped"
+    | "interrupted"
+    | "not_run",
+  failure: string | null,
+): string => {
+  switch (status) {
+    case "waiting":
+      return `${label} is waiting for the stages before it: its session opens when they end, and what it says will appear here.`;
+    case "running":
+      return `${label} is starting: its harness session does not exist yet, so there is nothing to ask for.`;
+    case "skipped":
+      return `${label} never opened a harness session${failure === null ? "" : ` (${failure})`}, so the chain skipped it and it has no transcript.`;
+    case "not_run":
+      return `${label} never ran: the round ended before its turn, so it has no transcript.`;
+    case "interrupted":
+      return `${label} was stopped before its harness session opened, so it has no transcript.`;
+    case "done":
+      return `${label} has no harness session recorded, so there is no transcript to ask for. Its drafts are rows and are unaffected.`;
+  }
+};

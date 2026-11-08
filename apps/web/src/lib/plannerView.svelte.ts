@@ -196,17 +196,33 @@ export const stageModel = (stage: RoundStageView): string =>
 /**
  * The marker over a stage's transcript: what it was given (H3). "Challenger 2 · fresh
  * session · input: the briefing + Challenger 1's drafts (3)".
+ *
+ * A stage that opened says what it was given, as recorded. One that has not opened yet —
+ * waiting, skipped, not reached — has nothing recorded, so the figures are what the stages
+ * before it saved (fix 1, L1): "which saved no drafts" only when they really saved none.
  */
-export const stageMarker = (stage: RoundStageView): string => {
+export const stageMarker = (
+  stage: RoundStageView,
+  stages: readonly RoundStageView[] = [],
+): string => {
+  const before = stages.filter((each) => each.stage < stage.stage);
+  const opened =
+    stage.startedAt !== null &&
+    stage.status !== "waiting" &&
+    stage.status !== "not_run";
+  const drafts = opened
+    ? stage.given.drafts
+    : before.reduce((sum, each) => sum + each.drafts, 0);
+  const suggestions = opened
+    ? stage.given.suggestions
+    : before.reduce((sum, each) => sum + each.suggestions, 0);
   const given =
     stage.stage === 1
       ? "the briefing"
-      : stage.given.drafts === 0 && stage.given.suggestions === 0
+      : drafts === 0 && suggestions === 0
         ? `the briefing + ${earlier(stage.stage)}, which saved no drafts`
-        : `the briefing + ${earlier(stage.stage)}'s drafts (${String(stage.given.drafts)})${
-            stage.given.suggestions === 0
-              ? ""
-              : ` and suggestions (${String(stage.given.suggestions)})`
+        : `the briefing + ${earlier(stage.stage)}'s drafts (${String(drafts)})${
+            suggestions === 0 ? "" : ` and suggestions (${String(suggestions)})`
           }`;
   return `${stageLabel(stage)} · fresh session · input: ${given}`;
 };
