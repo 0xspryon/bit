@@ -47,9 +47,11 @@ import {
   RecordObservationInputWire,
   RecordObservationResultWire,
 } from "@bit/contracts";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
+import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
+import { HarnessResolver } from "../harness/resolver";
 
 import { McpInvocation } from "./invocation";
 import type { ObservationStore } from "../persistence/store";
@@ -349,6 +351,9 @@ export const WorkerToolkit = roleToolkit("worker", {
   record_observation: RecordObservation,
   record_asset: RecordAsset,
   list_assets: ListAssets,
+  // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
+  list_attempts: ListAttempts,
+  read_attempt: ReadAttempt,
 });
 
 /** The reasons both worker tools refuse with. One list, so the two cannot diverge. */
@@ -515,6 +520,8 @@ const onWorkersStore = <A, E>(
 export const WorkerToolkitLayer = WorkerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
+    // The resolver, when this process has one, for read_attempt's transcript.
+    const resolver = yield* Effect.serviceOption(HarnessResolver);
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
@@ -614,6 +621,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
             })),
           };
         }),
+        ...attemptReads(stores, Option.getOrUndefined(resolver)),
       }),
     );
   }),

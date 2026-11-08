@@ -124,6 +124,7 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
+import { intentViewsOf } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -1042,33 +1043,6 @@ export const goalRefusal = (
   });
 
 /**
- * One stored intent as the contract's view of it, field by field.
- *
- * Not a spread, for the reason {@link goalView} is not. The suggestion is carried as a
- * suggestion — its own sub-object, every field nullable — so a client has no way to
- * mistake it for what ran; that is the attempt's.
- */
-const intentView = (intent: StoredIntent): IntentView => ({
-  intentId: intent.intentId,
-  goalId: intent.goalId,
-  question: intent.question,
-  status: intent.status,
-  anchoredTo: intent.anchoredTo,
-  addressesDimension: intent.addressesDimension,
-  createdAt: intent.createdAt,
-  claimedByAttemptId: intent.claimedByAttemptId,
-  suggestion: {
-    instanceId: intent.suggestion.instanceId,
-    model: intent.suggestion.model,
-    modelOptions: intent.suggestion.modelOptions,
-  },
-  attempts: intent.attemptCount,
-  promotion: intent.promotion,
-  workers: intent.workers,
-  closure: intent.closure,
-});
-
-/**
  * One stored round as the contract's view of it, field by field.
  *
  * Not a spread, for {@link goalView}'s reason. `intentsAdded` is not a column — the store
@@ -1229,7 +1203,7 @@ export const addIntentRefusal = (error: MutationError) =>
  * the claim is checked against the row — `not_abandonable` is said only if the intent is
  * really no longer `open` or `proposed` when re-read. Anything else is a defect.
  */
-export const abandonRefusal = (
+export const rejectRefusal = (
   store: Pick<ObservationStore["Service"], "intent">,
   targetId: string,
   intentId: string,
@@ -1251,7 +1225,7 @@ export const abandonRefusal = (
         intent.status !== "proposed"
       ) {
         return yield* new IntentRefused({
-          reason: "not_abandonable",
+          reason: "not_rejectable",
           detail: error.detail,
         });
       }
@@ -1487,7 +1461,10 @@ const fleetHandlers = HttpApiBuilder.group(
                 intentMoveRefusal(row.targetId, params.intentId, error),
               ),
             );
-            return yield* store.intent(params.intentId);
+            const intent = yield* store.intent(params.intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
           }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
@@ -1501,7 +1478,7 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        return intentView(moved);
+        return moved;
       });
     /**
      * A definition this target has: a built-in it may show, or one of its own custom
@@ -2017,8 +1994,11 @@ const fleetHandlers = HttpApiBuilder.group(
        * mistake worth refusing rather than silently honouring, because the two ids
        * together are what a browser tab believes it is looking at.
        */
-      stopRun: Effect.fn(function* ({ params }) {
-        const stopped = yield* supervisor.stop(params.attemptId);
+      stopRun: Effect.fn(function* ({ params, payload }) {
+        const stopped = yield* supervisor.stop(
+          params.attemptId,
+          payload?.reason,
+        );
         if (stopped.targetId !== "" && stopped.targetId !== params.targetId) {
           return yield* new RunRefused({
             reason: "unknown_attempt",
@@ -3614,7 +3594,10 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* store.intentsForGoal(params.goalId);
+            return yield* intentViewsOf(
+              store,
+              yield* store.intentsForGoal(params.goalId),
+            );
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -3624,7 +3607,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { intents: found.map(intentView) };
+        return { intents: found };
       }),
 
       /**
@@ -3794,7 +3777,10 @@ const fleetHandlers = HttpApiBuilder.group(
                 },
               )
               .pipe(Effect.catchTag("MutationError", addIntentRefusal));
-            return yield* store.intent(intentId);
+            const intent = yield* store.intent(intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
           }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
@@ -3821,23 +3807,23 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        return intentView(created);
+        return created;
       }),
 
       /**
-       * Abandons an open intent as the operator. The store does the refusing — missing,
-       * another target's, claimed, answered, already abandoned — and this handler only
-       * translates, through {@link abandonRefusal}, so the two cannot drift.
+       * Rejects a proposed or open intent as the operator, with the reason it requires
+       * (goal-loop slice 5a). The store does the refusing and this handler only
+       * translates, through {@link rejectRefusal}.
        */
-      abandonIntent: Effect.fn(function* ({ params, payload }) {
+      rejectIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const abandoned = yield* withTargetStore(
+        const rejected = yield* withTargetStore(
           stores,
           row.targetId,
           (store) =>
             Effect.gen(function* () {
               yield* store
-                .abandonIntent(
+                .rejectIntent(
                   {
                     callerScope: operatorScope(row.targetId),
                     targetId: row.targetId,
@@ -3850,24 +3836,107 @@ const fleetHandlers = HttpApiBuilder.group(
                 )
                 .pipe(
                   Effect.catchTag("MutationError", (error) =>
-                    abandonRefusal(store, row.targetId, params.intentId, error),
+                    rejectRefusal(store, row.targetId, params.intentId, error),
                   ),
                 );
-              return yield* store.intent(params.intentId);
+              const intent = yield* store.intent(params.intentId);
+              return intent === undefined
+                ? undefined
+                : (yield* intentViewsOf(store, [intent]))[0];
             }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
           Effect.catchTag("DatabaseError", Effect.die),
           Effect.catchTag("StoredRowError", Effect.die),
         );
-        if (abandoned === undefined) {
+        if (rejected === undefined) {
           return yield* Effect.die(
             new Error(
-              `intent ${params.intentId} was abandoned and could not be read back`,
+              `intent ${params.intentId} was rejected and could not be read back`,
             ),
           );
         }
-        return intentView(abandoned);
+        return rejected;
+      }),
+
+      /**
+       * Suggest a worker… (H4f): a worker for the end of the intent's chain, recorded in its
+       * history as suggested by the operator.
+       */
+      suggestWorker: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const why = payload.why?.trim() ?? "";
+        const suggested = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) =>
+            Effect.gen(function* () {
+              yield* store
+                .suggestWorker(
+                  {
+                    callerScope: operatorScope(row.targetId),
+                    targetId: row.targetId,
+                  },
+                  params.intentId,
+                  {
+                    definitionId: payload.definitionId,
+                    pill: payload.pill,
+                    from: "operator",
+                    stage: null,
+                    why: why === "" ? null : why,
+                  },
+                )
+                .pipe(
+                  Effect.catchTag(
+                    "ChainStepRefused",
+                    (refusal): Effect.Effect<never, IntentNotFound | IntentRefused> =>
+                    refusal.reason === "unknown_intent"
+                      ? Effect.fail(
+                          new IntentNotFound({
+                            targetId: row.targetId,
+                            intentId: params.intentId,
+                            detail: refusal.detail,
+                          }),
+                        )
+                      : Effect.fail(
+                          new IntentRefused({
+                            reason: "not_allowed",
+                            detail: refusal.detail,
+                          }),
+                        ),
+                  ),
+                );
+              const intent = yield* store.intent(params.intentId);
+              return intent === undefined
+                ? undefined
+                : (yield* intentViewsOf(store, [intent]))[0];
+            }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (suggested === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `intent ${params.intentId} was given a worker and could not be read back`,
+            ),
+          );
+        }
+        return suggested;
+      }),
+
+      /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
+      resumeIntent: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* supervisor.resume({
+          targetId: row.targetId,
+          intentId: params.intentId,
+          fromAttemptId: payload.fromAttemptId,
+          workerIndex: payload.workerIndex,
+          workspace: row.workspacePath ?? config.workspaceRoot,
+          title: `bit: ${row.name}`,
+        });
       }),
 
       /** Approves a proposed intent: it becomes `open` and may run. */
@@ -4269,7 +4338,12 @@ const fleetHandlers = HttpApiBuilder.group(
             )
               return undefined;
             const drafts = yield* store.roundDrafts(params.roundId);
-            const intents = yield* store.intentsForGoal(params.goalId);
+            const intents = yield* intentViewsOf(
+              store,
+              (yield* store.intentsForGoal(params.goalId)).filter(
+                (intent) => intent.promotion?.roundId === params.roundId,
+              ),
+            );
             return { drafts, intents };
           }),
         ).pipe(Effect.orDie);
@@ -4293,9 +4367,7 @@ const fleetHandlers = HttpApiBuilder.group(
             })),
             intentId: draft.intentId,
           })),
-          promoted: found.intents
-            .filter((intent) => intent.promotion?.roundId === params.roundId)
-            .map(intentView),
+          promoted: found.intents,
         };
       }),
 

@@ -8939,6 +8939,26 @@ const makeStore = Effect.fnUntraced(function* () {
    * reader that meets an unrecognised status reports it against the row rather than failing
    * the read of every attempt beside it.
    */
+  const selectAttemptsForIntent = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: AttemptRow,
+    execute: (intentId) =>
+      sql.unsafe(
+        `SELECT ${attemptColumns} FROM attempts WHERE intent_id = ?
+         ORDER BY started_at, id`,
+        [intentId],
+      ),
+  });
+
+  /** One intent's attempts, oldest first (goal-loop slice 5a). */
+  const attemptsForIntent = Effect.fn("ObservationStore.attemptsForIntent")(
+    function* (intentId: string) {
+      return yield* selectAttemptsForIntent(intentId).pipe(
+        Effect.mapError(lift("attempts", intentId)),
+      );
+    },
+  );
+
   const attemptsForGoal = Effect.fn("ObservationStore.attemptsForGoal")(
     function* (goalId: string) {
       return yield* selectAttemptsForGoal(goalId).pipe(
@@ -10331,6 +10351,7 @@ const makeStore = Effect.fnUntraced(function* () {
     importSessionEnd,
     importSession,
     attemptsForGoal,
+    attemptsForIntent,
   });
 });
 
@@ -11344,6 +11365,10 @@ export class ObservationStore extends Context.Service<
        */
       readonly attemptsForGoal: (
         goalId: string,
+      ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
+      /** One intent's attempts, oldest first (goal-loop slice 5a). */
+      readonly attemptsForIntent: (
+        intentId: string,
       ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
       /**
        * Every round of one goal, newest first, each with how many intents it added.

@@ -64,11 +64,15 @@ import {
   type Observation,
   type OpenQuestion,
 } from "@bit/contracts";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
+import { ReadAttempt, attemptReads } from "./attemptReads";
+import { derivedMessageId } from "../harness/messageId";
+import { RunSupervisor } from "../run/supervisor";
+import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf } from "../briefing/briefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -871,6 +875,72 @@ export const ResolvePlannerNote = Tool.make("resolve_planner_note", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── steer_attempt (goal-loop slice 5a, decision 4) ──────────────────────────── */
+
+export const STEER_ATTEMPT_DESCRIPTION = [
+  "Steer one running worker attempt of this goal: a short, concrete message it takes",
+  "into the work it has left. The briefing's \"Running now\" lists the attempts you can",
+  "steer, with what each has done so far; read_attempt reads one in detail.",
+  "",
+  "Steer sparingly. A worker on course needs nothing from you. You cannot stop a",
+  "worker: only the operator can.",
+  "",
+  "One steer per attempt per round: a second is refused with reason 'already_steered'.",
+  "An attempt of another goal is refused 'other_goal', one that is not running",
+  "'not_running'. If the harness does not take the message it is refused",
+  "'not_delivered' and nothing is recorded. operation_id is yours: reuse it to retry",
+  "safely.",
+].join("\n");
+
+/** A steer_attempt call this server declined. Nothing was delivered or recorded. */
+export class SteerAttemptRefused extends Schema.TaggedError<SteerAttemptRefused>()(
+  "SteerAttemptRefused",
+  {
+    reason: Schema.Literals([
+      "unauthorized",
+      "unknown_attempt",
+      "other_goal",
+      "not_running",
+      "already_steered",
+      "not_delivered",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+export const SteerAttemptArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. A retry with the same id is not delivered twice.",
+  }),
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The running attempt, as the briefing's Running now names it.",
+  }),
+  message: Schema.NonEmptyString.annotate({
+    description: "What the worker should take into account, in a few sentences.",
+  }),
+});
+
+export const SteerAttemptOutcome = Schema.Struct({
+  attempt_id: Schema.String,
+  intent_id: Schema.String,
+  /** The harness took it. False only when this operation was already delivered. */
+  delivered: Schema.Boolean,
+  delivered_at: Schema.String,
+});
+
+export const SteerAttempt = Tool.make("steer_attempt", {
+  description: STEER_ATTEMPT_DESCRIPTION,
+  parameters: SteerAttemptArgs,
+  success: SteerAttemptOutcome,
+  failure: SteerAttemptRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const PlannerToolkit = roleToolkit("main", {
   add_intent: AddIntent,
   close_draft: CloseDraft,
@@ -882,6 +952,8 @@ export const PlannerToolkit = roleToolkit("main", {
   list_observations: ListObservations,
   list_open_questions: ListOpenQuestions,
   list_harnesses: ListHarnesses,
+  steer_attempt: SteerAttempt,
+  read_attempt: ReadAttempt,
 });
 
 /* ── Handlers ────────────────────────────────────────────────────────────────── */
@@ -1262,6 +1334,10 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
     const harnesses = yield* PlannerHarnesses;
+    // When this process runs workers (goal-loop slice 5a): the supervisor a steer goes
+    // through, and the resolver read_attempt reads a transcript with.
+    const supervisor = yield* Effect.serviceOption(RunSupervisor);
+    const resolver = yield* Effect.serviceOption(HarnessResolver);
 
     return PlannerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
@@ -1446,6 +1522,91 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           // is a tool only a round may call, and the kind check is what says so.
           yield* roundCaller();
           return { harnesses: yield* harnesses.listed };
+        }),
+
+        read_attempt: attemptReads(stores, Option.getOrUndefined(resolver))
+          .read_attempt,
+
+        steer_attempt: Effect.fn("steer_attempt")(function* (input) {
+          const caller = yield* McpInvocation;
+          if (caller._tag !== "round") {
+            return yield* new SteerAttemptRefused({
+              reason: "unauthorized",
+              detail:
+                "only a planner round's main agent steers a worker; nothing was sent or recorded",
+            });
+          }
+          // The attempt must be this goal's: checked against the record first, so another
+          // goal's attempt is refused as such whether or not it is running.
+          const owner = yield* withTargetStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              Effect.gen(function* () {
+                const row = yield* store.loadAttempt(
+                  input.attempt_id,
+                  caller.targetId,
+                );
+                if (row === undefined) return undefined;
+                const intent = yield* store.intent(row.intent_id);
+                return intent?.goalId ?? null;
+              }),
+          ).pipe(
+            Effect.mapError(
+              (failure) =>
+                new SteerAttemptRefused({
+                  reason: "not_delivered",
+                  detail: `the target's database could not be read: ${failure.message}; nothing was sent`,
+                }),
+            ),
+          );
+          if (owner === undefined) {
+            return yield* new SteerAttemptRefused({
+              reason: "unknown_attempt",
+              detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was sent`,
+            });
+          }
+          if (owner !== caller.goalId) {
+            return yield* new SteerAttemptRefused({
+              reason: "other_goal",
+              detail: `attempt ${input.attempt_id} works another goal's intent; a round steers only its own goal's workers, and nothing was sent or recorded`,
+            });
+          }
+          if (Option.isNone(supervisor)) {
+            return yield* new SteerAttemptRefused({
+              reason: "not_running",
+              detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was sent`,
+            });
+          }
+          const steered = yield* supervisor.value
+            .steer({
+              targetId: caller.targetId,
+              goalId: caller.goalId,
+              roundId: caller.roundId,
+              attemptId: input.attempt_id,
+              message: input.message,
+              callerScope: caller.callerScope,
+              operationId: input.operation_id,
+              messageId: derivedMessageId(
+                caller.callerScope,
+                `steer_attempt:${input.operation_id}`,
+              ),
+            })
+            .pipe(
+              Effect.mapError(
+                (refusal) =>
+                  new SteerAttemptRefused({
+                    reason: refusal.reason,
+                    detail: refusal.detail,
+                  }),
+              ),
+            );
+          return {
+            attempt_id: steered.attemptId,
+            intent_id: steered.intentId,
+            delivered: steered.delivered,
+            delivered_at: new Date(steered.deliveredAt).toISOString(),
+          };
         }),
       }),
     );

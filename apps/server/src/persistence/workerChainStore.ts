@@ -275,7 +275,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    */
   const endChain = Effect.fn("ObservationStore.endChain")(function* (input: {
     readonly intentId: string;
-    readonly heldBy: string;
+    /** The attempt holding the claim, or `null` for an intent its chain left open. */
+    readonly heldBy: string | null;
     readonly status: IntentOutcomeStatus | "open";
     readonly kind: string;
     readonly payload: Record<string, unknown>;
@@ -294,13 +295,14 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           SET status = ${input.status},
               claimed_by_attempt_id = NULL, chain_next = NULL,
               completed_at = ${input.status === "open" ? null : at}
-          WHERE id = ${input.intentId} AND status = 'claimed'
-            AND claimed_by_attempt_id = ${input.heldBy}
+          WHERE id = ${input.intentId}
+            AND ((status = 'claimed' AND claimed_by_attempt_id = ${input.heldBy})
+                 OR (${input.heldBy} IS NULL AND status = 'open'))
           RETURNING id`);
         if (ended.length === 0) {
           return yield* new ChainStepRefused({
             reason: "not_held",
-            detail: `intent ${input.intentId} is no longer held by attempt ${input.heldBy}`,
+            detail: `intent ${input.intentId} is no longer held by ${input.heldBy === null ? "nothing" : `attempt ${input.heldBy}`}`,
           });
         }
         yield* event({
@@ -508,6 +510,16 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /** The conditions of the drafts an intent was promoted from, for the handoff brief. */
+  const draftConditionsForIntent = Effect.fn(
+    "ObservationStore.draftConditionsForIntent",
+  )(function* (intentId: string) {
+    return yield* query(
+      sql<{ conditions: string }>`SELECT conditions FROM round_drafts
+        WHERE intent_id = ${intentId} ORDER BY created_at`,
+    );
+  });
+
   /** An intent's history: its `intent.*` events, oldest first. */
   const intentEvents = Effect.fn("ObservationStore.intentEvents")(function* (
     intentId: string,
@@ -553,6 +565,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     attemptSteerInRound,
     recordAttemptSteer,
     intentEvents,
+    draftConditionsForIntent,
   };
 });
 

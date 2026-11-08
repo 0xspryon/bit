@@ -1,0 +1,383 @@
+/**
+ * Read-only access to attempts (goal-loop slice 5a, decision 3): `list_attempts` and
+ * `read_attempt` for a worker, `read_attempt` for a planner round's main agent.
+ *
+ * ## Scoped in code, by the credential
+ *
+ * A worker reads **the attempts of its own intent** and no other: the intent comes from its
+ * attempt credential (`McpInvocation`), never from an argument, and an attempt of another
+ * intent is refused `not_yours`. A main agent reads **the attempts of its own goal**: an
+ * attempt whose intent is under another goal is refused the same way. No other caller kind
+ * reaches these handlers.
+ *
+ * ## What an attempt reads as
+ *
+ * Its status, the worker it ran as, its handoff summary (or why there is none), its
+ * observations, the steers it received, and its transcript **as far as bit can read it**:
+ * the harness's own message log. A transcript that is gone from disk (or a harness this
+ * server does not run any more) is said plainly rather than left out.
+ *
+ * V2: bit keeps no copy of a transcript. Persisting each attempt's transcript to disk when
+ * it settles would let `read_attempt` answer after the harness has dropped it (an
+ * OpenCode database reset, a Claude Code project folder cleaned up).
+ */
+import type { Observation } from "@bit/contracts";
+import { Effect, Schema } from "effect";
+import { Tool } from "effect/ai";
+
+import type { HarnessResolver } from "../harness/resolver";
+import type { AttemptRow, ObservationStore } from "../persistence/store";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import {
+  attemptPill,
+  pillText,
+  renderTranscript,
+} from "../run/workerChain";
+import { McpInvocation } from "./invocation";
+
+/** A read of attempts this server declined. */
+export class AttemptReadRefused extends Schema.TaggedError<AttemptReadRefused>()(
+  "AttemptReadRefused",
+  {
+    reason: Schema.Literals([
+      "unauthorized",
+      "not_yours",
+      "unknown_attempt",
+      "unavailable",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** One attempt, as these tools list it. */
+export const AttemptWire = Schema.Struct({
+  attempt_id: Schema.String,
+  /** Its place among the intent's attempts, from 1. */
+  number: Schema.Int,
+  intent_id: Schema.String,
+  status: Schema.String,
+  /** The chain worker it ran as, from 1, or null outside a chain. */
+  worker_number: Schema.NullOr(Schema.Int),
+  /** What ran: harness › model › thinking. */
+  worker: Schema.String,
+  started_at: Schema.String,
+  ended_at: Schema.NullOr(Schema.String),
+  /** Its own result from what it recorded, or null when it recorded nothing. */
+  result: Schema.NullOr(Schema.String),
+  observation_count: Schema.Int,
+  handoff_summary: Schema.NullOr(Schema.String),
+  /** Why there is no handoff summary, when there is none. */
+  handoff_note: Schema.NullOr(Schema.String),
+  stopped_by_operator: Schema.Boolean,
+  stop_reason: Schema.NullOr(Schema.String),
+  failure: Schema.NullOr(Schema.String),
+  resumed_from: Schema.NullOr(Schema.String),
+});
+export type AttemptWire = typeof AttemptWire.Type;
+
+export const ListAttemptsOutcome = Schema.Struct({
+  intent_id: Schema.String,
+  question: Schema.String,
+  attempts: Schema.Array(AttemptWire),
+});
+
+export const AttemptObservationWire = Schema.Struct({
+  observation_id: Schema.String,
+  tested_claim: Schema.String,
+  outcome: Schema.String,
+  interpretation: Schema.String,
+  conditions: Schema.String,
+});
+
+export const ReadAttemptOutcome = Schema.Struct({
+  attempt: AttemptWire,
+  question: Schema.String,
+  observations: Schema.Array(AttemptObservationWire),
+  steers: Schema.Array(
+    Schema.Struct({ message: Schema.String, delivered_at: Schema.String }),
+  ),
+  /** The transcript as bit could read it, newest part kept. Empty when it could not. */
+  transcript: Schema.String,
+  /** Why there is no transcript, when there is none. */
+  transcript_note: Schema.NullOr(Schema.String),
+});
+
+export const LIST_ATTEMPTS_DESCRIPTION = [
+  "List every attempt of the intent you are working, oldest first: each one's status,",
+  "the worker that ran it, its handoff summary, its result and how many observations it",
+  "recorded. Read-only. Only your own intent's attempts are listed.",
+].join("\n");
+
+export const READ_ATTEMPT_DESCRIPTION = [
+  "Read one attempt in detail: its status, worker, handoff summary, observations, the",
+  "steers it received, and its transcript as far as bit can read it (if the transcript",
+  "is gone from disk this says so). Read-only.",
+  "",
+  "A worker may read the attempts of its own intent; a planner main agent the attempts",
+  "of its own goal. Any other attempt is refused with reason 'not_yours'.",
+].join("\n");
+
+export const ListAttempts = Tool.make("list_attempts", {
+  description: LIST_ATTEMPTS_DESCRIPTION,
+  parameters: Schema.Struct({}),
+  success: ListAttemptsOutcome,
+  failure: AttemptReadRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+export const ReadAttempt = Tool.make("read_attempt", {
+  description: READ_ATTEMPT_DESCRIPTION,
+  parameters: Schema.Struct({
+    attempt_id: Schema.NonEmptyString.annotate({
+      description: "The attempt's id, as list_attempts or the briefing gives it.",
+    }),
+  }),
+  success: ReadAttemptOutcome,
+  failure: AttemptReadRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** The conditions an observation was tested under, in one line. */
+export const observationConditions = (observation: Observation): string =>
+  observation._tag === "caseBased"
+    ? observation.setup
+    : [
+        observation.conditions.endpoint,
+        observation.conditions.account,
+        observation.conditions.clientIdentity,
+        observation.conditions.method,
+      ]
+        .filter((part) => part.trim() !== "")
+        .join(" · ");
+
+const iso = (at: number | null): string | null =>
+  at === null ? null : new Date(at).toISOString();
+
+const resultOf = (outcomes: readonly string[]): string | null =>
+  outcomes.length === 0
+    ? null
+    : outcomes.includes("positive")
+      ? "positive"
+      : outcomes.includes("inconclusive")
+        ? "inconclusive"
+        : "negative";
+
+const attemptWire = (
+  row: AttemptRow,
+  number: number,
+  observations: readonly Observation[],
+): AttemptWire => ({
+  attempt_id: row.id,
+  number,
+  intent_id: row.intent_id,
+  status: row.status,
+  worker_number: row.chain_index === null ? null : row.chain_index + 1,
+  worker: pillText(attemptPill(row)),
+  started_at: new Date(row.started_at).toISOString(),
+  ended_at: iso(row.ended_at),
+  result: resultOf(observations.map((observation) => observation.outcome)),
+  observation_count: observations.length,
+  handoff_summary: row.handoff_summary,
+  handoff_note:
+    row.handoff_summary === null ? (row.handoff_reason ?? null) : null,
+  stopped_by_operator: row.stopped_at !== null,
+  stop_reason: row.stop_reason,
+  failure: row.failure,
+  resumed_from: row.resumed_from,
+});
+
+const unavailable = (failure: { readonly message?: string }) =>
+  new AttemptReadRefused({
+    reason: "unavailable",
+    detail: `the target's database could not be read: ${failure.message ?? "unknown"}; nothing was read`,
+  });
+
+/** Whose attempts the caller may read: one intent's, or one goal's. */
+type ReadScope =
+  | { readonly _tag: "intent"; readonly intentId: string }
+  | { readonly _tag: "goal"; readonly goalId: string };
+
+const readScope = Effect.fnUntraced(function* () {
+  const caller = yield* McpInvocation;
+  if (caller._tag === "attempt") {
+    return {
+      targetId: caller.targetId,
+      scope: { _tag: "intent", intentId: caller.intentId } as ReadScope,
+    };
+  }
+  if (caller._tag === "round") {
+    return {
+      targetId: caller.targetId,
+      scope: { _tag: "goal", goalId: caller.goalId } as ReadScope,
+    };
+  }
+  return yield* new AttemptReadRefused({
+    reason: "unauthorized",
+    detail:
+      "attempts are read by a worker (its own intent's) or a planner round's main agent (its own goal's); nothing was read",
+  });
+});
+
+/** An attempt's transcript, as far as the harness that ran it can give it. */
+const transcriptOf = Effect.fnUntraced(function* (
+  row: AttemptRow,
+  resolver: HarnessResolver["Service"] | undefined,
+) {
+  if (row.harness_session_id === null)
+    return {
+      transcript: "",
+      note: "this attempt never had a harness session, so there is no transcript",
+    };
+  if (resolver === undefined)
+    return {
+      transcript: "",
+      note: "no harness runs on this server, so the transcript cannot be read",
+    };
+  const resolved = yield* Effect.result(
+    resolver.resolve(row.harness_instance_id ?? undefined),
+  );
+  if (resolved._tag === "Failure")
+    return {
+      transcript: "",
+      note: `the harness that ran it is not available here (${resolved.failure.message}), so its transcript cannot be read`,
+    };
+  const read = yield* Effect.result(
+    Effect.timeout(
+      resolved.success.harness.messages(row.harness_session_id),
+      "15 seconds",
+    ),
+  );
+  if (read._tag === "Failure" || read.success.length === 0)
+    return {
+      transcript: "",
+      note:
+        read._tag === "Failure"
+          ? `its transcript is gone or could not be read (${read.failure.message}); work from its handoff summary and observations`
+          : "its transcript is gone from disk: the harness holds no messages for it; work from its handoff summary and observations",
+    };
+  return { transcript: renderTranscript(read.success), note: null };
+});
+
+/** The two read handlers, over the caller's own scope. */
+export const attemptReads = (
+  stores: TargetStores["Service"],
+  resolver: HarnessResolver["Service"] | undefined,
+) => {
+  const inScope = (
+    store: ObservationStore["Service"],
+    scope: ReadScope,
+    row: AttemptRow,
+  ) =>
+    Effect.gen(function* () {
+      if (scope._tag === "intent") return row.intent_id === scope.intentId;
+      const intent = yield* store.intent(row.intent_id);
+      return intent?.goalId === scope.goalId;
+    });
+
+  return {
+    list_attempts: Effect.fn("list_attempts")(function* () {
+      const { targetId, scope } = yield* readScope();
+      if (scope._tag !== "intent") {
+        return yield* new AttemptReadRefused({
+          reason: "unauthorized",
+          detail:
+            "list_attempts lists a worker's own intent's attempts; read one attempt with read_attempt; nothing was read",
+        });
+      }
+      return yield* withTargetStore(stores, targetId, (store) =>
+        Effect.gen(function* () {
+          const intent = yield* store.intent(scope.intentId);
+          const rows = yield* store.attemptsForIntent(scope.intentId);
+          const observations = yield* store.observationsForIntent(
+            scope.intentId,
+          );
+          return {
+            intent_id: scope.intentId,
+            question: intent?.question ?? "",
+            attempts: rows.map((row, index) =>
+              attemptWire(
+                row,
+                index + 1,
+                observations.filter(
+                  (observation) => observation.provenance.attemptId === row.id,
+                ),
+              ),
+            ),
+          };
+        }),
+      ).pipe(
+        Effect.catch((failure) =>
+          failure instanceof AttemptReadRefused
+            ? Effect.fail(failure)
+            : Effect.fail(unavailable(failure as { message?: string })),
+        ),
+      );
+    }),
+
+    read_attempt: Effect.fn("read_attempt")(function* (input: {
+      readonly attempt_id: string;
+    }) {
+      const { targetId, scope } = yield* readScope();
+      const found = yield* withTargetStore(stores, targetId, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(input.attempt_id, targetId);
+          if (row === undefined) return undefined;
+          if (!(yield* inScope(store, scope, row))) return "not_yours" as const;
+          const intent = yield* store.intent(row.intent_id);
+          const all = yield* store.attemptsForIntent(row.intent_id);
+          const observations = (
+            yield* store.observationsForIntent(row.intent_id)
+          ).filter((observation) => observation.provenance.attemptId === row.id);
+          const steers = (yield* store.attemptSteersForIntent(row.intent_id))
+            .filter((steer) => steer.attemptId === row.id);
+          return {
+            row,
+            number: all.findIndex((candidate) => candidate.id === row.id) + 1,
+            question: intent?.question ?? "",
+            observations,
+            steers,
+          };
+        }),
+      ).pipe(
+        Effect.mapError((failure) => unavailable(failure as { message?: string })),
+      );
+      if (found === undefined) {
+        return yield* new AttemptReadRefused({
+          reason: "unknown_attempt",
+          detail: `no attempt ${input.attempt_id} is recorded in this target; list_attempts names the ones you can read`,
+        });
+      }
+      if (found === "not_yours") {
+        return yield* new AttemptReadRefused({
+          reason: "not_yours",
+          detail:
+            scope._tag === "intent"
+              ? `attempt ${input.attempt_id} belongs to another intent; a worker reads only its own intent's attempts, and nothing was read`
+              : `attempt ${input.attempt_id} belongs to another goal; a round reads only its own goal's attempts, and nothing was read`,
+        });
+      }
+      const transcript = yield* transcriptOf(found.row, resolver);
+      return {
+        attempt: attemptWire(found.row, found.number, found.observations),
+        question: found.question,
+        observations: found.observations.map((observation) => ({
+          observation_id: observation.observationId,
+          tested_claim: observation.testedClaim,
+          outcome: observation.outcome,
+          interpretation: observation.interpretation,
+          conditions: observationConditions(observation),
+        })),
+        steers: found.steers.map((steer) => ({
+          message: steer.message,
+          delivered_at: new Date(steer.deliveredAt).toISOString(),
+        })),
+        transcript: transcript.transcript,
+        transcript_note: transcript.note,
+      };
+    }),
+  };
+};

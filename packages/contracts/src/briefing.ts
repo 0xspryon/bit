@@ -194,8 +194,37 @@ export const GoalBriefingIntent = Schema.Struct({
       conditions: Schema.String,
     }),
   ),
+  /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
+  rejectionReason: Schema.optionalKey(Schema.String),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
+
+/**
+ * One running worker attempt, as the round briefing's "Running now" lists it (goal-loop slice
+ * 5a): its intent, its worker, how long it has run, its tool calls, what it has recorded,
+ * its last few actions and the steers it already got.
+ */
+export const RunningAttemptBrief = Schema.Struct({
+  attemptId: Schema.String,
+  intentId: Schema.String,
+  question: Schema.String,
+  /** harness › model › thinking. */
+  worker: Schema.String,
+  startedAt: Schema.Finite,
+  toolCalls: Schema.Int,
+  observations: Schema.Array(
+    Schema.Struct({
+      observationId: Schema.String,
+      outcome: Schema.String,
+      testedClaim: Schema.String,
+    }),
+  ),
+  lastActions: Schema.Array(Schema.String),
+  steers: Schema.Array(
+    Schema.Struct({ roundId: Schema.String, message: Schema.String }),
+  ),
+});
+export type RunningAttemptBrief = typeof RunningAttemptBrief.Type;
 
 /**
  * Everything one goal holds, as a planner round's input (the spec's decision 11).
@@ -222,7 +251,7 @@ export const GoalBriefing = Schema.Struct({
   title: Schema.String,
   /** The graph sequence this briefing was prepared at. Provenance, not a snapshot. */
   preparedAtSequence: Schema.Number,
-  /** Every intent under the goal, oldest first, including settled and abandoned ones. */
+  /** Every intent under the goal, oldest first, including completed and rejected ones. */
   intents: Schema.Array(GoalBriefingIntent),
   /**
    * Every observation under every intent of the goal, **ascending by sequence**.
@@ -315,5 +344,10 @@ export const GoalBriefing = Schema.Struct({
    * no note waits.
    */
   notesSection: Schema.optionalKey(Schema.String),
+  /**
+   * The goal's worker attempts running right now (goal-loop slice 5a, "Running now"): what a
+   * round's main agent may steer. Absent, or empty, when none runs.
+   */
+  runningNow: Schema.optionalKey(Schema.Array(RunningAttemptBrief)),
 });
 export type GoalBriefing = typeof GoalBriefing.Type;

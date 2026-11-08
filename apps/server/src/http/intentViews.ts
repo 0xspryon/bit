@@ -1,0 +1,318 @@
+/**
+ * An intent as the Intents tab reads it (goal-loop slice 5a, H4–H4g): its chain, each
+ * attempt with its outcome, handoff summary and the steers it received, its history, and the
+ * conditions its outcome was tested under.
+ *
+ * Assembled from the store per goal — the goal's settings once (for the default worker), its
+ * rounds once (for "round N") — then per intent: its attempts, observations, steers and
+ * `intent.*` events. Nothing here is stored a second time: the history is the event log read
+ * back into sentences, and an attempt's result is derived from its own observations.
+ */
+import {
+  deriveIntentOutcome,
+  type IntentAttemptView,
+  type IntentHistoryEntry,
+  type IntentView,
+  type IntentWorker,
+  type Observation,
+  type ObservationOutcome,
+} from "@bit/contracts";
+import { Effect, Option } from "effect";
+
+import { observationConditions } from "../mcp/attemptReads";
+import type { ObservationStore, StoredIntent } from "../persistence/store";
+import {
+  attemptPill,
+  attemptRunStatus,
+  effectiveChain,
+  pillText,
+} from "../run/workerChain";
+
+type Store = ObservationStore["Service"];
+
+const OUTCOME_WORDS: Readonly<Record<string, string>> = {
+  completed_positive: "Positive",
+  completed_inconclusive: "Inconclusive",
+  completed_negative: "Negative",
+};
+
+const workerName = (index: unknown): string =>
+  typeof index === "number" ? `Worker ${String(index + 1)}` : "A worker";
+
+const field = (payload: unknown, key: string): unknown =>
+  payload !== null && typeof payload === "object"
+    ? (payload as Record<string, unknown>)[key]
+    : undefined;
+
+const text = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value : null;
+
+/** One `intent.*` event as a history line, or `undefined` for one the tab does not show. */
+export const historyLine = (
+  event: {
+    readonly kind: string;
+    readonly payload: unknown;
+    readonly recordedAt: number;
+    readonly callerScope: string | null;
+  },
+  roundNumber: (roundId: string) => number | null,
+): IntentHistoryEntry | undefined => {
+  const at = event.recordedAt;
+  const operator = event.callerScope?.endsWith("/operator") ?? false;
+  const payload = event.payload;
+  switch (event.kind) {
+    case "intent.added": {
+      if (operator) return { at, who: "you", text: "Added it." };
+      return { at, who: "planner", text: "Promoted it." };
+    }
+    case "intent.approved":
+      return { at, who: "you", text: "Approved it." };
+    case "intent.rejected":
+      return {
+        at,
+        who: "you",
+        text: `Rejected it: ${text(field(payload, "reason")) ?? "no reason recorded"}.`,
+      };
+    case "intent.abandoned":
+      return {
+        at,
+        who: "you",
+        text: `Abandoned it${text(field(payload, "reason")) === null ? "" : `: ${String(field(payload, "reason"))}`} (before outcomes existed).`,
+      };
+    case "intent.reopened":
+      return { at, who: "you", text: "Reopened it." };
+    case "intent.worker_suggested": {
+      const worker = field(payload, "worker") as IntentWorker | undefined;
+      const why = text(worker?.why);
+      return {
+        at,
+        who: "you",
+        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${why === null ? "" : `: ${why}`}.`,
+      };
+    }
+    case "intent.closed_by_planner": {
+      const round = text(field(payload, "roundId"));
+      const number = round === null ? null : roundNumber(round);
+      return {
+        at,
+        who: "planner",
+        text: `Closed it instead of promoting it${number === null ? "" : ` in round ${String(number)}`}.`,
+      };
+    }
+    case "intent.handoff": {
+      const state = field(payload, "state");
+      return {
+        at,
+        who: "loop",
+        text:
+          state === "stored"
+            ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary; the next worker continues from it.`
+            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"}), so the next worker reads its attempt instead.`,
+      };
+    }
+    case "intent.worker_failed":
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))} failed (${text(field(payload, "reason")) ?? "a harness error"}); not a result, so the chain went on to the next worker.`,
+      };
+    case "intent.worker_skipped":
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))} could not start (${text(field(payload, "reason")) ?? "no reason given"}) and was skipped.`,
+      };
+    case "intent.chain.paused":
+      return {
+        at,
+        who: "loop",
+        text: `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${text(field(payload, "stopReason")) === null ? "" : ` (“${String(field(payload, "stopReason"))}”)`}. It is open again; Resume in another worker… carries it on.`,
+      };
+    case "intent.chain.no_result":
+      return {
+        at,
+        who: "loop",
+        text: "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again.",
+      };
+    case "intent.chain.start_refused":
+      return {
+        at,
+        who: "loop",
+        text: `A worker could not start (${text(field(payload, "reason")) ?? "refused"}); it is open again.`,
+      };
+    case "intent.completed": {
+      const outcome = text(field(payload, "outcome"));
+      return {
+        at,
+        who: "loop",
+        text: `Completed · ${OUTCOME_WORDS[outcome ?? ""] ?? outcome ?? "?"}: its outcome derived from its observations; every worker session was ended.`,
+      };
+    }
+    case "intent.released":
+      return {
+        at,
+        who: "loop",
+        text: "A restart found its claim held by an attempt that had not finished; it is open again.",
+      };
+    default:
+      return undefined;
+  }
+};
+
+/** An attempt's own result: the derivation over its observations, as one outcome. */
+const resultOf = (
+  observations: readonly Observation[],
+): ObservationOutcome | null => {
+  const derived = deriveIntentOutcome(
+    observations.map((observation) => observation.outcome),
+  );
+  return derived === null
+    ? null
+    : derived === "completed_positive"
+      ? "positive"
+      : derived === "completed_inconclusive"
+        ? "inconclusive"
+        : "negative";
+};
+
+/**
+ * The views of a goal's intents, in order. One read of the goal's settings and rounds, then
+ * the per-intent reads.
+ */
+export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
+  Effect.gen(function* () {
+    if (intents.length === 0) return [] as IntentView[];
+    const goalIds = [...new Set(intents.map((intent) => intent.goalId))];
+    const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
+    const roundNumbers = new Map<string, number>();
+    for (const goalId of goalIds) {
+      const settings = yield* Effect.option(store.goalSettings(goalId));
+      if (Option.isSome(settings))
+        defaults.set(goalId, settings.value.settings.defaultWorker);
+      const rounds = yield* Effect.orElseSucceed(
+        store.roundsForGoal(goalId),
+        () => [],
+      );
+      [...rounds].reverse().forEach((round, index) => {
+        roundNumbers.set(round.roundId, index + 1);
+      });
+    }
+    const views: IntentView[] = [];
+    for (const intent of intents) {
+      views.push(
+        yield* intentViewOf(store, intent, {
+          defaultWorker: defaults.get(intent.goalId),
+          roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
+        }),
+      );
+    }
+    return views;
+  });
+
+/** One intent's view, given its goal's default worker and round numbering. */
+const intentViewOf = (
+  store: Store,
+  intent: StoredIntent,
+  goal: {
+    readonly defaultWorker: Parameters<typeof effectiveChain>[1] | undefined;
+    readonly roundNumber: (roundId: string) => number | null;
+  },
+) =>
+  Effect.gen(function* () {
+    const attempts = yield* store.attemptsForIntent(intent.intentId);
+    const observations = yield* store.observationsForIntent(intent.intentId);
+    const steers = yield* store.attemptSteersForIntent(intent.intentId);
+    const events = yield* store.intentEvents(intent.intentId);
+    const chain =
+      goal.defaultWorker === undefined
+        ? [...intent.workers, ...intent.suggestedWorkers]
+        : effectiveChain(intent, goal.defaultWorker);
+
+    const attemptList: IntentAttemptView[] = attempts.map((row, index) => {
+      const own = observations.filter(
+        (observation) => observation.provenance.attemptId === row.id,
+      );
+      return {
+        attemptId: row.id,
+        number: index + 1,
+        status: attemptRunStatus(row.status),
+        chainIndex: row.chain_index,
+        pill: attemptPill(row),
+        harnessSessionId: row.harness_session_id,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        result: resultOf(own),
+        observationCount: own.length,
+        conditions: [...new Set(own.map(observationConditions))].join(" · "),
+        handoff:
+          row.handoff_state === null
+            ? null
+            : {
+                state:
+                  row.handoff_state === "pending" ||
+                  row.handoff_state === "stored" ||
+                  row.handoff_state === "missing" ||
+                  row.handoff_state === "not_asked"
+                    ? row.handoff_state
+                    : "missing",
+                summary: row.handoff_summary,
+                reason: row.handoff_reason,
+              },
+        stop:
+          row.stopped_at === null
+            ? null
+            : { reason: row.stop_reason, at: row.stopped_at },
+        failure: row.failure,
+        resumedFrom: row.resumed_from,
+        steers: steers
+          .filter((steer) => steer.attemptId === row.id)
+          .map((steer) => ({
+            messageId: steer.messageId,
+            roundId: steer.roundId,
+            roundNumber: goal.roundNumber(steer.roundId),
+            message: steer.message,
+            deliveredAt: steer.deliveredAt,
+          })),
+      };
+    });
+
+    const history: IntentHistoryEntry[] = [
+      ...events.flatMap((event) => {
+        const line = historyLine(event, goal.roundNumber);
+        return line === undefined ? [] : [line];
+      }),
+      ...attempts.map(
+        (row, index): IntentHistoryEntry => ({
+          at: row.started_at,
+          who: "loop",
+          text: `${row.chain_index === null ? "An attempt" : `Worker ${String(row.chain_index + 1)}`} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`,
+        }),
+      ),
+    ].sort((a, b) => a.at - b.at);
+
+    return {
+      intentId: intent.intentId,
+      goalId: intent.goalId,
+      question: intent.question,
+      status: intent.status,
+      anchoredTo: intent.anchoredTo,
+      addressesDimension: intent.addressesDimension,
+      createdAt: intent.createdAt,
+      claimedByAttemptId: intent.claimedByAttemptId,
+      suggestion: {
+        instanceId: intent.suggestion.instanceId,
+        model: intent.suggestion.model,
+        modelOptions: intent.suggestion.modelOptions,
+      },
+      attempts: intent.attemptCount,
+      promotion: intent.promotion,
+      workers: intent.workers,
+      closure: intent.closure,
+      rejection: intent.rejection,
+      chain,
+      chainNext: intent.chainNext,
+      attemptList,
+      history,
+      completedAt: intent.completedAt,
+    } satisfies IntentView;
+  });
