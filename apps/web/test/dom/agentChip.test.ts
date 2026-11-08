@@ -345,7 +345,7 @@ describe("D7: after the first message", () => {
 });
 
 describe("D7 against the server", () => {
-  test("the registry is read once per page load, however often the page is opened", async () => {
+  test("the target's agents are read once, however often its importer is opened", async () => {
     const { app, fake } = await openOn([]);
     app.toSection("assets");
     await settle();
@@ -354,6 +354,26 @@ describe("D7 against the server", () => {
 
     expect(fake.countOf("agents")).toBe(1);
     expect(said(chipButton())).toBe("Importer");
+  });
+
+  test("the agents are this target's: another target's importer reads its own (goal-loop slice 3)", async () => {
+    const { app, fake } = await openOn([]);
+    expect(
+      fake.calls
+        .filter((call) => call.method === "agents")
+        .map((call) => call.args[1]),
+    ).toEqual(["acme-corp"]);
+    app.openTarget("globex");
+    await settle();
+    app.toSection("assets");
+    await settle();
+    app.openImporter();
+    await settle();
+    expect(
+      fake.calls
+        .filter((call) => call.method === "agents")
+        .map((call) => call.args[1]),
+    ).toEqual(["acme-corp", "globex"]);
   });
 
   test("the first message carries the agent picked on the chip, and the session is pinned to it", async () => {

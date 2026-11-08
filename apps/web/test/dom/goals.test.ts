@@ -1251,7 +1251,7 @@ describe("fix round 3: row action failures, per-row busy, one source of warnings
 });
 
 describe("Target settings › Goal defaults (A10 T1)", () => {
-  test("its own nav lists Goal defaults only; no goal header or tabs; the version line, the Goal agent section, and a save over the version on screen", async () => {
+  test("its own nav lists Goal defaults, Agents and Briefs; no goal header or tabs; the version line, the Goal agent section, and a save over the version on screen", async () => {
     const { app, fake } = await open([COUPON]);
     fake.onGoalDefaults = (_b, targetId) =>
       ok(
@@ -1268,9 +1268,9 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const nav = [
       ...document.querySelectorAll('nav[aria-label="Target settings"] a'),
     ].map((each) => text(each));
-    // Agents, Briefs and Quotas are hidden until their features exist, and General is not
-    // designed: none is listed, not even disabled.
-    expect(nav).toEqual(["Goal defaults"]);
+    // Agents and Briefs arrived with goal-loop slice 3; Quotas stays hidden until its
+    // feature exists, and General is not designed: neither is listed, not even disabled.
+    expect(nav).toEqual(["Goal defaults", "Agents", "Briefs"]);
     expect(text()).toContain("v7 · edited by you");
     // The goal agent's pill: definition, then harness › model › thinking.
     expect(text()).toContain("goal-agent");

@@ -94,7 +94,24 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
   ],
   [
     "/t/acme-corp/settings/goal-defaults",
-    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+    { kind: "targetSettings", targetId: T, page: "goal-defaults", item: "" },
+  ],
+  [
+    "/t/acme-corp/settings/agents",
+    { kind: "targetSettings", targetId: T, page: "agents", item: "" },
+  ],
+  [
+    "/t/acme-corp/settings/agents/main-agent",
+    { kind: "targetSettings", targetId: T, page: "agents", item: "main-agent" },
+  ],
+  [
+    "/t/acme-corp/settings/briefs/worker-attempt",
+    {
+      kind: "targetSettings",
+      targetId: T,
+      page: "briefs",
+      item: "worker-attempt",
+    },
   ],
 ];
 
@@ -188,16 +205,21 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   // Target settings with no page, or a page this build does not have yet: Goal defaults.
   [
     "/t/acme-corp/settings",
-    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+    { kind: "targetSettings", targetId: T, page: "goal-defaults", item: "" },
   ],
   [
     "/t/acme-corp/settings/quotas",
-    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+    { kind: "targetSettings", targetId: T, page: "goal-defaults", item: "" },
   ],
   // Where an older build put the defaults page.
   [
     "/t/acme-corp/goals/defaults",
-    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+    { kind: "targetSettings", targetId: T, page: "goal-defaults", item: "" },
+  ],
+  // Goal defaults has no items under it: the page itself.
+  [
+    "/t/acme-corp/settings/goal-defaults/extra",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults", item: "" },
   ],
   // The Assets page without a tab, and with a tab it does not have.
   ["/t/acme-corp/assets", { kind: "estate", targetId: T, filter: "all" }],
@@ -495,6 +517,7 @@ describe("replaying a place", () => {
       kind: "targetSettings",
       targetId: T,
       page: "goal-defaults",
+      item: "",
     });
     expect(app.navItem).toBe("settings");
     expect(app.targetSettingsPage).toBe("goal-defaults");
@@ -503,6 +526,7 @@ describe("replaying a place", () => {
       kind: "targetSettings",
       targetId: T,
       page: "goal-defaults",
+      item: "",
     });
     applyPlace(app, { kind: "target", targetId: T });
     expect(app.navItem).toBe("goals");
@@ -515,6 +539,7 @@ describe("replaying a place", () => {
       kind: "targetSettings",
       targetId: T,
       page: "goal-defaults",
+      item: "",
     });
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/settings/goal-defaults");
   });
