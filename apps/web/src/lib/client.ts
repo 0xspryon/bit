@@ -44,6 +44,10 @@ import {
   MESSAGE_FILES_FIELD,
   SessionGuard,
   type AGENT_SESSION_PAGE_SIZES,
+  type AgentDefinitionDraft,
+  type BriefDraft,
+  type PromptBriefId,
+  type PromptResetDraft,
   type AgentSessionKind,
   type AgentSessionsTab,
   type ConversationModelDraft,
@@ -231,6 +235,9 @@ export const REFUSAL_TAGS = new Set([
   "GoalSettingsConflict",
   // A save that breaks the settings' rules: the form puts each problem next to its field.
   "GoalSettingsInvalid",
+  "PromptInvalid",
+  "PromptConflict",
+  "PromptNotFound",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -709,6 +716,88 @@ export const server = {
       ),
     ),
 
+  /** Target settings › Agents and › Briefs: every definition and brief, and where its text comes from. */
+  prompts: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.prompts({ params: { targetId } }),
+      ),
+    ),
+
+  /** One agent definition, as its editor reads it (A10 T3). */
+  agentDefinition: (baseUrl: string, targetId: string, definitionId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agentDefinition({ params: { targetId, definitionId } }),
+      ),
+    ),
+
+  /** Saves this target's text for one definition over the version the editor started from. */
+  saveAgentDefinition: (
+    baseUrl: string,
+    targetId: string,
+    definitionId: string,
+    draft: AgentDefinitionDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveAgentDefinition({
+          params: { targetId, definitionId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Reset to built-in, or Use bit's new text: bit's text over this target's edit. */
+  resetAgentDefinition: (
+    baseUrl: string,
+    targetId: string,
+    definitionId: string,
+    draft: PromptResetDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resetAgentDefinition({
+          params: { targetId, definitionId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** One handoff brief, as its editor reads it (A10 T4). */
+  brief: (baseUrl: string, targetId: string, briefId: PromptBriefId) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.brief({ params: { targetId, briefId } }),
+      ),
+    ),
+
+  /** Saves this target's text for one brief over the version the editor started from. */
+  saveBrief: (
+    baseUrl: string,
+    targetId: string,
+    briefId: PromptBriefId,
+    draft: BriefDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveBrief({ params: { targetId, briefId }, payload: draft }),
+      ),
+    ),
+
+  /** bit's text over this target's edit of one brief. */
+  resetBrief: (
+    baseUrl: string,
+    targetId: string,
+    briefId: PromptBriefId,
+    draft: PromptResetDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resetBrief({ params: { targetId, briefId }, payload: draft }),
+      ),
+    ),
+
   /** One goal's settings, where they came from and what changed since. */
   goalSettings: (baseUrl: string, targetId: string, goalId: string) =>
     run(
@@ -1061,12 +1150,16 @@ export const server = {
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.importerModel())),
 
   /**
-   * The agents a conversation can run as, for the agent chip: each one's name and what it
-   * can write. The server's registry, asked rather than compiled into this bundle, so the
-   * chip never offers an agent the server no longer defines.
+   * The agents a conversation can run as, for the agent chip: this target's definitions for
+   * the role the importer admits, each one's name and what it can write. Asked rather than
+   * compiled into this bundle, so the chip never offers an agent the server no longer defines.
    */
-  agents: (baseUrl: string) =>
-    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.agents())),
+  agents: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agents({ params: { targetId } }),
+      ),
+    ),
 
   /**
    * One page of this target's long-running agent sessions (A7 U8b): a tab, filtered,
