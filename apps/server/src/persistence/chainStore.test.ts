@@ -1,0 +1,559 @@
+/**
+ * The planner chain's rows and the verdicts settlement draws from them (goal-loop slice 4a),
+ * against a real SQLite file: stages written with the round, nothing-new streaks, the goal
+ * finished Completed · Not met by the planner, the challenger's two fences, and the
+ * operator's approve and reopen.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { builtInGoalSettings } from "@bit/contracts";
+import { Effect, Layer } from "effect";
+import type { SqlClient } from "effect/sql";
+
+import { roundChainOf, type RoundChain } from "./chainStore";
+import { multiCaseInput } from "./fixtures";
+import { sqliteLayer } from "./sql";
+import {
+  ObservationStore,
+  callerScopeOf,
+  type ChallengerCaller,
+  type RoundCaller,
+} from "./store";
+
+type Store = ObservationStore["Service"];
+
+const directories: string[] = [];
+afterEach(() => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined)
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const newDatabasePath = () => {
+  const directory = mkdtempSync(join(tmpdir(), "bit-chain-store-"));
+  directories.push(directory);
+  return join(directory, "hunt.sqlite");
+};
+
+const withStore = <A, E>(
+  path: string,
+  use: (store: Store) => Effect.Effect<A, E, SqlClient.SqlClient>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(ObservationStore, use).pipe(
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(path)),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const TARGET = "shop";
+const HOST = { callerScope: "host/shop", targetId: TARGET };
+
+const chain = (over: Partial<RoundChain> = {}): RoundChain => ({
+  ...roundChainOf(builtInGoalSettings()),
+  ...over,
+});
+
+const withChallenger = (over: Partial<RoundChain> = {}): RoundChain =>
+  chain({
+    plannerChain: [
+      {
+        definitionId: "challenger",
+        brief: "Narrow it.",
+        pill: { harness: null, model: null, thinking: null },
+      },
+      ...builtInGoalSettings().plannerChain,
+    ],
+    ...over,
+  });
+
+const roundCaller = (goalId: string, roundId: string): RoundCaller => ({
+  _tag: "round",
+  callerScope: callerScopeOf({ _tag: "round", targetId: TARGET, roundId }),
+  targetId: TARGET,
+  goalId,
+  roundId,
+  roundFence: 0,
+});
+
+const challengerCaller = (
+  goalId: string,
+  roundId: string,
+  stage: number,
+): ChallengerCaller => ({
+  _tag: "challenger",
+  callerScope: callerScopeOf({
+    _tag: "challenger",
+    targetId: TARGET,
+    roundId,
+    stage,
+  }),
+  targetId: TARGET,
+  goalId,
+  roundId,
+  stage,
+  roundFence: 0,
+});
+
+const openGoal = (store: Store, goalId: string) =>
+  store.openGoal(HOST, {
+    operationId: `op-${goalId}`,
+    goalId,
+    title: "Check that a coupon applies once per order",
+  });
+
+const openRound = (
+  store: Store,
+  goalId: string,
+  roundId: string,
+  roundChain: RoundChain,
+) =>
+  store.openRound(HOST, {
+    goalId,
+    roundId,
+    budget: roundChain.intentsPerRound,
+    harnessInstanceId: null,
+    providerId: null,
+    modelId: null,
+    harnessSessionId: null,
+    chain: roundChain,
+  });
+
+/** A round whose main agent ran and concluded `disposition`, settled as `settled`. */
+const concludedRound = (
+  store: Store,
+  goalId: string,
+  roundId: string,
+  roundChain: RoundChain,
+  disposition: "no_useful_next_action" | "waiting",
+) =>
+  Effect.gen(function* () {
+    yield* openRound(store, goalId, roundId, roundChain);
+    yield* store.recordRoundDisposition(
+      roundCaller(goalId, roundId),
+      disposition,
+      `Round ${roundId}: nothing the graph does not already answer.`,
+    );
+    return yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
+  });
+
+describe("a round's stages", () => {
+  test("are written with the round, all waiting, and closed when it settles", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        yield* openRound(store, "g", "r1", withChallenger());
+        const before = yield* store.roundStages("r1");
+        yield* store.startStage("r1", 1, {
+          harnessSessionId: "ses_1",
+          instanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          thinking: "high",
+          message: "the message",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        const running = yield* store.roundStages("r1");
+        const round = yield* store.loadRound("r1");
+        yield* store.settleRound("r1", "interrupted", { _tag: "supervisor" });
+        const after = yield* store.roundStages("r1");
+        const message = yield* store.stageMessage("r1", 1);
+        return { before, running, round, after, message };
+      }),
+    );
+    expect(read.before.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "waiting"],
+      ["main", "waiting"],
+    ]);
+    expect(read.running[0]?.ran).toEqual({
+      instanceId: "opencode",
+      providerId: "openai",
+      modelId: "gpt",
+      thinking: "high",
+    });
+    expect(read.running[0]?.messageChars).toBe("the message".length);
+    // The round row names the stage that is live, so the startup sweep asks about it.
+    expect(read.round?.harnessSessionId).toBe("ses_1");
+    expect(read.after.map((stage) => stage.status)).toEqual([
+      "interrupted",
+      "not_run",
+    ]);
+    expect(read.message).toBe("the message");
+  });
+});
+
+describe("nothing new, and Completed · Not met", () => {
+  test("two nothing-new rounds in a row finish the goal as not met, by the planner, with the round", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const first = yield* concludedRound(
+          store,
+          "g",
+          "r1",
+          chain(),
+          "no_useful_next_action",
+        );
+        const goalAfterFirst = yield* store.loadGoal("g");
+        const second = yield* concludedRound(
+          store,
+          "g",
+          "r2",
+          chain(),
+          "no_useful_next_action",
+        );
+        const rounds = yield* store.roundsForGoal("g");
+        const goal = yield* store.loadGoal("g");
+        return { first, goalAfterFirst, second, rounds, goal };
+      }),
+    );
+    expect(read.first.finishedGoal).toBeUndefined();
+    expect(read.goalAfterFirst?.status).toBe("running");
+    expect(read.second.finishedGoal).toBe("completed_not_met");
+    expect(
+      read.rounds.map((round) => [
+        round.roundId,
+        round.nothingNew,
+        round.nothingNewStreak,
+      ]),
+    ).toEqual([
+      ["r2", true, 2],
+      ["r1", true, 1],
+    ]);
+    expect(read.goal?.status).toBe("completed_not_met");
+    expect(read.goal?.endedBy).toBe("planner");
+    expect(read.goal?.endedRoundId).toBe("r2");
+    expect(read.goal?.endedRoundNumber).toBe(2);
+    expect(read.goal?.endedRoundStreak).toBe(2);
+    expect(read.goal?.endReason).toBe(
+      "Round r2: nothing the graph does not already answer.",
+    );
+  });
+
+  test("End as not met after 1 finishes on the first such round", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const settled = yield* concludedRound(
+          store,
+          "g",
+          "r1",
+          chain({ endAsNotMetAfter: 1 }),
+          "no_useful_next_action",
+        );
+        return { settled, goal: yield* store.loadGoal("g") };
+      }),
+    );
+    expect(read.settled.finishedGoal).toBe("completed_not_met");
+    expect(read.goal?.status).toBe("completed_not_met");
+  });
+
+  test("anything new resets the count: a draft, a different disposition, an observation since, a stop", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        // A draft makes a round not nothing-new, even with no useful next action.
+        yield* openGoal(store, "drafted");
+        yield* openRound(store, "drafted", "d1", withChallenger());
+        yield* store.startStage("d1", 1, {
+          harnessSessionId: "ses_c",
+          instanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          thinking: null,
+          message: "m",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        yield* store.saveDraft(challengerCaller("drafted", "d1", 1), {
+          operationId: "op-1",
+          thesis: "t",
+          conditions: "c",
+          requests: "r",
+          whyNew: "w",
+        });
+        yield* store.finishStage("d1", 1, "done", null);
+        yield* store.recordRoundDisposition(
+          roundCaller("drafted", "d1"),
+          "no_useful_next_action",
+          "nothing",
+        );
+        yield* store.settleRound("d1", "settled", { _tag: "supervisor" });
+
+        // `waiting` is not "no useful next action".
+        yield* openGoal(store, "waiting");
+        yield* concludedRound(store, "waiting", "w1", chain(), "waiting");
+
+        // An observation between two nothing-new rounds resets the streak.
+        const seeded = yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "observed",
+          goal: "Coupons are single use.",
+          intentId: "int-o",
+          question: "Does a second checkout reuse it?",
+          attemptId: "att-o",
+          workerId: "w",
+          harnessInstanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: "ses_o",
+        });
+        yield* concludedRound(
+          store,
+          "observed",
+          "o1",
+          chain(),
+          "no_useful_next_action",
+        );
+        yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/att-o`,
+            targetId: TARGET,
+            intentId: "int-o",
+            attemptId: "att-o",
+            harnessSessionId: "ses_o",
+            workerId: "w",
+            attemptFence: seeded.writeFence,
+          },
+          multiCaseInput({ operationId: "op-observe" }),
+        );
+        yield* concludedRound(
+          store,
+          "observed",
+          "o2",
+          chain(),
+          "no_useful_next_action",
+        );
+
+        // A stopped round is not nothing-new, so the streak starts again after it.
+        yield* openGoal(store, "stopped");
+        yield* concludedRound(
+          store,
+          "stopped",
+          "s1",
+          chain(),
+          "no_useful_next_action",
+        );
+        yield* openRound(store, "stopped", "s2", chain());
+        yield* store.settleRound("s2", "interrupted", { _tag: "supervisor" });
+        yield* concludedRound(
+          store,
+          "stopped",
+          "s3",
+          chain(),
+          "no_useful_next_action",
+        );
+
+        const verdict = (roundId: string) =>
+          Effect.map(store.loadRound(roundId), (round) => [
+            round?.nothingNew,
+            round?.nothingNewStreak,
+          ]);
+        return {
+          d1: yield* verdict("d1"),
+          w1: yield* verdict("w1"),
+          o1: yield* verdict("o1"),
+          o2: yield* verdict("o2"),
+          s2: yield* verdict("s2"),
+          s3: yield* verdict("s3"),
+          goals: yield* Effect.forEach(
+            ["drafted", "waiting", "observed", "stopped"],
+            (goalId) =>
+              Effect.map(store.loadGoal(goalId), (goal) => goal?.status),
+          ),
+        };
+      }),
+    );
+    expect(read.d1).toEqual([false, 0]);
+    expect(read.w1).toEqual([false, 0]);
+    expect(read.o1).toEqual([true, 1]);
+    expect(read.o2).toEqual([false, 0]);
+    expect(read.s2).toEqual([false, 0]);
+    expect(read.s3).toEqual([true, 1]);
+    expect(read.goals).toEqual(["running", "running", "running", "running"]);
+  });
+});
+
+describe("a challenger's writes", () => {
+  test("are refused once its stage has ended, and on another stage's row", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        yield* openRound(store, "g", "r1", withChallenger());
+        const waiting = yield* Effect.result(
+          store.saveDraft(challengerCaller("g", "r1", 1), {
+            operationId: "op-early",
+            thesis: "t",
+            conditions: "c",
+            requests: "r",
+            whyNew: "w",
+          }),
+        );
+        yield* store.startStage("r1", 1, {
+          harnessSessionId: "ses_c",
+          instanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          thinking: null,
+          message: "m",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        const wrongStage = yield* Effect.result(
+          store.saveDraft(challengerCaller("g", "r1", 2), {
+            operationId: "op-main",
+            thesis: "t",
+            conditions: "c",
+            requests: "r",
+            whyNew: "w",
+          }),
+        );
+        const saved = yield* store.saveDraft(challengerCaller("g", "r1", 1), {
+          operationId: "op-ok",
+          thesis: "t",
+          conditions: "c",
+          requests: "r",
+          whyNew: "w",
+        });
+        yield* store.finishStage("r1", 1, "done", null);
+        const late = yield* Effect.result(
+          store.saveDraft(challengerCaller("g", "r1", 1), {
+            operationId: "op-late",
+            thesis: "t",
+            conditions: "c",
+            requests: "r",
+            whyNew: "w",
+          }),
+        );
+        return { waiting, wrongStage, saved, late };
+      }),
+    );
+    const reason = (result: typeof read.late) =>
+      result._tag === "Failure" ? result.failure : undefined;
+    expect(reason(read.waiting)).toMatchObject({ reason: "stale" });
+    expect(reason(read.wrongStage)).toMatchObject({ reason: "stale" });
+    expect(read.saved.replayed).toBe(false);
+    expect(reason(read.late)).toMatchObject({ reason: "stale" });
+  });
+});
+
+describe("the operator's moves on what the planner decided", () => {
+  test("approve opens a proposed intent; reopen opens a closed one and keeps the closure", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        const seeded = yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Coupons are single use.",
+          intentId: "int-a",
+          question: "Does a second checkout reuse it?",
+          attemptId: "att-a",
+          workerId: "w",
+          harnessInstanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: "ses_a",
+        });
+        void seeded;
+        yield* openRound(
+          store,
+          "g",
+          "r1",
+          withChallenger({ requireApproval: true }),
+        );
+        yield* store.startStage("r1", 1, {
+          harnessSessionId: "ses_c",
+          instanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          thinking: null,
+          message: "m",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        const one = yield* store.saveDraft(challengerCaller("g", "r1", 1), {
+          operationId: "op-1",
+          thesis: "Two carts",
+          conditions: "c",
+          requests: "r",
+          whyNew: "w",
+        });
+        const two = yield* store.saveDraft(challengerCaller("g", "r1", 1), {
+          operationId: "op-2",
+          thesis: "Same cart twice",
+          conditions: "c",
+          requests: "r",
+          whyNew: "w",
+        });
+        yield* store.finishStage("r1", 1, "done", null);
+        yield* store.addRoundIntent(
+          roundCaller("g", "r1"),
+          {
+            operationId: "op-p",
+            goalId: "g",
+            intentId: "int-p",
+            question: "Two carts?",
+            anchorObservationIds: [],
+            addressesDimension: null,
+          },
+          {
+            draftId: one.draftId,
+            note: null,
+            needsApproval: false,
+            approvalReason: null,
+            workerStages: [],
+          },
+        );
+        yield* store.closeDraft(roundCaller("g", "r1"), {
+          operationId: "op-c",
+          intentId: "int-c",
+          draftId: two.draftId,
+          attemptIds: ["att-a"],
+          conditions: "buyer-a, lab",
+          reason: "att-a tested it",
+        });
+        const before = yield* store.intentsForGoal("g");
+        yield* store.approveIntent(HOST, "int-p");
+        yield* store.reopenIntent(HOST, "int-c");
+        const refused = yield* Effect.result(store.approveIntent(HOST, "int-c"));
+        const after = yield* store.intentsForGoal("g");
+        const goal = yield* store.loadGoal("g");
+        return { before, after, refused, goal };
+      }),
+    );
+    const status = (list: typeof read.before, id: string) =>
+      list.find((intent) => intent.intentId === id);
+    // The goal asks for approval on every new intent, so the promoted one is proposed,
+    // credited to the settings; it ran on the default worker.
+    expect(status(read.before, "int-p")?.status).toBe("proposed");
+    expect(status(read.before, "int-p")?.promotion?.approvalBy).toBe(
+      "settings",
+    );
+    expect(status(read.before, "int-p")?.workers.map((w) => w.from)).toEqual([
+      "default",
+    ]);
+    expect(status(read.before, "int-c")?.status).toBe("closed_by_planner");
+    expect(status(read.before, "int-c")?.closure?.attemptIds).toEqual([
+      "att-a",
+    ]);
+    expect(status(read.after, "int-p")?.status).toBe("open");
+    expect(status(read.after, "int-c")?.status).toBe("open");
+    expect(status(read.after, "int-c")?.closure?.reason).toBe(
+      "att-a tested it",
+    );
+    expect(read.refused._tag).toBe("Failure");
+  });
+});

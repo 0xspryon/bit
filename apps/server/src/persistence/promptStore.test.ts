@@ -378,7 +378,7 @@ describe("a row this build cannot read (L2, L3)", () => {
 });
 
 describe("where a text comes from (A10 T2)", () => {
-  test("the index lists what can be edited, not the hidden challenger (M3)", async () => {
+  test("the index lists what can be edited: the challenger since slice 4a, not the quota probe (M3)", async () => {
     await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const index = yield* promptsIndex(store, TARGET, "");
@@ -386,13 +386,16 @@ describe("where a text comes from (A10 T2)", () => {
           ["importer", "built_in"],
           [GOAL_AGENT_DEFINITION_ID, "built_in"],
           [MAIN_AGENT_DEFINITION_ID, "built_in"],
+          ["challenger", "built_in"],
           [WORKER_DEFINITION_ID, "built_in"],
         ]);
         expect(index.briefs.map((row) => row.id)).toEqual([
           "planner-round",
+          "challenger-stage",
           "worker-attempt",
         ]);
-        expect(knownDefinition("challenger")).toBeUndefined();
+        expect(knownDefinition("challenger")).toBeDefined();
+        expect(knownDefinition("quota-probe")).toBeUndefined();
         expect(knownBrief("planner-notes")).toBeUndefined();
         // The settings check still knows the challenger: a goal's chain may name it.
         expect(

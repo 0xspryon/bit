@@ -1651,16 +1651,18 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       id: string;
       state: string;
     }>;
-    // The challenger is hidden until slice 4: not listed (fix 1, M3).
+    // The challenger is listed since slice 4a, which runs it (A10 T2b).
     expect(definitions.map((row) => [row.id, row.state])).toEqual([
       ["importer", "built_in"],
       ["goal-agent", "built_in"],
       ["main-agent", "built_in"],
+      ["challenger", "built_in"],
       ["worker", "built_in"],
     ]);
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
       "planner-round",
+      "challenger-stage",
       "worker-attempt",
     ]);
   });
@@ -1804,7 +1806,7 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
 
   test("hidden definitions and briefs are not found on read, save and reset (M3, L5)", async () => {
     for (const path of [
-      `/targets/${targetId}/prompts/definitions/challenger`,
+      `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
       `/targets/${targetId}/prompts/definitions/quota-probe`,
       `/targets/${targetId}/prompts/briefs/planner-notes`,
       `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
@@ -1897,6 +1899,191 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       { part: "followUp", state: "built_in" },
       { part: "resume", state: "edited" },
     ]);
+  });
+});
+
+describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
+  const targetId = "customs-one";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  const create = (slug: string, copyFrom = "challenger") =>
+    signedIn(`/targets/${targetId}/prompts/definitions`, {
+      method: "POST",
+      body: {
+        role: "challenger",
+        slug,
+        description: "Tests each draft at its limits.",
+        copyFrom,
+      },
+    }).then(read);
+
+  test("a new definition is always a duplicate named challenger-<slug>, checked and unique", async () => {
+    for (const bad of ["Logic_Bugs", "-edge", "edge-", ""]) {
+      const refused = await create(bad);
+      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
+        bad,
+        400,
+        "PromptInvalid",
+      ]);
+    }
+    const made = await create("boundary");
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({
+      id: "challenger-boundary",
+      role: "challenger",
+      custom: true,
+      archived: false,
+      description: "Tests each draft at its limits.",
+    });
+    // A copy of the challenger's opening, every locked block included.
+    const opening = (made.body["moments"] as { opening: { kind: string }[] })
+      .opening;
+    expect(opening.filter((part) => part.kind === "block")).toHaveLength(3);
+    expect((await create("boundary")).status).toBe(400);
+    // A custom can be copied from too.
+    expect((await create("timing", "challenger-boundary")).status).toBe(201);
+
+    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
+    const rows = index.body["definitions"] as ReadonlyArray<{
+      id: string;
+      custom: boolean;
+      archived: boolean;
+    }>;
+    expect(
+      rows
+        .filter((row) => row.custom)
+        .map((row) => [row.id, row.archived]),
+    ).toEqual([
+      ["challenger-boundary", false],
+      ["challenger-timing", false],
+    ]);
+  });
+
+  test("it saves as its own text, has no reset, and can be named in a chain", async () => {
+    const path = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
+    const before = await read(await signedIn(path));
+    expect(before.status).toBe(200);
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: before.body["version"],
+          description: "Zero, one, the maximum.",
+          moments: before.body["moments"],
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      custom: true,
+      description: "Zero, one, the maximum.",
+      state: "edited",
+    });
+    const reset = await read(
+      await signedIn(`${path}/reset`, { method: "POST", body: { version: 2 } }),
+    );
+    expect(reset.status).toBe(404);
+
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    const settings = defaults.body["settings"] as {
+      plannerChain: unknown[];
+    };
+    const withCustom = {
+      ...settings,
+      plannerChain: [
+        {
+          definitionId: "challenger-boundary",
+          brief: "Test each draft at its limits.",
+          pill: { harness: null, model: null, thinking: null },
+        },
+        ...settings.plannerChain,
+      ],
+    };
+    const savedDefaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: { settings: withCustom, version: defaults.body["version"] },
+      }),
+    );
+    expect(savedDefaults.status).toBe(200);
+  });
+
+  test("archive lists where it is used, hides it from pickers, keeps it valid where used, and restores", async () => {
+    const base = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
+    const usage = await read(await signedIn(`${base}/usage`));
+    expect(usage.status).toBe(200);
+    expect(usage.body["uses"]).toEqual([
+      {
+        kind: "defaults",
+        goalId: null,
+        goalTitle: null,
+        position: "Planner chain · Challenger 1",
+        running: false,
+      },
+    ]);
+    const current = await read(await signedIn(base));
+    const archived = await read(
+      await signedIn(`${base}/archive`, {
+        method: "POST",
+        body: { version: current.body["version"], archived: true },
+      }),
+    );
+    expect(archived.status).toBe(200);
+    expect(archived.body["archived"]).toBe(true);
+    // Still a definition the settings know, flagged archived, so the chain stays valid.
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    expect(
+      (
+        defaults.body["definitions"] as ReadonlyArray<{
+          id: string;
+          archived: boolean;
+        }>
+      ).find((definition) => definition.id === "challenger-boundary"),
+    ).toMatchObject({ archived: true });
+    expect(defaults.body["warnings"]).toEqual([]);
+    const resaved = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: {
+          settings: defaults.body["settings"],
+          version: defaults.body["version"],
+        },
+      }),
+    );
+    expect(resaved.status).toBe(200);
+    // A built-in cannot be archived.
+    const builtIn = await read(
+      await signedIn(`/targets/${targetId}/prompts/definitions/challenger/archive`, {
+        method: "POST",
+        body: { version: 0, archived: true },
+      }),
+    );
+    expect(builtIn.status).toBe(400);
+    const restored = await read(
+      await signedIn(`${base}/archive`, {
+        method: "POST",
+        body: { version: archived.body["version"], archived: false },
+      }),
+    );
+    expect(restored.body["archived"]).toBe(false);
   });
 });
 
@@ -3453,6 +3640,9 @@ describe("what a goal refusal is allowed to claim", () => {
     endedAt: status === "running" ? null : 2,
     endedBy: status === "running" ? null : "operator",
     endReason: status === "running" ? null : "",
+    endedRoundId: null,
+    endedRoundNumber: 0,
+    endedRoundStreak: null,
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
@@ -3462,6 +3652,7 @@ describe("what a goal refusal is allowed to claim", () => {
       claimed: 0,
       answered: 0,
       abandoned: 0,
+      closedByPlanner: 0,
     },
     pinned: false,
     attention: { needed: false, reasons: [] },
@@ -4025,6 +4216,9 @@ describe("what an intent refusal is allowed to claim", () => {
     claimedByAttemptId: status === "claimed" ? "att_1" : null,
     suggestion: { instanceId: null, model: null, modelOptions: null },
     attemptCount: 0,
+    promotion: null,
+    workers: [],
+    closure: null,
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),

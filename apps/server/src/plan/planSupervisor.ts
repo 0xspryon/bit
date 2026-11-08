@@ -572,6 +572,15 @@ interface StagePlan {
   readonly agent: ChainAgent;
 }
 
+/** What the round began in: its first stage, once prompted. */
+interface FirstStage {
+  readonly harnessSessionId: string;
+  readonly instanceId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly promptChars: number;
+}
+
 /** What one stage came to. */
 type StageResult =
   | { readonly _tag: "done" }
@@ -735,6 +744,12 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly first: PromptTemplate;
       readonly later: PromptTemplate;
     };
+    /**
+     * Credentials this round's stages had revoked as their scopes closed. A stage's grant
+     * dies with its stage, before the round settles, so a stop reports these plus whatever
+     * the settlement itself revoked.
+     */
+    readonly revoked: { count: number };
   }
 
   /**
@@ -748,7 +763,7 @@ const make = Effect.fnUntraced(function* (options?: {
     authority: { readonly writeFence: number },
     plan: StagePlan,
     current: { harnessSessionId: string | null },
-    onPrompted: Effect.Effect<void>,
+    onPrompted: (first: FirstStage) => Effect.Effect<void>,
   ): Effect.Effect<StageResult> => {
     const { input, roundId } = ctx;
     const skip = (reason: string): Effect.Effect<StageResult> =>
@@ -975,6 +990,12 @@ const make = Effect.fnUntraced(function* (options?: {
             stage: plan.stage,
             roundFence: authority.writeFence,
           });
+      // Counted when this scope closes, beside the revocation the mint registered.
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          ctx.revoked.count += 1;
+        }),
+      );
       const serverName = bitMcpServerName(stageId);
       const registered = yield* Effect.result(
         Effect.acquireRelease(
@@ -1075,7 +1096,13 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         ),
       );
-      yield* onPrompted;
+      yield* onPrompted({
+        harnessSessionId: session.id,
+        instanceId: harness.instance.instanceId,
+        providerId: provenance.providerId,
+        modelId: provenance.modelId,
+        promptChars: message.promptChars,
+      });
 
       const waited = yield* Effect.result(harness.waitForIdle(session.id));
       yield* Fiber.interrupt(narrator);
@@ -1157,6 +1184,7 @@ const make = Effect.fnUntraced(function* (options?: {
         ? yield* Effect.result(store.supersedeRound(roundId))
         : undefined;
     const grants =
+      ctx.revoked.count +
       (yield* credentials.revokeRound(roundId)) +
       (yield* credentials.revokeStage(roundId));
     const roundScope = callerScopeOf({
@@ -1306,7 +1334,7 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         );
 
-        const started: PlanRoundStarted = {
+        const started = (first: FirstStage | undefined): PlanRoundStarted => ({
           roundId,
           targetId: input.targetId,
           goalId: input.goalId,
@@ -1314,8 +1342,13 @@ const make = Effect.fnUntraced(function* (options?: {
           budget: ctx.budget,
           startedAtSequence: authority.startedAtSequence,
           briefingChars: ctx.briefing.length,
+          harnessSessionId: first?.harnessSessionId ?? null,
+          instanceId: first?.instanceId ?? null,
+          providerId: first?.providerId ?? null,
+          modelId: first?.modelId ?? null,
+          promptChars: first?.promptChars ?? null,
           startedAt,
-        };
+        });
         supervised.set(roundId, {
           roundId,
           targetId: input.targetId,
@@ -1324,7 +1357,8 @@ const make = Effect.fnUntraced(function* (options?: {
           stage: null,
           startedAt,
         });
-        const answer = Effect.asVoid(Deferred.succeed(gate, started));
+        const answer = (first?: FirstStage) =>
+          Effect.asVoid(Deferred.succeed(gate, started(first)));
         const current: { harnessSessionId: string | null } = {
           harnessSessionId: null,
         };
@@ -1340,7 +1374,7 @@ const make = Effect.fnUntraced(function* (options?: {
           );
           // A stage skipped before it was prompted still answers the caller: the round has
           // begun, and the next stage carries on.
-          yield* answer;
+          yield* answer();
           if (plan.kind === "main") mainDone = result._tag === "done";
         }
         ending = { _tag: "waited" };
@@ -1539,6 +1573,7 @@ const make = Effect.fnUntraced(function* (options?: {
       briefing: prepared.success.rendered,
       scopeBlock,
       briefs: briefs.success,
+      revoked: { count: 0 },
     };
 
     const gate = yield* Deferred.make<PlanRoundStarted, PlanRefused>();

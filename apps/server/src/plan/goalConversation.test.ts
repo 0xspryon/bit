@@ -390,6 +390,7 @@ const world = (options?: {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),

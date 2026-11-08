@@ -346,6 +346,7 @@ const world = (
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -896,6 +897,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -980,6 +982,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -1678,6 +1681,7 @@ describe("when the harness stops being readable", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -2575,6 +2579,7 @@ describe("two configured instances", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -2995,6 +3000,7 @@ describe("settlement keeps no transcript", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -3683,6 +3689,7 @@ describe("running an existing intent", () => {
       pending.publish({
         mcp: "http://127.0.0.1:9/api/v1/mcp",
         plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+        challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
         goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
         importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
       }),

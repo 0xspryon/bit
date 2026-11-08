@@ -12,6 +12,8 @@ CREATE INDEX attempts_intent_idx ON attempts(intent_id)
 CREATE INDEX attempts_status_idx ON attempts(status)
 ## index command_receipts_scope_idx (on command_receipts)
 CREATE INDEX command_receipts_scope_idx ON command_receipts(caller_scope)
+## index draft_suggestions_draft_idx (on draft_suggestions)
+CREATE INDEX draft_suggestions_draft_idx ON draft_suggestions(draft_id, created_at)
 ## index events_kind_idx (on events)
 CREATE INDEX events_kind_idx ON events(kind)
 ## index events_sequence_idx (on events)
@@ -44,6 +46,8 @@ CREATE INDEX outbox_pending_idx ON outbox(status, sequence) WHERE status = 'pend
 CREATE UNIQUE INDEX outbox_sequence_idx ON outbox(sequence)
 ## index planner_rounds_goal_idx (on planner_rounds)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
+## index round_drafts_round_idx (on round_drafts)
+CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)
 ## index scope_entries_target_idx (on scope_entries)
 CREATE INDEX scope_entries_target_idx ON scope_entries(target_id)
 ## table agent_definition_edits (on agent_definition_edits)
@@ -64,6 +68,8 @@ CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES 
 CREATE TABLE brief_edits ( target_id TEXT NOT NULL, brief_id TEXT NOT NULL CHECK (length(brief_id) > 0), text TEXT, based_on_revision TEXT, version INTEGER NOT NULL CHECK (version >= 1), edited_at INTEGER NOT NULL, edited_by TEXT NOT NULL CHECK (length(edited_by) > 0), PRIMARY KEY (target_id, brief_id) )
 ## table command_receipts (on command_receipts)
 CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL, operation TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL )
+## table draft_suggestions (on draft_suggestions)
+CREATE TABLE draft_suggestions ( id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES round_drafts(id), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), text TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table effect_sql_migrations (on effect_sql_migrations)
 CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL )
 ## table events (on events)
@@ -73,7 +79,7 @@ CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL,
 ## table goal_sessions (on goal_sessions)
 CREATE TABLE goal_sessions ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, opened_at INTEGER NOT NULL, model TEXT , model_options TEXT)
 ## table goals (on goals)
-CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER)
+CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER, ended_round_id TEXT)
 ## table host_scope_labels (on host_scope_labels)
 CREATE TABLE host_scope_labels ( target_id TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (target_id, host), CHECK (state IN ('in', 'out')), CHECK (length(host) > 0) )
 ## table import_sessions (on import_sessions)
@@ -81,7 +87,7 @@ CREATE TABLE import_sessions ( import_id TEXT PRIMARY KEY, target_id TEXT NOT NU
 ## table intent_anchors (on intent_anchors)
 CREATE TABLE intent_anchors ( intent_id TEXT NOT NULL REFERENCES intents(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (intent_id, observation_id), CHECK (position >= 0) )
 ## table intents (on intents)
-CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT )
+CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT)
 ## table observation_dimension_links (on observation_dimension_links)
 CREATE TABLE observation_dimension_links ( observation_id TEXT NOT NULL REFERENCES observations(id), dimension_id TEXT NOT NULL REFERENCES observation_dimensions(id), address TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (observation_id, dimension_id) )
 ## table observation_dimensions (on observation_dimensions)
@@ -93,7 +99,11 @@ CREATE TABLE outbox ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id 
 ## table planner_lineages (on planner_lineages)
 CREATE TABLE planner_lineages ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), harness_session_id TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table planner_rounds (on planner_rounds)
-CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT )
+CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER)
+## table round_drafts (on round_drafts)
+CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage >= 1), thesis TEXT NOT NULL, conditions TEXT NOT NULL, requests TEXT NOT NULL, why_new TEXT NOT NULL, created_at INTEGER NOT NULL, intent_id TEXT REFERENCES intents(id) )
+## table round_stages (on round_stages)
+CREATE TABLE round_stages ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), kind TEXT NOT NULL CHECK (kind IN ('challenger', 'main')), definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), brief TEXT NOT NULL, pill_harness TEXT, pill_model TEXT, pill_thinking TEXT, status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')), failure TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, thinking TEXT, message TEXT, given_drafts INTEGER NOT NULL DEFAULT 0, given_suggestions INTEGER NOT NULL DEFAULT 0, started_at INTEGER, ended_at INTEGER, PRIMARY KEY (round_id, stage) )
 ## table scope_entries (on scope_entries)
 CREATE TABLE scope_entries ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, effect TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, UNIQUE (target_id, effect, kind, value), CHECK (effect IN ('in', 'out')), CHECK (kind IN ('subtree', 'host', 'cidr')), CHECK (source IN ('operator', 'imported')), CHECK (length(value) > 0) )
 ## table sequence_cursor (on sequence_cursor)
@@ -199,6 +209,13 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   operation_id TEXT notnull=1 default=- pk=0
   request_hash TEXT notnull=1 default=- pk=0
   result TEXT notnull=1 default=- pk=0
+## columns draft_suggestions
+  created_at INTEGER notnull=1 default=- pk=0
+  draft_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  round_id TEXT notnull=1 default=- pk=0
+  stage INTEGER notnull=1 default=- pk=0
+  text TEXT notnull=1 default=- pk=0
 ## columns effect_sql_migrations
   created_at datetime notnull=1 default=current_timestamp pk=0
   migration_id INTEGER notnull=1 default=- pk=1
@@ -235,6 +252,7 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   end_reason TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   ended_by TEXT notnull=0 default=- pk=0
+  ended_round_id TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   pinned INTEGER notnull=1 default=0 pk=0
   settings TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
@@ -274,15 +292,18 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## columns intents
   addresses_dimension TEXT notnull=0 default=- pk=0
   claimed_by_attempt_id TEXT notnull=0 default=- pk=0
+  closure TEXT notnull=0 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
   goal_id TEXT notnull=1 default=- pk=0
   id TEXT notnull=0 default=- pk=1
+  promotion TEXT notnull=0 default=- pk=0
   question TEXT notnull=1 default=- pk=0
   status TEXT notnull=1 default='open' pk=0
   suggested_instance_id TEXT notnull=0 default=- pk=0
   suggested_model TEXT notnull=0 default=- pk=0
   suggested_model_options TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+  workers TEXT notnull=0 default=- pk=0
 ## columns observation_dimension_links
   address TEXT notnull=1 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
@@ -336,20 +357,57 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   harness_session_id TEXT notnull=1 default=- pk=0
 ## columns planner_rounds
   budget INTEGER notnull=1 default=- pk=0
+  chain TEXT notnull=0 default=- pk=0
   disposition TEXT notnull=0 default=- pk=0
   disposition_rationale TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
+  ended_at_sequence INTEGER notnull=0 default=- pk=0
   goal_id TEXT notnull=1 default=- pk=0
   harness_instance_id TEXT notnull=0 default=- pk=0
   harness_session_id TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   model_id TEXT notnull=0 default=- pk=0
+  nothing_new INTEGER notnull=0 default=- pk=0
+  nothing_new_streak INTEGER notnull=1 default=0 pk=0
   provider_id TEXT notnull=0 default=- pk=0
   started_at INTEGER notnull=1 default=- pk=0
   started_at_sequence INTEGER notnull=1 default=- pk=0
   status TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   write_fence INTEGER notnull=1 default=0 pk=0
+## columns round_drafts
+  conditions TEXT notnull=1 default=- pk=0
+  created_at INTEGER notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  intent_id TEXT notnull=0 default=- pk=0
+  requests TEXT notnull=1 default=- pk=0
+  round_id TEXT notnull=1 default=- pk=0
+  stage INTEGER notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  thesis TEXT notnull=1 default=- pk=0
+  why_new TEXT notnull=1 default=- pk=0
+## columns round_stages
+  brief TEXT notnull=1 default=- pk=0
+  definition_id TEXT notnull=1 default=- pk=0
+  ended_at INTEGER notnull=0 default=- pk=0
+  failure TEXT notnull=0 default=- pk=0
+  given_drafts INTEGER notnull=1 default=0 pk=0
+  given_suggestions INTEGER notnull=1 default=0 pk=0
+  harness_instance_id TEXT notnull=0 default=- pk=0
+  harness_session_id TEXT notnull=0 default=- pk=0
+  kind TEXT notnull=1 default=- pk=0
+  message TEXT notnull=0 default=- pk=0
+  model_id TEXT notnull=0 default=- pk=0
+  pill_harness TEXT notnull=0 default=- pk=0
+  pill_model TEXT notnull=0 default=- pk=0
+  pill_thinking TEXT notnull=0 default=- pk=0
+  provider_id TEXT notnull=0 default=- pk=0
+  round_id TEXT notnull=1 default=- pk=1
+  stage INTEGER notnull=1 default=- pk=2
+  started_at INTEGER notnull=0 default=- pk=0
+  status TEXT notnull=1 default='waiting' pk=0
+  thinking TEXT notnull=0 default=- pk=0
 ## columns scope_entries
   created_at INTEGER notnull=1 default=- pk=0
   effect TEXT notnull=1 default=- pk=0
@@ -396,6 +454,11 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## structure command_receipts
   index command_receipts_scope_idx unique=0 origin=c partial=0 cols=caller_scope/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_command_receipts_1 unique=1 origin=pk partial=0 cols=key/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure draft_suggestions
+  index draft_suggestions_draft_idx unique=0 origin=c partial=0 cols=draft_id/asc/BINARY/key|created_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_draft_suggestions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+  fk draft_id -> round_drafts.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure events
   index events_kind_idx unique=0 origin=c partial=0 cols=kind/asc/BINARY/key|rowid/asc/BINARY/incl
   index events_sequence_idx unique=1 origin=c partial=0 cols=sequence/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -456,6 +519,15 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index planner_rounds_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_planner_rounds_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+## structure round_drafts
+  index round_drafts_round_idx unique=0 origin=c partial=0 cols=round_id/asc/BINARY/key|stage/asc/BINARY/key|created_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_round_drafts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+## structure round_stages
+  index sqlite_autoindex_round_stages_1 unique=1 origin=pk partial=0 cols=round_id/asc/BINARY/key|stage/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure scope_entries
   index scope_entries_target_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_scope_entries_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl

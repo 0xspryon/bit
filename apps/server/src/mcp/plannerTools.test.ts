@@ -60,6 +60,8 @@ const ROUND = "rnd-1";
 const GOAL_MET = "goal-met";
 const ROUND_MET = "rnd-met";
 const BUDGET = 3;
+const GOAL_CHAIN = "goal-chain";
+const ROUND_CHAIN = "rnd-chain";
 
 const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET } as const;
 
@@ -128,6 +130,8 @@ class Seeded extends Context.Service<
     readonly roundToken: string;
     readonly metRoundToken: string;
     readonly workerToken: string;
+    readonly challengerToken: string;
+    readonly chainRoundToken: string;
   }
 >()("test/PlannerSeeded") {
   static readonly layer = Layer.effect(
@@ -207,7 +211,72 @@ class Seeded extends Context.Service<
         attemptFence: 0,
       });
 
+      // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
+      // two drafts a stage and approval on. Stage 1 is running, with its own credential.
+      yield* store.openGoal(HOST, {
+        operationId: "op-open-goal-chain",
+        goalId: GOAL_CHAIN,
+        title: "A goal planned by a chain.",
+      });
+      const chained = yield* store.openRound(HOST, {
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        budget: 2,
+        harnessInstanceId: null,
+        providerId: null,
+        modelId: null,
+        harnessSessionId: null,
+        chain: {
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Narrow it.",
+              pill: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+            },
+            {
+              definitionId: "main-agent",
+              brief: "",
+              pill: { harness: null, model: null, thinking: null },
+            },
+          ],
+          intentsPerRound: 2,
+          requireApproval: false,
+          endAsNotMetAfter: 2,
+          defaultWorker: {
+            definitionId: "worker",
+            pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+          },
+        },
+      });
+      yield* store.startStage(ROUND_CHAIN, 1, {
+        harnessSessionId: "ses_challenger",
+        instanceId: "opencode",
+        providerId: "openai",
+        modelId: "gpt-6.1-terra",
+        thinking: null,
+        message: "the stage's message",
+        givenDrafts: 0,
+        givenSuggestions: 0,
+      });
+      const challenger = yield* credentials.issue({
+        _tag: "challenger",
+        targetId: TARGET,
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        stage: 1,
+        roundFence: chained.writeFence,
+      });
+      const chainRound = yield* credentials.issue({
+        _tag: "round",
+        targetId: TARGET,
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        roundFence: chained.writeFence,
+      });
+
       return Seeded.of({
+        challengerToken: Redacted.value(challenger.token),
+        chainRoundToken: Redacted.value(chainRound.token),
         dimension: dimensionAddress(recorded.observationId, 0),
         observationId: recorded.observationId,
         roundToken: Redacted.value(round.token),
@@ -238,6 +307,9 @@ const testLayer = Layer.mergeAll(
 const runtime = ManagedRuntime.make(testLayer);
 
 let plannerUrl = "";
+let challengerUrl = "";
+let challengerToken = "";
+let chainRoundToken = "";
 let workerUrl = "";
 let roundToken = "";
 let metRoundToken = "";
@@ -251,6 +323,9 @@ beforeAll(async () => {
       const endpoint = yield* ControlPlaneEndpoint;
       const seeded = yield* Seeded;
       plannerUrl = endpoint.plannerMcpUrl;
+      challengerUrl = endpoint.challengerMcpUrl;
+      challengerToken = seeded.challengerToken;
+      chainRoundToken = seeded.chainRoundToken;
       workerUrl = endpoint.mcpUrl;
       roundToken = seeded.roundToken;
       metRoundToken = seeded.metRoundToken;
@@ -380,10 +455,12 @@ describe("the tool surface matches the authority", () => {
     const names = await toolNames(plannerUrl, roundToken);
     expect(names).toEqual([
       "add_intent",
+      "close_draft",
       "list_harnesses",
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "read_drafts",
       "record_round_disposition",
     ]);
     // The assertion slice 5 could not make. Not "the store refuses it" — that was always
@@ -851,5 +928,189 @@ describe("a round's reads may be broad and its writes are not", () => {
     );
     expect(counted.round).toBeGreaterThan(0);
     expect(counted.phantom).toBe(0);
+  });
+});
+
+
+/* ── The challenger endpoint (goal-loop slice 4a) ────────────────────────────── */
+
+const callChallenger = async (
+  name: string,
+  args: Record<string, unknown>,
+  bearer: string = challengerToken,
+) =>
+  outcomeOf(
+    (await rpc(challengerUrl, "tools/call", { name, arguments: args }, bearer))
+      .body,
+  );
+
+describe("a challenger stage's grant is its tool list", () => {
+  test("it is offered exactly the challenger tools: no add_intent, nothing that stops a worker", async () => {
+    const names = await toolNames(challengerUrl, challengerToken);
+    expect(names).toEqual([
+      "append_suggestion",
+      "list_intents",
+      "list_observations",
+      "list_open_questions",
+      "read_drafts",
+      "save_draft",
+    ]);
+    for (const forbidden of [
+      "add_intent",
+      "close_draft",
+      "record_round_disposition",
+      "record_observation",
+    ])
+      expect(names).not.toContain(forbidden);
+  });
+
+  test("its credential is refused at the planner endpoint, and a round's at its own", async () => {
+    const asPlanner = await rpc(plannerUrl, "tools/list", {}, challengerToken);
+    expect(asPlanner.status).toBe(401);
+    const asChallenger = await rpc(
+      challengerUrl,
+      "tools/list",
+      {},
+      chainRoundToken,
+    );
+    expect(asChallenger.status).toBe(401);
+  });
+
+  test("naming add_intent on its own endpoint reaches no such tool and creates nothing", async () => {
+    const before = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    const response = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "add_intent",
+        arguments: {
+          operation_id: "op-sneak",
+          question: "Can a challenger create an intent?",
+          anchor_observation_ids: [],
+          addresses_dimension: null,
+        },
+      },
+      challengerToken,
+    );
+    const result = response.body?.["result"] as { isError?: boolean } | undefined;
+    expect(response.body?.["error"] !== undefined || result?.isError === true).toBe(
+      true,
+    );
+    const after = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    expect(after.length).toBe(before.length);
+  });
+
+  test("it saves drafts up to the round's limit, suggests on none of its own, and the main agent promotes and closes them", async () => {
+    const draft = (n: number) =>
+      callChallenger("save_draft", {
+        operation_id: `op-draft-${String(n)}`,
+        thesis: `Thesis ${String(n)}`,
+        conditions: "buyer-a, lab",
+        requests: "POST /redeem twice",
+        why_new: "nobody tried two carts",
+      });
+    const first = await draft(1);
+    expect(first.isError).toBe(false);
+    expect(first.data["saved"]).toBe(1);
+    expect(first.data["limit"]).toBe(2);
+    // A retry replays: nothing saved twice.
+    const again = await draft(1);
+    expect(again.data["replayed"]).toBe(true);
+    expect((await draft(2)).isError).toBe(false);
+    const third = await draft(3);
+    expect(third.isError).toBe(true);
+    expect(third.data["reason"]).toBe("budget_spent");
+
+    const own = await callChallenger("append_suggestion", {
+      operation_id: "op-suggest-own",
+      draft_id: first.data["draft_id"],
+      text: "narrow it",
+    });
+    expect(own.isError).toBe(true);
+    expect(own.data["reason"]).toBe("invalid");
+
+    // The stage ends: its writes are refused durably, before any credential is revoked.
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.finishStage(ROUND_CHAIN, 1, "done", null),
+      ),
+    );
+    const late = await draft(4);
+    expect(late.isError).toBe(true);
+    expect(late.data["reason"]).toBe("stale");
+
+    // The main agent reads the drafts and promotes one with approval and a worker from the
+    // stage that drafted it; it closes the other citing an attempt.
+    const read = await callPlanner("read_drafts", {}, chainRoundToken);
+    const drafts = read.data["drafts"] as Array<{ draft_id: string }>;
+    expect(drafts).toHaveLength(2);
+    const promoted = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-promote-1",
+        question: "Does a second cart reuse the coupon?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        from_draft_id: drafts[0]?.draft_id,
+        note: "Kept it, narrowed to the checkout.",
+        needs_approval: true,
+        approval_reason: "it changes an order",
+        worker_stages: [1],
+      },
+      chainRoundToken,
+    );
+    expect(promoted.isError).toBe(false);
+    expect(promoted.data["status"]).toBe("proposed");
+    const wrongWorker = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-promote-bad",
+        question: "Another?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        worker_stages: [7],
+      },
+      chainRoundToken,
+    );
+    expect(wrongWorker.isError).toBe(true);
+    const closed = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-close-2",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: "attempt-1 tested exactly this",
+      },
+      chainRoundToken,
+    );
+    // attempt-1 is under another goal, so citing it is refused.
+    expect(closed.isError).toBe(true);
+
+    const intents = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    expect(intents).toHaveLength(1);
+    expect(intents[0]?.status).toBe("proposed");
+    expect(intents[0]?.promotion?.approvalBy).toBe("main_agent");
+    expect(intents[0]?.promotion?.approvalReason).toBe("it changes an order");
+    expect(intents[0]?.workers).toEqual([
+      {
+        definitionId: "worker",
+        pill: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+        from: "stage",
+        stage: 1,
+      },
+    ]);
   });
 });

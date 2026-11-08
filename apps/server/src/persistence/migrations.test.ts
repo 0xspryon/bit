@@ -44,6 +44,7 @@ import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
 import { builtInGoalSettings } from "@bit/contracts";
+import { ObservationStore } from "./store";
 
 import {
   BUILT_IN_GOAL_SETTINGS_0004,
@@ -326,6 +327,7 @@ describe("a fresh database", () => {
       "attempts",
       "brief_edits",
       "command_receipts",
+      "draft_suggestions",
       "effect_sql_migrations",
       "events",
       "goal_defaults",
@@ -341,6 +343,8 @@ describe("a fresh database", () => {
       "outbox",
       "planner_lineages",
       "planner_rounds",
+      "round_drafts",
+      "round_stages",
       "scope_entries",
       "sequence_cursor",
     ]);
@@ -365,6 +369,85 @@ describe("a fresh database", () => {
       "target_schema_state",
       "targets",
     ]);
+  });
+});
+
+describe("0006: the planner chain", () => {
+  /** The chain as it stood before `0006`: a database from before goal-loop slice 4a. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0006"),
+    ),
+  );
+
+  test("a database with goals, rounds and intents migrates, and every row still reads", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at, status,
+            ended_at, ended_by, end_reason)
+          VALUES ('g-met', 't', 'Coupons are single use', 2, 'completed_met', 9,
+            'planner', 'Shown twice.')`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, harness_session_id, harness_instance_id, provider_id, model_id,
+            started_at_sequence, budget, disposition, started_at, ended_at,
+            disposition_rationale)
+          VALUES ('rnd-1', 'g-1', 't', 'settled', 1, 'ses_1', 'opencode', 'openai',
+            'gpt', 0, 5, 'actionable', 3, 4, 'Two directions.')`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, started_at_sequence, budget, started_at)
+          VALUES ('rnd-2', 'g-1', 't', 'running', 0, 0, 5, 5)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+          VALUES ('i-1', 'g-1', 't', 'Does a second checkout reuse it?', 4, 'open'),
+                 ('i-2', 'g-1', 't', 'Is a refund restoring it?', 5, 'proposed')`;
+      }),
+    );
+
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const rounds = yield* store.roundsForGoal("g-1");
+        const stages = yield* store.roundStages("rnd-1");
+        const intents = yield* store.intentsForGoal("g-1");
+        const goal = yield* store.loadGoal("g-met");
+        // A round left running by an old process settles through the new path too: its
+        // (absent) stages are closed and it is not "nothing new".
+        const settled = yield* store.settleRound("rnd-2", "uncertain", {
+          _tag: "recovery",
+          observed: "missing",
+        });
+        const after = yield* store.loadRound("rnd-2");
+        return { rounds, stages, intents, goal, settled, after };
+      }).pipe(Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.rounds.map((round) => [round.roundId, round.chain])).toEqual([
+      ["rnd-2", null],
+      ["rnd-1", null],
+    ]);
+    expect(read.rounds[1]?.nothingNew).toBeNull();
+    expect(read.rounds[1]?.disposition).toBe("actionable");
+    expect(read.stages).toEqual([]);
+    expect(
+      read.intents.map((intent) => [
+        intent.intentId,
+        intent.status,
+        intent.promotion,
+        intent.workers,
+        intent.closure,
+      ]),
+    ).toEqual([
+      ["i-1", "open", null, [], null],
+      ["i-2", "proposed", null, [], null],
+    ]);
+    expect(read.goal?.status).toBe("completed_met");
+    expect(read.goal?.endedRoundId).toBeNull();
+    expect(read.goal?.intentStatus.closedByPlanner).toBe(0);
+    expect(read.settled.changed).toBe(true);
+    expect(read.settled.finishedGoal).toBeUndefined();
+    expect(read.after?.nothingNew).toBeNull();
   });
 });
 

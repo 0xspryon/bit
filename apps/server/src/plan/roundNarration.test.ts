@@ -71,6 +71,10 @@ const round = (over: Partial<StoredRound> = {}): StoredRound => ({
   dispositionRationale: "Two dimensions had no work out.",
   startedAt: AT,
   endedAt: AT + 1_000,
+  chain: null,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  endedAtSequence: null,
   ...over,
 });
 
@@ -401,7 +405,13 @@ describe("what is left out of a replay, and said", () => {
 
     expect(answer.promptOmitted).toBe(true);
     expect(answer.items).toHaveLength(1);
-    expect(answer.items[0]?.body).toBe(untagged(PROMPT));
+    // The opening grew past one item's body cap (the chain's text and the data rule), so the
+    // kept item is the untagged text, shortened: what matters is that it was kept.
+    expect(
+      (answer.items[0]?.body ?? "").startsWith(
+        untagged(PROMPT).slice(0, 400),
+      ),
+    ).toBe(true);
   });
 
   test("a round that made calls and said nothing is still `harness`, not `none`", async () => {

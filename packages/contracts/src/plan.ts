@@ -151,6 +151,16 @@ export const PlanRoundStarted = Schema.Struct({
    * Every stage gets this briefing; later stages also get the earlier stages' drafts.
    */
   briefingChars: Schema.Int,
+  /**
+   * The first stage's session, harness and model, and the length of the message it was
+   * sent: what the round began in. All `null` when the first stage was skipped before it
+   * was prompted — the chain carried on, and the Planner tab says why.
+   */
+  harnessSessionId: Schema.NullOr(Schema.String),
+  instanceId: Schema.NullOr(Schema.String),
+  providerId: Schema.NullOr(Schema.String),
+  modelId: Schema.NullOr(Schema.String),
+  promptChars: Schema.NullOr(Schema.Int),
   startedAt: EpochMillis,
 });
 export type PlanRoundStarted = typeof PlanRoundStarted.Type;
