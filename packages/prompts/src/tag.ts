@@ -52,6 +52,7 @@ export const BIT_MESSAGE_KINDS = [
   "planner-challenger",
   "planner-steer",
   "worker-attempt",
+  "answer-question",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -103,6 +104,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-challenger",
   "planner-steer",
   "worker-attempt",
+  "answer-question",
 ]);
 
 const OPENING = /^<bit_message kind="([A-Za-z.-]+)">\n/;

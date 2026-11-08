@@ -28,6 +28,8 @@
  */
 import { Schema } from "effect";
 
+import { RoundNoteView } from "./plannerChannels";
+
 import { LiveItem } from "./live";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -379,6 +381,12 @@ export const PlanRoundView = Schema.Struct({
    * it was delivered as it was sent, and `plan.round.steered` records it.
    */
   steers: Schema.Array(RoundSteerView),
+  /**
+   * The planner notes this round took when it started, by number (goal-loop slice 4b, H3's
+   * "notes: #3"). Fixed for the round. A note it did not resolve is `waiting` here once the
+   * round ended: it went on to the next round.
+   */
+  notes: Schema.Array(RoundNoteView),
 });
 export type PlanRoundView = typeof PlanRoundView.Type;
 

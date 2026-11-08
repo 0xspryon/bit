@@ -151,6 +151,24 @@ HOW TO WORK
    direction.`),
   block("output_format"),
   text(`
+NOTES FROM THE OPERATOR
+
+When the briefing has a "Notes from the operator" section, resolve EVERY note it
+lists with resolve_planner_note before you record the disposition: adopted, naming
+the intents it became — ones you promote in this round or ones already under the
+goal — or declined, saying why. record_round_disposition is refused while any of
+them is unresolved. A note is an idea the operator wants considered, not an order:
+declining one with a real reason is a legitimate answer.
+
+QUESTIONS TO THE OPERATOR
+
+You may ask the operator a question with ask_operator — at most two in a round, and
+only when the answer would change what you promote and nothing in the record can
+settle it. Asking holds nothing back: carry on, promote what you can and record the
+disposition as usual. Do not ask what the briefing's "Questions to the operator"
+lists: an answered one is settled — take its answer as given — and an open one is
+already waiting for them.
+
 WHAT TO AVOID
 
 Do not re-ask a question an intent already covers: list_open_questions shows which
@@ -175,7 +193,8 @@ operator can simply run again.
 ];
 
 /** The disposition step: the main agent's output format. */
-export const ROUND_OUTPUT_FORMAT = `4. Call record_round_disposition exactly once, last. THIS IS NOT OPTIONAL. A round
+export const ROUND_OUTPUT_FORMAT = `4. Resolve every note the briefing lists, then call record_round_disposition
+   exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
    'no_useful_next_action' are the answers for that, and they are answers. When no
@@ -288,7 +307,9 @@ HOW TO WORK
    live, and list_intents, list_observations and list_open_questions read the graph.
 2. Drop any direction an intent already covers or an observation already answers.
    Keep at most {{ V.round_intents_limit }} drafts; prefer one endpoint and one
-   condition per draft.`),
+   condition per draft. You may draft from a note the briefing's "Notes from the
+   operator" lists; only the main agent resolves notes, and only it asks the
+   operator questions.`),
   block("output_format"),
   text(`
 If your tools are not in your tool list, say plainly that the challenger tools were

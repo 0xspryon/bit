@@ -22,10 +22,11 @@
  *
  * - **Quota probe** (definition): arrives with quotas, goal-loop slice 7.
  * - **Briefs whose moment does not exist yet**, each with the slice that brings its moment:
- *   planner notes, answer the planner's question (slice 4b); next-worker handoff, handoff
- *   summary request (slice 5); resume after pause, pause wind-down request (slice 6); quota
- *   probe (slice 7). Sent today: the planner round brief, the challenger stage brief and the
- *   worker attempt brief.
+ *   next-worker handoff, handoff summary request (slice 5); resume after pause, pause
+ *   wind-down request (slice 6); quota probe (slice 7). Sent today: the planner round brief,
+ *   the planner notes (inside every stage's briefing while a note is unresolved, slice 4b),
+ *   the challenger stage brief, the worker attempt brief, and answer the planner's question
+ *   (Overview's Answer, slice 4b).
  *
  * ## Custom challengers (goal-loop slice 4a)
  *
@@ -82,6 +83,16 @@ import {
   type ChallengerPromptInput,
   type RoundPromptInput,
 } from "./round";
+import {
+  ANSWER_QUESTION_BRIEF,
+  ANSWER_QUESTION_BRIEF_SPEC,
+  PLANNER_NOTES_BRIEF,
+  PLANNER_NOTES_BRIEF_SPEC,
+  answerQuestionValues,
+  plannerNotesValues,
+  type AnswerQuestionInput,
+  type PlannerNoteLine,
+} from "./channels";
 import { wrapBitMessage, type BitMessageKind } from "./tag";
 import {
   hashText,
@@ -248,6 +259,18 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     ...ROUND_BRIEF_SPEC,
   },
   {
+    id: "planner-notes",
+    name: "Planner notes",
+    description:
+      "The operator's notes to the planner, inside every stage's briefing while any note is unresolved: each with its id, text, the chat it came from and when it was sent.",
+    sentWhen: "Inside every round's briefing while any note is unresolved",
+    fromTo: "App → every stage",
+    to: "main",
+    kind: "planner-round",
+    builtIn: PLANNER_NOTES_BRIEF,
+    ...PLANNER_NOTES_BRIEF_SPEC,
+  },
+  {
     id: "challenger-stage",
     name: "Challenger stage brief",
     description:
@@ -270,6 +293,20 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     kind: "worker-attempt",
     builtIn: WORKER_BRIEF,
     ...WORKER_BRIEF_SPEC,
+  },
+  {
+    id: "answer-question",
+    name: "Answer the planner's question",
+    description:
+      "What the goal agent is sent when you click Answer on a planner question: the question, so it can work the answer out with you, confirm it, and record it with answer_planner_question.",
+    sentWhen: "You click Answer on a planner question on Overview",
+    // V2(slice 6): "App → new goal-agent session" once a goal has several sessions; until
+    // then it goes into the goal's current conversation.
+    fromTo: "App → goal agent",
+    to: "goal",
+    kind: "answer-question",
+    builtIn: ANSWER_QUESTION_BRIEF,
+    ...ANSWER_QUESTION_BRIEF_SPEC,
   },
 ];
 
@@ -576,5 +613,35 @@ export const workerAttemptMessage = (
       template,
       briefSpec("worker-attempt"),
       workerBriefValues(input),
+    ),
+  });
+
+/**
+ * The "Planner notes" section of a briefing (goal-loop slice 4b): the target's text for the
+ * brief, rendered over the notes still waiting. Empty when none waits — the section is then
+ * left out of the briefing altogether.
+ */
+export const plannerNotesSection = (
+  template: PromptTemplate,
+  notes: readonly PlannerNoteLine[],
+): string =>
+  notes.length === 0
+    ? ""
+    : render(template, briefSpec("planner-notes"), plannerNotesValues(notes));
+
+/**
+ * What Overview's Answer sends the goal agent (goal-loop slice 4b): the "Answer the planner's
+ * question" brief, in its own tag. The whole message is bit's.
+ */
+export const answerQuestionMessage = (
+  template: PromptTemplate,
+  input: AnswerQuestionInput,
+): string =>
+  wrapBitMessage({
+    kind: "answer-question",
+    framing: render(
+      template,
+      briefSpec("answer-question"),
+      answerQuestionValues(input),
     ),
   });

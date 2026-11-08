@@ -188,11 +188,11 @@ export const GoalAttention = Schema.Struct({
   /** Whether "Needs your attention" shows. False for a goal that is not running. */
   needed: Schema.Boolean,
   /**
-   * The reasons it is on, for the goal's page to name. Today the only one is
-   * `approvals`: more than half of the goal's open intents await approval. Planner
-   * questions and critical-action questions join it in later slices.
+   * The reasons it is on, for the goal's page to name: `approvals` — more than half of the
+   * goal's open intents await approval; `planner_questions` — a planner question waits on
+   * the operator (goal-loop slice 4b). Critical-action questions join them in slice 6.
    */
-  reasons: Schema.Array(Schema.Literals(["approvals"])),
+  reasons: Schema.Array(Schema.Literals(["approvals", "planner_questions"])),
 });
 export type GoalAttention = typeof GoalAttention.Type;
 
@@ -232,6 +232,12 @@ export const GoalView = Schema.Struct({
   pinned: Schema.Boolean,
   /** See {@link GoalAttention}. */
   attention: GoalAttention,
+  /**
+   * Planner questions waiting on the operator (goal-loop slice 4b): what the Goals list and
+   * the goal header count. Each one puts `planner_questions` in {@link attention}'s reasons
+   * while the goal runs; none of them holds anything back.
+   */
+  openPlannerQuestions: Schema.Int,
   /** The latest moment anything under the goal moved: its own row, an intent, an attempt or a round. */
   updatedAt: EpochMillis,
 });

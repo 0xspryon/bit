@@ -276,5 +276,44 @@ export const GoalBriefing = Schema.Struct({
    * visibly not a token count rather than a token count that is quietly wrong.
    */
   sizeChars: Schema.Int,
+  /**
+   * The planner questions the goal's rounds asked the operator (goal-loop slice 4b, H5's
+   * "Questions to the operator"), oldest first: answered ones with the answer the operator
+   * confirmed — settled — and open ones, marked so later rounds do not ask them again.
+   * Absent on a briefing built before the channels existed.
+   */
+  operatorQuestions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        questionId: Schema.String,
+        number: Schema.Int,
+        question: Schema.String,
+        state: Schema.Literals(["open", "answered"]),
+        answer: Schema.NullOr(Schema.String),
+        answeredAt: Schema.NullOr(Schema.Finite),
+      }),
+    ),
+  ),
+  /**
+   * The planner notes waiting to be resolved (H5's "Notes from the operator"), oldest first:
+   * the set a round started on this briefing takes. Absent as {@link operatorQuestions} is.
+   */
+  operatorNotes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        noteId: Schema.String,
+        number: Schema.Int,
+        text: Schema.String,
+        harnessSessionId: Schema.NullOr(Schema.String),
+        sentAt: Schema.Finite,
+      }),
+    ),
+  ),
+  /**
+   * The "Planner notes" brief as this target has it, rendered over
+   * {@link operatorNotes} — the section the briefing prints them in. Absent, or empty, when
+   * no note waits.
+   */
+  notesSection: Schema.optionalKey(Schema.String),
 });
 export type GoalBriefing = typeof GoalBriefing.Type;

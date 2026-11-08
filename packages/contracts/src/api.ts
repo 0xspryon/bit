@@ -107,6 +107,10 @@ import {
   StageBriefingView,
   RunningRound,
 } from "./plan";
+import {
+  GoalPlannerChannelsView,
+  PlannerQuestionRefused,
+} from "./plannerChannels";
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
 import { LiveFrame } from "./live";
 import {
@@ -2823,6 +2827,111 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         success: ConversationModelSwitched,
         error: [
           ConversationModelRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Answers the question the goal agent is waiting on the operator for (goal-loop slice
+     * 4b; A7-Q's dock, in the goal chat): the harness's request gets the answers and the
+     * agent carries on. Refused as {@link answerImporterQuestion} is. A goal this target does
+     * not hold is a `404`.
+     */
+    HttpApiEndpoint.post(
+      "answerGoalQuestion",
+      "/targets/:targetId/goals/:goalId/conversation/questions/:questionId/answer",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        payload: QuestionAnswerRequest,
+        success: QuestionSettled,
+        error: [
+          QuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Dismisses the goal agent's question: it is told the operator declined, and carries on. */
+    HttpApiEndpoint.post(
+      "dismissGoalQuestion",
+      "/targets/:targetId/goals/:goalId/conversation/questions/:questionId/dismiss",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: QuestionSettled,
+        error: [
+          QuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * One goal's planner questions and planner notes, newest first (goal-loop slice 4b, A9
+     * H1): what Overview's "Questions from the planner" and "Notes to the planner" draw.
+     */
+    HttpApiEndpoint.get(
+      "plannerChannels",
+      "/targets/:targetId/goals/:goalId/planner-channels",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalPlannerChannelsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Answer on a planner question (H1): sends the "Answer the planner's question" brief to
+     * the goal agent, which works the answer out with the operator, confirms it in the dock
+     * and records it with `answer_planner_question`. Until slice 6 brings several sessions
+     * per goal, the brief goes into the goal's current conversation, opening one if none is
+     * open. Answers with the turn it started; nothing is recorded as answered here.
+     */
+    HttpApiEndpoint.post(
+      "answerPlannerQuestion",
+      "/targets/:targetId/goals/:goalId/planner-questions/:questionId/answer",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
+        error: [
+          PlannerQuestionRefused,
+          GoalConversationRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Reopen on an answered planner question (H1e): it is open again, its answer kept as an
+     * earlier answer. Answers with the goal's channels as they now stand.
+     */
+    HttpApiEndpoint.post(
+      "reopenPlannerQuestion",
+      "/targets/:targetId/goals/:goalId/planner-questions/:questionId/reopen",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: GoalPlannerChannelsView,
+        error: [
+          PlannerQuestionRefused,
           GoalNotFound,
           TargetNotFound,
           TargetUnavailable,

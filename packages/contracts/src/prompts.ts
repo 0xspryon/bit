@@ -84,8 +84,10 @@ export type PromptRole = typeof PromptRole.Type;
 /** The handoff briefs that exist today (A10 T2b). The rest arrive with their moments. */
 export const PromptBriefId = Schema.Literals([
   "planner-round",
+  "planner-notes",
   "challenger-stage",
   "worker-attempt",
+  "answer-question",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 
