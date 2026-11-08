@@ -180,6 +180,7 @@ export const BUILT_IN_GOAL_AGENT_DEFINITIONS: readonly AgentDefinitionView[] =
         role,
         description: definition.description,
         builtIn: true,
+        archived: false,
       }),
     ),
   );

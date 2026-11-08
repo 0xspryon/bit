@@ -53,7 +53,7 @@ describe("the catalogue", () => {
   });
 
   test("a literal default is readable without loading", () => {
-    expect(literalDefault("plannerRoundBudget")).toBe(5);
+    expect(literalDefault("plannerRoundBudget")).toBe(50);
     expect(literalDefault("goalBriefingMaxChars")).toBe(320_000);
     expect(() => literalDefault("huntRoot")).toThrow(/computed/);
   });
@@ -71,7 +71,7 @@ describe("an unset variable takes its default", () => {
     expect(settings.reconcileOnStart).toBe(true);
     expect(settings.continuation).toBe("unset");
     expect(settings.continueOnStart).toBe(true);
-    expect(settings.plannerRoundBudget).toBe(5);
+    expect(settings.plannerRoundBudget).toBe(50);
     expect(settings.goalBriefingMaxChars).toBe(320_000);
     expect(settings.uploadMaxBytes).toBe(50 * 1024 * 1024);
     expect(settings.uploadMaxFiles).toBe(100);

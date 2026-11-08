@@ -129,6 +129,8 @@ export const EndGoalInput = Schema.Struct({
   endedBy: GoalEndedBy,
   /** Why. Empty is legitimate and means none was given; it is stored as given. */
   reason: Schema.String,
+  /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
+  roundId: Schema.optional(Schema.String),
 });
 export type EndGoalInput = typeof EndGoalInput.Type;
 

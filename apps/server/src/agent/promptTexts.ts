@@ -24,12 +24,18 @@
  * sent as bit's text), the agent chip falls back to bit's definition, and Reset overwrites it.
  */
 import {
+  CHALLENGER_DEFINITION_ID,
   builtInGoalSettings,
   type AgentDefinitionDetail,
   type AgentDefinitionDraft,
   type AgentDefinitionSummary,
   type AgentDefinitionView,
   type AgentView,
+  type DefinitionUse as DefinitionUseView,
+  type GoalSettings,
+  CHALLENGER_PREFIX,
+  definitionSlugProblem,
+  goalIsOpen,
   type BriefDetail,
   type BriefDraft,
   type BriefSummary,
@@ -44,6 +50,8 @@ import {
 import {
   BUILT_IN_BRIEFS,
   BUILT_IN_DEFINITIONS,
+  customChallengerSpec,
+  isCustomChallengerId,
   briefRevision,
   builtInBrief,
   builtInDefinition,
@@ -152,6 +160,44 @@ export const definitionText = (
   });
 
 /** The text in use on this target for one brief. One read, outside any transaction. */
+/**
+ * A challenger stage's opening as this target has it (goal-loop slice 4a): the built-in
+ * challenger's (an edit, or bit's), or a custom challenger's own stored text with its locked
+ * blocks in step. A custom with no readable opening is refused, so its stage is skipped
+ * rather than sent the built-in's words under the custom's name.
+ */
+export const challengerOpeningText = (
+  store: Store,
+  targetId: string,
+  definitionId: string,
+) => {
+  if (definitionId === CHALLENGER_DEFINITION_ID)
+    return definitionText(store, targetId, definitionId, "opening");
+  return Effect.flatMap(store.definitionEdit(targetId, definitionId), (edit) => {
+    const spec = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
+    if (edit === undefined || edit.role !== "challenger")
+      return unreadable(
+        "agent_definition_edits",
+        definitionId,
+        "no custom challenger of that name exists on this target",
+      );
+    if (edit.unreadable !== undefined)
+      return unreadable(
+        "agent_definition_edits",
+        definitionId,
+        edit.unreadable,
+      );
+    const stored = edit.moments.opening?.value;
+    if (stored === undefined)
+      return unreadable(
+        "agent_definition_edits",
+        definitionId,
+        "the custom challenger has no opening text",
+      );
+    return Effect.succeed(inStep(stored, spec));
+  });
+};
+
 export const briefText = (
   store: Store,
   targetId: string,
@@ -320,6 +366,34 @@ export const promptsIndex = Effect.fnUntraced(function* (
       editedAt: edited ? (edit?.editedAt ?? null) : null,
       editedBy: edited ? (edit?.editedBy ?? null) : null,
       version: edit?.version ?? 0,
+      custom: false,
+      archived: false,
+    });
+  }
+  // This target's custom challengers (goal-loop slice 4a), archived ones included: the
+  // index's filter decides what shows.
+  for (const edit of edits.values()) {
+    if (!isCustom(edit)) continue;
+    const state: PromptState =
+      edit.unreadable === undefined ? "edited" : "unreadable";
+    definitions.push({
+      id: edit.definitionId,
+      role: "challenger",
+      description: edit.description?.value ?? "",
+      state,
+      parts: [
+        { part: "description", state },
+        { part: "opening", state },
+      ],
+      usedBy: usedByWords(
+        edit.definitionId,
+        yield* store.definitionUse(targetId, edit.definitionId),
+      ),
+      editedAt: edit.editedAt,
+      editedBy: edit.editedBy,
+      version: edit.version,
+      custom: true,
+      archived: edit.archived,
     });
   }
   const briefs: BriefSummary[] = BUILT_IN_BRIEFS.map((brief) => {
@@ -370,8 +444,189 @@ export const definitionDetail = (
     ) as PromptMoments,
     builtIn: builtInMoments(definition),
     parts,
+    custom: false,
+    archived: false,
   };
 };
+
+/* ── Custom challengers (goal-loop slice 4a, A10 T8/T9) ────────────────────── */
+
+/** Whether a stored row is a custom challenger of this target. */
+export const isCustom = (edit: StoredDefinitionEdit): boolean =>
+  edit.role === "challenger" && isCustomChallengerId(edit.definitionId);
+
+const challengerBase = (): DefinitionSpec => {
+  const base = builtInDefinition(CHALLENGER_DEFINITION_ID);
+  if (base === undefined) throw new Error("bit defines no challenger");
+  return base;
+};
+
+/** A custom challenger's spec, from its row. */
+export const customSpec = (edit: StoredDefinitionEdit): DefinitionSpec =>
+  customChallengerSpec(edit.definitionId, edit.description?.value ?? "");
+
+/**
+ * A custom challenger as its editor reads it: its own description and opening (bit's
+ * challenger text only if the row has none), always `edited`, never reset to a built-in.
+ */
+export const customDetail = (
+  targetId: string,
+  edit: StoredDefinitionEdit,
+): AgentDefinitionDetail => {
+  const base = challengerBase();
+  const opening = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
+  const state: PromptState =
+    edit.unreadable === undefined ? "edited" : "unreadable";
+  const stored = edit.moments.opening?.value;
+  return {
+    targetId,
+    id: edit.definitionId,
+    role: "challenger",
+    description: edit.description?.value ?? "",
+    builtInDescription: base.description,
+    state,
+    version: edit.version,
+    editedAt: edit.editedAt,
+    editedBy: edit.editedBy,
+    unreadable: edit.unreadable ?? null,
+    moments: {
+      opening: stored === undefined ? opening.builtIn : inStep(stored, opening),
+    },
+    builtIn: builtInMoments(base),
+    parts: [
+      { part: "description", state },
+      { part: "opening", state },
+    ],
+    custom: true,
+    archived: edit.archived,
+  };
+};
+
+/**
+ * A custom's parts as saved: its description and its opening are always its own, whatever
+ * they equal, so a custom never silently starts following bit's challenger text.
+ */
+export const customParts = (checked: {
+  readonly description: string;
+  readonly moments: Readonly<Partial<Record<PromptMoment, PromptTemplate>>>;
+}): DefinitionParts => ({
+  description: { value: checked.description, basedOnRevision: null },
+  opening:
+    checked.moments.opening === undefined
+      ? null
+      : { value: checked.moments.opening, basedOnRevision: null },
+  followUp: null,
+  resume: null,
+});
+
+/**
+ * Why a New agent definition submission cannot be created, as problems the dialog shows by
+ * its fields (A10 T9), or the custom's full id when it can. Uniqueness is checked against
+ * the built-ins and every row of this target, archived customs included.
+ */
+export const newDefinitionProblems = (
+  draft: {
+    readonly slug: string;
+    readonly description: string;
+    readonly copyFrom: string;
+  },
+  edits: readonly StoredDefinitionEdit[],
+):
+  | { readonly _tag: "ok"; readonly id: string }
+  | { readonly _tag: "invalid"; readonly problems: readonly PromptProblem[] } => {
+  const problems: PromptProblem[] = [];
+  const slugProblem = definitionSlugProblem(draft.slug);
+  const id = `${CHALLENGER_PREFIX}${draft.slug}`;
+  if (slugProblem !== undefined)
+    problems.push({ kind: "description", name: "slug", message: slugProblem });
+  else if (
+    builtInDefinition(id) !== undefined ||
+    edits.some((edit) => edit.definitionId === id)
+  )
+    problems.push({
+      kind: "description",
+      name: "slug",
+      message: `${id} already exists on this target. Choose another name.`,
+    });
+  const description = draft.description.trim();
+  if (description === "")
+    problems.push({
+      kind: "description",
+      message: "The description is empty.",
+    });
+  else if (
+    description.length > MAX_DESCRIPTION_CHARS ||
+    description.includes("\n")
+  )
+    problems.push({
+      kind: "description",
+      message: `The description is one line of at most ${String(MAX_DESCRIPTION_CHARS)} characters.`,
+    });
+  const source =
+    draft.copyFrom === CHALLENGER_DEFINITION_ID
+      ? true
+      : edits.some(
+          (edit) =>
+            edit.definitionId === draft.copyFrom &&
+            isCustom(edit) &&
+            !edit.archived,
+        );
+  if (!source)
+    problems.push({
+      kind: "description",
+      name: "copyFrom",
+      message: `'${draft.copyFrom}' is not a challenger this target has to copy from.`,
+    });
+  return problems.length > 0 ? { _tag: "invalid", problems } : { _tag: "ok", id };
+};
+
+/** Where a definition is used: Goal defaults' chain and each open goal's (A10 T8). */
+export const definitionUsage = Effect.fnUntraced(function* (
+  store: Store,
+  targetId: string,
+  definitionId: string,
+  runningGoals: ReadonlySet<string>,
+) {
+  const uses: DefinitionUseView[] = [];
+  const named = (settings: GoalSettings) => {
+    const positions: string[] = [];
+    settings.plannerChain.forEach((agent, index) => {
+      if (agent.definitionId !== definitionId) return;
+      positions.push(
+        index === settings.plannerChain.length - 1
+          ? "Main agent"
+          : `Planner chain · Challenger ${String(index + 1)}`,
+      );
+    });
+    if (settings.defaultWorker.definitionId === definitionId)
+      positions.push("Default worker");
+    return positions;
+  };
+  const defaults = yield* store.goalDefaults(targetId);
+  if (defaults !== undefined)
+    for (const position of named(defaults.settings))
+      uses.push({
+        kind: "defaults",
+        goalId: null,
+        goalTitle: null,
+        position,
+        running: false,
+      });
+  for (const goal of yield* store.goals()) {
+    if (!goalIsOpen(goal.status)) continue;
+    const stored = yield* Effect.result(store.goalSettings(goal.goalId));
+    if (stored._tag === "Failure") continue;
+    for (const position of named(stored.success.settings))
+      uses.push({
+        kind: "goal",
+        goalId: goal.goalId,
+        goalTitle: goal.title,
+        position,
+        running: runningGoals.has(goal.goalId),
+      });
+  }
+  return uses;
+});
 
 /** One brief as its editor reads it. */
 export const briefDetail = (
@@ -649,11 +904,25 @@ export const agentDefinitionsFor = (
 > =>
   Effect.map(store.definitionEdits(targetId), (edits) => {
     const byId = new Map(edits.map((edit) => [edit.definitionId, edit]));
-    return BUILT_IN_GOAL_AGENT_DEFINITIONS.map((definition) => ({
-      ...definition,
-      description:
-        byId.get(definition.id)?.description?.value ?? definition.description,
-    }));
+    return [
+      ...BUILT_IN_GOAL_AGENT_DEFINITIONS.map((definition) => ({
+        ...definition,
+        description:
+          byId.get(definition.id)?.description?.value ??
+          definition.description,
+      })),
+      // This target's custom challengers (goal-loop slice 4a). An archived one is listed
+      // too, so a chain that already names it stays valid; pickers leave it out.
+      ...edits
+        .filter((edit) => isCustom(edit) && edit.unreadable === undefined)
+        .map((edit) => ({
+          id: edit.definitionId,
+          role: "challenger" as const,
+          description: edit.description?.value ?? "",
+          builtIn: false,
+          archived: edit.archived,
+        })),
+    ];
   });
 
 /**

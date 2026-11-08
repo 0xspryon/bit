@@ -242,7 +242,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     // including every steer.
     (entry) =>
       entry.type === "user" &&
-      (operatorWordsOf(entry.text)?.kinds.includes("planner-round") ?? false),
+      (operatorWordsOf(entry.text)?.kinds.some(
+        (kind) => kind === "planner-round" || kind === "planner-challenger",
+      ) ??
+        false),
   );
   const withoutPrompt = (
     promptAt < 0

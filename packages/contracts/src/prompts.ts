@@ -165,6 +165,10 @@ export const AgentDefinitionSummary = Schema.Struct({
   version: Schema.Int,
   /** Where each part's text comes from: "Use bit's new text" sends the `changed` ones. */
   parts: Schema.Array(PromptPartState),
+  /** A custom challenger (`challenger-…`): someone made it by duplicating one. */
+  custom: Schema.Boolean,
+  /** Hidden from pickers and new chains; it keeps running where it is already used. */
+  archived: Schema.Boolean,
 });
 export type AgentDefinitionSummary = typeof AgentDefinitionSummary.Type;
 
@@ -218,6 +222,8 @@ export const AgentDefinitionDetail = Schema.Struct({
   builtIn: PromptMoments,
   /** Where each part's text comes from: description, then each moment the role has. */
   parts: Schema.Array(PromptPartState),
+  custom: Schema.Boolean,
+  archived: Schema.Boolean,
 });
 export type AgentDefinitionDetail = typeof AgentDefinitionDetail.Type;
 

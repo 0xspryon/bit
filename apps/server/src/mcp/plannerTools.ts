@@ -118,6 +118,7 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "unauthorized",
       "stale",
       "unavailable",
+      "invalid",
     ]),
     detail: Schema.String,
     /**
@@ -298,6 +299,15 @@ export const ADD_INTENT_DESCRIPTION = [
   "default, and a suggestion naming a harness that is down is replaced and said so.",
   "Read list_harnesses before suggesting either. Omit both if you have no opinion.",
   "",
+  "PROMOTING A DRAFT. Pass from_draft_id to promote a draft an earlier stage saved",
+  "(read_drafts lists them); a draft becomes at most one intent. note says, in a",
+  "sentence or two, what you kept or changed. needs_approval true holds the intent",
+  "as proposed until the operator approves it — say why in approval_reason; the goal",
+  "may require approval for every new intent anyway, and then it is held regardless.",
+  "worker_stages lists, in order, the chain stages whose harness and model run it:",
+  "the stage that drafted it, stages that appended a suggestion to it, or your own.",
+  "Leave it empty for the goal's default worker.",
+  "",
   "The goal is taken from your credential and is not an argument here. operation_id",
   "is yours: reuse the same value to retry a call safely — a retry replays and does",
   "not spend budget twice — and a new value for a genuinely new intent.",
@@ -323,6 +333,22 @@ export const AddIntentArgs = Schema.Struct({
   suggested_instance_id: Schema.optional(Schema.NonEmptyString),
   suggested_model: Schema.optional(Schema.NonEmptyString),
   suggested_model_options: Schema.optional(Schema.Array(ModelOptionSelection)),
+  from_draft_id: Schema.optional(Schema.NonEmptyString).annotate({
+    description:
+      "The draft this intent promotes, from read_drafts. Omit for a direction no draft named.",
+  }),
+  note: Schema.optional(Schema.String).annotate({
+    description: "What you kept or changed from the draft, in a sentence or two.",
+  }),
+  needs_approval: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "True holds it as proposed until the operator approves it. Say why in approval_reason.",
+  }),
+  approval_reason: Schema.optional(Schema.String),
+  worker_stages: Schema.optional(Schema.Array(Schema.Int)).annotate({
+    description:
+      "Chain stage numbers whose harness and model run it, in order. Empty: the goal's default worker.",
+  }),
 });
 
 export const AddIntentOutcome = Schema.Struct({
@@ -340,6 +366,8 @@ export const AddIntentOutcome = Schema.Struct({
   intents_added: Schema.Int,
   /** How many more it may add. Zero means the next call is refused. */
   intents_remaining: Schema.Int,
+  /** `proposed` when it waits for the operator's approval, else `open`. */
+  status: Schema.String,
 });
 
 export const AddIntent = Tool.make("add_intent", {
@@ -585,8 +613,97 @@ export const ListHarnesses = Tool.make("list_harnesses", {
  * the door.
  */
 // Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+/* ── close_draft ─────────────────────────────────────────────────────────────── */
+
+export const CloseDraftArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused.",
+  }),
+  draft_id: Schema.NonEmptyString.annotate({
+    description: "The draft to close, from read_drafts.",
+  }),
+  attempt_ids: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "The attempts already in the graph that answer it. At least one, all under this goal.",
+  }),
+  conditions: Schema.NonEmptyString.annotate({
+    description:
+      "The conditions those attempts tested under, e.g. 'customer and partner accounts, lab, read-only'.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description: "Why those attempts answer the draft, in a sentence or two.",
+  }),
+});
+
+export const CloseDraftOutcome = Schema.Struct({
+  intent_id: Schema.String,
+  draft_id: Schema.String,
+  replayed: Schema.Boolean,
+});
+
+export const CloseDraft = Tool.make("close_draft", {
+  description: [
+    "Close a draft instead of promoting it, when attempts already in the graph answer",
+    "it. The draft is recorded as an intent 'closed by planner', credited to you, citing",
+    "those attempts and the conditions they tested. It is NOT run and is NOT a test",
+    "result: it says the existing attempts already speak to it, and the operator can",
+    "reopen it. A draft is either promoted or closed, at most once. Closing does not",
+    "spend the round's intent limit.",
+  ].join("\n"),
+  parameters: CloseDraftArgs,
+  success: CloseDraftOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── read_drafts ─────────────────────────────────────────────────────────────── */
+
+export const DraftWire = Schema.Struct({
+  draft_id: Schema.String,
+  stage: Schema.Int,
+  thesis: Schema.String,
+  conditions: Schema.String,
+  requests: Schema.String,
+  why_new: Schema.String,
+  suggestions: Schema.Array(
+    Schema.Struct({ stage: Schema.Int, text: Schema.String }),
+  ),
+  /** The intent it was promoted to or closed as, or null. */
+  intent_id: Schema.NullOr(Schema.String),
+});
+
+export const ReadDraftsOutcome = Schema.Struct({
+  round_id: Schema.String,
+  stages: Schema.Array(
+    Schema.Struct({
+      stage: Schema.Int,
+      kind: Schema.String,
+      definition_id: Schema.String,
+      status: Schema.String,
+      model: Schema.NullOr(Schema.String),
+    }),
+  ),
+  drafts: Schema.Array(DraftWire),
+});
+
+export const ReadDrafts = Tool.make("read_drafts", {
+  description: [
+    "This round's drafts, live: every draft each stage has saved so far, in chain order,",
+    "with its id, the suggestions later stages appended to it, and — once the main agent",
+    "acted on it — the intent it became. Also lists the round's stages: which ran, which",
+    "were skipped, and on what model.",
+  ].join("\n"),
+  parameters: Tool.EmptyParams,
+  success: ReadDraftsOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const PlannerToolkit = roleToolkit("main", {
   add_intent: AddIntent,
+  close_draft: CloseDraft,
+  read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
   list_intents: ListIntents,
   list_observations: ListObservations,
@@ -605,6 +722,51 @@ export const PlannerToolkit = roleToolkit("main", {
  * only because the union happens to have it on two members, and this makes the
  * requirement local and explicit.
  */
+/** A planner stage of either kind: the main agent's round credential, or a challenger's. */
+export const planningCaller = Effect.fnUntraced(function* () {
+  const caller = yield* McpInvocation;
+  if (caller._tag !== "round" && caller._tag !== "challenger") {
+    return yield* refused(
+      "unauthorized",
+      "these are a planner stage's tools and this credential is not a planner stage's; nothing was read or recorded",
+    );
+  }
+  return caller;
+});
+
+/** What read_drafts answers, for either kind of stage. */
+export const readDraftsOf = (
+  store: ObservationStore["Service"],
+  roundId: string,
+) =>
+  Effect.gen(function* () {
+    const stages = yield* store.roundStages(roundId);
+    const drafts = yield* store.roundDrafts(roundId);
+    return {
+      round_id: roundId,
+      stages: stages.map((stage) => ({
+        stage: stage.stage,
+        kind: stage.kind,
+        definition_id: stage.definitionId,
+        status: stage.status,
+        model: stage.ran?.modelId ?? stage.requested.model,
+      })),
+      drafts: drafts.map((draft) => ({
+        draft_id: draft.draftId,
+        stage: draft.stage,
+        thesis: draft.thesis,
+        conditions: draft.conditions,
+        requests: draft.requests,
+        why_new: draft.whyNew,
+        suggestions: draft.suggestions.map((suggestion) => ({
+          stage: suggestion.stage,
+          text: suggestion.text,
+        })),
+        intent_id: draft.intentId,
+      })),
+    };
+  });
+
 const roundCaller = Effect.fnUntraced(function* () {
   const caller = yield* McpInvocation;
   if (caller._tag !== "round") {
@@ -634,6 +796,19 @@ const asRefusal = (error: {
   readonly duplicateOf?: string | null;
 }): PlannerToolRefused => {
   switch (error._tag) {
+    case "ChainWriteRefused":
+      return refused(
+        error.reason === "limit"
+          ? "budget_spent"
+          : error.reason === "invalid"
+            ? "invalid"
+            : error.reason === "conflict"
+              ? "conflict"
+              : error.reason === "unauthorized"
+                ? "unauthorized"
+                : "stale",
+        error.detail ?? error.message ?? "that write was refused",
+      );
     case "RoundIntentRefused":
       return new PlannerToolRefused({
         reason:
@@ -830,6 +1005,88 @@ export const observationWire = (
  * caller to a round, then borrow *that caller's* target. There is no argument on any tool
  * that reaches either.
  */
+/**
+ * The three graph reads, for either kind of planner stage: the main agent's endpoint and a
+ * challenger's both serve them (goal-loop slice 4a). Each reads the goal the caller's own
+ * credential names.
+ */
+export const graphReads = (stores: TargetStores["Service"]) => ({
+    list_intents: Effect.fn("list_intents")(function* (
+    input: typeof ListIntentsArgs.Type,
+  ) {
+      const caller = yield* planningCaller();
+      const all = yield* onCallersStore(stores, caller.targetId, (store) =>
+        store.intentsForGoal(caller.goalId),
+      );
+      const wanted =
+        input.include_finished === true
+          ? all
+          : all.filter((intent) =>
+              LIVE_INTENT_STATUSES.includes(intent.status),
+            );
+      return {
+        goal_id: caller.goalId,
+        intents: wanted.map((intent) => ({
+          intent_id: intent.intentId,
+          question: intent.question,
+          status: intent.status,
+          anchored_to: intent.anchoredTo,
+          addresses_dimension: intent.addressesDimension,
+          attempts: intent.attemptCount,
+        })),
+        finished_omitted: all.length - wanted.length,
+      };
+    }),
+
+    list_observations: Effect.fn("list_observations")(function* () {
+      const caller = yield* planningCaller();
+      const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+        Effect.all({
+          observations: store.observationsForGoal(caller.goalId),
+          sequence: store.currentSequence,
+        }),
+      );
+      return {
+        goal_id: caller.goalId,
+        graph_sequence: read.sequence,
+        // Sorted here rather than trusted from the statement, so "oldest first" — which
+        // is what a planner reads the sequence numbers against — is a property of this
+        // handler.
+        observations: [...read.observations]
+          .sort((left, right) => left.sequence - right.sequence)
+          .map(observationWire),
+      };
+    }),
+
+    list_open_questions: Effect.fn("list_open_questions")(function* () {
+      const caller = yield* planningCaller();
+      const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+        Effect.all({
+          observations: store.observationsForGoal(caller.goalId),
+          dimensions: store.dimensionsForGoal(caller.goalId),
+          links: store.dimensionLinksForGoal(caller.goalId),
+          schedules: store.dimensionSchedulesForGoal(caller.goalId),
+          sequence: store.currentSequence,
+        }),
+      );
+      return {
+        goal_id: caller.goalId,
+        graph_sequence: read.sequence,
+        // The briefing's own derivation, reused rather than reimplemented: the
+        // de-duplication across a goal's intents is a join over these four reads, and a
+        // second implementation of it is how a tool and a briefing come to disagree
+        // about whether a question is still open. `includedIds` defaults to every
+        // observation handed in, which for a goal is all of them.
+        questions: openQuestionsOf(
+          read.observations,
+          read.dimensions,
+          read.links,
+          read.schedules,
+        ).map(questionWire),
+      };
+    }),
+});
+
 export const PlannerToolkitLayer = PlannerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
@@ -868,7 +1125,20 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 ...(input.suggested_model_options === undefined
                   ? {}
                   : { suggestedModelOptions: input.suggested_model_options }),
-              }),
+              }, {
+                draftId: input.from_draft_id ?? null,
+                note: input.note ?? null,
+                needsApproval: input.needs_approval ?? false,
+                approvalReason: input.approval_reason ?? null,
+                workerStages: input.worker_stages ?? [],
+              }).pipe(
+                Effect.flatMap((added) =>
+                  Effect.map(store.intent(added.intentId), (stored) => ({
+                    ...added,
+                    status: stored?.status ?? "open",
+                  })),
+                ),
+              ),
           );
           return {
             intent_id: added.intentId,
@@ -880,7 +1150,40 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             budget: added.budget,
             intents_added: added.intentsAdded,
             intents_remaining: Math.max(0, added.budget - added.intentsAdded),
+            status: added.status,
           };
+        }),
+
+        close_draft: Effect.fn("close_draft")(function* (input) {
+          const caller = yield* roundCaller();
+          const closed = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              store.closeDraft(caller, {
+                operationId: input.operation_id,
+                intentId: derivedIntentId(
+                  caller.callerScope,
+                  `close:${input.operation_id}`,
+                ),
+                draftId: input.draft_id,
+                attemptIds: input.attempt_ids,
+                conditions: input.conditions,
+                reason: input.reason,
+              }),
+          );
+          return {
+            intent_id: closed.intentId,
+            draft_id: input.draft_id,
+            replayed: closed.replayed,
+          };
+        }),
+
+        read_drafts: Effect.fn("read_drafts")(function* () {
+          const caller = yield* roundCaller();
+          return yield* onCallersStore(stores, caller.targetId, (store) =>
+            readDraftsOf(store, caller.roundId),
+          );
         }),
 
         record_round_disposition: Effect.fn("record_round_disposition")(
@@ -906,78 +1209,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           },
         ),
 
-        list_intents: Effect.fn("list_intents")(function* (input) {
-          const caller = yield* roundCaller();
-          const all = yield* onCallersStore(stores, caller.targetId, (store) =>
-            store.intentsForGoal(caller.goalId),
-          );
-          const wanted =
-            input.include_finished === true
-              ? all
-              : all.filter((intent) =>
-                  LIVE_INTENT_STATUSES.includes(intent.status),
-                );
-          return {
-            goal_id: caller.goalId,
-            intents: wanted.map((intent) => ({
-              intent_id: intent.intentId,
-              question: intent.question,
-              status: intent.status,
-              anchored_to: intent.anchoredTo,
-              addresses_dimension: intent.addressesDimension,
-              attempts: intent.attemptCount,
-            })),
-            finished_omitted: all.length - wanted.length,
-          };
-        }),
-
-        list_observations: Effect.fn("list_observations")(function* () {
-          const caller = yield* roundCaller();
-          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-            Effect.all({
-              observations: store.observationsForGoal(caller.goalId),
-              sequence: store.currentSequence,
-            }),
-          );
-          return {
-            goal_id: caller.goalId,
-            graph_sequence: read.sequence,
-            // Sorted here rather than trusted from the statement, so "oldest first" — which
-            // is what a planner reads the sequence numbers against — is a property of this
-            // handler.
-            observations: [...read.observations]
-              .sort((left, right) => left.sequence - right.sequence)
-              .map(observationWire),
-          };
-        }),
-
-        list_open_questions: Effect.fn("list_open_questions")(function* () {
-          const caller = yield* roundCaller();
-          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-            Effect.all({
-              observations: store.observationsForGoal(caller.goalId),
-              dimensions: store.dimensionsForGoal(caller.goalId),
-              links: store.dimensionLinksForGoal(caller.goalId),
-              schedules: store.dimensionSchedulesForGoal(caller.goalId),
-              sequence: store.currentSequence,
-            }),
-          );
-          return {
-            goal_id: caller.goalId,
-            graph_sequence: read.sequence,
-            // The briefing's own derivation, reused rather than reimplemented: the
-            // de-duplication across a goal's intents is a join over these four reads, and a
-            // second implementation of it is how a tool and a briefing come to disagree
-            // about whether a question is still open. `includedIds` defaults to every
-            // observation handed in, which for a goal is all of them.
-            questions: openQuestionsOf(
-              read.observations,
-              read.dimensions,
-              read.links,
-              read.schedules,
-            ).map(questionWire),
-          };
-        }),
+        ...graphReads(stores),
 
         list_harnesses: Effect.fn("list_harnesses")(function* () {
           // Narrowed first even though this read touches no target: a tool a round may call

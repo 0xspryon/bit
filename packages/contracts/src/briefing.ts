@@ -183,6 +183,17 @@ export const GoalBriefingIntent = Schema.Struct({
   anchoredTo: Schema.Array(Schema.String),
   /** The dimension alias this intent declared it addresses, or null for none. */
   addressesDimension: Schema.NullOr(Schema.String),
+  /**
+   * For an intent a planner round closed instead of promoting (goal-loop slice 4a): the
+   * round's number in the goal, the attempts it cited and the conditions they tested under.
+   */
+  closure: Schema.optionalKey(
+    Schema.Struct({
+      roundNumber: Schema.NullOr(Schema.Int),
+      attemptIds: Schema.Array(Schema.String),
+      conditions: Schema.String,
+    }),
+  ),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 

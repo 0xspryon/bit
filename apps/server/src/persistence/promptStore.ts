@@ -424,6 +424,44 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
     );
 
   /** Saves this target's parts for one definition over `expected`. */
+  /**
+   * Archives or restores a custom definition (A10 T8), guarded by its version like a save.
+   * Only a row that exists can be archived: a built-in nobody edited has none, and the
+   * caller refuses built-ins anyway.
+   */
+  const setDefinitionArchived = (
+    targetId: string,
+    definitionId: string,
+    archived: boolean,
+    expected: number,
+  ): Effect.Effect<StoredDefinitionEdit, DatabaseError | PromptEditConflict> =>
+    transaction(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const token = yield* query(
+          definitionToken({ targetId, id: definitionId }),
+        );
+        const current = Option.isSome(token) ? token.value.version : 0;
+        if (Option.isNone(token) || current !== expected) {
+          return yield* stale(definitionId, expected, token);
+        }
+        yield* query(sql`UPDATE agent_definition_edits
+            SET archived = ${archived ? 1 : 0}, version = ${expected + 1},
+                edited_at = ${now}, edited_by = ${OPERATOR_EDITOR}
+            WHERE target_id = ${targetId} AND definition_id = ${definitionId}
+              AND version = ${expected}`);
+        const written = yield* definitionEdit(targetId, definitionId);
+        if (written === undefined) {
+          return yield* new DatabaseError({
+            operation: "transaction",
+            reason: `'${definitionId}' was archived and then not found`,
+            cause: undefined,
+          });
+        }
+        return written;
+      }),
+    );
+
   const saveDefinitionEdit = (
     targetId: string,
     definitionId: string,
@@ -548,6 +586,7 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
     definitionEdit,
     saveDefinitionEdit,
     resetDefinitionEdit,
+    setDefinitionArchived,
     briefEdits,
     briefEdit,
     saveBriefEdit,

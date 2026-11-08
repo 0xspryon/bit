@@ -635,7 +635,12 @@ const agent =
         // supervisor; everything else it needs is a service below. `FleetStore` is a
         // requirement `RunSupervisor` does not have, because a round runs in a directory
         // this installation lays out rather than in the operator's own folder.
-        PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }),
+        // The goal conversations are provided so a goal the planner finishes (Met, or Not met
+        // after its nothing-new rounds) has its goal-agent sessions closed. The same layer
+        // value as the one merged below, so the build memoises one instance.
+        PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
+          Layer.provide(GoalConversations.layer),
+        ),
         // The goal conversations, in this graph rather than inside the listener's, for the
         // reason the plan supervisor is here: it holds every live goal session and each
         // one's credential, and a second instance built in the router's own memo map would
@@ -1231,6 +1236,7 @@ const program = Effect.gen(function* () {
   yield* workerEndpoints.publish({
     mcp: control.mcpUrl,
     plannerMcp: control.plannerMcpUrl,
+    challengerMcp: control.challengerMcpUrl,
     goalMcp: control.goalMcpUrl,
     importerMcp: control.importerMcpUrl,
   });

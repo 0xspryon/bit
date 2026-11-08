@@ -277,8 +277,57 @@ export const PlanRoundView = Schema.Struct({
   startedAt: EpochMillis,
   /** When it settled. Null while `running`, and only then. */
   endedAt: Schema.NullOr(EpochMillis),
+  /** Its place among the goal's rounds, oldest first, from 1. */
+  number: Schema.Int,
+  /** The chain it ran, fixed when it began. Empty for a round from before the chain. */
+  stages: Schema.Array(RoundStageView),
+  /** Drafts the main agent closed by citing attempts. */
+  closed: Schema.Int,
+  /**
+   * Whether the whole chain found nothing new, once it settled: no stage drafted, the main
+   * agent recorded no useful next action, and no observation arrived since the previous
+   * such round. `null` while it runs, and for a round from before the chain.
+   */
+  nothingNew: Schema.NullOr(Schema.Boolean),
+  /** Rounds in a row, ending with this one, that found nothing new. */
+  nothingNewStreak: Schema.Int,
+  /** "End as not met after", as the round began; `null` for a round from before the chain. */
+  notMetAfter: Schema.NullOr(Schema.Int),
 });
 export type PlanRoundView = typeof PlanRoundView.Type;
+
+/** One suggestion a stage appended to an earlier draft. */
+export const DraftSuggestionView = Schema.Struct({
+  suggestionId: Schema.String,
+  stage: Schema.Int,
+  text: Schema.String,
+  createdAt: EpochMillis,
+});
+export type DraftSuggestionView = typeof DraftSuggestionView.Type;
+
+/** One draft a stage saved, with what became of it. */
+export const RoundDraftView = Schema.Struct({
+  draftId: Schema.String,
+  stage: Schema.Int,
+  thesis: Schema.String,
+  conditions: Schema.String,
+  requests: Schema.String,
+  whyNew: Schema.String,
+  createdAt: EpochMillis,
+  suggestions: Schema.Array(DraftSuggestionView),
+  /** The intent the main agent promoted it to, or closed it as; `null` if neither. */
+  intentId: Schema.NullOr(Schema.String),
+});
+export type RoundDraftView = typeof RoundDraftView.Type;
+
+/** One stage's exact message, as stored when it was sent. Read-only. */
+export const StageBriefingView = Schema.Struct({
+  roundId: Schema.String,
+  stage: Schema.Int,
+  text: Schema.String,
+  chars: Schema.Int,
+});
+export type StageBriefingView = typeof StageBriefingView.Type;
 
 /**
  * A round this target's rows do not hold.

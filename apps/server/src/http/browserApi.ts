@@ -148,7 +148,12 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { briefRevision, renderScopeBlock } from "@bit/prompts";
+import type { StoredStage } from "../persistence/chainStore";
+import {
+  briefRevision,
+  isCustomChallengerId,
+  renderScopeBlock,
+} from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
@@ -161,7 +166,14 @@ import {
   briefDetail,
   checkBriefDraft,
   checkDefinitionDraft,
+  customDetail,
+  customParts,
+  customSpec,
   definitionDetail,
+  definitionUsage,
+  isCustom,
+  newDefinitionProblems,
+  challengerOpeningText,
   draftParts,
   noEdits,
   partsWithout,
@@ -663,6 +675,15 @@ const goalView = (goal: StoredGoal): GoalView => ({
   endedAt: goal.endedAt,
   endedBy: goal.endedBy,
   endReason: goal.endReason,
+  endedInRound:
+    goal.endedRoundId === null
+      ? null
+      : {
+          roundId: goal.endedRoundId,
+          number: goal.endedRoundNumber,
+          nothingNewRounds:
+            goal.status === "completed_not_met" ? goal.endedRoundStreak : null,
+        },
   counts: {
     intents: goal.intentCount,
     attempts: goal.attemptCount,
@@ -1035,6 +1056,9 @@ const intentView = (intent: StoredIntent): IntentView => ({
     modelOptions: intent.suggestion.modelOptions,
   },
   attempts: intent.attemptCount,
+  promotion: intent.promotion,
+  workers: intent.workers,
+  closure: intent.closure,
 });
 
 /**
@@ -1046,7 +1070,34 @@ const intentView = (intent: StoredIntent): IntentView => ({
  */
 const planRoundView = (
   round: StoredRound & { readonly intentsAdded: number },
+  extra: {
+    readonly number: number;
+    readonly stages: readonly StoredStage[];
+    readonly closed: number;
+  } = { number: 0, stages: [], closed: 0 },
 ): PlanRoundView => ({
+  number: extra.number,
+  stages: extra.stages.map((stage) => ({
+    stage: stage.stage,
+    kind: stage.kind,
+    definitionId: stage.definitionId,
+    brief: stage.brief,
+    requested: stage.requested,
+    ran: stage.ran,
+    status: stage.status,
+    failure: stage.failure,
+    harnessSessionId: stage.harnessSessionId,
+    startedAt: stage.startedAt,
+    endedAt: stage.endedAt,
+    drafts: 0,
+    suggestions: 0,
+    given: { drafts: stage.givenDrafts, suggestions: stage.givenSuggestions },
+    messageChars: stage.messageChars,
+  })),
+  closed: extra.closed,
+  nothingNew: round.nothingNew,
+  nothingNewStreak: round.nothingNewStreak,
+  notMetAfter: round.chain?.endAsNotMetAfter ?? null,
   roundId: round.roundId,
   goalId: round.goalId,
   targetId: round.targetId,
@@ -1063,6 +1114,49 @@ const planRoundView = (
   startedAt: round.startedAt,
   endedAt: round.endedAt,
 });
+
+/**
+ * A goal's rounds as views: each with its number, its stages (with what each saved) and how
+ * many drafts its main agent closed. `rounds` is newest first, as the store reads them.
+ */
+const roundViews = (
+  store: ObservationStore["Service"],
+  goalId: string,
+  rounds: readonly (StoredRound & { readonly intentsAdded: number })[],
+) =>
+  Effect.gen(function* () {
+    const intents = yield* store.intentsForGoal(goalId);
+    return yield* Effect.forEach(rounds, (round, index) =>
+      Effect.gen(function* () {
+        const stages = yield* store.roundStages(round.roundId);
+        const drafts =
+          stages.length === 0 ? [] : yield* store.roundDrafts(round.roundId);
+        const view = planRoundView(round, {
+          number: rounds.length - index,
+          stages,
+          closed: intents.filter(
+            (intent) => intent.closure?.roundId === round.roundId,
+          ).length,
+        });
+        return {
+          ...view,
+          stages: view.stages.map((stage) => ({
+            ...stage,
+            drafts: drafts.filter((draft) => draft.stage === stage.stage)
+              .length,
+            suggestions: drafts.reduce(
+              (sum, draft) =>
+                sum +
+                draft.suggestions.filter(
+                  (suggestion) => suggestion.stage === stage.stage,
+                ).length,
+              0,
+            ),
+          })),
+        };
+      }),
+    );
+  });
 
 /**
  * What a refused `addIntent` becomes at the HTTP surface.
@@ -1127,6 +1221,36 @@ export const abandonRefusal = (
     }
     return yield* Effect.die(error);
   });
+
+/** A round this goal does not hold, as the typed 404 every round route answers. */
+const roundNotFound = (
+  targetId: string,
+  params: { readonly goalId: string; readonly roundId: string },
+) =>
+  Effect.fail(
+    new RoundNotFound({
+      targetId,
+      goalId: params.goalId,
+      roundId: params.roundId,
+      detail: `no planner round '${params.roundId}' is recorded under goal '${params.goalId}' in this target`,
+    }),
+  );
+
+/**
+ * What a refused approve or reopen becomes (goal-loop slice 4a): `invalid` from the store is
+ * an intent this target does not have; `conflict` is one in the wrong state or under a goal
+ * that has ended, refused `invalid` with the store's sentence.
+ */
+const intentMoveRefusal = (
+  targetId: string,
+  intentId: string,
+  error: MutationError,
+): Effect.Effect<never, IntentNotFound | IntentRefused> =>
+  error.reason === "invalid"
+    ? Effect.fail(
+        new IntentNotFound({ targetId, intentId, detail: error.detail }),
+      )
+    : Effect.fail(new IntentRefused({ reason: "invalid", detail: error.detail }));
 
 /* ── Deriving an id ──────────────────────────────────────────────────────────── */
 
@@ -1244,6 +1368,65 @@ const fleetHandlers = HttpApiBuilder.group(
           )
         : Effect.succeed(definition);
     };
+    /** Approve or reopen, as the operator, answered with the intent as it now stands. */
+    const operatorIntentMove = (
+      params: { readonly targetId: string; readonly intentId: string },
+      move: "approve" | "reopen",
+    ) =>
+      Effect.gen(function* () {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const host = {
+          callerScope: operatorScope(row.targetId),
+          targetId: row.targetId,
+        };
+        const moved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* (
+              move === "approve"
+                ? store.approveIntent(host, params.intentId)
+                : store.reopenIntent(host, params.intentId)
+            ).pipe(
+              Effect.catchTag("MutationError", (error) =>
+                intentMoveRefusal(row.targetId, params.intentId, error),
+              ),
+            );
+            return yield* store.intent(params.intentId);
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (moved === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `intent ${params.intentId} was moved and could not be read back`,
+            ),
+          );
+        }
+        return intentView(moved);
+      });
+    /**
+     * A definition this target has: a built-in it may show, or one of its own custom
+     * challengers (goal-loop slice 4a). Anything else is a typed 404.
+     */
+    const anyDefinitionOrRefuse = (
+      store: ObservationStore["Service"],
+      targetId: string,
+      id: string,
+    ) =>
+      Effect.gen(function* () {
+        const builtIn = knownDefinition(id);
+        if (builtIn !== undefined)
+          return { _tag: "builtIn", definition: builtIn } as const;
+        const edit = yield* store.definitionEdit(targetId, id);
+        if (edit !== undefined && isCustom(edit))
+          return { _tag: "custom", edit } as const;
+        return yield* new PromptNotFound({
+          record: id,
+          detail: `this target has no agent definition '${id}': it is not one bit defines, and no custom challenger of that name was made here`,
+        });
+      });
     const briefOrRefuse = (id: string) => {
       const brief = knownBrief(id);
       return brief === undefined
@@ -2678,11 +2861,157 @@ const fleetHandlers = HttpApiBuilder.group(
       /** One agent definition, as its editor reads it. Hidden or unknown: 404. */
       agentDefinition: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const definition = yield* definitionOrRefuse(params.definitionId);
-        const edit = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.definitionEdit(row.targetId, definition.id),
-        ).pipe(Effect.orDie);
-        return definitionDetail(row.targetId, definition, edit, salt);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const found = yield* anyDefinitionOrRefuse(
+              store,
+              row.targetId,
+              params.definitionId,
+            );
+            if (found._tag === "custom")
+              return customDetail(row.targetId, found.edit);
+            const edit = yield* store.definitionEdit(
+              row.targetId,
+              found.definition.id,
+            );
+            return definitionDetail(row.targetId, found.definition, edit, salt);
+          }),
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "PromptNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** New agent definition: duplicates a challenger into `challenger-<slug>` (A10 T9). */
+      createAgentDefinition: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const created = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const edits = yield* store.definitionEdits(row.targetId);
+            const checked = newDefinitionProblems(payload, edits);
+            if (checked._tag === "invalid") {
+              return yield* new PromptInvalid({
+                record: `challenger-${payload.slug}`,
+                problems: checked.problems,
+                detail: checked.problems.map((problem) => problem.message).join(" "),
+              });
+            }
+            const opening = yield* challengerOpeningText(
+              store,
+              row.targetId,
+              payload.copyFrom,
+            );
+            return yield* store.saveDefinitionEdit(
+              row.targetId,
+              checked.id,
+              "challenger",
+              {
+                description: {
+                  value: payload.description.trim(),
+                  basedOnRevision: null,
+                },
+                opening: { value: opening, basedOnRevision: null },
+                followUp: null,
+                resume: null,
+              },
+              0,
+            );
+          }),
+        ).pipe(
+          Effect.catch(
+            (error): Effect.Effect<never, PromptInvalid | PromptNotFound> =>
+              error._tag === "PromptInvalid"
+                ? Effect.fail(error)
+                : error._tag === "PromptRowError"
+                  ? Effect.fail(
+                      new PromptNotFound({
+                        record: payload.copyFrom,
+                        detail: error.message,
+                      }),
+                    )
+                  : Effect.die(error),
+          ),
+        );
+        return customDetail(row.targetId, created);
+      }),
+
+      /** Archive or restore a custom challenger (A10 T8). Built-ins are refused. */
+      archiveAgentDefinition: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const found = yield* anyDefinitionOrRefuse(
+              store,
+              row.targetId,
+              params.definitionId,
+            );
+            if (found._tag === "builtIn") {
+              return yield* new PromptInvalid({
+                record: params.definitionId,
+                problems: [],
+                detail: `${params.definitionId} is built into bit and cannot be archived; Reset to built-in is how its text goes back to bit's.`,
+              });
+            }
+            return yield* store.setDefinitionArchived(
+              row.targetId,
+              params.definitionId,
+              payload.archived,
+              payload.version,
+            );
+          }),
+        ).pipe(
+          Effect.catch(
+            (
+              error,
+            ): Effect.Effect<
+              never,
+              PromptNotFound | PromptInvalid | PromptConflict
+            > =>
+              error._tag === "PromptNotFound" || error._tag === "PromptInvalid"
+                ? Effect.fail(error)
+                : promptRefusal(Effect.fail(error)),
+          ),
+        );
+        return customDetail(row.targetId, saved);
+      }),
+
+      /** Where a definition is used, for the archive dialog (A10 T8). */
+      agentDefinitionUsage: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const running = new Set(
+          (yield* planner.running)
+            .filter((round) => round.targetId === row.targetId)
+            .map((round) => round.goalId),
+        );
+        const uses = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* anyDefinitionOrRefuse(
+              store,
+              row.targetId,
+              params.definitionId,
+            );
+            return yield* definitionUsage(
+              store,
+              row.targetId,
+              params.definitionId,
+              running,
+            );
+          }),
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "PromptNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+        return {
+          targetId: row.targetId,
+          definitionId: params.definitionId,
+          uses,
+        };
       }),
 
       /**
@@ -2694,7 +3023,41 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       saveAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const definition = yield* definitionOrRefuse(params.definitionId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          anyDefinitionOrRefuse(store, row.targetId, params.definitionId),
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "PromptNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+        if (found._tag === "custom") {
+          // A custom challenger's description and opening are always its own (A10 T3).
+          const spec = customSpec(found.edit);
+          const custom = checkDefinitionDraft(spec, payload);
+          if (custom._tag === "invalid") {
+            return yield* new PromptInvalid({
+              record: spec.id,
+              problems: custom.problems,
+              detail: `${String(custom.problems.length)} problem${custom.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
+            });
+          }
+          const savedCustom = yield* withTargetStore(
+            stores,
+            row.targetId,
+            (store) =>
+              store.saveDefinitionEdit(
+                row.targetId,
+                spec.id,
+                "challenger",
+                customParts(custom),
+                payload.version,
+              ),
+          ).pipe(promptRefusal);
+          return customDetail(row.targetId, savedCustom);
+        }
+        const definition = found.definition;
         const checked = checkDefinitionDraft(definition, payload);
         if (checked._tag === "invalid") {
           return yield* new PromptInvalid({
@@ -2737,6 +3100,12 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       resetAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        if (isCustomChallengerId(params.definitionId)) {
+          return yield* new PromptNotFound({
+            record: params.definitionId,
+            detail: `${params.definitionId} is a custom challenger: it has no built-in text to reset to`,
+          });
+        }
         const definition = yield* definitionOrRefuse(params.definitionId);
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
@@ -3383,6 +3752,16 @@ const fleetHandlers = HttpApiBuilder.group(
         return intentView(abandoned);
       }),
 
+      /** Approves a proposed intent: it becomes `open` and may run. */
+      approveIntent: Effect.fn(function* ({ params }) {
+        return yield* operatorIntentMove(params, "approve");
+      }),
+
+      /** Reopens an intent a planner round closed: it becomes `open`. */
+      reopenIntent: Effect.fn(function* ({ params }) {
+        return yield* operatorIntentMove(params, "reopen");
+      }),
+
       /**
        * Opens one planner round on a goal, and answers without waiting for it.
        *
@@ -3471,7 +3850,11 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* store.roundsForGoal(params.goalId);
+            return yield* roundViews(
+              store,
+              params.goalId,
+              yield* store.roundsForGoal(params.goalId),
+            );
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -3481,7 +3864,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { rounds: found.map(planRoundView) };
+        return { rounds: found };
       }),
 
       /**
@@ -3671,7 +4054,9 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         yield* planner.stop(params.roundId);
         const settled = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.roundsForGoal(params.goalId),
+          Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) =>
+            roundViews(store, params.goalId, rounds),
+          ),
         ).pipe(Effect.orDie);
         const found = settled.find((round) => round.roundId === params.roundId);
         if (found === undefined) {
@@ -3683,7 +4068,114 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        return planRoundView(found);
+        return found;
+      }),
+
+      /** One round's drafts and what its main agent promoted or closed (H3, H3b). */
+      roundDrafts: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            const drafts = yield* store.roundDrafts(params.roundId);
+            const intents = yield* store.intentsForGoal(params.goalId);
+            return { drafts, intents };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        return {
+          roundId: params.roundId,
+          drafts: found.drafts.map((draft) => ({
+            draftId: draft.draftId,
+            stage: draft.stage,
+            thesis: draft.thesis,
+            conditions: draft.conditions,
+            requests: draft.requests,
+            whyNew: draft.whyNew,
+            createdAt: draft.createdAt,
+            suggestions: draft.suggestions.map((suggestion) => ({
+              suggestionId: suggestion.suggestionId,
+              stage: suggestion.stage,
+              text: suggestion.text,
+              createdAt: suggestion.createdAt,
+            })),
+            intentId: draft.intentId,
+          })),
+          promoted: found.intents
+            .filter((intent) => intent.promotion?.roundId === params.roundId)
+            .map(intentView),
+        };
+      }),
+
+      /** One stage's exact message, read-only. */
+      stageBriefing: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            return {
+              text: yield* store.stageMessage(params.roundId, params.stage),
+            };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        const text = found.text ?? "";
+        return {
+          roundId: params.roundId,
+          stage: params.stage,
+          text,
+          chars: text.length,
+        };
+      }),
+
+      /** One stage's transcript, replayed from its harness session. */
+      stageNarration: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            const stages = yield* store.roundStages(params.roundId);
+            return {
+              round,
+              stage: stages.find((stage) => stage.stage === params.stage),
+            };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        const stage = found.stage;
+        // A stage is narrated from its own session, as a round once was from its one.
+        return yield* roundNarration({
+          resolver: harnesses,
+          round: {
+            ...found.round,
+            status:
+              stage?.status === "running" || stage?.status === "waiting"
+                ? "running"
+                : found.round.status === "running"
+                  ? "settled"
+                  : found.round.status,
+            harnessSessionId: stage?.harnessSessionId ?? null,
+            harnessInstanceId: stage?.ran?.instanceId ?? null,
+          },
+        });
       }),
 
       /**

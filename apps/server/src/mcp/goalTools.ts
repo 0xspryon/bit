@@ -367,9 +367,8 @@ export const WakePlannerOutcome = Schema.Struct({
   goal_id: Schema.String,
   /** How many intents this round may add. A property of the round; it cannot be raised. */
   budget: Schema.Int,
-  /** Which configured harness and model are running it. */
-  instance_id: Schema.String,
-  model_id: Schema.String,
+  /** How many stages its planner chain runs, the main agent included (goal-loop slice 4a). */
+  stages: Schema.Int,
   /** The rendered briefing's length, so the agent can say how much the round was given. */
   briefing_chars: Schema.Int,
 });
@@ -1044,8 +1043,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             round_id: started.roundId,
             goal_id: caller.goalId,
             budget: started.budget,
-            instance_id: started.instanceId,
-            model_id: started.modelId,
+            stages: started.stages,
             briefing_chars: started.briefingChars,
           };
         }),
