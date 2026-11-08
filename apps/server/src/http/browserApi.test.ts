@@ -4675,28 +4675,13 @@ describe("opening a planner round over HTTP", () => {
     expect(await response.json()).toEqual([]);
   });
 
-  test("a goal with no rounds has no narration either, and that is a 200", async () => {
-    // **Not a 404 and not an error.** A round the harness has forgotten is the expected
-    // state of anything old enough, so this route's shape has to make the common case a
-    // success — the same reason `transcript` answers 200 with `source: "absent"`.
+  test("the goal narration route is retired: nothing reads it, and a chain round has one transcript per stage", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const response = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/narration`),
     );
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ goalId, targetId, rounds: [] });
-    // Nothing was left out, and the figure is present rather than implied by an absence.
-    expect(response.body["skipped"]).toBe(0);
-  });
-
-  test("the narration of a goal this target does not hold is a 404", async () => {
-    const targetId = await freshTarget();
-    const response = await read(
-      await signedIn(`/targets/${targetId}/goals/goal_nonesuch/narration`),
-    );
     expect(response.status).toBe(404);
-    expect(response.body).toMatchObject({ _tag: "GoalNotFound" });
   });
 
   test("stopping a round this goal does not hold is a 404, not a 409", async () => {
@@ -4728,7 +4713,6 @@ describe("opening a planner round over HTTP", () => {
     for (const [path, method] of [
       [`/targets/${targetId}/goals/${goalId}/plan`, "POST"],
       [`/targets/${targetId}/goals/${goalId}/rounds`, "GET"],
-      [`/targets/${targetId}/goals/${goalId}/narration`, "GET"],
       [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/stop`, "POST"],
       ["/rounds", "GET"],
     ] as const) {

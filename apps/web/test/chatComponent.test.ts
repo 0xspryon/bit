@@ -49,9 +49,15 @@ import {
   THINKING_KIND,
   contextMeter,
   rowsFor,
-  type ChatRound,
+  type ChatGroup,
   type ContextMeter as ContextMeterView,
 } from "../src/lib/chat";
+
+/** A planner round as a chat group: the subject a caller's separator reads. */
+type ChatRound = ChatGroup<{
+  readonly round: PlanRoundView;
+  readonly inFlight: boolean;
+}>;
 
 /**
  * Lets everything already in flight finish. `app.test.ts`'s helper, for its reason:

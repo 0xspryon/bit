@@ -42,7 +42,6 @@ import type {
   LiveItem,
   LiveUsage,
   MessageAttachmentView,
-  PlanRoundView,
 } from "@bit/contracts";
 import { NARRATION_FIELD_MAX } from "@bit/contracts";
 import { dispositionLabel } from "./goalFormat";
@@ -810,26 +809,6 @@ export const lastProse = (
 };
 
 /**
- * The model that answered in a turn, from the turn's own items: the last of the agent's
- * items that names one (`LiveItem.model`, A6 F10), or `undefined` when none does.
- *
- * What a turn's footer names, rather than the session's current model: after a switch every
- * earlier turn was still answered by the model it was answered by, and the transcript says
- * which. `undefined` is a turn whose harness did not say — a caller may fall back to the
- * session's model and should say less, not more.
- */
-export const turnModel = (
-  group: Pick<ChatGroup<unknown>, "rows">,
-): string | undefined => {
-  for (const row of [...group.rows].reverse()) {
-    for (const item of [row.item, row.proposedBy]) {
-      if (item?.model !== undefined) return item.model;
-    }
-  }
-  return undefined;
-};
-
-/**
  * Every model that answered in a turn, oldest first, each once (A6 U4): the turn footer's
  * `claude-sonnet-4-5 → claude-haiku-4-5` after a switch mid-turn. Read from the agent's own
  * items (`LiveItem.model`), so a turn is named for the models that answered it rather than
@@ -1085,30 +1064,6 @@ export const threadEntries = (
   close();
   return entries;
 };
-
-/** What a planner round's separator needs, and the whole of what the chat is given. */
-export interface PlannerSubject {
-  /** The row. Where the status and the disposition come from, and the only durable half. */
-  readonly round: PlanRoundView;
-  /** True when *this process* is driving it, which is what justifies a stop control. */
-  readonly inFlight: boolean;
-}
-
-/** One planner round as a chat group. */
-export type ChatRound = ChatGroup<PlannerSubject>;
-
-/** The whole chat: rounds oldest-last, plus what is not in it. */
-export interface ChatView {
-  /** Oldest first, so the newest round is at the bottom where a chat's newest turn is. */
-  readonly groups: readonly ChatRound[];
-  /**
-   * Rounds this chat is not showing, which the planner panel above still lists.
-   *
-   * Said rather than swallowed, for `LiveOpened.skipped`'s reason: a view that showed the
-   * newest rounds as though they were all of them would be the wrong kind of quiet.
-   */
-  readonly older: number;
-}
 
 /**
  * This process's publish order for an activity item, or `undefined`.

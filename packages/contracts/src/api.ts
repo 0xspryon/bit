@@ -98,7 +98,6 @@ import {
 } from "./intent";
 import { API_PREFIX, apiPath } from "./http";
 import {
-  GoalNarrationView,
   PlanRefused,
   PlanRoundStarted,
   PlanRoundView,
@@ -2705,7 +2704,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     ),
     /**
      * One stage's transcript, replayed from its harness session (read-only, H3). `200` in
-     * every case, for {@link goalNarration}'s reason: a stage the harness forgot says so.
+     * every case: a stage the harness forgot says so, which is a state and not an error.
      */
     HttpApiEndpoint.get(
       "stageNarration",
@@ -2721,20 +2720,10 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [RoundNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
-    HttpApiEndpoint.get(
-      "goalNarration",
-      "/targets/:targetId/goals/:goalId/narration",
-      {
-        params: { targetId: Schema.String, goalId: Schema.String },
-        success: GoalNarrationView,
-        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
-      },
-    ),
     /**
      * One goal's conversation, replayed from the harness.
      *
-     * The goal agent's half of what {@link goalNarration} does for planner rounds, and it
-     * is the **only** way a reloaded tab sees a word of it: operator messages and agent
+     * The goal agent's prose, replayed from its harness session, and it is the **only** way a reloaded tab sees a word of it: operator messages and agent
      * turns are not stored (the goal and planner flow's decision 15). What is durable is
      * the graph the conversation moved — the rounds it woke, the intents those added, the
      * goal's own ending — and every one of those is on the same page from rows.

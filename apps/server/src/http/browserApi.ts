@@ -96,7 +96,6 @@ import {
   type TargetSummary,
 } from "@bit/contracts";
 import {
-  Clock,
   Context,
   Effect,
   Layer,
@@ -189,10 +188,7 @@ import { importerSessionTitles } from "../import/importerTitle";
 import { ScopeImporter } from "../import/scopeImporter";
 import { GoalConversations } from "../plan/goalConversation";
 import { PlanSupervisor } from "../plan/planSupervisor";
-import {
-  GOAL_NARRATION_ROUND_LIMIT,
-  roundNarration,
-} from "../plan/roundNarration";
+import { roundNarration } from "../plan/roundNarration";
 import { liveTranscript } from "../run/liveTranscript";
 import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
@@ -3895,64 +3891,10 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
-       * One goal's planner narration, replayed from the harness.
-       *
-       * The other half of `goalRounds`, and the half this build cannot promise: narration
-       * is never stored (the spec's decision 14), so the prose comes from the harness's own
-       * retention and each round says which of the four answers it got
-       * (`plan/roundNarration.ts`). Nothing here is an error — a goal whose rounds the
-       * harness has entirely deleted is a `200` with four `forgotten` rounds and four
-       * sentences saying so.
-       *
-       * **Newest rounds first into the budget, oldest first out of it.** The rows arrive
-       * newest first, the newest `GOAL_NARRATION_ROUND_LIMIT` of them are the ones worth a
-       * harness call, and the answer is reversed so it reads in the order the chat renders
-       * them. `skipped` is the rest, which still have their separators and dispositions
-       * from `goalRounds`.
-       *
-       * The reads run concurrently and each is bounded by its own fetch timeout, so eight
-       * rounds cost one slow harness rather than eight. `Effect.forEach` with
-       * `concurrency: "unbounded"` is safe at this width because the width *is* the limit
-       * above.
-       */
-      goalNarration: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const found = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const goal = yield* store.loadGoal(params.goalId);
-            if (goal === undefined || goal.targetId !== row.targetId) {
-              return undefined;
-            }
-            return yield* store.roundsForGoal(params.goalId);
-          }),
-        ).pipe(Effect.orDie);
-        if (found === undefined) {
-          return yield* new GoalNotFound({
-            targetId: row.targetId,
-            goalId: params.goalId,
-            detail: `no goal '${params.goalId}' is recorded in this target`,
-          });
-        }
-        const asked = found.slice(0, GOAL_NARRATION_ROUND_LIMIT);
-        const replayed = yield* Effect.forEach(
-          asked,
-          (round) => roundNarration({ resolver: harnesses, round }),
-          { concurrency: "unbounded" },
-        );
-        return {
-          goalId: params.goalId,
-          targetId: row.targetId,
-          rounds: [...replayed].reverse(),
-          skipped: found.length - asked.length,
-          at: yield* Clock.currentTimeMillis,
-        };
-      }),
-
-      /**
        * One goal's conversation, replayed from the harness.
        *
        * The goal is checked here so a stale deep link is a `404` rather than a `200` with
-       * an empty conversation, exactly as `goalNarration` does. After that this route
+       * an empty conversation. After that this route
        * **cannot fail**: every way of having no prose is one of
        * {@link GoalConversationSource}'s five answers with a sentence, and for a
        * conversation last opened weeks ago "the harness has deleted it" is the expected

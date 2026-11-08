@@ -69,21 +69,6 @@ export const ROUND_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 /** How many messages one round's replay answers with before it says it stopped. */
 export const ROUND_NARRATION_READ_LIMIT = 1_000;
 
-/**
- * How many of a goal's rounds are replayed, newest first.
- *
- * **A budget on harness calls, not on rows.** Each round replayed is one request into the
- * harness, and a goal with a long planning history would otherwise turn opening its chat
- * into fifty of them. The rounds themselves are not budgeted: their rows come from
- * `goalRounds` and cost one statement for all of them, so a round past this limit still
- * has its separator, its status and its disposition — only its prose was not asked for,
- * and `GoalNarrationView.skipped` says how many.
- *
- * Eight: more than any goal has needed in practice, and small enough that the slowest
- * plausible case is eight concurrent asks rather than a page that does not load.
- */
-export const GOAL_NARRATION_ROUND_LIMIT = 8;
-
 /** Builds one of the three empty answers. */
 const empty = (
   round: StoredRound,

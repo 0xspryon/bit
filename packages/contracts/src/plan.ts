@@ -468,29 +468,3 @@ export const RoundNarration = Schema.Struct({
 });
 export type RoundNarration = typeof RoundNarration.Type;
 
-/**
- * One goal's rounds replayed in a single read, newest round last.
- *
- * **One request for the whole goal rather than one per round, and that is a harness
- * decision rather than a tidiness one.** Each round's prose costs a call into the harness,
- * and a client that fetched them one at a time would either hold a per-round loading state
- * machine — which is a fourth state beside the three above that must stay distinguishable
- * — or leave old rounds in a "not asked yet" limbo that reads exactly like "the harness
- * forgot this". The server asks for all of them and says what each one answered.
- *
- * `skipped` is the honest answer to the budget on that: a goal with a long planning
- * history is not replayed in full, and a view that showed the newest rounds as though they
- * were all of them would be the wrong kind of quiet. The rounds **rows** are not budgeted
- * — they come from `goalRounds` and are cheap — so a skipped round still has its
- * separator, its status and its disposition; only its prose was not asked for.
- */
-export const GoalNarrationView = Schema.Struct({
-  goalId: Schema.String,
-  targetId: Schema.String,
-  /** Oldest first, matching the order the chat renders them in. */
-  rounds: Schema.Array(RoundNarration),
-  /** How many older rounds' narration this answer did not ask the harness for. */
-  skipped: Schema.Int,
-  at: EpochMillis,
-});
-export type GoalNarrationView = typeof GoalNarrationView.Type;
