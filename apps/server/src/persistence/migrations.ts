@@ -1499,9 +1499,11 @@ const plannerChannels = statements(
  * **Statuses.** `answered` and `abandoned` are retired:
  * - an `answered` intent gets the outcome its observations derive (`contracts/intent.ts`,
  *   `deriveIntentOutcome`): at least one positive → `completed_positive`, otherwise at least
- *   one inconclusive → `completed_inconclusive`, otherwise `completed_negative`. `answered`
- *   always had at least one observation, so none is left without an outcome. Its
- *   `completed_at` is its last attempt's end, or its creation when none is recorded.
+ *   one inconclusive → `completed_inconclusive`, otherwise `completed_negative`. Its
+ *   `completed_at` is its last attempt's end, or its creation when none is recorded. bit only
+ *   ever wrote `answered` with an observation under it, but a row seeded by hand without one
+ *   (seen in a review database) has no evidence to derive from: it becomes `open`, because
+ *   an absence of evidence is not an outcome.
  * - an `abandoned` intent becomes `rejected`, with the reason "Abandoned before outcomes
  *   existed" and the time of its `intent.abandoned` event (its creation when none is found).
  * - every other status keeps its meaning and its spelling.
@@ -1537,12 +1539,20 @@ const workerChain = statements(
                        WHERE observations.intent_id = intents.id
                          AND observations.outcome = 'inconclusive')
            THEN 'completed_inconclusive'
-         ELSE 'completed_negative'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN 'completed_negative'
+         ELSE 'open'
        END,
-       completed_at = COALESCE(
-         (SELECT MAX(attempts.ended_at) FROM attempts
-           WHERE attempts.intent_id = intents.id),
-         intents.created_at)
+       completed_at = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN COALESCE(
+             (SELECT MAX(attempts.ended_at) FROM attempts
+               WHERE attempts.intent_id = intents.id),
+             intents.created_at)
+         ELSE NULL
+       END
      WHERE status = 'answered'`,
   `UPDATE intents SET
        status = 'rejected',

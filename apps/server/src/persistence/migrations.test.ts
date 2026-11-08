@@ -536,6 +536,7 @@ describe("0009: intent outcomes and the worker chain", () => {
           ["i-pos", "answered"],
           ["i-inc", "answered"],
           ["i-neg", "answered"],
+          ["i-bare", "answered"],
           ["i-drop", "abandoned"],
           ["i-drop-old", "abandoned"],
           ["i-open", "open"],
@@ -591,6 +592,9 @@ describe("0009: intent outcomes and the worker chain", () => {
     expect(byId["i-inc"]?.status).toBe("completed_inconclusive");
     expect(byId["i-neg"]?.status).toBe("completed_negative");
     expect(byId["i-neg"]?.completed_at).toBe(60);
+    // Seeded by hand with no observation: nothing to derive an outcome from.
+    expect(byId["i-bare"]?.status).toBe("open");
+    expect(byId["i-bare"]?.completed_at).toBeNull();
     expect(byId["i-drop"]?.status).toBe("rejected");
     expect(JSON.parse(byId["i-drop"]?.rejection ?? "{}")).toEqual({
       reason: "Abandoned before outcomes existed",
@@ -616,10 +620,10 @@ describe("0009: intent outcomes and the worker chain", () => {
         };
       }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
-    expect(read.intents).toHaveLength(8);
+    expect(read.intents).toHaveLength(9);
     expect(read.counts).toEqual({
       proposed: 1,
-      open: 1,
+      open: 2,
       claimed: 0,
       completedPositive: 1,
       completedInconclusive: 1,
