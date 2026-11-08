@@ -28,6 +28,7 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   WORKER_DEFINITION_ID,
+  PromptNotFound,
   type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
@@ -45,7 +46,8 @@ import {
 import type {
   AgentDefinitionDetail,
   BriefDetail,
-  PromptBriefId,
+  PromptPartState,
+  PromptState,
   PromptsIndexView,
   AgentSessionView,
   AgentSessionsView,
@@ -506,12 +508,30 @@ export const goalDefaultsView = (
   ...over,
 });
 
+/** Every part of a built-in definition, each in `state`: the description, then its moments. */
+export const partsOf = (
+  id: string,
+  state: PromptState = "built_in",
+): readonly PromptPartState[] => {
+  const definition = builtInDefinition(id);
+  return [
+    { part: "description", state },
+    ...(definition?.moments ?? []).map((moment) => ({
+      part: moment.moment,
+      state,
+    })),
+  ];
+};
+
 /** Target settings › Agents and › Briefs as the server answers them: bit's text everywhere. */
 export const promptsIndexView = (
   over: Partial<PromptsIndexView> = {},
 ): PromptsIndexView => ({
   targetId: "acme-corp",
-  definitions: BUILT_IN_DEFINITIONS.map((definition) => ({
+  // The server lists no hidden definition (the challenger, until slice 4).
+  definitions: BUILT_IN_DEFINITIONS.filter(
+    (definition) => definition.hiddenUntil === undefined,
+  ).map((definition) => ({
     id: definition.id,
     role: definition.role,
     description: definition.description,
@@ -522,12 +542,15 @@ export const promptsIndexView = (
         : "Goal defaults · 2 goals",
     editedAt: null,
     editedBy: null,
+    version: 0,
+    parts: partsOf(definition.id),
   })),
   briefs: BUILT_IN_BRIEFS.map((brief) => ({
     id: brief.id,
     state: "built_in" as const,
     editedAt: null,
     editedBy: null,
+    version: 0,
   })),
   ...over,
 });
@@ -545,8 +568,8 @@ export const agentDefinitionDetailView = (
     version: 0,
     editedAt: null,
     editedBy: null,
-    builtInRevision: "00000000000001",
-    basedOnRevision: null,
+    unreadable: null,
+    parts: partsOf(id),
     id,
     role: definition.role,
     description: definition.description,
@@ -559,7 +582,7 @@ export const agentDefinitionDetailView = (
 
 /** One brief as its editor reads it: bit's text, never edited, by default. */
 export const briefDetailView = (
-  id: PromptBriefId,
+  id: string,
   over: Partial<BriefDetail> = {},
 ): BriefDetail => {
   const brief = builtInBrief(id);
@@ -572,7 +595,8 @@ export const briefDetailView = (
     editedBy: null,
     builtInRevision: "00000000000002",
     basedOnRevision: null,
-    id,
+    unreadable: null,
+    id: brief.id,
     text: brief.builtIn,
     builtIn: brief.builtIn,
     ...over,
@@ -1505,7 +1529,15 @@ export class FakeServer implements ServerClient {
   onAgentDefinition: (
     ...args: Parameters<ServerClient["agentDefinition"]>
   ) => Answer<"agentDefinition"> = (_baseUrl, targetId, definitionId) =>
-    ok(agentDefinitionDetailView(definitionId, { targetId }));
+    builtInDefinition(definitionId) !== undefined &&
+    builtInDefinition(definitionId)?.hiddenUntil === undefined
+      ? ok(agentDefinitionDetailView(definitionId, { targetId }))
+      : refused(
+          new PromptNotFound({
+            record: definitionId,
+            detail: `this server has no agent definition '${definitionId}' to show`,
+          }),
+        );
 
   /** A save that works: the draft becomes the edit, one version on. */
   onSaveAgentDefinition: (
@@ -1523,7 +1555,7 @@ export class FakeServer implements ServerClient {
         version: draft.version + 1,
         editedAt: AT + 1,
         editedBy: "operator",
-        basedOnRevision: "00000000000001",
+        parts: partsOf(definitionId, "edited"),
         description: draft.description,
         moments: draft.moments,
       }),
@@ -1549,7 +1581,15 @@ export class FakeServer implements ServerClient {
     _baseUrl,
     targetId,
     briefId,
-  ) => ok(briefDetailView(briefId, { targetId }));
+  ) =>
+    builtInBrief(briefId) === undefined
+      ? refused(
+          new PromptNotFound({
+            record: briefId,
+            detail: `this server sends no brief '${briefId}'`,
+          }),
+        )
+      : ok(briefDetailView(briefId, { targetId }));
 
   onSaveBrief: (
     ...args: Parameters<ServerClient["saveBrief"]>
