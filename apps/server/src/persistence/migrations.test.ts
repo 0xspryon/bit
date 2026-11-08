@@ -317,12 +317,14 @@ describe("a fresh database", () => {
     );
     expect(outcome.journal).toHaveLength(Object.keys(MIGRATIONS).length);
     expect(outcome.tables).toEqual([
+      "agent_definition_edits",
       "asset_discoveries",
       "asset_imports",
       "asset_scope_labels",
       "assets",
       "attempt_recoveries",
       "attempts",
+      "brief_edits",
       "command_receipts",
       "effect_sql_migrations",
       "events",
