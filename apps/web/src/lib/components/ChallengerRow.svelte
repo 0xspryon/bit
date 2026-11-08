@@ -34,6 +34,7 @@
     editable,
     sameModelAs,
     problems = [],
+    warnings = [],
     briefProblems = [],
     onchange,
     onremove,
@@ -55,6 +56,8 @@
     sameModelAs: readonly string[];
     /** Everything wrong with this row, from the settings' one validator or the server. */
     problems?: readonly string[];
+    /** What is only noted about it (a harness that is down): shown, never blocking. */
+    warnings?: readonly string[];
     /** The ones about its brief, which mark the brief field itself. */
     briefProblems?: readonly string[];
     onchange: (next: ChainAgent) => void;
@@ -187,6 +190,12 @@
         {/each}
       </div>
     {/if}
+    {#each warnings as message (message)}
+      <p class="warning" role="status">
+        <IconWarning width="12" height="12" />
+        {message}
+      </p>
+    {/each}
     {#if definition === undefined && problems.length === 0}
       <p class="flag" role="note">
         <IconWarning width="12" height="12" />

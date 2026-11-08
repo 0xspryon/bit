@@ -2681,7 +2681,10 @@ describe("a target's goals", () => {
     for (const [what, settings, path] of cases) {
       for (const route of [
         `/targets/${first}/goal-defaults`,
-        `/targets/${first}/goals/${goalId}/settings`,
+        // A goal's own save does not check the goal agent: its tab does not show it.
+        ...(path === "goalAgent"
+          ? []
+          : [`/targets/${first}/goals/${goalId}/settings`]),
       ]) {
         const refused = await read(
           await signedIn(route, {
@@ -2743,6 +2746,156 @@ describe("a target's goals", () => {
     expect(asDefaults.status).toBe(400);
     expect(asDefaults.body["_tag"]).toBe("GoalSettingsInvalid");
     expect(asDefaults.body["record"]).toBe("defaults");
+  });
+
+  test("a harness that is configured but down: its pill is kept with a warning; an unknown one is refused; a ready one is checked strictly", async () => {
+    const created = await read(
+      await create(first, { title: "Settings while a harness is down." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "challenger",
+          brief: "Race two checkouts.",
+          pill,
+        },
+        base.plannerChain[0],
+      ],
+    });
+    const put = async (settings: object) => {
+      const current = await read(await signedIn(route));
+      return read(
+        await signedIn(route, {
+          method: "PUT",
+          body: { settings, version: current.body["version"] },
+        }),
+      );
+    };
+    // Down: the model and level cannot be checked, so the choice is kept with a warning.
+    const down = withPill({
+      harness: "absent-harness",
+      model: "anthropic/claude-opus-5",
+      thinking: "high",
+    });
+    const saved = await put(down);
+    expect(saved.status).toBe(200);
+    expect(saved.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Absent harness is not available right now; this choice is kept and checked again when it is.",
+      },
+    ]);
+    // An unrelated edit with that pill still in the record saves too.
+    const unrelated = await put({ ...down, planAutomatically: true });
+    expect(unrelated.status).toBe(200);
+    // Not configured at all: refused.
+    const unknown = await put(
+      withPill({ harness: "never-configured", model: null, thinking: null }),
+    );
+    expect(unknown.status).toBe(400);
+    expect(String(unknown.body["detail"])).toContain(
+      "'never-configured', which this server does not configure",
+    );
+    // Ready, with a model it does not list: refused, as before.
+    const unlisted = await put(
+      withPill({
+        harness: STUB_INSTANCE.instanceId,
+        model: "nomodel",
+        thinking: null,
+      }),
+    );
+    expect(unlisted.status).toBe(400);
+    expect(String(unlisted.body["detail"])).toContain(
+      "'nomodel', which stub does not list",
+    );
+  });
+
+  test("a goal's own save does not check the goal agent, which its tab does not show; the defaults do", async () => {
+    const created = await read(
+      await create(first, { title: "Goal agent picked elsewhere." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: STUB_INSTANCE.instanceId,
+        model: "unlisted/model",
+        thinking: null,
+      },
+    };
+    const goalSave = await signedIn(
+      `/targets/${first}/goals/${goalId}/settings`,
+      {
+        method: "PUT",
+        body: { settings, version: 1 },
+      },
+    );
+    expect(goalSave.status).toBe(200);
+    const current = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const defaultsSave = await read(
+      await signedIn(`/targets/${first}/goal-defaults`, {
+        method: "PUT",
+        body: { settings, version: current.body["version"] },
+      }),
+    );
+    expect(defaultsSave.status).toBe(400);
+    expect(
+      (defaultsSave.body["problems"] as ReadonlyArray<{ path: string }>).map(
+        (problem) => problem.path,
+      ),
+    ).toEqual(["goalAgent"]);
+  });
+
+  test("creating a goal and Reset copy the defaults unchanged, problem and all", async () => {
+    // Defaults that no longer pass the check: a definition this target does not have,
+    // written into the file the way an older build or a removed definition leaves them.
+    const broken = {
+      ...builtInGoalSettings(),
+      defaultWorker: {
+        definitionId: "worker-retired",
+        pill: { harness: null, model: null, thinking: null },
+      },
+    };
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      const version = Number(before.body["version"]) + 1;
+      database.run(
+        `INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+         VALUES (?, ?, ?, 1, 'operator')
+         ON CONFLICT(target_id) DO UPDATE SET settings = excluded.settings,
+           version = excluded.version`,
+        [first, JSON.stringify(broken), version],
+      );
+    } finally {
+      database.close();
+    }
+    const created = await read(
+      await create(first, { title: "Copies what the defaults hold." }),
+    );
+    expect(created.status).toBe(201);
+    const goalId = String(created.body["goalId"]);
+    const copied = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(copied.body["settings"]).toEqual(broken);
+    const reset = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings/reset`, {
+        method: "POST",
+        body: { version: copied.body["version"] },
+      }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body["settings"]).toEqual(broken);
   });
 
   test("the briefing ceiling is readable, and is the server's configured one", async () => {

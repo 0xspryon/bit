@@ -23,7 +23,7 @@
     MIN_CONCURRENT,
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
-    goalSettingsProblems,
+    goalSettingsCheck,
     problemsAt,
     type AgentDefinitionView,
     type GoalSettings,
@@ -89,7 +89,16 @@
     instances.length === 0 ? undefined : { definitions, instances },
   );
   /** The one validator, over the draft: what Save would be refused for. */
-  let problems = $derived(goalSettingsProblems(draft, catalogue));
+  /**
+   * The one check, over the draft. On a goal's tab (no goal agent section) the goal agent is
+   * left out: it is picked and checked in the Chat tab's composer, as the server's save of a
+   * goal's settings leaves it out too. `warnings` (a harness that is down) never block Save.
+   */
+  let check = $derived(
+    goalSettingsCheck(draft, catalogue, { goalAgent: showGoalAgent }),
+  );
+  let problems = $derived(check.problems);
+  let warnings = $derived(check.warnings);
   /** The draft a refused save sent, so the server's problems show only while it stands. */
   let submitted = $state("");
   let serverProblems = $derived(
@@ -109,6 +118,23 @@
   ]);
   /** The sentences for one field, shown next to it. */
   const at = (path: string): readonly string[] => problemsAt(marked, path);
+  /** The warnings for one field. */
+  const warnedAt = (path: string): readonly string[] =>
+    problemsAt(warnings, path);
+  /** Whether this page draws a field for a path, so a problem there is marked on it. */
+  const placed = (path: string): boolean =>
+    path === "plannerChain" ||
+    path.startsWith("plannerChain.") ||
+    path === "intentsPerRound" ||
+    path === "endAsNotMetAfter" ||
+    path === "maxConcurrent" ||
+    path.startsWith("defaultWorker") ||
+    (showGoalAgent && path === "goalAgent");
+  /**
+   * The problems this page has no field for. The footer never counts a problem it does not
+   * show: these are listed there in words instead of "marked above".
+   */
+  let unplaced = $derived(problems.filter((each) => !placed(each.path)));
 
   function edit(next: Partial<GoalSettings>): void {
     draft = { ...draft, ...next };
@@ -145,6 +171,9 @@
   {#each at(path) as message (message)}
     <p class="field-problem" role="alert">{message}</p>
   {/each}
+  {#each warnedAt(path) as message (message)}
+    <p class="field-warning" role="status">{message}</p>
+  {/each}
 {/snippet}
 
 <!--
@@ -171,6 +200,89 @@
     <span class="track" aria-hidden="true"></span>
     {#if label !== ""}<span class="switch-label">{label}</span>{/if}
   </label>
+{/snippet}
+
+{#snippet intentsField()}
+  <div class="field">
+    <div class="about">
+      <h3>
+        <label for="settings-intents-per-round">Intents per round</label>
+      </h3>
+      <p>How many intents the main agent may promote from one round.</p>
+      {@render later()}
+    </div>
+    <div class="control">
+      <input
+        id="settings-intents-per-round"
+        class="number"
+        type="number"
+        min={MIN_INTENTS_PER_ROUND}
+        max={MAX_INTENTS_PER_ROUND}
+        step="1"
+        disabled={!editable}
+        value={draft.intentsPerRound}
+        oninput={(event) =>
+          edit({ intentsPerRound: event.currentTarget.valueAsNumber })}
+      />
+      {@render fieldProblems("intentsPerRound")}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet approvalField()}
+  <div class="field">
+    <div class="about">
+      <h3 id="settings-require-approval-name">New intents need my approval</h3>
+      <p>
+        On: every promoted intent arrives as Proposed and waits for Approve.
+        Off: they arrive Open — except any the main agent flags as needing
+        approval.
+      </p>
+      {@render later()}
+    </div>
+    <div class="control">
+      {@render toggle(
+        "",
+        draft.requireApproval,
+        (next) => edit({ requireApproval: next }),
+        "settings-require-approval",
+        "settings-require-approval-name",
+      )}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet notMetField()}
+  <div class="field">
+    <div class="about">
+      <h3><label for="settings-not-met-after">End as not met</label></h3>
+      <p>
+        Nothing new: no stage drafted an intent, the main agent said there is no
+        useful next action, and no observation arrived since the previous such
+        round. A stage skipped for quota still counts.
+      </p>
+      {@render later()}
+    </div>
+    <div class="control inline">
+      <span class="unit">after</span>
+      <input
+        id="settings-not-met-after"
+        class="number"
+        type="number"
+        min={MIN_NOT_MET_ROUNDS}
+        max={MAX_NOT_MET_ROUNDS}
+        step="1"
+        disabled={!editable}
+        value={draft.endAsNotMetAfter}
+        oninput={(event) =>
+          edit({ endAsNotMetAfter: event.currentTarget.valueAsNumber })}
+      />
+      <span class="unit"
+        >rounds in a row where the whole chain finds nothing new</span
+      >
+      {@render fieldProblems("endAsNotMetAfter")}
+    </div>
+  </div>
 {/snippet}
 
 <div class="form">
@@ -204,15 +316,26 @@
     <div class="chain-field">
       <div class="chain-head">
         <h3>Planner chain</h3>
-        <span class="applies">
-          Applies from the next round · a running round keeps the chain it
-          started with
-        </span>
+        {#if showGoalAgent}
+          <!-- T1: the defaults are copied, so the chain applies to goals made after. -->
+          <span class="applies">New goals copy this chain</span>
+        {:else}
+          <span class="applies">
+            Applies from the next round · a running round keeps the chain it
+            started with
+          </span>
+        {/if}
       </div>
       <p class="chain-about">
-        Each round runs these agents in order. Each starts a fresh session and
-        gets the briefing plus every earlier stage's drafts. The main agent
-        closes the round and promotes it.
+        {#if showGoalAgent}
+          Each round runs these agents in order. Each starts a fresh session,
+          reads the drafts and suggestions of every earlier stage, and saves its
+          own. The main agent closes the round and promotes it.
+        {:else}
+          Each round runs these agents in order. Each starts a fresh session and
+          gets the briefing plus every earlier stage's drafts. The main agent
+          closes the round and promotes it.
+        {/if}
       </p>
       {#each marked.filter((each) => each.path === "plannerChain") as problem (problem.message)}
         <p class="field-problem" role="alert">{problem.message}</p>
@@ -223,88 +346,22 @@
         {instances}
         {editable}
         problems={marked}
+        {warnings}
         onchange={(next) => edit({ plannerChain: [...next] })}
       />
     </div>
 
-    <div class="field">
-      <div class="about">
-        <h3>
-          <label for="settings-intents-per-round">Intents per round</label>
-        </h3>
-        <p>How many intents the main agent may promote from one round.</p>
-        {@render later()}
-      </div>
-      <div class="control">
-        <input
-          id="settings-intents-per-round"
-          class="number"
-          type="number"
-          min={MIN_INTENTS_PER_ROUND}
-          max={MAX_INTENTS_PER_ROUND}
-          step="1"
-          disabled={!editable}
-          value={draft.intentsPerRound}
-          oninput={(event) =>
-            edit({ intentsPerRound: event.currentTarget.valueAsNumber })}
-        />
-        {@render fieldProblems("intentsPerRound")}
-      </div>
-    </div>
-
-    <div class="field">
-      <div class="about">
-        <h3 id="settings-require-approval-name">
-          New intents need my approval
-        </h3>
-        <p>
-          On: every promoted intent arrives as Proposed and waits for Approve.
-          Off: they arrive Open — except any the main agent flags as needing
-          approval.
-        </p>
-        {@render later()}
-      </div>
-      <div class="control">
-        {@render toggle(
-          "",
-          draft.requireApproval,
-          (next) => edit({ requireApproval: next }),
-          "settings-require-approval",
-          "settings-require-approval-name",
-        )}
-      </div>
-    </div>
-
-    <div class="field">
-      <div class="about">
-        <h3><label for="settings-not-met-after">End as not met</label></h3>
-        <p>
-          Nothing new: no stage drafted an intent, the main agent said there is
-          no useful next action, and no observation arrived since the previous
-          such round. A stage skipped for quota still counts.
-        </p>
-        {@render later()}
-      </div>
-      <div class="control inline">
-        <span class="unit">after</span>
-        <input
-          id="settings-not-met-after"
-          class="number"
-          type="number"
-          min={MIN_NOT_MET_ROUNDS}
-          max={MAX_NOT_MET_ROUNDS}
-          step="1"
-          disabled={!editable}
-          value={draft.endAsNotMetAfter}
-          oninput={(event) =>
-            edit({ endAsNotMetAfter: event.currentTarget.valueAsNumber })}
-        />
-        <span class="unit"
-          >rounds in a row where the whole chain finds nothing new</span
-        >
-        {@render fieldProblems("endAsNotMetAfter")}
-      </div>
-    </div>
+    {#if showGoalAgent}
+      <!-- T1's order: the chain, End as not met, then the round's own numbers. -->
+      {@render notMetField()}
+      {@render intentsField()}
+      {@render approvalField()}
+    {:else}
+      <!-- H6's order. -->
+      {@render intentsField()}
+      {@render approvalField()}
+      {@render notMetField()}
+    {/if}
   </section>
 
   <section aria-labelledby="settings-workers">
@@ -435,6 +492,11 @@
       {#if refusal.stale}
         <Button size="sm" variant="outline" onclick={onreload}>Reload</Button>
       {/if}
+    {:else if unplaced.length > 0}
+      <!-- A problem with no field on this page is said here, in words. -->
+      <p class="refusal" role="alert">
+        {unplaced.map((each) => each.message).join(" ")}
+      </p>
     {:else if problems.length > 0}
       <p class="refusal">
         {problems.length === 1
@@ -552,6 +614,12 @@
   }
   .ceiling {
     font-family: var(--font-mono);
+  }
+  .field-warning {
+    flex-basis: 100%;
+    margin: 4px 0 0;
+    color: var(--state-fg-warning);
+    font: 400 12px/16px var(--font-sans);
   }
   .field-problem {
     flex-basis: 100%;

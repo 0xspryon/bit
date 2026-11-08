@@ -1279,6 +1279,13 @@ export const HarnessInstanceView = Schema.Struct({
    * provider genuinely differ — see `modelOption.ts`.
    */
   models: Schema.Array(HarnessModelView),
+  /**
+   * Whether {@link models} is this instance's catalogue as read. False for an instance that
+   * is not ready (its listing is a placeholder) or whose catalogue could not be read: its
+   * models are then not known right now, which is not the same as "not listed". Absent on
+   * older answers, and read as true.
+   */
+  catalogueKnown: Schema.optional(Schema.Boolean),
 });
 export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 
@@ -2214,7 +2221,6 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: GoalSettingsResetDraft,
         success: GoalSettingsView,
         error: [
-          GoalSettingsInvalid,
           GoalNotFound,
           GoalSettingsConflict,
           TargetNotFound,

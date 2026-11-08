@@ -749,7 +749,15 @@ describe("projecting the record", () => {
     expect(legacy.body).toBe(
       "The goal was recorded as Completed · Met, by the operator.",
     );
-    for (const item of [withReason, ended, notMet, legacy]) {
+    // An older `abandoned` ending reads as Ended by operator, without naming who twice.
+    const abandoned = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "abandoned", endedBy: "operator", reason: "" },
+      }),
+    );
+    expect(abandoned.body).toBe("The goal was recorded as Ended by operator.");
+    for (const item of [withReason, ended, notMet, legacy, abandoned]) {
       expect(item.body).not.toMatch(
         /completed_met|completed_not_met|ended as ended/,
       );

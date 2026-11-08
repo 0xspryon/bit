@@ -35,11 +35,14 @@
     instances,
     editable,
     problems = [],
+    warnings = [],
     onchange,
   }: {
     chain: readonly ChainAgent[];
     /** Every problem the form marks; each row shows those under `plannerChain.<index>`. */
     problems?: readonly SettingsProblem[];
+    /** Warnings that do not block a save (a harness that is down), placed the same way. */
+    warnings?: readonly SettingsProblem[];
     definitions: readonly AgentDefinitionView[];
     instances: readonly HarnessInstanceView[];
     editable: boolean;
@@ -121,6 +124,7 @@
             {editable}
             sameModelAs={sameModel[index] ?? []}
             problems={problemsAt(problems, `plannerChain.${String(index)}`)}
+            warnings={problemsAt(warnings, `plannerChain.${String(index)}`)}
             briefProblems={problemsAt(
               problems,
               `plannerChain.${String(index)}.brief`,
@@ -174,6 +178,9 @@
         <span class="last">Always last</span>
         {#each problemsAt(problems, `plannerChain.${String(chain.length - 1)}`) as message (message)}
           <p class="problem" role="alert">{message}</p>
+        {/each}
+        {#each problemsAt(warnings, `plannerChain.${String(chain.length - 1)}`) as message (message)}
+          <p class="warning" role="status">{message}</p>
         {/each}
         {#if (sameModel.at(-1) ?? []).length > 0}
           <p class="warning">

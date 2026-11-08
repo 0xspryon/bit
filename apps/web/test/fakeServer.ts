@@ -490,6 +490,7 @@ export const goalDefaultsView = (
   updatedBy: null,
   builtIn: builtInGoalSettings(),
   definitions: chainDefinitions(),
+  warnings: [],
   ...over,
 });
 
@@ -504,6 +505,7 @@ export const goalSettingsView = (
   changedSince: [],
   defaultsVersion: 0,
   definitions: chainDefinitions(),
+  warnings: [],
   ...over,
 });
 

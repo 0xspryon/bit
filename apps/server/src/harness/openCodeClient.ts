@@ -2340,6 +2340,7 @@ export const openCodeHarness = (
         instanceId: defaultInstanceIdForDriver(OPENCODE_DRIVER),
         driver: OPENCODE_DRIVER,
         displayName: "OpenCode",
+        catalogueRead: listed._tag === "Success",
         // Read off `/api/info` during readiness, so it is the build that answered rather
         // than the one on the PATH when somebody last looked.
         version: server.version,

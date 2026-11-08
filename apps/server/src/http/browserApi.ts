@@ -76,9 +76,11 @@ import {
   type GoalObservationView,
   type GoalView,
   goalIsOpen,
+  goalSettingsCheck,
   goalSettingsProblems,
   type GoalSettings,
   type SettingsCatalogue,
+  type SettingsCheckScope,
   type HarnessInstanceView,
   type IntentView,
   type HostScopeLabel,
@@ -657,6 +659,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
 const goalDefaultsView = (
   targetId: string,
   saved: StoredGoalDefaults | undefined,
+  catalogue: SettingsCatalogue,
 ): GoalDefaultsView => ({
   targetId,
   settings: saved?.settings ?? builtInGoalSettings(),
@@ -665,12 +668,17 @@ const goalDefaultsView = (
   updatedBy: saved?.updatedBy ?? null,
   builtIn: builtInGoalSettings(),
   definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  warnings: goalSettingsCheck(
+    saved?.settings ?? builtInGoalSettings(),
+    catalogue,
+  ).warnings,
 });
 
 /** One goal's settings as its Settings tab reads them. */
 const goalSettingsView = (
   stored: StoredGoalSettings,
   defaultsVersion: number,
+  catalogue: SettingsCatalogue,
 ): GoalSettingsView => ({
   goalId: stored.goalId,
   settings: stored.settings,
@@ -679,6 +687,9 @@ const goalSettingsView = (
   changedSince: stored.changedSince,
   defaultsVersion,
   definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  // The goal agent is picked in the Chat tab's composer and checked there, not on H6.
+  warnings: goalSettingsCheck(stored.settings, catalogue, { goalAgent: false })
+    .warnings,
 });
 
 /**
@@ -714,6 +725,16 @@ const keepSettingsRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
+/** {@link keepSettingsRefusals} for a route that copies rather than checks: Reset. */
+const keepConflictOrMissing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict || error instanceof GoalNotFound
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
 /** {@link keepSettingsRefusals} for a route that can only miss its goal. */
 const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -742,8 +763,9 @@ const checkSettings = (
   record: string,
   settings: GoalSettings,
   catalogue: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
 ): Effect.Effect<void, GoalSettingsInvalid> => {
-  const problems = goalSettingsProblems(settings, catalogue);
+  const problems = goalSettingsProblems(settings, catalogue, scope);
   return problems.length === 0
     ? Effect.void
     : Effect.fail(
@@ -1140,6 +1162,10 @@ const fleetHandlers = HttpApiBuilder.group(
         isDefault: listing.isDefault,
         defaultModel: listing.instance.defaultModel,
         models: listing.instance.models,
+        // A placeholder listing, or a catalogue that could not be read, is not a list a
+        // settings check may refuse a model against.
+        catalogueKnown:
+          isReady(listing) && listing.instance.catalogueRead !== false,
       }));
     /** What a target's settings are checked against: its definitions, this server's harnesses. */
     const settingsCatalogue = (targetId: string): SettingsCatalogue => ({
@@ -2505,6 +2531,10 @@ const fleetHandlers = HttpApiBuilder.group(
        * operator did.
        */
       createGoal: Effect.fn(function* ({ params, payload }) {
+        // The new goal copies the defaults (or the built-in ones) **without checking them**,
+        // by decision: a goal is a snapshot of its defaults, and a check here would refuse
+        // to create goals at all while, say, a harness the defaults name is gone. Anything
+        // wrong with the copy is marked on the goal's Settings tab, as after a Reset.
         const row = yield* openableTarget(fleet, params.targetId);
         const goalId = identifier.newGoalId();
         const created = yield* withTargetStore(stores, row.targetId, (store) =>
@@ -2557,7 +2587,11 @@ const fleetHandlers = HttpApiBuilder.group(
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
           store.goalDefaults(row.targetId),
         ).pipe(Effect.orDie);
-        return goalDefaultsView(row.targetId, saved);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          settingsCatalogue(row.targetId),
+        );
       }),
 
       /**
@@ -2583,7 +2617,11 @@ const fleetHandlers = HttpApiBuilder.group(
               .pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalDefaultsView(row.targetId, saved);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          settingsCatalogue(row.targetId),
+        );
       }),
 
       /** One goal's settings, where they came from and what changed since. */
@@ -2599,7 +2637,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
       }),
 
       /** Saves one goal's settings over the version the edit started from. */
@@ -2609,10 +2651,13 @@ const fleetHandlers = HttpApiBuilder.group(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
+              // H6 does not show the goal agent (it is picked in the Chat tab's composer
+              // and checked there), so a goal's own save does not check it either.
               yield* checkSettings(
                 params.goalId,
                 payload.settings,
                 settingsCatalogue(row.targetId),
+                { goalAgent: false },
               );
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
@@ -2624,13 +2669,25 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
       }),
 
-      /** Copies the target's current defaults over one goal's settings. */
+      /**
+       * Copies the target's current defaults over one goal's settings.
+       *
+       * **A copy, not a check** (fix round 2, by decision). A goal is a snapshot of its
+       * defaults, and refusing to copy them because, say, a harness they name has since gone
+       * would strand the operator with no way back to the defaults. Whatever is wrong with
+       * the copy shows on the goal's Settings tab as marked fields, and the next save there
+       * is checked.
+       */
       resetGoalSettings: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const read = yield* keepSettingsRefusals(
+        const read = yield* keepConflictOrMissing(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
@@ -2644,7 +2701,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(read.goal, read.defaultsVersion);
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
       }),
 
       /** One goal's saved settings become the target's goal defaults. */
@@ -2672,8 +2733,16 @@ const fleetHandlers = HttpApiBuilder.group(
           ),
         );
         return {
-          goal: goalSettingsView(saved.goal, saved.defaults.version),
-          defaults: goalDefaultsView(row.targetId, saved.defaults),
+          goal: goalSettingsView(
+            saved.goal,
+            saved.defaults.version,
+            settingsCatalogue(row.targetId),
+          ),
+          defaults: goalDefaultsView(
+            row.targetId,
+            saved.defaults,
+            settingsCatalogue(row.targetId),
+          ),
         };
       }),
 

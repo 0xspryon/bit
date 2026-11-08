@@ -21,6 +21,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GoalSettings,
   builtInGoalSettings,
+  goalSettingsCheck,
   goalSettingsProblems,
   type GoalSettings as GoalSettingsType,
   type SettingsCatalogue,
@@ -525,6 +526,109 @@ describe("the one validator", () => {
         { ...base, goalAgent: pill("opencode", "nomodel", null) },
         catalogue,
       ).map((problem) => problem.path),
+    ).toEqual(["goalAgent"]);
+  });
+});
+
+describe("the check while a harness is down", () => {
+  const ready = {
+    instanceId: "claude-code",
+    displayName: "Claude Code",
+    isDefault: true,
+    ready: true,
+    catalogueKnown: true,
+    defaultModel: "claude-sonnet-5",
+    models: [{ id: "claude-sonnet-5" }],
+  };
+  const down = {
+    instanceId: "opencode",
+    displayName: "OpenCode",
+    isDefault: false,
+    ready: false,
+    catalogueKnown: false,
+    // A placeholder listing: the default model only, no thinking levels.
+    defaultModel: "openai/gpt-5.6-sol",
+    models: [{ id: "openai/gpt-5.6-sol" }],
+  };
+  const catalogue: SettingsCatalogue = {
+    definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+    instances: [ready, down],
+  };
+  const withChallengerPill = (pill: object): GoalSettingsType => {
+    const base = builtInGoalSettings();
+    return {
+      ...base,
+      plannerChain: [
+        {
+          definitionId: CHALLENGER_DEFINITION_ID,
+          brief: "Race two checkouts.",
+          pill: pill as GoalSettingsType["goalAgent"],
+        },
+        ...base.plannerChain,
+      ],
+    };
+  };
+
+  test("a pill on a configured harness that is down is kept, with a warning and no problem", () => {
+    const found = goalSettingsCheck(
+      {
+        ...withChallengerPill({
+          harness: "opencode",
+          model: "anthropic/claude-opus-5",
+          thinking: "high",
+        }),
+        planAutomatically: true,
+      },
+      catalogue,
+    );
+    expect(found.problems).toEqual([]);
+    expect(found.warnings).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "OpenCode is not available right now; this choice is kept and checked again when it is.",
+      },
+    ]);
+  });
+
+  test("a harness this server does not configure is refused, down or not", () => {
+    expect(
+      goalSettingsProblems(
+        withChallengerPill({ harness: "gone", model: null, thinking: null }),
+        catalogue,
+      ).map((problem) => problem.path),
+    ).toEqual(["plannerChain.0.pill"]);
+  });
+
+  test("a harness that is up is checked strictly: an unlisted model is refused", () => {
+    const found = goalSettingsCheck(
+      withChallengerPill({
+        harness: "claude-code",
+        model: "claude-unlisted",
+        thinking: null,
+      }),
+      catalogue,
+    );
+    expect(found.warnings).toEqual([]);
+    expect(found.problems[0]?.message).toBe(
+      "Challenger 1 names the model 'claude-unlisted', which claude-code does not list.",
+    );
+  });
+
+  test("a goal's own check leaves the goal agent out; the defaults' check covers it", () => {
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: "claude-code",
+        model: "claude-unlisted",
+        thinking: null,
+      },
+    };
+    expect(
+      goalSettingsProblems(settings, catalogue, { goalAgent: false }),
+    ).toEqual([]);
+    expect(
+      goalSettingsProblems(settings, catalogue).map((problem) => problem.path),
     ).toEqual(["goalAgent"]);
   });
 });

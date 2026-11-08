@@ -159,7 +159,13 @@ export interface SettingsCatalogue {
   readonly definitions: readonly AgentDefinitionView[];
   readonly instances: readonly {
     readonly instanceId: string;
+    /** For the warning's words: "OpenCode is not available right now…". */
+    readonly displayName?: string | undefined;
     readonly isDefault: boolean;
+    /** Not ready: its listing is a placeholder, so its models are not known right now. */
+    readonly ready?: boolean | undefined;
+    /** Its catalogue was not read (see `HarnessInstanceView.catalogueKnown`). */
+    readonly catalogueKnown?: boolean | undefined;
     readonly defaultModel: string;
     readonly models: readonly {
       readonly id: string;
@@ -170,18 +176,28 @@ export interface SettingsCatalogue {
   }[];
 }
 
+/** A problem, or a warning that does not block a save. */
+type Finding = SettingsProblem & { readonly warning?: true };
+
 /**
  * Everything wrong with a pill against the catalogue. A `null` part is the server's default
  * and always valid; a named harness must be configured here, a named model must be in that
  * harness's catalogue, and a thinking level must be one the model offers — none at all when
  * it offers none.
+ *
+ * **Strict when the harness is up, lenient when it is down** (fix round 2). A harness this
+ * server does not configure at all is refused. One that is configured but not ready, or
+ * whose catalogue could not be read, has no model list to check against: the choice is
+ * kept, and a warning says it is checked again when the harness is back. Refusing it would
+ * make every settings record that names that harness unsaveable while it is down, for an
+ * edit that has nothing to do with it.
  */
 const pillProblems = (
   pill: ModelPill,
   path: string,
   name: string,
   instances: SettingsCatalogue["instances"],
-): SettingsProblem[] => {
+): Finding[] => {
   const instance =
     pill.harness === null
       ? (instances.find((each) => each.isDefault) ?? instances[0])
@@ -200,6 +216,19 @@ const pillProblems = (
                 : `${name} names the harness '${pill.harness}', which this server does not configure.`,
           },
         ];
+  }
+  if (instance.ready === false || instance.catalogueKnown === false) {
+    const chose =
+      pill.harness !== null || pill.model !== null || pill.thinking !== null;
+    return chose
+      ? [
+          {
+            path,
+            message: `${instance.displayName ?? instance.instanceId} is not available right now; this choice is kept and checked again when it is.`,
+            warning: true,
+          },
+        ]
+      : [];
   }
   const modelId = pill.model ?? instance.defaultModel;
   const model = instance.models.find((each) => each.id === modelId);
@@ -246,8 +275,32 @@ const pillProblems = (
 export const goalSettingsProblems = (
   settings: GoalSettingsShape,
   catalogue?: SettingsCatalogue,
-): readonly SettingsProblem[] => {
-  const problems: SettingsProblem[] = [];
+  scope: SettingsCheckScope = {},
+): readonly SettingsProblem[] =>
+  goalSettingsCheck(settings, catalogue, scope).problems;
+
+/**
+ * Which parts of a record a check covers. A goal's own Settings tab (H6) does not show the
+ * goal agent — it is picked in the Chat tab's composer and checked there — so a save of a
+ * goal's settings passes `goalAgent: false`; goal defaults (T1) show it and check it.
+ */
+export interface SettingsCheckScope {
+  readonly goalAgent?: boolean;
+}
+
+/** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
+export interface SettingsCheck {
+  readonly problems: readonly SettingsProblem[];
+  readonly warnings: readonly SettingsProblem[];
+}
+
+/** {@link goalSettingsProblems}, with the warnings a lenient pill check leaves as well. */
+export const goalSettingsCheck = (
+  settings: GoalSettingsShape,
+  catalogue?: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
+): SettingsCheck => {
+  const problems: Finding[] = [];
   const add = (path: string, message: string) =>
     problems.push({ path, message });
   const chain = settings.plannerChain;
@@ -344,12 +397,14 @@ export const goalSettingsProblems = (
         "The default worker",
         catalogue.instances,
       ),
-      ...pillProblems(
-        settings.goalAgent,
-        "goalAgent",
-        "The goal agent",
-        catalogue.instances,
-      ),
+      ...(scope.goalAgent === false
+        ? []
+        : pillProblems(
+            settings.goalAgent,
+            "goalAgent",
+            "The goal agent",
+            catalogue.instances,
+          )),
     );
   }
   const whole = (value: number, min: number, max: number) =>
@@ -380,7 +435,14 @@ export const goalSettingsProblems = (
       `Intents at once is a whole number from ${String(MIN_CONCURRENT)} to ${String(MAX_CONCURRENT)}.`,
     );
   }
-  return problems;
+  const strip = ({ path, message }: Finding): SettingsProblem => ({
+    path,
+    message,
+  });
+  return {
+    problems: problems.filter((each) => each.warning !== true).map(strip),
+    warnings: problems.filter((each) => each.warning === true).map(strip),
+  };
 };
 
 /** The problems whose field is `path` or lies under it: a form row's own sentences. */
@@ -614,6 +676,11 @@ export const GoalDefaultsView = Schema.Struct({
   builtIn: GoalSettings,
   /** The definitions a record can name. */
   definitions: Schema.Array(AgentDefinitionView),
+  /**
+   * What the check leaves as warnings: a choice naming a harness that is not available right
+   * now, kept and checked again when it is. Shown beside the field; never blocks a save.
+   */
+  warnings: Schema.Array(SettingsProblem),
 });
 export type GoalDefaultsView = typeof GoalDefaultsView.Type;
 
@@ -629,6 +696,8 @@ export const GoalSettingsView = Schema.Struct({
   /** The target's defaults version now, so the strip can say the goal is behind them. */
   defaultsVersion: Schema.Int,
   definitions: Schema.Array(AgentDefinitionView),
+  /** See {@link GoalDefaultsView.warnings}. The goal agent is not checked here (H6). */
+  warnings: Schema.Array(SettingsProblem),
 });
 export type GoalSettingsView = typeof GoalSettingsView.Type;
 

@@ -488,7 +488,8 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const by = ENDER_WORDS[endedBy] ?? endedBy;
       // "Ended by operator" already says who; anything else names who recorded it.
       const sentence =
-        endedBy === "" || (status === "ended" && endedBy === "operator")
+        endedBy === "" ||
+        (words === GOAL_ENDING_WORDS["ended"] && endedBy === "operator")
           ? `The goal was recorded as ${words}.`
           : `The goal was recorded as ${words}, by ${by}.`;
       return {
