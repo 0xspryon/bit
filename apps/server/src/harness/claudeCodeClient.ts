@@ -4870,11 +4870,20 @@ export const claudeCodeHarness = (
        * - **No info at all** — the id is unknown to the session store. The CLI sweeps
        *   transcripts on `cleanupPeriodDays`, so for anything old enough this is the normal
        *   answer and there is nothing to wait for.
-       * - **Info with no `firstPrompt`** — a metadata-only transcript, which is S2.5's
-       *   nastiest case: a session killed before its first prompt was saved can be neither
-       *   resumed (there is no chain to load) nor created again (the id is taken). The field
-       *   is documented as "First meaningful user prompt in the session", so its absence is
-       *   exactly that state, and the caller's only way on is a fresh session.
+       * - **Info with no `firstPrompt`, and no user entry in the transcript** — a
+       *   metadata-only transcript, which is S2.5's nastiest case: a session killed before
+       *   its first prompt was saved can be neither resumed (there is no chain to load) nor
+       *   created again (the id is taken), and the caller's only way on is a fresh session.
+       *
+       *   **`firstPrompt` alone does not say this any more** (goal-loop slice 3, measured
+       *   live). The SDK fills it from the first user message that does not look like a
+       *   command or system message, and "looks like" is a test on the text: anything
+       *   matching `^\s*<[a-z][\w-]*[\s>]` is skipped (`sdk.mjs` 0.3.310, `DAe`). Every
+       *   message bit sends begins with its `<bit_message kind="…">` tag (`@bit/prompts`),
+       *   so a session whose user entries are all bit's — every importer and goal
+       *   conversation after its opening — reports no `firstPrompt` at all, and was read as
+       *   unresumable after a restart. So an absent `firstPrompt` is checked against the
+       *   transcript itself: a user entry there is a chain to load.
        * - **Info with a `firstPrompt`** — resumable, in `cwd`. The directory is reported
        *   rather than assumed because the caller has to gate it: see
        *   {@link SessionContinuation.directory}.
@@ -4900,7 +4909,17 @@ export const claudeCodeHarness = (
                 detail: `the Claude Code session store holds no transcript for session ${sessionId}; the CLI deletes them on its own retention schedule, so this is the ordinary answer for a conversation left for a while`,
               };
             }
-            if (info.firstPrompt === undefined) {
+            const hasUserEntry =
+              info.firstPrompt !== undefined ||
+              (yield* Effect.tryPromise({
+                try: () => sdk.sessionMessages(sessionId, {}),
+                catch: (cause) =>
+                  transport(
+                    "message.list",
+                    `could not read session ${sessionId}'s transcript: ${String(cause)}`,
+                  ),
+              })).some((entry) => entry.type === "user");
+            if (!hasUserEntry) {
               return {
                 _tag: "unresumable",
                 detail: `session ${sessionId} has a transcript with no first prompt in it, which is what a session killed before its opening message was saved leaves behind: there is no conversation to load, and the id cannot be created again either`,

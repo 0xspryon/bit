@@ -4261,6 +4261,63 @@ describe("a second accepted message, and what settlement means after one", () =>
   });
 });
 
+/* ── Whether a session can be carried on ─────────────────────────────────────── */
+
+describe("whether Claude Code can carry a session on", () => {
+  const STORED = "11111111-0000-4000-8000-0000000000c1";
+  const user = (text: string): SessionMessage =>
+    ({
+      type: "user",
+      uuid: "u1",
+      session_id: STORED,
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    }) as SessionMessage;
+
+  test("a transcript whose only user entries are bit's tagged messages is resumable", async () => {
+    // The SDK skips a first prompt that starts `<tag …>`, so `firstPrompt` is absent for
+    // every conversation bit opened since its messages were tagged (measured live).
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({ firstPrompt: undefined, cwd: "/tmp/ws" }),
+        transcript: [
+          user(
+            '<bit_message kind="importer.opening">\nrules\n</bit_message>\n\nhello',
+          ),
+        ],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+  });
+
+  test("a metadata-only transcript, with no user entry at all, is not", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({ firstPrompt: undefined }),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("unresumable");
+  });
+
+  test("a first prompt the SDK did read needs no transcript read", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({ firstPrompt: "hello", cwd: "/tmp/ws" }),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("resumable");
+  });
+});
+
 /* ── What a session is called ────────────────────────────────────────────────── */
 
 describe("what Claude Code calls a session", () => {
