@@ -434,8 +434,18 @@ export const goalSettingsCheck = (
     catalogue.definitions.some(
       (definition) => definition.id === id && definition.role === role,
     );
+  /**
+   * How many times each id appears up to the row being checked: an archived challenger may
+   * stay as many times as the stored chain held it, and never once more (fix 2, L-c) — so
+   * `[probe, challenger, probe]` is refused when only one `probe` was stored.
+   */
+  const seen = new Map<string, number>();
+  const storedCount = (id: string): number =>
+    (scope.storedChain ?? []).filter((each) => each === id).length;
   chain.slice(0, -1).forEach((agent, index) => {
     const name = `Challenger ${String(index + 1)}`;
+    const occurrence = (seen.get(agent.definitionId) ?? 0) + 1;
+    seen.set(agent.definitionId, occurrence);
     const at = `plannerChain.${String(index)}`;
     if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
     if (!isChallengerDefinition(agent.definitionId)) {
@@ -447,7 +457,7 @@ export const goalSettingsCheck = (
       );
     } else if (
       scope.storedChain !== undefined &&
-      !scope.storedChain.includes(agent.definitionId) &&
+      occurrence > storedCount(agent.definitionId) &&
       catalogue?.definitions.some(
         (definition) =>
           definition.id === agent.definitionId && definition.archived,
@@ -455,7 +465,9 @@ export const goalSettingsCheck = (
     ) {
       add(
         `${at}.definitionId`,
-        `${name} names ${quoted(agent.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be added to a chain. Restore it in Target settings › Agents first.`,
+        storedCount(agent.definitionId) === 0
+          ? `${name} names ${quoted(agent.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be added to a chain. Restore it in Target settings › Agents first.`
+          : `${name} names ${quoted(agent.definitionId)} again. It is archived: it keeps running as many times as this chain already held it (${String(storedCount(agent.definitionId))}), but another copy cannot be added. Restore it in Target settings › Agents first.`,
       );
     }
     if (agent.brief.trim() === "") {

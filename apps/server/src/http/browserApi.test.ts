@@ -2095,6 +2095,37 @@ describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
       }),
     );
     expect(keptSaved.status).toBe(200);
+    // …but not a second copy of it (fix 2, L-c): counted per id, not by presence.
+    const keptChain = (
+      keptSaved.body["settings"] as {
+        plannerChain: { definitionId: string }[];
+      }
+    ).plannerChain;
+    const doubled = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...(keptSaved.body["settings"] as object),
+            plannerChain: [
+              keptChain[0],
+              {
+                definitionId: "challenger",
+                brief: "Narrow each draft.",
+                pill: { harness: null, model: null, thinking: null },
+              },
+              keptChain[0],
+              ...keptChain.slice(1),
+            ],
+          },
+          version: keptSaved.body["version"],
+        },
+      }),
+    );
+    expect(doubled.status).toBe(400);
+    expect(String(doubled.body["detail"])).toContain(
+      "Challenger 3 names 'challenger-boundary' again",
+    );
     // A goal on bit's built-in settings may not ADD it: refused, in words.
     const fresh = await read(
       await signedIn(`/targets/${targetId}/goals`, {
