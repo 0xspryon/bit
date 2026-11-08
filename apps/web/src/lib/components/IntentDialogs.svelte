@@ -1,0 +1,276 @@
+<script lang="ts">
+  /**
+   * The Intents tab's four dialogs (goal-loop slice 5a): Reject… (H4c, a reason is
+   * required), Suggest a worker… (H4f, harness › model › thinking for the end of the chain,
+   * with an optional why), Stop worker… (H4g, an optional reason) and Resume in another
+   * worker… (H4g, which chain worker runs the new attempt).
+   *
+   * One at a time, from {@link App.intentDialog}. Nothing is sent until the dialog's own
+   * button is pressed; a refusal stays in the dialog with the server's sentence.
+   */
+  import Button from "./Button.svelte";
+  import Modal from "./Modal.svelte";
+  import ModelPillPicker from "./ModelPillPicker.svelte";
+  import { pillWords, workerFromText } from "../goalFormat";
+  import type { App } from "../app.svelte";
+
+  let { app }: { app: App } = $props();
+
+  let dialog = $derived(app.intentDialog);
+  let intent = $derived(
+    dialog === null
+      ? undefined
+      : app.intents.find((entry) => entry.intentId === dialog.intentId),
+  );
+  let attempt = $derived(
+    dialog === null || !("attemptId" in dialog)
+      ? undefined
+      : intent?.attemptList.find(
+          (entry) => entry.attemptId === dialog.attemptId,
+        ),
+  );
+  let title = $derived(
+    dialog === null
+      ? ""
+      : dialog.kind === "reject"
+        ? "Reject this intent?"
+        : dialog.kind === "suggest"
+          ? "Suggest a worker"
+          : dialog.kind === "stop"
+            ? `Stop ${attempt?.chainIndex == null ? "this worker" : `Worker ${String(attempt.chainIndex + 1)}`}?`
+            : "Resume in another worker",
+  );
+  let action = $derived(
+    dialog === null
+      ? ""
+      : dialog.kind === "reject"
+        ? "Reject intent"
+        : dialog.kind === "suggest"
+          ? "Suggest worker"
+          : dialog.kind === "stop"
+            ? "Stop worker"
+            : "Resume",
+  );
+</script>
+
+{#if dialog !== null && intent !== undefined}
+  <Modal {title} onclose={() => app.closeIntentDialog()}>
+    {#snippet body()}
+      <form
+        class="dialog"
+        id="intent-dialog-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void app.submitIntentDialog();
+        }}
+      >
+        <p class="question mono">{intent.question}</p>
+
+        {#if dialog.kind === "reject"}
+          <p>
+            Rejected is your call, not a result: the intent must not be tested
+            against the app. It keeps its history, is labelled rejected under
+            its test conditions, and nothing runs it unless you Reopen it.
+          </p>
+          <label for="intent-dialog-text">Reason</label>
+          <textarea
+            id="intent-dialog-text"
+            rows="3"
+            required
+            placeholder="Why it must not be tested"
+            bind:value={app.intentDialogText}
+            disabled={app.intentDialogBusy}></textarea>
+        {:else if dialog.kind === "suggest"}
+          <h4>Workers now</h4>
+          <ol class="workers">
+            {#each intent.chain as worker, index (index)}
+              <li>
+                <span class="number">{index + 1}</span>
+                <span class="mono">{pillWords(worker.pill)}</span>
+                <span class="quiet">{workerFromText(worker)}</span>
+              </li>
+            {/each}
+          </ol>
+          <h4>Add a worker</h4>
+          <div class="pill-row">
+            <span class="quiet">Worker</span>
+            <ModelPillPicker
+              value={app.intentDialogPill}
+              instances={app.harnesses}
+              label="The suggested worker: harness, model and thinking"
+              subject="This worker"
+              disabled={app.intentDialogBusy}
+              onchange={(next) => (app.intentDialogPill = next)}
+            />
+          </div>
+          <p class="quiet">
+            The worker joins the end of the intent's chain: workers run one
+            after another, each continuing from the last one's handoff summary.
+          </p>
+          <label for="intent-dialog-text"
+            >Why <span class="quiet">Optional</span></label
+          >
+          <textarea
+            id="intent-dialog-text"
+            rows="2"
+            placeholder="A third model, so two models' blind spots don't decide it"
+            bind:value={app.intentDialogText}
+            disabled={app.intentDialogBusy}></textarea>
+        {:else if dialog.kind === "stop"}
+          <p>
+            The attempt ends where it is; its transcript stays. The intent goes
+            back to Open, and you can resume it in another worker.
+          </p>
+          <label for="intent-dialog-text"
+            >Reason <span class="quiet">Optional</span></label
+          >
+          <textarea
+            id="intent-dialog-text"
+            rows="2"
+            placeholder="Shown on the attempt"
+            bind:value={app.intentDialogText}
+            disabled={app.intentDialogBusy}></textarea>
+        {:else}
+          <p>
+            A new attempt continues from attempt {attempt?.number ?? "?"}: it
+            gets the Next-worker handoff brief and can read the earlier
+            attempts.
+          </p>
+          <fieldset class="choices">
+            <legend>Which worker runs it</legend>
+            {#each intent.chain as worker, index (index)}
+              <label class="choice">
+                <input
+                  type="radio"
+                  name="resume-worker"
+                  value={index}
+                  checked={app.intentDialogWorker === index}
+                  onchange={() => (app.intentDialogWorker = index)}
+                  disabled={app.intentDialogBusy}
+                />
+                <span>
+                  Worker {index + 1} ·
+                  <span class="mono">{pillWords(worker.pill)}</span>
+                  <span class="quiet">{workerFromText(worker)}</span>
+                </span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
+
+        {#if app.intentDialogDetail !== ""}
+          <p class="error" role="alert">{app.intentDialogDetail}</p>
+        {/if}
+      </form>
+    {/snippet}
+    {#snippet footer()}
+      <Button
+        variant="quiet"
+        disabled={app.intentDialogBusy}
+        onclick={() => app.closeIntentDialog()}
+      >
+        Cancel
+      </Button>
+      <Button
+        variant={dialog.kind === "reject" || dialog.kind === "stop"
+          ? "danger"
+          : "primary"}
+        type="submit"
+        form="intent-dialog-form"
+        loading={app.intentDialogBusy}
+      >
+        {action}
+      </Button>
+    {/snippet}
+  </Modal>
+{/if}
+
+<style>
+  .dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  p {
+    margin: 0;
+    font-size: 13px;
+    line-height: var(--lh-base);
+  }
+  h4 {
+    margin: 4px 0 0;
+    font: 600 12px/var(--lh-compact) var(--font-sans);
+  }
+  .question {
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-layer-01);
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .quiet {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  label {
+    font: 530 13px/var(--lh-compact) var(--font-sans);
+  }
+  textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    background: var(--bg-base);
+    color: var(--text-base);
+    font: 400 15px/22px var(--font-sans);
+    resize: vertical;
+  }
+  .workers {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+  }
+  .workers li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .number {
+    color: var(--text-faint);
+  }
+  .pill-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .choices {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    padding: 0 0 4px;
+    font: 530 13px/var(--lh-compact) var(--font-sans);
+  }
+  .choice {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    font-weight: 400;
+    font-size: 13px;
+  }
+  .error {
+    color: var(--state-fg-danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+</style>

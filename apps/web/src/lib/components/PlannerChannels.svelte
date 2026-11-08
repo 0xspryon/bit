@@ -34,6 +34,12 @@
   let { app }: { app: App } = $props();
 
   let channels = $derived(app.plannerChannels);
+  /** Whether the goal still runs or is paused: an ended goal's questions take no answer. */
+  let goalOpen = $derived(
+    app.openGoalView === undefined ||
+      app.openGoalView.status === "running" ||
+      app.openGoalView.status === "paused",
+  );
   let questions = $derived(questionGroups(channels?.questions ?? []));
   let notes = $derived(noteGroups(channels?.notes ?? []));
   let showAnswered = $state(false);
@@ -104,7 +110,13 @@
           >{questions.open.length} open</span
         >
         <span class="spacer"></span>
-        <span class="sub">The planner carries on while they wait</span>
+        {#if goalOpen}
+          <span class="sub">The planner carries on while they wait</span>
+        {:else}
+          <span class="sub"
+            >The goal has ended; nothing will read an answer</span
+          >
+        {/if}
       {:else}
         <span class="sub one-line"
           >No open questions · {questions.answered.length} answered</span
@@ -161,7 +173,8 @@
               <p class="error" role="alert">{said}</p>
             {/if}
           </div>
-          <div class="side">
+          <!-- An ended goal's open question takes no answer (slice 4b nits). -->
+          <div class="side" hidden={!goalOpen}>
             <Button
               size="sm"
               variant="outline"
@@ -299,7 +312,8 @@
           <time title={whenText(note.sentAt)}>{ago(note.sentAt)}</time>
         </p>
       </div>
-      <div class="side state-side">
+      <!-- The state is dropped while the channels' latest read failed (slice 4b L3). -->
+      <div class="side state-side" hidden={app.plannerChannelsStale}>
         <span class="pill" data-tone={state.tone}>
           {#if state.tone === "adopted"}<IconCheck
               width="11"

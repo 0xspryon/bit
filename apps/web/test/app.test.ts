@@ -940,64 +940,187 @@ describe("intents", () => {
     ]);
   });
 
-  test("abandoning asks first: nothing is sent until it is confirmed, and the reason goes with it", async () => {
+  test("a failed channels read keeps the section, drops the states, says what failed and tries again (4b L3)", async () => {
+    const { app, fake, clock } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    fake.onGoals = (_baseUrl, targetId) =>
+      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1");
+    await settle();
+    fake.onPlannerChannels = (_b, _t, goalId) =>
+      ok({
+        goalId,
+        questions: [],
+        notes: [
+          {
+            noteId: "pn_1",
+            goalId,
+            number: 1,
+            text: "Try two sessions.",
+            intentIds: [],
+            harnessSessionId: null,
+            chatTitle: null,
+            sentAt: 1,
+            state: "waiting",
+            resolution: null,
+            rounds: [],
+          },
+        ],
+      });
+    await app.loadPlannerChannels("goal_1");
+    expect(app.plannerChannels?.notes).toHaveLength(1);
+    // A 500: the server answered, so it is not "no server answered".
+    fake.onPlannerChannels = () =>
+      unreachable(
+        "ResponseError: StatusCode: non 2xx status code (500 GET http://x)",
+      );
+    await app.loadPlannerChannels("goal_1");
+    expect(app.plannerChannels?.notes).toHaveLength(1);
+    expect(app.plannerChannelsStale).toBe(true);
+    expect(app.plannerChannelsDetail).toContain(
+      "The server could not read this goal's planner questions and notes",
+    );
+    expect(app.plannerChannelsDetail).not.toContain("No server answered");
+    // And it is read again on its own.
+    fake.onPlannerChannels = (_b, _t, goalId) =>
+      ok({ goalId, questions: [], notes: [] });
+    const before = fake.countOf("plannerChannels");
+    const retry = clock.live.find((armed) => armed.ms === 5_000);
+    expect(retry).toBeDefined();
+    retry?.fire();
+    await settle();
+    expect(fake.countOf("plannerChannels")).toBeGreaterThan(before);
+    expect(app.plannerChannelsStale).toBe(false);
+  });
+
+  test("a pause made elsewhere re-reads the open goal (4b L4)", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    expect(app.intentAbandonOpenId).toBe("intent-a");
-    // Opening the confirmation is not the act.
-    expect(fake.countOf("abandonIntent")).toBe(0);
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    const before = fake.countOf("goal");
+    fake.watch.send(
+      liveItem({
+        id: "record:e9",
+        sequence: 9,
+        kind: "record.other",
+        headline: "Goal paused",
+      }),
+    );
+    await settle();
+    expect(fake.countOf("goal")).toBe(before + 1);
+  });
 
-    app.intentAbandonReason = "  Out of scope.  ";
-    await app.abandonIntent("intent-a");
+  test("Reject… asks first: nothing is sent until it is confirmed, and the reason goes with it", async () => {
+    const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    expect(app.intentDialog?.kind).toBe("reject");
+    // Opening the dialog is not the act.
+    expect(fake.countOf("rejectIntent")).toBe(0);
 
-    const sent = fake.calls.find((call) => call.method === "abandonIntent");
+    app.intentDialogText = "  Out of scope.  ";
+    await app.submitIntentDialog();
+
+    const sent = fake.calls.find((call) => call.method === "rejectIntent");
     expect(sent?.args[2]).toBe("intent-a");
     expect(sent?.args[3]).toEqual({ reason: "Out of scope." });
-    expect(app.intents.map((intent) => intent.status)).toEqual(["abandoned"]);
+    expect(app.intents.map((intent) => intent.status)).toEqual(["rejected"]);
     // Closed and cleared, so the next one does not inherit this one's reason.
-    expect(app.intentAbandonOpenId).toBe("");
-    expect(app.intentAbandonReason).toBe("");
+    expect(app.intentDialog).toBeNull();
+    expect(app.intentDialogText).toBe("");
   });
 
-  test("cancelling the confirmation sends nothing and forgets the reason", async () => {
+  test("closing the dialog sends nothing and forgets the reason", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    app.intentAbandonReason = "changed my mind";
-    app.cancelIntentAbandon();
-    expect(app.intentAbandonOpenId).toBe("");
-    expect(app.intentAbandonReason).toBe("");
-    expect(fake.countOf("abandonIntent")).toBe(0);
-    // And opening another starts with an empty reason.
-    app.openIntentAbandon("intent-a");
-    expect(app.intentAbandonReason).toBe("");
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "changed my mind";
+    app.closeIntentDialog();
+    expect(app.intentDialog).toBeNull();
+    expect(app.intentDialogText).toBe("");
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    expect(app.intentDialogText).toBe("");
   });
 
-  test("an abandon with no reason typed sends an empty one, which is none given", async () => {
+  test("Reject… with no reason sends nothing and says a reason is needed", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    await app.abandonIntent("intent-a");
-    expect(
-      fake.calls.find((call) => call.method === "abandonIntent")?.args[3],
-    ).toEqual({ reason: "" });
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "   ";
+    await app.submitIntentDialog();
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    expect(app.intentDialogDetail).toContain("Say why");
+    expect(app.intentDialog?.kind).toBe("reject");
   });
 
-  test("a refused abandon is shown against that intent, closes the confirmation, and re-reads the list", async () => {
+  test("a refused reject stays in the dialog with the server's words, and re-reads the list", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    fake.onAbandonIntent = () =>
+    fake.onRejectIntent = () =>
       refused(
         new IntentRefused({
-          reason: "not_abandonable",
+          reason: "not_rejectable",
           detail: "intent intent-a is claimed: attempt att-9 is running it",
         }),
       );
-    app.openIntentAbandon("intent-a");
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "No.";
     const before = fake.countOf("intents");
-    await app.abandonIntent("intent-a");
-    expect(app.intentAbandonDetailId).toBe("intent-a");
-    expect(app.intentAbandonDetail).toContain("att-9");
-    expect(app.intentAbandonOpenId).toBe("");
+    await app.submitIntentDialog();
+    expect(app.intentDialogDetail).toContain("att-9");
+    expect(app.intentDialog?.kind).toBe("reject");
     // The likeliest cause is another tab having started it, so the row is re-read.
     expect(fake.countOf("intents")).toBe(before + 1);
+  });
+
+  test("Suggest a worker… sends the pill and the why, and the row shows the longer chain", async () => {
+    const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
+    app.openIntentDialog({ kind: "suggest", intentId: "intent-a" });
+    app.intentDialogPill = {
+      harness: "opencode",
+      model: "zai/glm-5",
+      thinking: "high",
+    };
+    app.intentDialogText = "A third model.";
+    await app.submitIntentDialog();
+    const sent = fake.calls.find((call) => call.method === "suggestWorker");
+    expect(sent?.args[3]).toEqual({
+      definitionId: "worker",
+      pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+      why: "A third model.",
+    });
+    expect(app.intents[0]?.chain.map((worker) => worker.from)).toEqual([
+      "default",
+      "operator",
+    ]);
+  });
+
+  test("Stop worker… sends its reason with the stop; Resume sends the chosen worker", async () => {
+    const [app, fake] = await onGoal([
+      {
+        intentId: "intent-a",
+        status: "claimed",
+        claimedByAttemptId: "att-1",
+      },
+    ]);
+    app.openIntentDialog({
+      kind: "stop",
+      intentId: "intent-a",
+      attemptId: "att-1",
+    });
+    app.intentDialogText = "Strayed.";
+    await app.submitIntentDialog();
+    const stop = fake.calls.find((call) => call.method === "stopRun");
+    expect(stop?.args.slice(1)).toEqual(["acme-corp", "att-1", "Strayed."]);
+
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "intent-a",
+      attemptId: "att-1",
+    });
+    app.intentDialogWorker = 0;
+    await app.submitIntentDialog();
+    const resume = fake.calls.find((call) => call.method === "resumeIntent");
+    expect(resume?.args[3]).toEqual({ fromAttemptId: "att-1", workerIndex: 0 });
   });
 
   test("a run starts from the intent aimed at, which is then cleared and re-read as claimed", async () => {

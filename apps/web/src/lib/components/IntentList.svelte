@@ -38,15 +38,21 @@
    */
   import { tick } from "svelte";
 
+  import type { IntentView } from "@bit/contracts";
+
   import Button from "./Button.svelte";
+  import IntentDetails from "./IntentDetails.svelte";
+  import IntentDialogs from "./IntentDialogs.svelte";
+  import MenuButton from "./MenuButton.svelte";
   import {
-    attemptsText,
-    closureText,
+    INTENT_STATUS_FILTER,
+    intentActionLabel,
+    intentActions,
+    intentOutcomeGlyph,
     intentStatusLabel,
-    workersText,
-    notRunnableBecause,
-    suggestionText,
+    type IntentAction,
   } from "../goalFormat";
+  import { IconEllipsis } from "../icons";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -58,15 +64,66 @@
   ): Promise<void> => {
     await app.moveIntent(intentId, kind);
     await tick();
+    // The menu the action came from is still there (its items changed with the status):
+    // focus goes back to it, so the keyboard stays on the row.
     const row = document.querySelector<HTMLElement>(
-      `li[data-intent="${CSS.escape(intentId)}"]`,
+      `tr[data-intent="${CSS.escape(intentId)}"]`,
     );
     (
-      row?.querySelector<HTMLElement>(".controls button:not(:disabled)") ?? row
+      row?.querySelector<HTMLElement>(".row-menu") ??
+      row?.querySelector<HTMLElement>("button.expand")
     )?.focus();
   };
 
+  /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
+  const act = async (intent: IntentView, action: IntentAction) => {
+    switch (action) {
+      case "approve":
+        return move(intent.intentId, "approve");
+      case "reopen":
+        return move(intent.intentId, "reopen");
+      case "run":
+        app.chooseRun(intent.intentId);
+        return;
+      case "reject":
+        app.openIntentDialog({ kind: "reject", intentId: intent.intentId });
+        return;
+      case "suggest":
+        app.openIntentDialog({ kind: "suggest", intentId: intent.intentId });
+        return;
+      case "open_worker":
+        app.intentExpanded = intent.intentId;
+        if (intent.claimedByAttemptId !== null)
+          void app.loadTranscript(app.viewTargetId, intent.claimedByAttemptId);
+        return;
+      case "stop":
+        if (intent.claimedByAttemptId !== null)
+          app.openIntentDialog({
+            kind: "stop",
+            intentId: intent.intentId,
+            attemptId: intent.claimedByAttemptId,
+          });
+        return;
+    }
+  };
+
   let goal = $derived(app.openGoalView);
+  /** The rows the filter and the search leave, in the server's order. */
+  let shown = $derived(
+    app.intents.filter((intent) => {
+      if (
+        app.intentStatusFilter !== "all" &&
+        intent.status !== app.intentStatusFilter
+      )
+        return false;
+      const query = app.intentSearch.trim().toLowerCase();
+      if (query === "") return true;
+      return (
+        intent.question.toLowerCase().includes(query) ||
+        (intent.addressesDimension ?? "").toLowerCase().includes(query)
+      );
+    }),
+  );
   let goalActive = $derived(goal?.status === "running");
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
   let dimensionChoices = $derived(
@@ -204,210 +261,134 @@
       {/if}
     </p>
   {:else}
-    <ul class="rows">
-      {#each app.intents as intent (intent.intentId)}
-        {@const blocked = notRunnableBecause(intent, goal?.status)}
-        {@const suggested = suggestionText(intent.suggestion)}
-        <li
-          class={["row", app.runIntentId === intent.intentId && "aimed"]}
-          data-intent={intent.intentId}
-          tabindex="-1"
-        >
-          <div class="top">
-            <p class="question">{intent.question}</p>
-            <span class={["chip", intent.status]}
-              >{intentStatusLabel(intent.status)}</span
-            >
-          </div>
+    <div class="filters">
+      <label class="search">
+        <span class="sr-only">Search intents</span>
+        <input
+          type="search"
+          placeholder="Search intents"
+          bind:value={app.intentSearch}
+        />
+      </label>
+      <label class="status-filter">
+        Status:
+        <select bind:value={app.intentStatusFilter}>
+          <option value="all">All statuses</option>
+          {#each INTENT_STATUS_FILTER as status (status)}
+            <option value={status}>{intentStatusLabel(status)}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
 
-          <dl class="facts">
-            <dt>Anchors</dt>
-            <dd>
-              {#if intent.anchoredTo.length === 0}
-                None: a new top-level direction.
-              {:else}
-                <span class="mono">{intent.anchoredTo.join(", ")}</span>
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Intent</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="num">Attempts</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each shown as intent (intent.intentId)}
+          {@const open = app.intentExpanded === intent.intentId}
+          {@const actions = intentActions(
+            intent.status,
+            goal?.status === "running",
+            goal !== undefined &&
+              (goal.status === "running" || goal.status === "paused"),
+          )}
+          <tr
+            class={[
+              "row",
+              open && "open",
+              app.runIntentId === intent.intentId && "aimed",
+            ]}
+            data-intent={intent.intentId}
+          >
+            <td class="intent">
+              <button
+                type="button"
+                class="expand"
+                aria-expanded={open}
+                aria-controls="intent-details-{intent.intentId}"
+                onclick={() =>
+                  (app.intentExpanded = open ? "" : intent.intentId)}
+              >
+                <span class="question mono">{intent.question}</span>
+                <span class="anchor">
+                  {intent.anchoredTo.length === 0
+                    ? "top-level direction"
+                    : `anchored to ${intent.anchoredTo.join(", ")}`}{intent.addressesDimension ===
+                  null
+                    ? ""
+                    : ` · ${intent.addressesDimension}`}
+                </span>
+              </button>
+            </td>
+            <td>
+              <span class={["chip", intent.status]}>
+                {#if intent.status === "claimed"}<span
+                    class="pulse"
+                    aria-hidden="true"
+                  ></span>{/if}
+                {#if intentOutcomeGlyph(intent.status) !== ""}<span
+                    class="glyph"
+                    aria-hidden="true">{intentOutcomeGlyph(intent.status)}</span
+                  >{/if}
+                {intentStatusLabel(intent.status)}
+              </span>
+            </td>
+            <td class="num">{intent.attempts}</td>
+            <td class="actions-cell">
+              {#if actions.length > 0}
+                <MenuButton
+                  label="Intent actions"
+                  title={`Intent actions: ${intent.question}`}
+                  triggerClass="row-menu"
+                  align="end"
+                  width={220}
+                  items={actions.map((action) => ({
+                    id: action,
+                    label: intentActionLabel(action),
+                  }))}
+                  onpick={(id) => void act(intent, id as IntentAction)}
+                >
+                  {#snippet trigger()}
+                    <IconEllipsis width="15" height="15" />
+                  {/snippet}
+                </MenuButton>
               {/if}
-            </dd>
-            {#if intent.addressesDimension !== null}
-              <dt>Addresses</dt>
-              <dd class="mono">{intent.addressesDimension}</dd>
-            {/if}
-            {#if suggested !== null}
-              <dt>Suggested</dt>
-              <dd>
-                {suggested}
-                <span class="aside"
-                  >(a suggestion only: the run decides what actually runs)</span
-                >
-              </dd>
-            {/if}
-            <dt>Attempts</dt>
-            <dd>{attemptsText(intent.attempts)}</dd>
-            {#if intent.promotion !== null && intent.status !== "closed_by_planner"}
-              <dt>Promoted</dt>
-              <dd>
-                by the planner's main agent{intent.promotion.note === null
-                  ? ""
-                  : `: ${intent.promotion.note}`}
-              </dd>
-            {/if}
-            {#if intent.promotion?.approvalReason != null && intent.status === "proposed"}
-              <dt>Needs approval</dt>
-              <dd>{intent.promotion.approvalReason}</dd>
-            {/if}
-            {#if intent.workers.length > 0}
-              <dt>Workers</dt>
-              <dd>{workersText(intent.workers)}</dd>
-            {/if}
-            {#if intent.status === "closed_by_planner" && intent.closure !== null}
-              <dt>Closed</dt>
-              <dd>
-                {closureText(intent.closure)}
-                <span class="aside"
-                  >(the main agent's call, not a test result: you can reopen it)</span
-                >
-              </dd>
-            {/if}
-          </dl>
-
-          <div class="controls">
-            {#if blocked === null}
-              <Button
-                size="sm"
-                variant={app.runIntentId === intent.intentId
-                  ? "primary"
-                  : "neutral"}
-                ariaLabel={`${
-                  app.runIntentId === intent.intentId
-                    ? "Ready to run below"
-                    : "Run this intent"
-                }: ${intent.question}`}
-                onclick={() => app.chooseRun(intent.intentId)}
-              >
-                {app.runIntentId === intent.intentId
-                  ? "Ready to run below"
-                  : "Run this intent"}
-              </Button>
-              <Button
-                size="sm"
-                variant="quiet"
-                loading={app.intentAbandoningId === intent.intentId}
-                disabled={app.intentAbandoningId !== ""}
-                ariaLabel={`Abandon intent: ${intent.question}`}
-                onclick={() => app.openIntentAbandon(intent.intentId)}
-              >
-                Abandon
-              </Button>
-            {:else}
-              <!--
-                Not a disabled button: a sentence. For a claimed intent the control that
-                matters is the running strip under the page, and for the rest there is
-                nothing to press.
-              -->
-              <p class="why" role="status">
-                {blocked}
-                {#if intent.status === "proposed" && goal?.status === "running"}
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={app.intentMovingId === intent.intentId}
-                    disabled={app.intentMovingId !== ""}
-                    ariaLabel={`Approve intent: ${intent.question}`}
-                    onclick={() => void move(intent.intentId, "approve")}
-                  >
-                    Approve
-                  </Button>
-                {/if}
-                {#if intent.status === "closed_by_planner" && goal !== undefined && (goal.status === "running" || goal.status === "paused")}
-                  <Button
-                    size="sm"
-                    variant="neutral"
-                    loading={app.intentMovingId === intent.intentId}
-                    disabled={app.intentMovingId !== ""}
-                    ariaLabel={`Reopen intent: ${intent.question}`}
-                    onclick={() => void move(intent.intentId, "reopen")}
-                  >
-                    Reopen
-                  </Button>
-                {/if}
-                {#if intent.status === "open"}
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    loading={app.intentAbandoningId === intent.intentId}
-                    disabled={app.intentAbandoningId !== ""}
-                    ariaLabel={`Abandon intent: ${intent.question}`}
-                    onclick={() => app.openIntentAbandon(intent.intentId)}
-                  >
-                    Abandon
-                  </Button>
-                {/if}
-              </p>
-            {/if}
-          </div>
-
-          {#if app.intentAbandonOpenId === intent.intentId}
-            <!--
-              Abandoning is one-way, so it asks first and says what it does: it drops the
-              direction, it stops nothing (an intent a run holds cannot be abandoned at
-              all), and a different conclusion is a new intent. The reason is optional and
-              is recorded in the target's log.
-            -->
-            <form
-              class="confirm"
-              onsubmit={(event) => {
-                event.preventDefault();
-                void app.abandonIntent(intent.intentId);
-              }}
-            >
-              <div class="field">
-                <label for="abandon-reason-{intent.intentId}"
-                  >Why are you abandoning it? (optional)</label
-                >
-                <textarea
-                  id="abandon-reason-{intent.intentId}"
-                  rows="2"
-                  bind:value={app.intentAbandonReason}
-                  disabled={app.intentAbandoningId !== ""}></textarea>
-              </div>
-              <p class="hint">
-                This drops the intent and records why. An abandoned intent is
-                not run and cannot be reopened; to pursue the question again,
-                add a new intent.
-              </p>
-              <div class="actions">
-                <Button
-                  variant="quiet"
-                  disabled={app.intentAbandoningId !== ""}
-                  onclick={() => app.cancelIntentAbandon()}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="danger"
-                  type="submit"
-                  loading={app.intentAbandoningId === intent.intentId}
-                >
-                  {app.intentAbandoningId === intent.intentId
-                    ? "Abandoning…"
-                    : "Abandon intent"}
-                </Button>
-              </div>
-            </form>
+            </td>
+          </tr>
+          {#if open}
+            <tr class="details-row">
+              <td colspan="4">
+                <IntentDetails
+                  {app}
+                  {intent}
+                  id="intent-details-{intent.intentId}"
+                />
+              </td>
+            </tr>
           {/if}
-
           {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
-            <p class="error" role="alert">{app.intentMoveDetail}</p>
+            <tr>
+              <td colspan="4">
+                <p class="error" role="alert">{app.intentMoveDetail}</p>
+              </td>
+            </tr>
           {/if}
-
-          {#if app.intentAbandonDetailId === intent.intentId && app.intentAbandonDetail !== ""}
-            <p class="error" role="alert">{app.intentAbandonDetail}</p>
-          {/if}
-        </li>
-      {/each}
-    </ul>
+        {/each}
+      </tbody>
+    </table>
+    {#if shown.length === 0}
+      <p class="hint" role="status">No intent matches this filter.</p>
+    {/if}
   {/if}
+
+  <IntentDialogs {app} />
 </section>
 
 <style>
@@ -545,89 +526,140 @@
     display: flex;
     gap: 8px;
   }
-  .confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--border-base);
-  }
 
-  .rows {
+  .filters {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 10px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
   }
-  .row {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
+  .search input {
+    min-height: 36px;
+    min-width: 240px;
+    padding: 6px 10px;
     border: 1px solid var(--border-base);
     border-radius: var(--radius-md);
+    background: var(--bg-base);
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .status-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .status-filter select {
+    width: auto;
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  /* H4: the table is what you scan — the intent, its status, its attempts. */
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  thead th {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-base);
+    text-align: left;
+    font: 600 11px/var(--lh-compact) var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-base);
+    vertical-align: top;
+  }
+  .num {
+    text-align: right;
+    width: 80px;
+    font-variant-numeric: tabular-nums;
+  }
+  .actions-cell {
+    width: 44px;
+    text-align: right;
+  }
+  tr.row.open > td {
+    background: var(--bg-layer-01);
+    border-bottom-color: transparent;
+  }
+  tr.row.aimed > td:first-child {
+    box-shadow: inset 3px 0 0 var(--border-focus);
+  }
+  .details-row > td {
+    padding: 0 10px 14px;
     background: var(--bg-layer-01);
   }
-  .row:focus-visible {
+  .expand {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .expand:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
-  .row.aimed {
-    border-color: var(--border-focus);
-  }
-  .top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-  }
   .question {
+    font-size: 12px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .facts {
-    display: grid;
-    grid-template-columns: 84px 1fr;
-    gap: 4px 12px;
-    margin: 0;
-    font-size: 12px;
-  }
-  dt {
+  .anchor {
+    font-size: 11px;
     color: var(--text-faint);
-  }
-  dd {
-    margin: 0;
-    color: var(--text-base);
     overflow-wrap: anywhere;
   }
-  .aside {
-    color: var(--text-muted);
-  }
-  .controls {
-    display: flex;
+  :global(.row-menu) {
+    display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .why {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: 12px;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: none;
     color: var(--text-muted);
+    cursor: pointer;
+  }
+  :global(.row-menu:hover),
+  :global(.row-menu[aria-expanded="true"]) {
+    border-color: var(--border-base);
+    background: var(--bg-layer-02);
   }
 
   /*
-    The word carries the meaning and the tint reinforces it. Running is info, answered is
-    success, and abandoned is neutral for the reason a goal's is: dropping a direction is a
-    decision and not a fault.
+    The word carries the meaning and the tint reinforces it: claimed is info (with a
+    pulsing dot while its chain runs), a positive outcome is success, a negative is
+    neutral (a negative is not "safe", and not a fault either), inconclusive is a warning.
+    Rejected and planner-closed are decisions, not results, and stay neutral.
   */
   .chip {
     display: inline-flex;
     align-items: center;
+    gap: 5px;
     flex: none;
     padding: 1px 8px;
     border: 1px solid var(--border-base);
@@ -635,17 +667,43 @@
     font: 530 11px/var(--lh-compact) var(--font-sans);
     white-space: nowrap;
   }
+  .glyph {
+    font-weight: 700;
+  }
+  .pulse {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse {
+      animation: none;
+    }
+  }
   .claimed {
     border-color: var(--state-border-info);
     background: var(--state-bg-info);
     color: var(--state-fg-info);
   }
-  .answered {
+  .completed_positive {
     border-color: var(--state-border-success);
     background: var(--state-bg-success);
     color: var(--state-fg-success);
   }
-  .abandoned,
+  .completed_inconclusive {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  .completed_negative,
+  .rejected,
   .closed_by_planner,
   .proposed {
     background: var(--bg-layer-02);

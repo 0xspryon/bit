@@ -94,11 +94,11 @@ export const whenText = (at: number): string =>
   });
 
 /**
- * The words for an intent's status.
+ * The words for an intent's status (goal-loop slice 5a, A9 H4).
  *
- * `answered` is the one that asserts evidence: an attempt succeeded and left an observation
- * under it. `proposed` is in the vocabulary for a planner that does not exist yet, and an
- * operator will not see it today, but a stored row must still have a word.
+ * A completed outcome is "Completed · Positive / Inconclusive / Negative": derived from the
+ * intent's observations, and each speaking only to its thesis under the conditions tested.
+ * `claimed` reads "Claimed": its worker chain holds it.
  */
 export const intentStatusLabel = (status: IntentStatus): string => {
   switch (status) {
@@ -107,13 +107,155 @@ export const intentStatusLabel = (status: IntentStatus): string => {
     case "open":
       return "Open";
     case "claimed":
-      return "Running";
-    case "answered":
-      return "Answered";
-    case "abandoned":
-      return "Abandoned";
+      return "Claimed";
+    case "completed_positive":
+      return "Completed · Positive";
+    case "completed_inconclusive":
+      return "Completed · Inconclusive";
+    case "completed_negative":
+      return "Completed · Negative";
     case "closed_by_planner":
       return "Closed by planner";
+    case "rejected":
+      return "Rejected";
+  }
+};
+
+/** The outcome glyph a completed status carries in the table (H4): + ? −. */
+export const intentOutcomeGlyph = (status: IntentStatus): string =>
+  status === "completed_positive"
+    ? "+"
+    : status === "completed_inconclusive"
+      ? "?"
+      : status === "completed_negative"
+        ? "−"
+        : "";
+
+/** What the status filter offers (H4), in its order. */
+export const INTENT_STATUS_FILTER: readonly IntentStatus[] = [
+  "proposed",
+  "open",
+  "claimed",
+  "completed_positive",
+  "completed_inconclusive",
+  "completed_negative",
+  "closed_by_planner",
+  "rejected",
+];
+
+/** One worker as its pill reads: `harness › model › thinking`, defaults named. */
+export const pillWords = (pill: {
+  readonly harness: string | null;
+  readonly model: string | null;
+  readonly thinking: string | null;
+}): string =>
+  [pill.harness ?? "default harness", pill.model ?? "default model"]
+    .concat(pill.thinking === null ? [] : [pill.thinking])
+    .join(" › ");
+
+/** Where a chain worker came from, as its line says it. */
+export const workerFromText = (worker: IntentView["chain"][number]): string =>
+  worker.from === "operator"
+    ? "suggested by you"
+    : worker.from === "default"
+      ? "the goal's default worker"
+      : `main agent · as stage ${String(worker.stage ?? "?")} ran`;
+
+/**
+ * Which row actions an intent's status allows (H4e): exactly these, so the menu never
+ * offers what the server would refuse.
+ */
+export type IntentAction =
+  "approve" | "reject" | "suggest" | "run" | "open_worker" | "stop" | "reopen";
+
+export const intentActions = (
+  status: IntentStatus,
+  goalRunning: boolean,
+  /** Whether the goal is running or paused: an ended goal's intents take no action. */
+  goalOpen = goalRunning,
+): readonly IntentAction[] => {
+  if (!goalOpen) return [];
+  switch (status) {
+    case "proposed":
+      return ["approve", "reject", "suggest"];
+    case "open":
+      return goalRunning ? ["run", "suggest", "reject"] : ["suggest", "reject"];
+    case "claimed":
+      return ["open_worker", "stop"];
+    default:
+      return ["reopen"];
+  }
+};
+
+/** The menu's words for each action. */
+export const intentActionLabel = (action: IntentAction): string => {
+  switch (action) {
+    case "approve":
+      return "Approve";
+    case "reject":
+      return "Reject…";
+    case "suggest":
+      return "Suggest a worker…";
+    case "run":
+      return "Run this intent";
+    case "open_worker":
+      return "Open worker";
+    case "stop":
+      return "Stop worker…";
+    case "reopen":
+      return "Reopen";
+  }
+};
+
+/** An attempt's own state as its chip says it (H4g). */
+export const attemptStateLabel = (
+  attempt: IntentView["attemptList"][number],
+): string => {
+  if (attempt.status === "running") return "Running";
+  if (attempt.stop !== null) return "Stopped by you";
+  if (attempt.status === "failed") return "Failed";
+  if (attempt.status === "uncertain") return "Outcome unknown";
+  if (attempt.status === "interrupted") return "Interrupted";
+  if (attempt.result === "positive") return "Positive";
+  if (attempt.result === "inconclusive") return "Inconclusive";
+  if (attempt.result === "negative") return "Negative";
+  return "No result recorded";
+};
+
+/** How long an attempt ran, or has run: "12 min", "1 h", "40 s". */
+export const durationText = (from: number, to: number): string => {
+  const seconds = Math.max(0, Math.round((to - from) / 1000));
+  if (seconds < 60) return `${String(seconds)} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${String(minutes)} min`;
+  return `${String(Math.round(minutes / 60))} h`;
+};
+
+/**
+ * What a completed intent's status box says (H4d): the outcome, then the conditions its
+ * observations were tested under. Negative is never "not vulnerable".
+ */
+export const outcomeSentence = (intent: IntentView): string | null => {
+  const conditions = [
+    ...new Set(
+      intent.attemptList
+        .map((attempt) => attempt.conditions)
+        .filter((text) => text.trim() !== ""),
+    ),
+  ];
+  const under =
+    conditions.length === 0
+      ? "under the conditions its attempts recorded"
+      : `under the conditions tested: ${conditions.join("; ")}`;
+  switch (intent.status) {
+    case "completed_positive":
+      return `Completed · Positive — at least one observation supports the thesis, ${under}.`;
+    case "completed_inconclusive":
+      return `Completed · Inconclusive — its workers ran out without a positive or a clear negative, ${under}.`;
+    case "completed_negative":
+      return `Completed · Negative — the thesis was not supported ${under}. That is not "safe": other conditions are untested.`;
+    default:
+      return null;
   }
 };
 
@@ -142,7 +284,9 @@ export const workersText = (workers: IntentView["workers"]): string =>
           .join(" › ") || "the server's default";
       return worker.from === "default"
         ? `${where} (the default worker)`
-        : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;
+        : worker.from === "operator"
+          ? `${where} (suggested by you)`
+          : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;
     })
     .join(", then ");
 
@@ -169,16 +313,21 @@ export const notRunnableBecause = (
   goalStatus: GoalStatus | undefined,
 ): string | null => {
   if (intent.status === "claimed") {
-    return `A run is working on it${
+    return `Its workers are running it${
       intent.claimedByAttemptId === null
         ? "."
         : ` (attempt ${intent.claimedByAttemptId}).`
     }`;
   }
-  if (intent.status === "answered") {
-    return "It is answered; a follow-up is a new intent.";
+  if (
+    intent.status === "completed_positive" ||
+    intent.status === "completed_inconclusive" ||
+    intent.status === "completed_negative"
+  ) {
+    return "It is completed; Reopen it to run it again.";
   }
-  if (intent.status === "abandoned") return "It was abandoned.";
+  if (intent.status === "rejected")
+    return "You rejected it; Reopen it to run it.";
   if (intent.status === "closed_by_planner")
     return "The planner closed it, citing attempts that answer it; reopen it to run it.";
   if (intent.status === "proposed")

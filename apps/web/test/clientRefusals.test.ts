@@ -268,8 +268,8 @@ describe("the intent refusals, which were missing for the same reason", () => {
       detail: "no intent 'intent-9' is recorded in this target",
     });
 
-    const call = await server.abandonIntent(BASE, "acme-corp", "intent-9", {
-      reason: "",
+    const call = await server.rejectIntent(BASE, "acme-corp", "intent-9", {
+      reason: "Out of scope.",
     });
 
     expect(call._tag).toBe("Refused");

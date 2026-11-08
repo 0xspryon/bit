@@ -141,6 +141,20 @@ describe("a note's state in words (fix 1, M1)", () => {
     );
   });
 
+  test("a note sent while a round runs waits for the round after it, not for Plan next (4b L2)", () => {
+    const running = {
+      roundId: "r5",
+      number: 5,
+      status: "running",
+    } as PlanRoundView;
+    const state = noteState(note(), "running", [running]);
+    expect(state.pill).toBe("Waiting for the next round");
+    expect(state.detail).toBe(
+      "Round 5 is running and did not take it; it waits for the round after round 5.",
+    );
+    expect(state.detail).not.toContain("Plan next");
+  });
+
   test("relative times, and the date past a day", () => {
     const exact = () => "08.11.2026, 10:12";
     expect(agoText(0, 30_000, exact)).toBe("just now");

@@ -460,9 +460,11 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
     proposed: 0,
     open: 0,
     claimed: 0,
-    answered: 0,
-    abandoned: 0,
+    completedPositive: 0,
+    completedInconclusive: 0,
+    completedNegative: 0,
     closedByPlanner: 0,
+    rejected: 0,
   },
   endedInRound: null,
   pinned: false,
@@ -817,6 +819,19 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   promotion: null,
   workers: [],
   closure: null,
+  rejection: null,
+  chain: [
+    {
+      definitionId: "worker",
+      pill: { harness: null, model: null, thinking: null },
+      from: "default",
+      stage: null,
+    },
+  ],
+  chainNext: null,
+  attemptList: [],
+  history: [],
+  completedAt: null,
   ...over,
 });
 
@@ -1403,10 +1418,52 @@ export class FakeServer implements ServerClient {
   ) => Answer<"createIntent"> = (_baseUrl, _targetId, goalId, draft) =>
     ok(intentView({ goalId, question: draft.question }));
 
-  onAbandonIntent: (
-    ...args: Parameters<ServerClient["abandonIntent"]>
-  ) => Answer<"abandonIntent"> = (_baseUrl, _targetId, intentId) =>
-    ok(intentView({ intentId, status: "abandoned" }));
+  onRejectIntent: (
+    ...args: Parameters<ServerClient["rejectIntent"]>
+  ) => Answer<"rejectIntent"> = (_baseUrl, _targetId, intentId, draft) =>
+    ok(
+      intentView({
+        intentId,
+        status: "rejected",
+        rejection: { reason: draft.reason, at: AT + 1 },
+      }),
+    );
+
+  onSuggestWorker: (
+    ...args: Parameters<ServerClient["suggestWorker"]>
+  ) => Answer<"suggestWorker"> = (_baseUrl, _targetId, intentId, draft) =>
+    ok(
+      intentView({
+        intentId,
+        chain: [
+          ...intentView().chain,
+          {
+            definitionId: draft.definitionId,
+            pill: draft.pill,
+            from: "operator",
+            stage: null,
+            why: draft.why ?? null,
+            suggestedAt: AT + 1,
+          },
+        ],
+      }),
+    );
+
+  onResumeIntent: (
+    ...args: Parameters<ServerClient["resumeIntent"]>
+  ) => Answer<"resumeIntent"> = (_baseUrl, targetId, intentId) =>
+    ok({
+      attemptId: "attempt-resumed",
+      targetId,
+      intentId,
+      goalId: "goal_1",
+      harnessSessionId: "ses_resumed",
+      instanceId: "opencode",
+      providerId: "openai",
+      modelId: "gpt-5.6-sol",
+      startedAt: AT + 2,
+      instanceFallback: null,
+    });
 
   onEndGoal: (
     ...args: Parameters<ServerClient["endGoal"]>
@@ -1967,8 +2024,13 @@ export class FakeServer implements ServerClient {
   startRun = (...args: Parameters<ServerClient["startRun"]>) =>
     this.record("startRun", args, () => this.onStartRun(...args));
 
-  stopRun = (baseUrl: string, targetId: string, attemptId: string) =>
-    this.record("stopRun", [baseUrl, targetId, attemptId], () =>
+  stopRun = (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    reason?: string,
+  ) =>
+    this.record("stopRun", [baseUrl, targetId, attemptId, reason], () =>
       this.onStopRun(baseUrl, targetId, attemptId),
     );
 
@@ -2093,8 +2155,14 @@ export class FakeServer implements ServerClient {
   createIntent = (...args: Parameters<ServerClient["createIntent"]>) =>
     this.record("createIntent", args, () => this.onCreateIntent(...args));
 
-  abandonIntent = (...args: Parameters<ServerClient["abandonIntent"]>) =>
-    this.record("abandonIntent", args, () => this.onAbandonIntent(...args));
+  rejectIntent = (...args: Parameters<ServerClient["rejectIntent"]>) =>
+    this.record("rejectIntent", args, () => this.onRejectIntent(...args));
+
+  suggestWorker = (...args: Parameters<ServerClient["suggestWorker"]>) =>
+    this.record("suggestWorker", args, () => this.onSuggestWorker(...args));
+
+  resumeIntent = (...args: Parameters<ServerClient["resumeIntent"]>) =>
+    this.record("resumeIntent", args, () => this.onResumeIntent(...args));
 
   approveIntent = (...args: Parameters<ServerClient["approveIntent"]>) =>
     this.record("approveIntent", args, () => this.onApproveIntent(...args));
