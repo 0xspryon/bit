@@ -28,6 +28,7 @@
  */
 import { Schema } from "effect";
 
+import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationOutcome } from "./observation";
 
@@ -65,8 +66,59 @@ export const IntentStatus = Schema.Literals([
   "claimed",
   "answered",
   "abandoned",
+  "closed_by_planner",
 ]);
 export type IntentStatus = typeof IntentStatus.Type;
+
+/**
+ * One worker the main agent chose for an intent, in the order they run (goal-loop slice 4a).
+ *
+ * Stored now and run as a chain in slice 5: worker 1 first, the next one only when the
+ * previous did not come back definitively positive. `from` says where the choice came from:
+ * a chain stage that drafted or changed the intent (its harness › model › thinking, on the
+ * round's default worker definition), or the goal's default worker.
+ */
+export const IntentWorker = Schema.Struct({
+  definitionId: Schema.String,
+  pill: ModelPill,
+  from: Schema.Literals(["stage", "default"]),
+  /** The chain stage the choice came from (1-based), or `null` for the default worker. */
+  stage: Schema.NullOr(Schema.Int),
+});
+export type IntentWorker = typeof IntentWorker.Type;
+
+/**
+ * Why the main agent closed a draft instead of promoting it (`closed_by_planner`).
+ *
+ * **Never a test result.** The attempts it cites tested the draft's thesis already; this is
+ * the main agent's judgement that they answer it, credited to it, and the operator can
+ * reopen the intent.
+ */
+export const IntentClosure = Schema.Struct({
+  roundId: Schema.String,
+  attemptIds: Schema.Array(Schema.String),
+  /** The conditions those attempts tested under, in the main agent's words. */
+  conditions: Schema.String,
+  reason: Schema.String,
+  closedAt: EpochMillis,
+});
+export type IntentClosure = typeof IntentClosure.Type;
+
+/** How a promoted intent came out of its round (goal-loop slice 4a). */
+export const IntentPromotion = Schema.Struct({
+  roundId: Schema.String,
+  /** The draft it was promoted from, or `null` when the main agent wrote it itself. */
+  draftId: Schema.NullOr(Schema.String),
+  /** The main agent's own note on what it did with the draft. */
+  note: Schema.NullOr(Schema.String),
+  /**
+   * Why it needs the operator's approval, or `null` when it does not. Set from the goal's
+   * "New intents need my approval" or by the main agent flagging it.
+   */
+  approvalReason: Schema.NullOr(Schema.String),
+  approvalBy: Schema.NullOr(Schema.Literals(["settings", "main_agent"])),
+});
+export type IntentPromotion = typeof IntentPromotion.Type;
 
 /**
  * What creating one intent needs.
@@ -199,6 +251,12 @@ export const IntentView = Schema.Struct({
   suggestion: IntentSuggestion,
   /** Attempts made against it so far, settled or not. A snapshot. */
   attempts: Schema.Int,
+  /** How a planner round's main agent promoted it, or `null` for one made elsewhere. */
+  promotion: Schema.NullOr(IntentPromotion),
+  /** The workers chosen to run it, in order. Empty: the goal's default worker. */
+  workers: Schema.Array(IntentWorker),
+  /** Set while it is `closed_by_planner`: what the main agent cited. */
+  closure: Schema.NullOr(IntentClosure),
 });
 export type IntentView = typeof IntentView.Type;
 

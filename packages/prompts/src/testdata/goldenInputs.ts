@@ -8,6 +8,7 @@
  * porting onto templates changes nothing but the wrapper.
  */
 import type { ImporterPromptInput } from "../importer";
+import type { StageMessageInput } from "../catalogue";
 import type { RoundPromptInput } from "../round";
 import type { WorkerBriefInput } from "../worker";
 
@@ -81,6 +82,35 @@ export const ROUNDS: Readonly<Record<string, RoundPromptInput>> = {
     directive: "Look at the refund path first.\nThen the coupon.",
   },
   "empty-briefing": { goalId: "goal-abc", budget: 5, briefing: "" },
+};
+
+/** One stage of a chain per entry (goal-loop slice 4a). */
+export const STAGES: Readonly<Record<string, StageMessageInput>> = {
+  "challenger-first": {
+    role: "challenger",
+    first: true,
+    round: { goalId: "goal-abc", budget: 3, briefing: "BRIEFING" },
+    challenger: { stage: 1, challengerBrief: "Look at the refund path." },
+    drafts: "",
+  },
+  "challenger-later": {
+    role: "challenger",
+    first: false,
+    round: {
+      goalId: "goal-abc",
+      budget: 3,
+      briefing: "BRIEFING",
+      scopeBlock: SCOPE,
+    },
+    challenger: { stage: 2, challengerBrief: "Narrow each draft." },
+    drafts: "## Stage 1 · challenger · 1 draft\n\n### drf_1\nThesis: T",
+  },
+  "main-last": {
+    role: "main",
+    first: false,
+    round: { goalId: "goal-abc", budget: 2, briefing: "BRIEFING" },
+    drafts: "## Stage 1 · challenger · no drafts",
+  },
 };
 
 export const WORKERS: Readonly<Record<string, WorkerBriefInput>> = {

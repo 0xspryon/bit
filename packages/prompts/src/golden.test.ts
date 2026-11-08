@@ -25,6 +25,7 @@ import {
   momentOf,
   roundMessage,
   splitBitMessage,
+  stageMessage,
   steerMessage,
   untagged,
   workerAttemptMessage,
@@ -35,6 +36,7 @@ import {
   IMPORTER_OPENINGS,
   OPERATOR_MESSAGE,
   ROUNDS,
+  STAGES,
   WORKERS,
 } from "./testdata/goldenInputs";
 
@@ -109,6 +111,27 @@ describe("bit's built-in text renders what the old builders did", () => {
         framing: untagged(sent.prompt),
         operatorText: undefined,
       });
+    });
+  }
+
+  for (const [name, input] of Object.entries(STAGES)) {
+    test(`a chain stage: ${name}`, async () => {
+      const sent = stageMessage(
+        {
+          opening: builtIn(
+            input.role === "main" ? "main-agent" : "challenger",
+            "opening",
+          ),
+          brief:
+            builtInBrief(input.first ? "planner-round" : "challenger-stage")
+              ?.builtIn ?? [],
+        },
+        input,
+      );
+      expect(untagged(sent.prompt)).toBe(await golden(`stage.${name}`));
+      expect(splitBitMessage(sent.prompt)?.kind).toBe(
+        input.role === "main" ? "planner-round" : "planner-challenger",
+      );
     });
   }
 

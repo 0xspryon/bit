@@ -84,6 +84,7 @@ export type PromptRole = typeof PromptRole.Type;
 /** The handoff briefs that exist today (A10 T2b). The rest arrive with their moments. */
 export const PromptBriefId = Schema.Literals([
   "planner-round",
+  "challenger-stage",
   "worker-attempt",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
@@ -229,6 +230,71 @@ export const AgentDefinitionDraft = Schema.Struct({
 export type AgentDefinitionDraft = typeof AgentDefinitionDraft.Type;
 
 /** One brief, as its editor reads it (A10 T4). */
+/** The prefix every custom challenger's name carries. */
+export const CHALLENGER_PREFIX = "challenger-";
+
+/** A custom definition's slug: a–z, 0–9 and hyphens, no leading or trailing hyphen. */
+export const DEFINITION_SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/** The most characters a custom definition's slug may hold. */
+export const MAX_DEFINITION_SLUG_CHARS = 48;
+
+/**
+ * Why a slug cannot name a new custom definition, or `undefined` when it can. Uniqueness is
+ * the server's check; this is the shape (A10 T9's live checks).
+ */
+export const definitionSlugProblem = (slug: string): string | undefined => {
+  if (slug === "") return "Type a name.";
+  if (slug.length > MAX_DEFINITION_SLUG_CHARS)
+    return `At most ${String(MAX_DEFINITION_SLUG_CHARS)} characters.`;
+  if (!/^[a-z0-9-]*$/.test(slug))
+    return "Only lowercase letters, numbers and hyphens.";
+  if (!DEFINITION_SLUG.test(slug))
+    return "No hyphen at the start or the end.";
+  return undefined;
+};
+
+/**
+ * What New agent definition submits (A10 T9). It always duplicates an existing challenger —
+ * the built-in or a custom — so the copy starts with every locked block.
+ */
+export const NewDefinitionDraft = Schema.Struct({
+  role: Schema.Literal("challenger"),
+  /** Typed after the fixed `challenger-` prefix. */
+  slug: Schema.String,
+  description: Schema.String,
+  /** The definition whose text it copies: `challenger` or a custom challenger. */
+  copyFrom: Schema.String,
+});
+export type NewDefinitionDraft = typeof NewDefinitionDraft.Type;
+
+/** Archive or restore a custom definition (A10 T8). */
+export const DefinitionArchiveDraft = Schema.Struct({
+  version: Schema.Int,
+  archived: Schema.Boolean,
+});
+export type DefinitionArchiveDraft = typeof DefinitionArchiveDraft.Type;
+
+/** One place a definition is used: Goal defaults' chain or one goal's. */
+export const DefinitionUse = Schema.Struct({
+  kind: Schema.Literals(["defaults", "goal"]),
+  goalId: Schema.NullOr(Schema.String),
+  goalTitle: Schema.NullOr(Schema.String),
+  /** "Challenger 1", "Default worker". */
+  position: Schema.String,
+  /** A goal whose planner round is running now. */
+  running: Schema.Boolean,
+});
+export type DefinitionUse = typeof DefinitionUse.Type;
+
+/** Where a definition is used, for the archive dialog (A10 T8). */
+export const DefinitionUsageView = Schema.Struct({
+  targetId: Schema.String,
+  definitionId: Schema.String,
+  uses: Schema.Array(DefinitionUse),
+});
+export type DefinitionUsageView = typeof DefinitionUsageView.Type;
+
 export const BriefDetail = Schema.Struct({
   ...EditFields,
   id: PromptBriefId,

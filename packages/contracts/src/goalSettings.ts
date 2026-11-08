@@ -739,8 +739,13 @@ export const AgentDefinitionView = Schema.Struct({
   role: AgentDefinitionRole,
   /** What the definition does, for the challenger menu: the only place it shows. */
   description: Schema.String,
-  /** Built into bit, as opposed to a target's own (a later slice). */
+  /** Built into bit, as opposed to a target's own custom (`challenger-…`). */
   builtIn: Schema.Boolean,
+  /**
+   * Hidden from pickers and new chains (A10 T8). Still listed, so a chain that already names
+   * it validates and shows it; a picker leaves it out unless it is the current choice.
+   */
+  archived: Schema.Boolean,
 });
 export type AgentDefinitionView = typeof AgentDefinitionView.Type;
 

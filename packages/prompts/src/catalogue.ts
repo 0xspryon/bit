@@ -20,14 +20,19 @@
  *
  * ## Hidden this slice
  *
- * - **Challenger** (definition): no flow runs a challenger until goal-loop slice 4, so it has
- *   no text; it is here because a goal's settings may name it.
  * - **Quota probe** (definition): arrives with quotas, goal-loop slice 7.
  * - **Briefs whose moment does not exist yet**, each with the slice that brings its moment:
- *   planner notes, challenger stage brief, answer the planner's question (slice 4); next-
- *   worker handoff, handoff summary request (slice 5); resume after pause, pause wind-down
- *   request (slice 6); quota probe (slice 7). Only the planner round brief and the worker
- *   attempt brief are sent today.
+ *   planner notes, answer the planner's question (slice 4b); next-worker handoff, handoff
+ *   summary request (slice 5); resume after pause, pause wind-down request (slice 6); quota
+ *   probe (slice 7). Sent today: the planner round brief, the challenger stage brief and the
+ *   worker attempt brief.
+ *
+ * ## Custom challengers (goal-loop slice 4a)
+ *
+ * A target may duplicate a challenger into a custom one named `challenger-<slug>` (A10 T9).
+ * It has the built-in challenger's role, moments, variables and locked blocks — only its
+ * description and its text are its own — so {@link customChallengerSpec} builds its spec from
+ * the built-in's.
  */
 import {
   CHALLENGER_DEFINITION_ID,
@@ -61,13 +66,20 @@ import {
   type ImporterPromptInput,
 } from "./importer";
 import {
+  CHALLENGER_OPENING,
+  CHALLENGER_OPENING_SPEC,
+  CHALLENGER_STAGE_BRIEF,
+  CHALLENGER_STAGE_BRIEF_SPEC,
   MAIN_OPENING,
   MAIN_OPENING_SPEC,
   ROUND_BRIEF,
   ROUND_BRIEF_SPEC,
+  challengerOpeningValues,
+  challengerStageBriefValues,
   mainOpeningValues,
   roundBriefValues,
   steerText,
+  type ChallengerPromptInput,
   type RoundPromptInput,
 } from "./round";
 import { wrapBitMessage, type BitMessageKind } from "./tag";
@@ -201,9 +213,15 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     role: "challenger",
     description:
       "Reads every earlier stage's drafts and drafts what they missed.",
-    moments: [],
-    // Goal-loop slice 4 runs the planner chain, and with it the challenger's text.
-    hiddenUntil: "goal-loop slice 4",
+    moments: [
+      {
+        moment: "opening",
+        label: "Opening",
+        kind: "planner-challenger",
+        builtIn: CHALLENGER_OPENING,
+        ...CHALLENGER_OPENING_SPEC,
+      },
+    ],
   },
   {
     id: WORKER_DEFINITION_ID,
@@ -221,13 +239,26 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     id: "planner-round",
     name: "Planner round brief",
     description:
-      "What the app hands a round's first stage: the goal's whole record. Today the main agent is the only stage, so it follows the main agent's opening in the round's one message.",
+      "What the app hands a round's first stage: the goal's whole record, after that stage's definition opening in its one message.",
     sentWhen: "A round starts",
     fromTo: "App → first stage",
     to: "main",
     kind: "planner-round",
     builtIn: ROUND_BRIEF,
     ...ROUND_BRIEF_SPEC,
+  },
+  {
+    id: "challenger-stage",
+    name: "Challenger stage brief",
+    description:
+      "What every later stage of a round is handed: the same briefing plus every earlier stage's drafts and suggestions. The main agent, last, gets all of it.",
+    sentWhen:
+      "Each stage after the first: the brief plus earlier stages' drafts and addenda",
+    fromTo: "Stage → next stage",
+    to: "challenger",
+    kind: "planner-challenger",
+    builtIn: CHALLENGER_STAGE_BRIEF,
+    ...CHALLENGER_STAGE_BRIEF_SPEC,
   },
   {
     id: "worker-attempt",
@@ -241,6 +272,24 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     ...WORKER_BRIEF_SPEC,
   },
 ];
+
+/** Whether a definition id names a custom challenger rather than a built-in. */
+export const isCustomChallengerId = (id: string): boolean =>
+  id.startsWith(`${CHALLENGER_DEFINITION_ID}-`) &&
+  id.length > CHALLENGER_DEFINITION_ID.length + 1;
+
+/**
+ * A custom challenger's spec: the built-in challenger's role, moments, variables and blocks,
+ * under its own id and description. Its stored opening replaces bit's text in full.
+ */
+export const customChallengerSpec = (
+  id: string,
+  description: string,
+): DefinitionSpec => {
+  const base = builtInDefinition(CHALLENGER_DEFINITION_ID);
+  if (base === undefined) throw new Error("bit defines no challenger");
+  return { ...base, id, description };
+};
 
 /** A built-in definition by id, or `undefined`. */
 export const builtInDefinition = (id: string): DefinitionSpec | undefined =>
@@ -397,7 +446,7 @@ export const goalResumeMessage = (
     operatorMessage: message,
   });
 
-/** A planner round's one message, and the two lengths that describe it. */
+/** A planner stage's one message, and the two lengths that describe it. */
 export interface RoundMessage {
   /** What is sent to the harness, once. */
   readonly prompt: string;
@@ -408,8 +457,9 @@ export interface RoundMessage {
 }
 
 /**
- * A planner round's message: the main agent's opening, then the planner round brief, in one
- * `planner-round` tag. Both lengths are measured on the string that is sent.
+ * A planner round's message when the main agent is its only stage: the main agent's opening,
+ * then the planner round brief, in one `planner-round` tag. Both lengths are measured on the
+ * string that is sent.
  */
 export const roundMessage = (
   templates: {
@@ -417,24 +467,79 @@ export const roundMessage = (
     readonly brief: PromptTemplate;
   },
   input: RoundPromptInput,
+): RoundMessage =>
+  stageMessage(templates, {
+    role: "main",
+    first: true,
+    round: input,
+    drafts: "",
+  });
+
+/** What one stage of a round's chain is sent (goal-loop slice 4a). */
+export interface StageMessageInput {
+  readonly role: "main" | "challenger";
+  /** The chain's first stage gets the planner round brief; every later one the challenger stage brief. */
+  readonly first: boolean;
+  readonly round: RoundPromptInput;
+  /** A challenger's one-line brief and its stage number. */
+  readonly challenger?:
+    | Pick<ChallengerPromptInput, "stage" | "challengerBrief">
+    | undefined;
+  /** Every earlier stage's drafts, rendered (`renderDrafts`); unused by the first stage. */
+  readonly drafts: string;
+}
+
+/**
+ * One stage's message: its definition's opening, then the planner round brief (first stage)
+ * or the challenger stage brief (every later one), in one tag — `planner-round` for the main
+ * agent, `planner-challenger` for a challenger. `templates` is the target's text for each (an
+ * edit, a custom's own text, or bit's).
+ */
+export const stageMessage = (
+  templates: {
+    readonly opening: PromptTemplate;
+    readonly brief: PromptTemplate;
+  },
+  input: StageMessageInput,
 ): RoundMessage => {
+  const openingSpec =
+    input.role === "main"
+      ? momentSpec(MAIN_AGENT_DEFINITION_ID, "opening")
+      : momentSpec(CHALLENGER_DEFINITION_ID, "opening");
   const opening = render(
     templates.opening,
-    momentSpec(MAIN_AGENT_DEFINITION_ID, "opening"),
-    mainOpeningValues(input),
+    openingSpec,
+    input.role === "main"
+      ? mainOpeningValues(input.round)
+      : challengerOpeningValues({
+          goalId: input.round.goalId,
+          budget: input.round.budget,
+          stage: input.challenger?.stage ?? 1,
+          challengerBrief: input.challenger?.challengerBrief ?? "",
+          scopeBlock: input.round.scopeBlock,
+        }),
   );
-  const brief = render(
-    templates.brief,
-    briefSpec("planner-round"),
-    roundBriefValues(input),
-  );
+  const brief = input.first
+    ? render(
+        templates.brief,
+        briefSpec("planner-round"),
+        roundBriefValues(input.round),
+      )
+    : render(
+        templates.brief,
+        briefSpec("challenger-stage"),
+        challengerStageBriefValues({
+          briefing: input.round.briefing,
+          drafts: input.drafts,
+        }),
+      );
   const prompt = wrapBitMessage({
-    kind: "planner-round",
+    kind: input.role === "main" ? "planner-round" : "planner-challenger",
     framing: [opening, brief].filter((piece) => piece !== "").join("\n"),
   });
   return {
     prompt,
-    briefingChars: input.briefing.length,
+    briefingChars: input.round.briefing.length,
     promptChars: prompt.length,
   };
 };
