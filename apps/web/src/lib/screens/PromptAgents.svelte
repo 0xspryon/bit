@@ -9,17 +9,19 @@
    * the Active · Archived · All filter. Worker customs arrive with slice 5, so the dialog
    * offers the challenger card only.
    *
+   * **Focus after an action** (fix 1, M1): Archive and Restore move it to the row that took
+   * the gone row's place (or the row's own new button, when the filter still shows it), or
+   * to the filter when the list is left empty; Create to the new editor's heading; a slug
+   * the server or the field refuses to the slug field (L9). Never to the page.
+   *
    * **Hidden** (the operator's rule: never show an edit that changes nothing): the quota
    * probe, which arrives with quotas (slice 7); the server lists none.
    */
-  import {
-    CHALLENGER_PREFIX,
-    definitionSlugProblem,
-    type DefinitionUse,
-  } from "@bit/contracts";
+  import { CHALLENGER_PREFIX, definitionSlugProblem } from "@bit/contracts";
   import { builtInDefinition, roleSpec } from "@bit/prompts";
   import { tick } from "svelte";
 
+  import ArchiveDefinitionDialog from "../components/ArchiveDefinitionDialog.svelte";
   import Modal from "../components/Modal.svelte";
 
   import { definitionSearchText, matchesSearch } from "../promptEditor";
@@ -97,43 +99,85 @@
       openCreate();
     }
   });
+  let slugField: HTMLInputElement | undefined = $state();
+  let descriptionField: HTMLInputElement | undefined = $state();
+  /**
+   * Create, then the new editor's heading (M1). A slug the field already refuses — Enter
+   * submits the form even while Create is off — or one the server refuses puts focus on the
+   * slug field (L9); an empty description, on the description.
+   */
   const create = async (): Promise<void> => {
+    if (slug === "" || slugProblem !== undefined) {
+      slugField?.focus();
+      return;
+    }
+    if (description.trim() === "") {
+      descriptionField?.focus();
+      return;
+    }
     const id = await prompts.createDefinition(app.viewTargetId, {
       role: "challenger",
       slug,
       description,
       copyFrom,
     });
-    if (id === undefined) return;
+    if (id === undefined) {
+      const problems = prompts.createRefusal?.problems ?? [];
+      await tick();
+      if (problems.some((problem) => problem.name === "slug"))
+        slugField?.focus();
+      else if (problems.length > 0) descriptionField?.focus();
+      return;
+    }
     creating = false;
+    prompts.focusHeading = true;
     app.openTargetSettings("agents", id);
   };
 
   /* ── Archive (T8) ────────────────────────────────────────────────────── */
 
   let archiving = $state<
-    { readonly id: string; readonly version: number } | undefined
+    | { readonly id: string; readonly version: number; readonly at: number }
+    | undefined
   >(undefined);
-  let uses = $state<readonly DefinitionUse[] | undefined>(undefined);
-  let usesFailed = $state(false);
-  const openArchive = async (id: string, version: number): Promise<void> => {
-    archiving = { id, version };
-    uses = undefined;
-    usesFailed = false;
-    const read = await prompts.definitionUsage(app.viewTargetId, id);
-    if (archiving?.id !== id) return;
-    if (read === undefined) usesFailed = true;
-    else uses = read;
-  };
-  const archive = async (): Promise<void> => {
-    if (archiving === undefined) return;
-    const done = await prompts.archiveDefinition(
-      app.viewTargetId,
-      archiving.id,
-      archiving.version,
-      true,
+  let filterGroup: HTMLElement | undefined = $state();
+
+  /**
+   * Where focus goes once row `id`, which stood at `at`, was archived or restored (M1). The
+   * filter may still show it (All): its own new button, Restore or Archive. Otherwise the row
+   * that took its place, the one before it when it was last, and the filter's current choice
+   * when nothing is left.
+   */
+  const focusAfterRow = async (id: string, at: number): Promise<void> => {
+    await tick();
+    const kept = document.querySelector<HTMLElement>(
+      `li[data-definition="${CSS.escape(id)}"] .state-actions button`,
     );
-    if (done) archiving = undefined;
+    if (kept !== null) {
+      kept.focus();
+      return;
+    }
+    const listed = [
+      ...document.querySelectorAll<HTMLElement>("li[data-definition] .name a"),
+    ];
+    const next = listed[Math.min(at, listed.length - 1)];
+    if (next !== undefined) next.focus();
+    else
+      filterGroup?.querySelector<HTMLElement>('button[aria-pressed="true"]')?.focus();
+  };
+  /** The dialog archived its definition: close it, then focus where the row was (M1). */
+  const archived = (): void => {
+    const done = archiving;
+    archiving = undefined;
+    if (done !== undefined) void focusAfterRow(done.id, done.at);
+  };
+  const restore = async (
+    id: string,
+    version: number,
+    at: number,
+  ): Promise<void> => {
+    await prompts.archiveDefinition(app.viewTargetId, id, version, false);
+    await focusAfterRow(id, at);
   };
   /**
    * The search (A10 T2) matches the name, the role, the description and bit's text for the
@@ -211,7 +255,12 @@
         <Banner tone="danger">{prompts.indexActionDetail}</Banner>
       {/if}
       <div class="tools-row">
-        <div class="filter" role="group" aria-label="Show">
+        <div
+          class="filter"
+          role="group"
+          aria-label="Show"
+          bind:this={filterGroup}
+        >
           {#each [["active", "Active"], ["archived", "Archived"], ["all", "All"]] as const as [value, label] (value)}
             <button
               type="button"
@@ -245,7 +294,7 @@
           <span>Edited</span>
         </div>
         <ul>
-          {#each rows as row (row.id)}
+          {#each rows as row, at (row.id)}
             <li class="row" data-definition={row.id}>
               <span class="name">
                 <a
@@ -281,24 +330,25 @@
                       <Button
                         size="sm"
                         variant="outline"
+                        ariaLabel={`Restore ${row.id}`}
                         loading={prompts.indexBusy ===
                           itemKeyOf("definition", row.id)}
                         disabled={prompts.indexBusy !== ""}
-                        onclick={() =>
-                          void prompts.archiveDefinition(
-                            app.viewTargetId,
-                            row.id,
-                            row.version,
-                            false,
-                          )}>Restore</Button
+                        onclick={() => void restore(row.id, row.version, at)}
+                        >Restore</Button
                       >
                     {:else}
                       <Button
                         size="sm"
                         variant="quiet"
+                        ariaLabel={`Archive ${row.id}`}
                         disabled={prompts.indexBusy !== ""}
-                        onclick={() => void openArchive(row.id, row.version)}
-                        >Archive</Button
+                        onclick={() =>
+                          (archiving = {
+                            id: row.id,
+                            version: row.version,
+                            at,
+                          })}>Archive</Button
                       >
                     {/if}
                   </span>
@@ -316,6 +366,7 @@
                       loading={prompts.indexBusy ===
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
+                      ariaLabel={`Reset ${row.id} to built-in`}
                       onclick={() => void resetRow(row.id, row.version)}
                       >Reset to built-in</Button
                     >
@@ -333,6 +384,7 @@
                       loading={prompts.indexBusy ===
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
+                      ariaLabel={`Use bit's new text for ${row.id}`}
                       onclick={() =>
                         void resetRow(
                           row.id,
@@ -404,6 +456,7 @@
             <span class="prefix mono">{CHALLENGER_PREFIX}</span>
             <input
               id="new-definition-slug"
+              bind:this={slugField}
               class="mono"
               aria-describedby="slug-hint"
               aria-invalid={slugProblem !== undefined}
@@ -419,7 +472,11 @@
         </label>
         <label class="field">
           <span class="label">Description</span>
-          <input id="new-definition-description" bind:value={description} />
+          <input
+            id="new-definition-description"
+            bind:this={descriptionField}
+            bind:value={description}
+          />
           <span class="quiet"
             >One line, in plain English. Shown under the name in lists and
             pickers.</span
@@ -445,56 +502,13 @@
 {/if}
 
 {#if archiving !== undefined}
-  <Modal
-    title={`Archive ${archiving.id}?`}
-    onclose={() => (archiving = undefined)}
-  >
-    {#snippet body()}
-      <div class="dialog">
-        {#if uses === undefined && !usesFailed}
-          <p class="quiet" role="status">Reading where it is used…</p>
-        {:else if usesFailed}
-          <p class="quiet">
-            Where it is used could not be read. Archiving still keeps it running
-            wherever it is already used.
-          </p>
-        {:else if uses !== undefined && uses.length === 0}
-          <p>
-            Nothing uses it. Archive hides it from pickers; Restore brings it
-            back.
-          </p>
-        {:else if uses !== undefined}
-          <p>
-            It disappears from pickers and new chains. It keeps running where it
-            is already used, and can be restored from Agents › Archived.
-          </p>
-          <ul class="uses">
-            {#each uses as use, index (index)}
-              <li>
-                <strong
-                  >{use.kind === "defaults" ? "Goal defaults" : "Goal"}</strong
-                >
-                {#if use.goalTitle !== null}<span class="quiet">
-                    {use.goalTitle}</span
-                  >{/if}
-                — {use.position}{use.running ? " · running" : ""}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-    {/snippet}
-    {#snippet footer()}
-      <Button variant="quiet" onclick={() => (archiving = undefined)}
-        >Cancel</Button
-      >
-      <Button
-        variant="danger"
-        loading={prompts.indexBusy !== ""}
-        onclick={() => void archive()}>Archive</Button
-      >
-    {/snippet}
-  </Modal>
+  <ArchiveDefinitionDialog
+    {app}
+    id={archiving.id}
+    version={archiving.version}
+    oncancel={() => (archiving = undefined)}
+    ondone={archived}
+  />
 {/if}
 
 <style>
@@ -602,12 +616,21 @@
     flex-direction: column;
     gap: 6px;
   }
+  /*
+   * M2: at 1024 px the row has about 577 px. The filter sizes to its content and never
+   * shrinks or clips; the search gives way first (down to 160 px), and below that the row
+   * wraps rather than pushing the page sideways.
+   */
   .tools-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
+    align-items: center;
   }
   .search {
+    flex: 0 1 280px;
     width: 280px;
+    min-width: 160px;
     max-width: 100%;
     padding: 6px 10px;
     border: 1px solid var(--border-muted);
@@ -657,12 +680,14 @@
   }
   .filter {
     display: inline-flex;
+    flex: none;
     border: 1px solid var(--border-muted);
     border-radius: 6px;
-    overflow: hidden;
   }
   .seg {
+    flex: none;
     padding: 5px 10px;
+    white-space: nowrap;
     border: none;
     background: none;
     color: var(--text-muted);

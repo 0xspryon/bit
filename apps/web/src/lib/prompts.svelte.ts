@@ -566,7 +566,12 @@ export class PromptsState {
     return undefined;
   }
 
-  /** Archives or restores a custom definition from the index, then reads it again. */
+  /**
+   * Archives or restores a custom definition — from the index or from its editor's ··· menu
+   * (slice 4a fix 1, decision 5) — then reads the index again. An editor open on it takes
+   * the answered record in place, without a new generation: the text did not change, so an
+   * unsaved draft in it stays.
+   */
   async archiveDefinition(
     targetId: string,
     id: string,
@@ -583,7 +588,15 @@ export class PromptsState {
         id,
         { version, archived },
       );
-      if (call._tag === "Ok") return true;
+      if (call._tag === "Ok") {
+        if (
+          this.itemTargetId === targetId &&
+          this.itemKey === itemKeyOf("definition", id) &&
+          this.item?.kind === "definition"
+        )
+          this.item = { kind: "definition", detail: call.value };
+        return true;
+      }
       if (call._tag === "Refused" && this.#unauthenticated(call.error))
         return false;
       this.indexActionDetail =
