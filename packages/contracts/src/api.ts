@@ -2724,8 +2724,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * One goal's conversation, replayed from the harness.
      *
      * The goal agent's prose, replayed from its harness session, and it is the **only** way
-     * a reloaded tab sees a word of it: operator messages and agent turns are not stored (the goal and planner flow's decision 15). What is durable is
-     * the graph the conversation moved — the rounds it woke, the intents those added, the
+     * a reloaded tab sees a word of it: operator messages and agent turns are not stored
+     * (the goal and planner flow's decision 15). What is durable is the graph the
+     * conversation moved — the rounds it woke, the intents those added, the
      * goal's own ending — and every one of those is on the same page from rows.
      *
      * `200` in every case. A goal nobody has talked to answers `source: "absent"`, and a
