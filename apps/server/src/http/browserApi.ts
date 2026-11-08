@@ -1358,6 +1358,64 @@ const fleetHandlers = HttpApiBuilder.group(
     // And the resolver holds the built harnesses — for OpenCode, a child process. One per
     // process, resolved here, for exactly the reason the two above are.
     const harnesses = yield* HarnessResolver;
+    /**
+     * A goal's planner channels, with each chat named by its harness title where it has one
+     * (fix 1: Overview names the chat as the design does, never by a bare session id). Asked
+     * of the harness after the rows, on the importer list's short budget: a harness that is
+     * down costs the titles and nothing else.
+     */
+    const titledChannels = (targetId: string, goalId: string) =>
+      Effect.gen(function* () {
+        const read = yield* withTargetStore(stores, targetId, (store) =>
+          Effect.all({
+            view: plannerChannelsView(store, goalId),
+            session: store.goalSession(goalId),
+          }),
+        ).pipe(Effect.orDie);
+        const ids = new Set<string>();
+        for (const note of read.view.notes)
+          if (note.harnessSessionId !== null) ids.add(note.harnessSessionId);
+        for (const question of read.view.questions)
+          for (const answer of [
+            ...(question.answer === null ? [] : [question.answer]),
+            ...question.earlierAnswers,
+          ])
+            if (answer.harnessSessionId !== null)
+              ids.add(answer.harnessSessionId);
+        const titles =
+          ids.size === 0
+            ? new Map<string, string>()
+            : yield* importerSessionTitles({
+                resolver: harnesses,
+                sessions: [...ids].map((harnessSessionId) => ({
+                  harnessSessionId,
+                  harnessInstanceId: read.session?.harnessInstanceId ?? null,
+                })),
+              });
+        const title = (id: string | null) =>
+          id === null ? null : (titles.get(id) ?? null);
+        return {
+          ...read.view,
+          notes: read.view.notes.map((note) => ({
+            ...note,
+            chatTitle: title(note.harnessSessionId),
+          })),
+          questions: read.view.questions.map((question) => ({
+            ...question,
+            answer:
+              question.answer === null
+                ? null
+                : {
+                    ...question.answer,
+                    chatTitle: title(question.answer.harnessSessionId),
+                  },
+            earlierAnswers: question.earlierAnswers.map((answer) => ({
+              ...answer,
+              chatTitle: title(answer.harnessSessionId),
+            })),
+          })),
+        } satisfies GoalPlannerChannelsView;
+      });
     /** Every configured harness instance as the browser sees it, ready or not. */
     const harnessViews = (): HarnessInstanceView[] =>
       harnesses.instances.map((listing): HarnessInstanceView => ({
@@ -4032,9 +4090,7 @@ const fleetHandlers = HttpApiBuilder.group(
       plannerChannels: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
-        return yield* withTargetStore(stores, row.targetId, (store) =>
-          plannerChannelsView(store, params.goalId),
-        ).pipe(Effect.orDie);
+        return yield* titledChannels(row.targetId, params.goalId);
       }),
 
       /**
@@ -4125,9 +4181,7 @@ const fleetHandlers = HttpApiBuilder.group(
           }
           return yield* Effect.die(failure);
         }
-        return yield* withTargetStore(stores, row.targetId, (store) =>
-          plannerChannelsView(store, params.goalId),
-        ).pipe(Effect.orDie);
+        return yield* titledChannels(row.targetId, params.goalId);
       }),
 
       /**

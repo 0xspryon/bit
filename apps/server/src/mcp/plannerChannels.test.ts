@@ -589,6 +589,53 @@ describe("planner questions", () => {
   });
 });
 
+describe("a retry after Reopen (fix 1, M3)", () => {
+  test("the old operation id is refused as a conflict and records nothing; a new one answers", async () => {
+    const questions = await read((store) => store.plannerQuestions(GOAL));
+    const first = questions.find((question) => question.number === 1);
+    expect(first?.state).toBe("open");
+    const retry = await goalAgent("answer_planner_question", {
+      operation_id: "op-a1",
+      question_id: first?.questionId,
+      answer: "Test account: workers may change it.",
+    });
+    expect(retry.isError).toBe(true);
+    expect(retry.data["reason"]).toBe("conflict");
+    expect(String(retry.data["detail"])).toContain("reopened");
+    expect(String(retry.data["detail"])).toContain("NEW operation_id");
+    const still = (await read((store) => store.plannerQuestions(GOAL))).find(
+      (question) => question.number === 1,
+    );
+    expect(still?.state).toBe("open");
+    expect(still?.answer).toBeNull();
+    const fresh = await goalAgent("answer_planner_question", {
+      operation_id: "op-a1-again",
+      question_id: first?.questionId,
+      answer: "Test account, confirmed again.",
+    });
+    expect(fresh.isError).toBe(false);
+    expect(fresh.data).toMatchObject({ state: "answered", replayed: false });
+    // And that one replays truthfully while it is still the current answer.
+    const replay = await goalAgent("answer_planner_question", {
+      operation_id: "op-a1-again",
+      question_id: first?.questionId,
+      answer: "Test account, confirmed again.",
+    });
+    expect(replay.data).toMatchObject({ state: "answered", replayed: true });
+  });
+
+  test("a replayed resolve reports the note's state as the row holds it", async () => {
+    const replay = await main("resolve_planner_note", {
+      operation_id: "op-r-ok",
+      note_id: seeded.beforeNote,
+      outcome: "adopted",
+      reason: "Became the export-route intent.",
+      intent_ids: [seeded.intentId],
+    });
+    expect(replay.data).toMatchObject({ outcome: "adopted", replayed: true });
+  });
+});
+
 describe("a note sent while a round runs", () => {
   test("send_planner_note answers waiting, its number, and the running round it will not reach", async () => {
     const sent = await goalAgent("send_planner_note", {

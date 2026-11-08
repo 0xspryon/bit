@@ -461,6 +461,13 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY a.answered_at, a.id`,
   });
 
+  const AnswerById = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ reopened_at: Schema.NullOr(Schema.Finite) }),
+    execute: (answerId) =>
+      sql`SELECT reopened_at FROM planner_question_answers WHERE id = ${answerId}`,
+  });
+
   const RoundQuestionCount = SqlSchema.findOne({
     Request: Schema.String,
     Result: Schema.Struct({ asked: Schema.Int }),
@@ -474,6 +481,8 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     answer: row.answer,
     confirmedBy: "operator",
     harnessSessionId: row.harness_session_id,
+    // Titles are the harness's, read by the route that shows them (never stored here).
+    chatTitle: null,
     answeredAt: row.answered_at,
     reopenedAt: row.reopened_at,
   });
@@ -675,7 +684,25 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       Effect.gen(function* () {
         const prior = yield* replayed(key, requestHash);
         const found = yield* inTx(QuestionById(input.questionId));
-        if (prior !== undefined && Option.isSome(found)) {
+        if (prior !== undefined) {
+          /*
+           * A retry answers with what is true **now** (fix 1, M3): the answer this operation
+           * recorded must still be the question's current one. After a Reopen it is an
+           * earlier answer, and reporting "answered" would claim a write that is no longer
+           * the record's — so the retry is refused and asks for a new operation id.
+           */
+          const recorded = yield* inTx(AnswerById(answerId));
+          const current =
+            Option.isSome(found) &&
+            found.value.state === "answered" &&
+            Option.isSome(recorded) &&
+            recorded.value.reopened_at === null;
+          if (!current || Option.isNone(found)) {
+            return yield* new ChannelWriteRefused({
+              reason: "conflict",
+              detail: `this operation_id recorded an answer that is no longer the question's: the operator reopened planner question ${Option.isSome(found) ? `#${String(found.value.number)}` : input.questionId} since, so it is open again and nothing was recorded now. Confirm the answer with the operator again, then call answer_planner_question with a NEW operation_id.`,
+            });
+          }
           return {
             questionId: input.questionId,
             number: found.value.number,
@@ -851,6 +878,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     text: row.text,
     intentIds: decodeList(row.intent_ids),
     harnessSessionId: row.harness_session_id,
+    chatTitle: null,
     sentAt: row.sent_at,
     state: row.state,
     resolution:
@@ -1084,12 +1112,19 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       Effect.gen(function* () {
         const prior = yield* replayed(key, requestHash);
         if (prior !== undefined) {
+          // The note's state as the row holds it now, never the one asked for (fix 1, M3).
           const left = yield* unresolvedRoundNotes(writer.roundId);
           const row = yield* inTx(NoteById(input.noteId));
+          if (Option.isNone(row) || row.value.state === "waiting") {
+            return yield* new ChannelWriteRefused({
+              reason: "conflict",
+              detail: `this operation_id's resolution of ${input.noteId} is not what the record holds now, so nothing is reported as resolved. Resolve the note again with a NEW operation_id.`,
+            });
+          }
           return {
             noteId: input.noteId,
-            number: Option.isSome(row) ? row.value.number : 0,
-            outcome: input.outcome,
+            number: row.value.number,
+            outcome: row.value.state,
             replayed: true,
             unresolved: left,
           };
@@ -1115,7 +1150,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
         if (Option.isNone(inRound)) {
           return yield* new ChannelWriteRefused({
             reason: "note_not_in_round",
-            detail: `note #${String(note.number)} was sent after this round started, so it is not this round's to resolve: it waits for the next round, which will list it. Resolve only the notes your briefing lists.`,
+            detail: `note #${String(note.number)} is not in this round's set of notes, which was fixed when the round opened, so it is not this round's to resolve: it waits for the next round, which will list it. Resolve only the notes your briefing lists.`,
           });
         }
         if (input.outcome === "adopted" && input.intentIds.length === 0) {

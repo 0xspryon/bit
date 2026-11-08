@@ -4164,15 +4164,16 @@ export const claudeCodeHarness = (
                    * See `answerHook` for what was measured and why the permission mode
                    * does not move.
                    *
-                   * Only for a session opened with `operatorQuestions` — today the importer's.
+                   * Only for a session opened with `operatorQuestions` — today the importer's
+                   * and the goal conversation's (goal-loop slice 4b: the goal chat draws the
+                   * dock and answers through `answerGoalQuestion`).
                    *
-                   * V2(chat): the goal conversation, a worker attempt and a planner round are
-                   * not offered the tool — nothing draws their questions yet, so one would
-                   * park the agent until the hook's day-long timeout. When the goal, planner
-                   * and worker chats are built on the shell (whose dock already takes any
-                   * session's question), open them with `operatorQuestions`, give them a route
-                   * to answer through, and their questions count in Needs you already (the
-                   * narration bus's `waiting`).
+                   * V2(chat): a worker attempt and a planner round are not offered the tool —
+                   * nothing draws their questions yet, so one would park the agent until the
+                   * hook's day-long timeout. When the planner and worker chats are built on
+                   * the shell (whose dock already takes any session's question), open them
+                   * with `operatorQuestions`, give them a route to answer through, and their
+                   * questions count in Needs you already (the narration bus's `waiting`).
                    */
                   ...(record.multiTurn && record.operatorQuestions
                     ? {

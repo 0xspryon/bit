@@ -66,6 +66,8 @@ export const PlannerQuestionAnswerView = Schema.Struct({
   confirmedBy: Schema.Literal("operator"),
   /** The goal-chat session it was settled in, when known. */
   harnessSessionId: Schema.NullOr(Schema.String),
+  /** That chat's title, as its harness names it, when it has one (fix 1). */
+  chatTitle: Schema.NullOr(Schema.String),
   answeredAt: EpochMillis,
   /** When the operator reopened the question, for an earlier answer; null for the current one. */
   reopenedAt: Schema.NullOr(EpochMillis),
@@ -139,6 +141,8 @@ export const PlannerNoteView = Schema.Struct({
   intentIds: Schema.Array(Schema.String),
   /** The goal-chat session it was sent from, when known. */
   harnessSessionId: Schema.NullOr(Schema.String),
+  /** That chat's title, as its harness names it, when it has one (fix 1). */
+  chatTitle: Schema.NullOr(Schema.String),
   sentAt: EpochMillis,
   state: PlannerNoteState,
   /** Set once a main agent resolved it, and only then. */

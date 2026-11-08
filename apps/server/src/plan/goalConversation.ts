@@ -1109,6 +1109,14 @@ const make = Effect.fnUntraced(function* () {
     } catch {
       uploadsFolder = undefined;
     }
+    // The goal's planner questions, so an Answer brief replays as bit's line naming its
+    // question (slice 4b fix 1, M2). A read that fails names none.
+    const asked = yield* Effect.result(
+      stores.open(input.targetId).pipe(
+        Effect.flatMap((store) => store.plannerQuestions(input.goalId)),
+        Effect.scoped,
+      ),
+    );
     const view = yield* goalConversationNarration({
       resolver,
       targetId: input.targetId,
@@ -1116,6 +1124,12 @@ const make = Effect.fnUntraced(function* () {
       recorded,
       liveSessionId: here?.sessionId,
       uploadsFolder,
+      plannerQuestions: new Map(
+        (asked._tag === "Success" ? asked.success : []).map((question) => [
+          question.questionId,
+          { number: question.number, question: question.question },
+        ]),
+      ),
       ...(input.limit === undefined ? {} : { limit: input.limit }),
       ...(input.fetchTimeout === undefined
         ? {}
@@ -1125,10 +1139,11 @@ const make = Effect.fnUntraced(function* () {
     // conversation it does not hold offers none: its request died with the old process.
     // V2(slice 6): read the transcript's last question as the importer does.
     if (here === undefined) return view;
-    const asked = yield* Effect.result(
+    const pending = yield* Effect.result(
       here.harness.pendingQuestions(here.sessionId),
     );
-    const newest = asked._tag === "Success" ? asked.success.at(-1) : undefined;
+    const newest =
+      pending._tag === "Success" ? pending.success.at(-1) : undefined;
     return {
       ...view,
       question:

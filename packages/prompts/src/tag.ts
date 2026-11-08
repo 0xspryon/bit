@@ -107,6 +107,13 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "answer-question",
 ]);
 
+/**
+ * Whether a kind's whole message is bit's — nothing of the operator's follows it — so a
+ * replay must never draw it as the operator's words (slice 4b fix 1, M2).
+ */
+export const isBitOnlyKind = (kind: BitMessageKind): boolean =>
+  BIT_ONLY_KINDS.has(kind);
+
 const OPENING = /^<bit_message kind="([A-Za-z.-]+)">\n/;
 
 const knownKind = (kind: string | undefined): BitMessageKind | undefined =>
