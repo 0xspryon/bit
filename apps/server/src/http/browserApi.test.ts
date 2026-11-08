@@ -1651,11 +1651,11 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       id: string;
       state: string;
     }>;
+    // The challenger is hidden until slice 4: not listed (fix 1, M3).
     expect(definitions.map((row) => [row.id, row.state])).toEqual([
       ["importer", "built_in"],
       ["goal-agent", "built_in"],
       ["main-agent", "built_in"],
-      ["challenger", "built_in"],
       ["worker", "built_in"],
     ]);
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
@@ -1800,6 +1800,103 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     );
     expect(unknown.status).toBe(404);
     expect(unknown.body["_tag"]).toBe("PromptNotFound");
+  });
+
+  test("hidden definitions and briefs are not found on read, save and reset (M3, L5)", async () => {
+    for (const path of [
+      `/targets/${targetId}/prompts/definitions/challenger`,
+      `/targets/${targetId}/prompts/definitions/quota-probe`,
+      `/targets/${targetId}/prompts/briefs/planner-notes`,
+      `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
+    ]) {
+      const brief = path.includes("/briefs/");
+      const responses = [
+        await read(await signedIn(path)),
+        await read(
+          await signedIn(path, {
+            method: "PUT",
+            body: brief
+              ? { version: 0, text: [{ kind: "text", text: "x" }] }
+              : { version: 0, description: "x", moments: {} },
+          }),
+        ),
+        await read(
+          await signedIn(`${path}/reset`, {
+            method: "POST",
+            body: { version: 0 },
+          }),
+        ),
+      ];
+      expect(
+        responses.map((response) => [
+          path,
+          response.status,
+          response.body["_tag"],
+        ]),
+      ).toEqual([
+        [path, 404, "PromptNotFound"],
+        [path, 404, "PromptNotFound"],
+        [path, 404, "PromptNotFound"],
+      ]);
+    }
+  });
+
+  test("Use bit's new text resets only the parts named, and a stale version is 409 (L10)", async () => {
+    const path = `/targets/${targetId}/prompts/definitions/importer`;
+    const before = await read(await signedIn(path));
+    const moments = before.body["moments"] as Record<
+      string,
+      ReadonlyArray<{ kind: string; text?: string }>
+    >;
+    const version = before.body["version"] as number;
+    const editedMoments = {
+      ...moments,
+      opening: (moments["opening"] ?? []).map((part, index) =>
+        index === 0 ? { ...part, text: `EDITED. ${part.text ?? ""}` } : part,
+      ),
+      resume: (moments["resume"] ?? []).map((part) =>
+        part.kind === "text"
+          ? { ...part, text: `${part.text ?? ""} Also.` }
+          : part,
+      ),
+    };
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version,
+          description: before.body["description"],
+          moments: editedMoments,
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body["parts"]).toEqual([
+      { part: "description", state: "built_in" },
+      { part: "opening", state: "edited" },
+      { part: "followUp", state: "built_in" },
+      { part: "resume", state: "edited" },
+    ]);
+    const stale = await read(
+      await signedIn(`${path}/reset`, {
+        method: "POST",
+        body: { version, parts: ["opening"] },
+      }),
+    );
+    expect(stale.status).toBe(409);
+    const reset = await read(
+      await signedIn(`${path}/reset`, {
+        method: "POST",
+        body: { version: saved.body["version"], parts: ["opening"] },
+      }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body["parts"]).toEqual([
+      { part: "description", state: "built_in" },
+      { part: "opening", state: "built_in" },
+      { part: "followUp", state: "built_in" },
+      { part: "resume", state: "edited" },
+    ]);
   });
 });
 

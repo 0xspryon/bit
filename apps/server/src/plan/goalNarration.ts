@@ -44,7 +44,7 @@
  *
  * So the framing is trimmed and the words are kept. **There is nothing to guess**: bit wraps
  * every message it sends in a `<bit_message kind="…">` tag and appends the operator's text
- * after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `splitBitMessage` is an
+ * after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `operatorWordsOf` is an
  * exact split however the target has edited the goal agent's text. The importer and round
  * replays recognise bit's messages the same way (goal-loop slice 3).
  *
@@ -59,7 +59,7 @@ import { Effect, type Duration } from "effect";
 import type { GoalConversationView } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
-import { splitBitMessage } from "@bit/prompts";
+import { operatorWordsOf } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import { projectReplay } from "../run/liveTranscript";
 
@@ -264,11 +264,14 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    * budget is spent on it. An entry bit did not tag is untouched — every entry but the
    * opener and a resume's first message. See this module's header.
    */
+  // `user` entries only, and every tag in one: Claude Code merges sends delivered together
+  // into one entry (L9).
   const trimmed = fetched.success.map((entry) => {
-    const message = splitBitMessage(entry.text);
+    const message =
+      entry.type === "user" ? operatorWordsOf(entry.text) : undefined;
     return message === undefined
       ? entry
-      : { ...entry, text: message.operatorText ?? message.framing };
+      : { ...entry, text: message.words ?? message.framing };
   });
   const framingOmitted = trimmed.some(
     (entry, index) => entry.text !== fetched.success[index]?.text,

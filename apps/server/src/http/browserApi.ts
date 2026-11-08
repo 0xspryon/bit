@@ -148,13 +148,7 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import {
-  briefRevision,
-  definitionRevision,
-  renderScopeBlock,
-  type BriefSpec,
-  type DefinitionSpec,
-} from "@bit/prompts";
+import { briefRevision, renderScopeBlock } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
@@ -168,6 +162,9 @@ import {
   checkBriefDraft,
   checkDefinitionDraft,
   definitionDetail,
+  draftParts,
+  noEdits,
+  partsWithout,
   importerAgentsFor,
   knownBrief,
   knownDefinition,
@@ -1236,16 +1233,13 @@ const fleetHandlers = HttpApiBuilder.group(
       );
     /** The revision seam's salt: empty in every real run. */
     const salt = config.promptRevisionSalt ?? "";
-    const definitionRevisionNow = (definition: DefinitionSpec) =>
-      definitionRevision(definition, salt);
-    const briefRevisionNow = (brief: BriefSpec) => briefRevision(brief, salt);
     const definitionOrRefuse = (id: string) => {
       const definition = knownDefinition(id);
       return definition === undefined
         ? Effect.fail(
             new PromptNotFound({
               record: id,
-              detail: `this server defines no agent definition '${id}'`,
+              detail: `this server has no agent definition '${id}' to show: it is not one bit defines, or bit does not offer it yet`,
             }),
           )
         : Effect.succeed(definition);
@@ -1256,7 +1250,7 @@ const fleetHandlers = HttpApiBuilder.group(
         ? Effect.fail(
             new PromptNotFound({
               record: id,
-              detail: `this server defines no brief '${id}'`,
+              detail: `this server sends no brief '${id}': it is not one bit defines, or the moment it is sent at does not exist yet`,
             }),
           )
         : Effect.succeed(brief);
@@ -2669,7 +2663,11 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalView(goal);
       }),
 
-      /** Target settings › Agents and › Briefs: where each text on this target comes from. */
+      /**
+       * Target settings › Agents and › Briefs: where each text on this target comes from.
+       * Hidden definitions and briefs are not listed; a row that cannot be read is listed
+       * as `unreadable` rather than failing the page.
+       */
       prompts: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* withTargetStore(stores, row.targetId, (store) =>
@@ -2677,7 +2675,7 @@ const fleetHandlers = HttpApiBuilder.group(
         ).pipe(Effect.orDie);
       }),
 
-      /** One agent definition, as its editor reads it. */
+      /** One agent definition, as its editor reads it. Hidden or unknown: 404. */
       agentDefinition: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const definition = yield* definitionOrRefuse(params.definitionId);
@@ -2689,10 +2687,10 @@ const fleetHandlers = HttpApiBuilder.group(
 
       /**
        * Saves this target's text for one definition over the version its editor started
-       * from (A10 T7). Every problem the checks find refuses it, naming each. A draft that is
-       * bit's text exactly is saved as a reset, so no edit that changes nothing is stored.
-       * The edit keeps the revision of bit's text it first started from, so a save does not
-       * silently clear "bit's text changed since your edit".
+       * from (A10 T7). Every problem the checks find refuses it, naming each. Each part is
+       * stored on its own (fix 1, M2): a part that is bit's text exactly follows bit, and an
+       * edited part keeps the revision of bit's text it first started from, so a save does
+       * not silently clear "bit's text changed since your edit".
        */
       saveAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
@@ -2707,39 +2705,23 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
-            if (checked.isBuiltIn) {
-              const current = yield* store.definitionEdit(
-                row.targetId,
-                definition.id,
-              );
-              // Nothing to reset and nothing edited: bit's text, as it already was.
-              if (current === undefined && payload.version === 0)
-                return undefined;
-              return yield* store.resetDefinitionEdit(
-                row.targetId,
-                definition.id,
-                definition.role,
-                payload.version,
-              );
-            }
             const current = yield* store.definitionEdit(
               row.targetId,
               definition.id,
             );
+            const parts = draftParts(definition, checked, current, salt);
+            // Nothing edited and nothing to clear: bit's text, as it already was.
+            if (
+              noEdits(parts) &&
+              current === undefined &&
+              payload.version === 0
+            )
+              return undefined;
             return yield* store.saveDefinitionEdit(
               row.targetId,
               definition.id,
-              {
-                role: definition.role,
-                description: checked.description,
-                moments: checked.moments,
-                basedOnRevision:
-                  current?.moments !== null &&
-                  current?.moments !== undefined &&
-                  current.basedOnRevision !== null
-                    ? current.basedOnRevision
-                    : definitionRevisionNow(definition),
-              },
+              definition.role,
+              parts,
               payload.version,
             );
           }),
@@ -2747,22 +2729,41 @@ const fleetHandlers = HttpApiBuilder.group(
         return definitionDetail(row.targetId, definition, saved, salt);
       }),
 
-      /** Reset to built-in, or Use bit's new text: bit's text over this target's edit. */
+      /**
+       * Reset to built-in (every part), or Use bit's new text (`parts`: the parts bit
+       * changed): those parts take bit's text, the rest keep their edits. Guarded by the
+       * version like a save, and it never reads the row's text, so it also overwrites a row
+       * that cannot be read.
+       */
       resetAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const definition = yield* definitionOrRefuse(params.definitionId);
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.resetDefinitionEdit(
-            row.targetId,
-            definition.id,
-            definition.role,
-            payload.version,
-          ),
+          Effect.gen(function* () {
+            if (payload.parts === undefined)
+              return yield* store.resetDefinitionEdit(
+                row.targetId,
+                definition.id,
+                definition.role,
+                payload.version,
+              );
+            const current = yield* store.definitionEdit(
+              row.targetId,
+              definition.id,
+            );
+            return yield* store.saveDefinitionEdit(
+              row.targetId,
+              definition.id,
+              definition.role,
+              partsWithout(current, payload.parts),
+              payload.version,
+            );
+          }),
         ).pipe(promptRefusal);
         return definitionDetail(row.targetId, definition, saved, salt);
       }),
 
-      /** One brief, as its editor reads it. */
+      /** One brief, as its editor reads it. Hidden or unknown: 404. */
       brief: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const brief = yield* briefOrRefuse(params.briefId);
@@ -2800,13 +2801,9 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               brief.id,
               {
-                text: checked.text,
+                value: checked.text,
                 basedOnRevision:
-                  current?.text !== null &&
-                  current?.text !== undefined &&
-                  current.basedOnRevision !== null
-                    ? current.basedOnRevision
-                    : briefRevisionNow(brief),
+                  current?.text?.basedOnRevision ?? briefRevision(brief, salt),
               },
               payload.version,
             );
@@ -2815,7 +2812,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return briefDetail(row.targetId, brief, saved, salt);
       }),
 
-      /** bit's text over this target's edit of one brief. */
+      /** bit's text over this target's edit of one brief, readable or not. */
       resetBrief: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const brief = yield* briefOrRefuse(params.briefId);

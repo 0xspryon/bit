@@ -41,6 +41,7 @@ import {
 import {
   IMPORTER_OPENING,
   IMPORTER_RESUME,
+  importerFollowUpMessage,
   importerOpeningMessage,
   importerResumeMessage,
   untagged,
@@ -355,6 +356,28 @@ describe("the operator's words, with this server's framing taken off", () => {
       ],
     });
     expect(bodies(view)).toEqual(["first ask", "first answer", "second ask"]);
+  });
+
+  test("two tagged follow-ups Claude Code merged into one entry are both trimmed (L9)", async () => {
+    const framing = [{ kind: "text" as const, text: "Cite every page." }];
+    const merged = [
+      importerFollowUpMessage(framing, "first ask"),
+      importerFollowUpMessage(framing, "second ask"),
+    ].join("\n");
+    const view = await read({
+      messages: [entry({ type: "user", text: merged })],
+    });
+    expect(bodies(view)).toEqual(["first ask\nsecond ask"]);
+    expect(view.note).toContain("Your messages are shown as you wrote them");
+  });
+
+  test("an importer's reply quoting bit's tag is not trimmed: only user entries are", async () => {
+    const quoted = importerFollowUpMessage(
+      [{ kind: "text", text: "F" }],
+      "words",
+    );
+    const view = await read({ messages: [entry({ text: quoted })] });
+    expect(bodies(view)).toEqual([quoted]);
   });
 
   test("a later message travels verbatim and is left exactly as it is", async () => {

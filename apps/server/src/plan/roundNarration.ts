@@ -50,7 +50,7 @@ import type { RoundNarration } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
-import { isBitMessage, splitBitMessage } from "@bit/prompts";
+import { bitMessagePieces, operatorWordsOf } from "@bit/prompts";
 import type { StoredRound } from "../persistence/store";
 import { projectReplay } from "../run/liveTranscript";
 
@@ -241,7 +241,8 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     // cannot match either. Nothing here guesses: an entry that is not our prompt is kept,
     // including every steer.
     (entry) =>
-      entry.type === "user" && isBitMessage(entry.text, "planner-round"),
+      entry.type === "user" &&
+      (operatorWordsOf(entry.text)?.kinds.includes("planner-round") ?? false),
   );
   const withoutPrompt = (
     promptAt < 0
@@ -251,12 +252,16 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
           ...fetched.success.slice(promptAt + 1),
         ]
   ).map((entry) => {
-    // A steer reads as it did before the tag: its words, without the envelope.
-    const steer =
-      entry.type === "user" ? splitBitMessage(entry.text) : undefined;
-    return steer?.kind === "planner-steer"
-      ? { ...entry, text: steer.framing }
-      : entry;
+    // A steer reads as it did before the tag: its words, without the envelope — every
+    // steer in an entry Claude Code merged from several.
+    const pieces = entry.type === "user" ? bitMessagePieces(entry.text) : [];
+    if (!pieces.some((piece) => piece.kind === "bit")) return entry;
+    return {
+      ...entry,
+      text: pieces
+        .map((piece) => (piece.kind === "bit" ? piece.framing : piece.text))
+        .join("\n"),
+    };
   });
   const promptOmitted = promptAt >= 0;
   const { items, blank } = projectReplay({

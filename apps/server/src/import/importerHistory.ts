@@ -59,7 +59,7 @@
  *
  * So the framing is trimmed and the words are kept, and **there is nothing to guess**: bit
  * wraps every message it sends in a `<bit_message kind="…">` tag and appends the operator's
- * text after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `splitBitMessage` is
+ * text after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `operatorWordsOf` is
  * an exact split, whatever the target's edited text says. It is the same technique the goal
  * and round replays use, for the same reason (goal-loop slice 3; before it each surface
  * matched a delimiter line of its own text).
@@ -81,7 +81,7 @@ import {
 } from "@bit/contracts";
 import { Effect, type Duration } from "effect";
 
-import { splitBitMessage, type ImporterPromptInput } from "@bit/prompts";
+import { operatorWordsOf, type ImporterPromptInput } from "@bit/prompts";
 import { agentById, type AgentDefinition } from "../agent/registry";
 import {
   SESSION_NOT_FOUND_TAG,
@@ -637,17 +637,19 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
    * unless the target wrote follow-up framing. An import started from links alone has no
    * operator words after its tag, and its framing is shown untagged, as before the tag.
    */
-  const split = fetched.success.map((entry) => splitBitMessage(entry.text));
+  // `user` entries only: an assistant quoting a tag back is not bit speaking. Every tag in
+  // an entry counts — Claude Code merges sends delivered together into one entry (L9).
+  const split = fetched.success.map((entry) =>
+    entry.type === "user" ? operatorWordsOf(entry.text) : undefined,
+  );
   const trimmed = fetched.success.map((entry, index) => {
     const message = split[index];
     if (message === undefined) return entry;
     // An opener started from links alone carries no words of the operator's: its framing
     // is shown, untagged, as it was before the tag existed.
-    return { ...entry, text: message.operatorText ?? message.framing };
+    return { ...entry, text: message.words ?? message.framing };
   });
-  const framingOmitted = split.some(
-    (message) => message?.operatorText !== undefined,
-  );
+  const framingOmitted = split.some((message) => message?.words !== undefined);
   /*
    * The conversation as the live stream's own items (A6 F10): the operator's words, the
    * importer's replies, thinking, tool calls and their results — the importer's whole job is

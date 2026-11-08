@@ -962,8 +962,11 @@ export const makeConversations = <
       urgency: SteerUrgency,
       uploads?: readonly ReadUpload[],
     ) {
-      const extra = yield* hooks.delivering(entry, text);
+      // The framing first: a follow-up refused because the target's text could not be read
+      // must not have widened anything (`delivering` adds an importer's pages). Only once
+      // there is a message to send is the owner's widening done, then the send.
       const framed = yield* binding.followUp(entry, text);
+      const extra = yield* hooks.delivering(entry, text);
       const delivered = yield* Effect.result(
         sessions.deliver(entry, framed, urgency, uploads),
       );
