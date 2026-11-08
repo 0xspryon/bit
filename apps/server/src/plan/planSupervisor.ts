@@ -152,7 +152,6 @@ import { GoalConversations } from "./goalConversation";
 export const DEFAULT_ROUND_BUDGET: number =
   literalDefault("plannerRoundBudget");
 
-
 /**
  * How many settled rounds are kept for a stop response to report.
  *
@@ -563,7 +562,6 @@ export class PlanSupervisor extends Context.Service<
   );
 }
 
-
 /** One stage of a round's chain, as the supervisor runs it. */
 interface StagePlan {
   /** 1-based, in chain order. */
@@ -818,7 +816,11 @@ const make = Effect.fnUntraced(function* (options?: {
         plan.kind === "main" && input.model !== undefined
           ? input.model
           : (plan.agent.pill.model ?? harness.instance.defaultModel);
-      const thinking = thinkingOptions(harness, model, plan.agent.pill.thinking);
+      const thinking = thinkingOptions(
+        harness,
+        model,
+        plan.agent.pill.thinking,
+      );
       if (thinking.dropped.length > 0) {
         yield* Effect.logWarning(
           "a planner stage's thinking level is not one its model offers; it runs without one",
@@ -1009,14 +1011,16 @@ const make = Effect.fnUntraced(function* (options?: {
             directory: planning,
           }),
           () =>
-            harness.unregisterMcpServer(session.id, serverName).pipe(
-              Effect.catch((failure) =>
-                Effect.logWarning(
-                  "a harness would not take back a stage's MCP registration; the credential behind it is revoked either way",
-                  { roundId, server: serverName, detail: failure.message },
+            harness
+              .unregisterMcpServer(session.id, serverName)
+              .pipe(
+                Effect.catch((failure) =>
+                  Effect.logWarning(
+                    "a harness would not take back a stage's MCP registration; the credential behind it is revoked either way",
+                    { roundId, server: serverName, detail: failure.message },
+                  ),
                 ),
               ),
-            ),
         ),
       );
       if (registered._tag === "Failure")
@@ -1476,7 +1480,10 @@ const make = Effect.fnUntraced(function* (options?: {
       agent,
     }));
     const main = stages.at(-1);
-    if (main === undefined || main.agent.definitionId !== MAIN_AGENT_DEFINITION_ID) {
+    if (
+      main === undefined ||
+      main.agent.definitionId !== MAIN_AGENT_DEFINITION_ID
+    ) {
       return yield* new PlanRefused({
         reason: "store_unavailable",
         detail: `goal ${input.goalId}'s planner chain does not end in its main agent, so no round was opened`,

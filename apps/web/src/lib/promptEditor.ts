@@ -50,7 +50,9 @@ export const definitionSearchText = (
   role: PromptRole,
   description: string,
 ): string => {
-  const definition = builtInDefinition(id);
+  const definition = builtInDefinition(
+    id.startsWith("challenger-") ? "challenger" : id,
+  );
   const words = (definition?.moments ?? []).flatMap((moment) =>
     moment.builtIn.flatMap((part) => (part.kind === "text" ? [part.text] : [])),
   );

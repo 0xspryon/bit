@@ -25,6 +25,7 @@
  * rather than leaving the page waiting for an answer nothing will send.
  */
 
+import type { DefinitionAction } from "./modelPill";
 import {
   droppedModelOptionIds,
   explicitModelOptionSelections,
@@ -3692,6 +3693,19 @@ export class App {
       page === "agents" ? "definition" : "brief",
       this.targetSettingsItem,
     );
+  }
+
+  /**
+   * A challenger's definition menu asked to edit its definition, or for a new one (A10 T1):
+   * Target settings › Agents, on the definition's editor or with New agent definition open.
+   */
+  definitionAction(action: DefinitionAction) {
+    if (action.kind === "edit") {
+      this.openTargetSettings("agents", action.id);
+      return;
+    }
+    this.prompts.newDefinitionRequested = true;
+    this.openTargetSettings("agents");
   }
 
   /** Target settings' path on the open target, for links that also have an `href`. */

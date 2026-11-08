@@ -338,7 +338,8 @@ export const AddIntentArgs = Schema.Struct({
       "The draft this intent promotes, from read_drafts. Omit for a direction no draft named.",
   }),
   note: Schema.optional(Schema.String).annotate({
-    description: "What you kept or changed from the draft, in a sentence or two.",
+    description:
+      "What you kept or changed from the draft, in a sentence or two.",
   }),
   needs_approval: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -1011,80 +1012,78 @@ export const observationWire = (
  * credential names.
  */
 export const graphReads = (stores: TargetStores["Service"]) => ({
-    list_intents: Effect.fn("list_intents")(function* (
+  list_intents: Effect.fn("list_intents")(function* (
     input: typeof ListIntentsArgs.Type,
   ) {
-      const caller = yield* planningCaller();
-      const all = yield* onCallersStore(stores, caller.targetId, (store) =>
-        store.intentsForGoal(caller.goalId),
-      );
-      const wanted =
-        input.include_finished === true
-          ? all
-          : all.filter((intent) =>
-              LIVE_INTENT_STATUSES.includes(intent.status),
-            );
-      return {
-        goal_id: caller.goalId,
-        intents: wanted.map((intent) => ({
-          intent_id: intent.intentId,
-          question: intent.question,
-          status: intent.status,
-          anchored_to: intent.anchoredTo,
-          addresses_dimension: intent.addressesDimension,
-          attempts: intent.attemptCount,
-        })),
-        finished_omitted: all.length - wanted.length,
-      };
-    }),
+    const caller = yield* planningCaller();
+    const all = yield* onCallersStore(stores, caller.targetId, (store) =>
+      store.intentsForGoal(caller.goalId),
+    );
+    const wanted =
+      input.include_finished === true
+        ? all
+        : all.filter((intent) => LIVE_INTENT_STATUSES.includes(intent.status));
+    return {
+      goal_id: caller.goalId,
+      intents: wanted.map((intent) => ({
+        intent_id: intent.intentId,
+        question: intent.question,
+        status: intent.status,
+        anchored_to: intent.anchoredTo,
+        addresses_dimension: intent.addressesDimension,
+        attempts: intent.attemptCount,
+      })),
+      finished_omitted: all.length - wanted.length,
+    };
+  }),
 
-    list_observations: Effect.fn("list_observations")(function* () {
-      const caller = yield* planningCaller();
-      const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-        Effect.all({
-          observations: store.observationsForGoal(caller.goalId),
-          sequence: store.currentSequence,
-        }),
-      );
-      return {
-        goal_id: caller.goalId,
-        graph_sequence: read.sequence,
-        // Sorted here rather than trusted from the statement, so "oldest first" — which
-        // is what a planner reads the sequence numbers against — is a property of this
-        // handler.
-        observations: [...read.observations]
-          .sort((left, right) => left.sequence - right.sequence)
-          .map(observationWire),
-      };
-    }),
+  list_observations: Effect.fn("list_observations")(function* () {
+    const caller = yield* planningCaller();
+    const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+      Effect.all({
+        observations: store.observationsForGoal(caller.goalId),
+        sequence: store.currentSequence,
+      }),
+    );
+    return {
+      goal_id: caller.goalId,
+      graph_sequence: read.sequence,
+      // Sorted here rather than trusted from the statement, so "oldest first" — which
+      // is what a planner reads the sequence numbers against — is a property of this
+      // handler.
+      observations: [...read.observations]
+        .sort((left, right) => left.sequence - right.sequence)
+        .map(observationWire),
+    };
+  }),
 
-    list_open_questions: Effect.fn("list_open_questions")(function* () {
-      const caller = yield* planningCaller();
-      const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-        Effect.all({
-          observations: store.observationsForGoal(caller.goalId),
-          dimensions: store.dimensionsForGoal(caller.goalId),
-          links: store.dimensionLinksForGoal(caller.goalId),
-          schedules: store.dimensionSchedulesForGoal(caller.goalId),
-          sequence: store.currentSequence,
-        }),
-      );
-      return {
-        goal_id: caller.goalId,
-        graph_sequence: read.sequence,
-        // The briefing's own derivation, reused rather than reimplemented: the
-        // de-duplication across a goal's intents is a join over these four reads, and a
-        // second implementation of it is how a tool and a briefing come to disagree
-        // about whether a question is still open. `includedIds` defaults to every
-        // observation handed in, which for a goal is all of them.
-        questions: openQuestionsOf(
-          read.observations,
-          read.dimensions,
-          read.links,
-          read.schedules,
-        ).map(questionWire),
-      };
-    }),
+  list_open_questions: Effect.fn("list_open_questions")(function* () {
+    const caller = yield* planningCaller();
+    const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+      Effect.all({
+        observations: store.observationsForGoal(caller.goalId),
+        dimensions: store.dimensionsForGoal(caller.goalId),
+        links: store.dimensionLinksForGoal(caller.goalId),
+        schedules: store.dimensionSchedulesForGoal(caller.goalId),
+        sequence: store.currentSequence,
+      }),
+    );
+    return {
+      goal_id: caller.goalId,
+      graph_sequence: read.sequence,
+      // The briefing's own derivation, reused rather than reimplemented: the
+      // de-duplication across a goal's intents is a join over these four reads, and a
+      // second implementation of it is how a tool and a briefing come to disagree
+      // about whether a question is still open. `includedIds` defaults to every
+      // observation handed in, which for a goal is all of them.
+      questions: openQuestionsOf(
+        read.observations,
+        read.dimensions,
+        read.links,
+        read.schedules,
+      ).map(questionWire),
+    };
+  }),
 });
 
 export const PlannerToolkitLayer = PlannerToolkit.toLayer(
@@ -1102,43 +1101,51 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             stores,
             caller.targetId,
             (store) =>
-              store.addRoundIntent(caller, {
-                operationId: input.operation_id,
-                goalId: caller.goalId,
-                // Derived, never minted. See `derivedIntentId` for why a fresh id would
-                // make every retry a conflict.
-                intentId: derivedIntentId(
-                  caller.callerScope,
-                  input.operation_id,
+              store
+                .addRoundIntent(
+                  caller,
+                  {
+                    operationId: input.operation_id,
+                    goalId: caller.goalId,
+                    // Derived, never minted. See `derivedIntentId` for why a fresh id would
+                    // make every retry a conflict.
+                    intentId: derivedIntentId(
+                      caller.callerScope,
+                      input.operation_id,
+                    ),
+                    question: input.question,
+                    anchorObservationIds: input.anchor_observation_ids,
+                    addressesDimension: input.addresses_dimension,
+                    // Forwarded only when present, so an absent suggestion stays absent in the
+                    // store rather than becoming an empty opinion.
+                    ...(input.suggested_instance_id === undefined
+                      ? {}
+                      : { suggestedInstanceId: input.suggested_instance_id }),
+                    ...(input.suggested_model === undefined
+                      ? {}
+                      : { suggestedModel: input.suggested_model }),
+                    ...(input.suggested_model_options === undefined
+                      ? {}
+                      : {
+                          suggestedModelOptions: input.suggested_model_options,
+                        }),
+                  },
+                  {
+                    draftId: input.from_draft_id ?? null,
+                    note: input.note ?? null,
+                    needsApproval: input.needs_approval ?? false,
+                    approvalReason: input.approval_reason ?? null,
+                    workerStages: input.worker_stages ?? [],
+                  },
+                )
+                .pipe(
+                  Effect.flatMap((added) =>
+                    Effect.map(store.intent(added.intentId), (stored) => ({
+                      ...added,
+                      status: stored?.status ?? "open",
+                    })),
+                  ),
                 ),
-                question: input.question,
-                anchorObservationIds: input.anchor_observation_ids,
-                addressesDimension: input.addresses_dimension,
-                // Forwarded only when present, so an absent suggestion stays absent in the
-                // store rather than becoming an empty opinion.
-                ...(input.suggested_instance_id === undefined
-                  ? {}
-                  : { suggestedInstanceId: input.suggested_instance_id }),
-                ...(input.suggested_model === undefined
-                  ? {}
-                  : { suggestedModel: input.suggested_model }),
-                ...(input.suggested_model_options === undefined
-                  ? {}
-                  : { suggestedModelOptions: input.suggested_model_options }),
-              }, {
-                draftId: input.from_draft_id ?? null,
-                note: input.note ?? null,
-                needsApproval: input.needs_approval ?? false,
-                approvalReason: input.approval_reason ?? null,
-                workerStages: input.worker_stages ?? [],
-              }).pipe(
-                Effect.flatMap((added) =>
-                  Effect.map(store.intent(added.intentId), (stored) => ({
-                    ...added,
-                    status: stored?.status ?? "open",
-                  })),
-                ),
-              ),
           );
           return {
             intent_id: added.intentId,

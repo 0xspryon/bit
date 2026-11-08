@@ -173,29 +173,32 @@ export const challengerOpeningText = (
 ) => {
   if (definitionId === CHALLENGER_DEFINITION_ID)
     return definitionText(store, targetId, definitionId, "opening");
-  return Effect.flatMap(store.definitionEdit(targetId, definitionId), (edit) => {
-    const spec = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
-    if (edit === undefined || edit.role !== "challenger")
-      return unreadable(
-        "agent_definition_edits",
-        definitionId,
-        "no custom challenger of that name exists on this target",
-      );
-    if (edit.unreadable !== undefined)
-      return unreadable(
-        "agent_definition_edits",
-        definitionId,
-        edit.unreadable,
-      );
-    const stored = edit.moments.opening?.value;
-    if (stored === undefined)
-      return unreadable(
-        "agent_definition_edits",
-        definitionId,
-        "the custom challenger has no opening text",
-      );
-    return Effect.succeed(inStep(stored, spec));
-  });
+  return Effect.flatMap(
+    store.definitionEdit(targetId, definitionId),
+    (edit) => {
+      const spec = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
+      if (edit === undefined || edit.role !== "challenger")
+        return unreadable(
+          "agent_definition_edits",
+          definitionId,
+          "no custom challenger of that name exists on this target",
+        );
+      if (edit.unreadable !== undefined)
+        return unreadable(
+          "agent_definition_edits",
+          definitionId,
+          edit.unreadable,
+        );
+      const stored = edit.moments.opening?.value;
+      if (stored === undefined)
+        return unreadable(
+          "agent_definition_edits",
+          definitionId,
+          "the custom challenger has no opening text",
+        );
+      return Effect.succeed(inStep(stored, spec));
+    },
+  );
 };
 
 export const briefText = (
@@ -533,7 +536,10 @@ export const newDefinitionProblems = (
   edits: readonly StoredDefinitionEdit[],
 ):
   | { readonly _tag: "ok"; readonly id: string }
-  | { readonly _tag: "invalid"; readonly problems: readonly PromptProblem[] } => {
+  | {
+      readonly _tag: "invalid";
+      readonly problems: readonly PromptProblem[];
+    } => {
   const problems: PromptProblem[] = [];
   const slugProblem = definitionSlugProblem(draft.slug);
   const id = `${CHALLENGER_PREFIX}${draft.slug}`;
@@ -577,7 +583,9 @@ export const newDefinitionProblems = (
       name: "copyFrom",
       message: `'${draft.copyFrom}' is not a challenger this target has to copy from.`,
     });
-  return problems.length > 0 ? { _tag: "invalid", problems } : { _tag: "ok", id };
+  return problems.length > 0
+    ? { _tag: "invalid", problems }
+    : { _tag: "ok", id };
 };
 
 /** Where a definition is used: Goal defaults' chain and each open goal's (A10 T8). */
@@ -908,8 +916,7 @@ export const agentDefinitionsFor = (
       ...BUILT_IN_GOAL_AGENT_DEFINITIONS.map((definition) => ({
         ...definition,
         description:
-          byId.get(definition.id)?.description?.value ??
-          definition.description,
+          byId.get(definition.id)?.description?.value ?? definition.description,
       })),
       // This target's custom challengers (goal-loop slice 4a). An archived one is listed
       // too, so a chain that already names it stays valid; pickers leave it out.

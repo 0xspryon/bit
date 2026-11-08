@@ -483,8 +483,7 @@ export interface StageMessageInput {
   readonly round: RoundPromptInput;
   /** A challenger's one-line brief and its stage number. */
   readonly challenger?:
-    | Pick<ChallengerPromptInput, "stage" | "challengerBrief">
-    | undefined;
+    Pick<ChallengerPromptInput, "stage" | "challengerBrief"> | undefined;
   /** Every earlier stage's drafts, rendered (`renderDrafts`); unused by the first stage. */
   readonly drafts: string;
 }

@@ -231,7 +231,11 @@ class Seeded extends Context.Service<
             {
               definitionId: "challenger",
               brief: "Narrow it.",
-              pill: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+              pill: {
+                harness: "opencode",
+                model: "gpt-6.1-terra",
+                thinking: null,
+              },
             },
             {
               definitionId: "main-agent",
@@ -931,7 +935,6 @@ describe("a round's reads may be broad and its writes are not", () => {
   });
 });
 
-
 /* ── The challenger endpoint (goal-loop slice 4a) ────────────────────────────── */
 
 const callChallenger = async (
@@ -996,10 +999,11 @@ describe("a challenger stage's grant is its tool list", () => {
       },
       challengerToken,
     );
-    const result = response.body?.["result"] as { isError?: boolean } | undefined;
-    expect(response.body?.["error"] !== undefined || result?.isError === true).toBe(
-      true,
-    );
+    const result = response.body?.["result"] as
+      { isError?: boolean } | undefined;
+    expect(
+      response.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
     const after = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
         store.intentsForGoal(GOAL_CHAIN),

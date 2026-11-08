@@ -88,7 +88,8 @@ const SAMPLE_DRAFTS = renderDrafts([
         thesis: "Redeeming SAVE10 in two carts at once applies it twice.",
         conditions: "buyer-a, two carts, both redeem requests within 50 ms",
         requests: "POST /cart/{id}/coupon twice in parallel, then GET /orders",
-        whyNew: "int-8 sends both requests to one cart; nobody tried two carts.",
+        whyNew:
+          "int-8 sends both requests to one cart; nobody tried two carts.",
         suggestions: [
           {
             stage: 2,
@@ -241,7 +242,8 @@ export const definitionScenarios = (
           goalId: SAMPLE_GOAL_ID,
           budget: 5,
           stage: 2,
-          challengerBrief: "Narrow each draft to one endpoint and one condition.",
+          challengerBrief:
+            "Narrow each draft to one endpoint and one condition.",
           scopeBlock: SAMPLE_SCOPE_BLOCK,
         }),
       },
@@ -280,7 +282,8 @@ export const briefScenarios = (
       {
         id: "sample-stage",
         label: "Sample stage",
-        detail: "Sample goal · round 4, stage 3: two earlier stages, one draft.",
+        detail:
+          "Sample goal · round 4, stage 3: two earlier stages, one draft.",
         values: challengerStageBriefValues({
           briefing: SAMPLE_BRIEFING,
           drafts: SAMPLE_DRAFTS,

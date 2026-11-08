@@ -528,7 +528,9 @@ describe("the operator's moves on what the planner decided", () => {
         const before = yield* store.intentsForGoal("g");
         yield* store.approveIntent(HOST, "int-p");
         yield* store.reopenIntent(HOST, "int-c");
-        const refused = yield* Effect.result(store.approveIntent(HOST, "int-c"));
+        const refused = yield* Effect.result(
+          store.approveIntent(HOST, "int-c"),
+        );
         const after = yield* store.intentsForGoal("g");
         const goal = yield* store.loadGoal("g");
         return { before, after, refused, goal };

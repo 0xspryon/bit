@@ -265,11 +265,7 @@ export class RoundIntentRefused extends Schema.TaggedError<RoundIntentRefused>()
  * scope string it is attributed under.
  */
 export type CallerContext =
-  | AttemptCaller
-  | RoundCaller
-  | ChallengerCaller
-  | GoalCaller
-  | ImporterCaller;
+  AttemptCaller | RoundCaller | ChallengerCaller | GoalCaller | ImporterCaller;
 
 /**
  * A worker attempt: one execution of one intent.
@@ -4482,7 +4478,9 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
           for (const attemptId of input.attemptIds) {
-            const found = yield* sql<{ goal_id: string }>`SELECT intents.goal_id AS goal_id
+            const found = yield* sql<{
+              goal_id: string;
+            }>`SELECT intents.goal_id AS goal_id
                 FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
                WHERE attempts.id = ${attemptId}`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
@@ -6959,7 +6957,8 @@ const makeStore = Effect.fnUntraced(function* () {
     verdict: { readonly nothingNew: boolean | null; readonly streak: number },
   ) =>
     Effect.gen(function* () {
-      if (before.chain === null || verdict.nothingNew !== true) return undefined;
+      if (before.chain === null || verdict.nothingNew !== true)
+        return undefined;
       const chain = Option.getOrUndefined(decodeRoundChain(before.chain));
       if (chain === undefined || verdict.streak < chain.endAsNotMetAfter)
         return undefined;

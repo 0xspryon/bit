@@ -628,7 +628,11 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
   ) => {
     const key = `${writer.callerScope}:save_draft:${input.operationId}`;
     const requestHash = hashOf({ scope: writer.callerScope, input });
-    const draftId = derivedChainId("drf", writer.callerScope, input.operationId);
+    const draftId = derivedChainId(
+      "drf",
+      writer.callerScope,
+      input.operationId,
+    );
     return transaction(
       Effect.gen(function* () {
         const prior = yield* replayed(key, requestHash);

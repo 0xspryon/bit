@@ -255,8 +255,7 @@ export const definitionSlugProblem = (slug: string): string | undefined => {
     return `At most ${String(MAX_DEFINITION_SLUG_CHARS)} characters.`;
   if (!/^[a-z0-9-]*$/.test(slug))
     return "Only lowercase letters, numbers and hyphens.";
-  if (!DEFINITION_SLUG.test(slug))
-    return "No hyphen at the start or the end.";
+  if (!DEFINITION_SLUG.test(slug)) return "No hyphen at the start or the end.";
   return undefined;
 };
 

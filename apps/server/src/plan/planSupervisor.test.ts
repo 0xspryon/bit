@@ -1844,7 +1844,9 @@ describe("stopping a round", () => {
     expect(outcome.stopped.roundId).toBe(outcome.started.roundId);
     // We asked the harness to stop, which is what makes `interrupted` first-hand rather
     // than an inference from silence.
-    expect(recorder.interrupts).toContain(outcome.started.harnessSessionId ?? "");
+    expect(recorder.interrupts).toContain(
+      outcome.started.harnessSessionId ?? "",
+    );
     expect(recorder.unregistrations.map((entry) => entry.name)).toContain(
       `bit-${outcome.started.roundId}-s1`,
     );
@@ -2503,7 +2505,6 @@ describe("steering the round that is live on a goal", () => {
   });
 });
 
-
 /* ── The chain (goal-loop slice 4a) ──────────────────────────────────────────── */
 
 describe("a round runs its chain", () => {
@@ -2589,15 +2590,21 @@ describe("a round runs its chain", () => {
         const two = yield* runningStage(started.roundId, 2);
         const firstGrantAfter = yield* credentials.resolve(bearerOf(0));
         yield* saveAs(bearerOf(1), "second-thesis");
-        yield* release(two.find((stage) => stage.stage === 2)?.harnessSessionId ?? null);
+        yield* release(
+          two.find((stage) => stage.stage === 2)?.harnessSessionId ?? null,
+        );
         const three = yield* runningStage(started.roundId, 3);
         const mainGrant = yield* credentials.resolve(bearerOf(2));
-        yield* release(three.find((stage) => stage.stage === 3)?.harnessSessionId ?? null);
+        yield* release(
+          three.find((stage) => stage.stage === 3)?.harnessSessionId ?? null,
+        );
         yield* awaitSettled(started.roundId);
         const stages = yield* stagesOf(started.roundId);
         const messages = yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            Effect.all([1, 2, 3].map((n) => store.stageMessage(started.roundId, n))),
+            Effect.all(
+              [1, 2, 3].map((n) => store.stageMessage(started.roundId, n)),
+            ),
           ),
         ).pipe(Effect.orDie);
         return { started, firstGrantAfter, mainGrant, stages, messages };
@@ -2611,7 +2618,9 @@ describe("a round runs its chain", () => {
       ["main", "done"],
     ]);
     // Three fresh sessions, none parented on another.
-    expect(new Set(outcome.stages.map((stage) => stage.harnessSessionId)).size).toBe(3);
+    expect(
+      new Set(outcome.stages.map((stage) => stage.harnessSessionId)).size,
+    ).toBe(3);
     expect(recorder.parents).toEqual([undefined, undefined, undefined]);
     // Each stage on its own endpoint: two challengers, then the planner endpoint.
     expect(recorder.registrations.map((entry) => entry.url)).toEqual([
@@ -2771,9 +2780,13 @@ describe("a round runs its chain", () => {
       "interrupted",
       "not_run",
     ]);
-    expect(outcome.drafts.map((draft) => draft.thesis)).toEqual(["kept-thesis"]);
+    expect(outcome.drafts.map((draft) => draft.thesis)).toEqual([
+      "kept-thesis",
+    ]);
     // Only the first stage ever had a session; it was interrupted and then ended.
-    expect(recorder.interrupts).toEqual([outcome.started.harnessSessionId ?? ""]);
+    expect(recorder.interrupts).toEqual([
+      outcome.started.harnessSessionId ?? "",
+    ]);
     expect(recorder.ended).toEqual([outcome.started.harnessSessionId ?? ""]);
     expect(await Effect.runPromise(credentials.size)).toBe(0);
     await runtime.dispose();

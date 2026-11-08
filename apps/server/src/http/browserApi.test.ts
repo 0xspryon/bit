@@ -1964,9 +1964,7 @@ describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
       archived: boolean;
     }>;
     expect(
-      rows
-        .filter((row) => row.custom)
-        .map((row) => [row.id, row.archived]),
+      rows.filter((row) => row.custom).map((row) => [row.id, row.archived]),
     ).toEqual([
       ["challenger-boundary", false],
       ["challenger-timing", false],
@@ -2071,10 +2069,13 @@ describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
     expect(resaved.status).toBe(200);
     // A built-in cannot be archived.
     const builtIn = await read(
-      await signedIn(`/targets/${targetId}/prompts/definitions/challenger/archive`, {
-        method: "POST",
-        body: { version: 0, archived: true },
-      }),
+      await signedIn(
+        `/targets/${targetId}/prompts/definitions/challenger/archive`,
+        {
+          method: "POST",
+          body: { version: 0, archived: true },
+        },
+      ),
     );
     expect(builtIn.status).toBe(400);
     const restored = await read(

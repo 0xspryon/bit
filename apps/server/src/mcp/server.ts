@@ -109,10 +109,7 @@ import {
   PlannerToolkitLayer,
 } from "./plannerTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
-import {
-  ChallengerToolkit,
-  ChallengerToolkitLayer,
-} from "./challengerTools";
+import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";

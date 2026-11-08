@@ -1620,8 +1620,13 @@ export class FakeServer implements ServerClient {
 
   onStageBriefing: (
     ...args: Parameters<ServerClient["stageBriefing"]>
-  ) => Answer<"stageBriefing"> = (_baseUrl, _targetId, _goalId, roundId, stage) =>
-    ok({ roundId, stage, text: "the stage's message", chars: 19 });
+  ) => Answer<"stageBriefing"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    roundId,
+    stage,
+  ) => ok({ roundId, stage, text: "the stage's message", chars: 19 });
 
   onStageNarration: (
     ...args: Parameters<ServerClient["stageNarration"]>

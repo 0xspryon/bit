@@ -64,9 +64,11 @@
   </div>
 
   <p class="hint">
-    What a planner round is given for this goal, and nothing else: no earlier
-    conversation and no summary. It omits nothing below the server's ceiling, so
-    this is the whole record the planner reasons from.
+    Exactly what every stage of the planner's next round is given, before the
+    earlier stages' drafts: no earlier conversation and no summary. It omits
+    nothing below the server's ceiling, so this is the whole record the planner
+    reasons from. Each round's actual briefings are kept on the Planner tab, per
+    stage.
   </p>
 
   {#if app.goalBriefingState === "failed"}

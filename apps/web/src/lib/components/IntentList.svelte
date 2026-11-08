@@ -281,7 +281,8 @@
                     variant="primary"
                     loading={app.intentMovingId === intent.intentId}
                     disabled={app.intentMovingId !== ""}
-                    onclick={() => void app.moveIntent(intent.intentId, "approve")}
+                    onclick={() =>
+                      void app.moveIntent(intent.intentId, "approve")}
                   >
                     Approve
                   </Button>
@@ -292,7 +293,8 @@
                     variant="neutral"
                     loading={app.intentMovingId === intent.intentId}
                     disabled={app.intentMovingId !== ""}
-                    onclick={() => void app.moveIntent(intent.intentId, "reopen")}
+                    onclick={() =>
+                      void app.moveIntent(intent.intentId, "reopen")}
                   >
                     Reopen
                   </Button>

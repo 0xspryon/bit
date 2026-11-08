@@ -1250,7 +1250,9 @@ const intentMoveRefusal = (
     ? Effect.fail(
         new IntentNotFound({ targetId, intentId, detail: error.detail }),
       )
-    : Effect.fail(new IntentRefused({ reason: "invalid", detail: error.detail }));
+    : Effect.fail(
+        new IntentRefused({ reason: "invalid", detail: error.detail }),
+      );
 
 /* ── Deriving an id ──────────────────────────────────────────────────────────── */
 
@@ -2896,7 +2898,9 @@ const fleetHandlers = HttpApiBuilder.group(
               return yield* new PromptInvalid({
                 record: `challenger-${payload.slug}`,
                 problems: checked.problems,
-                detail: checked.problems.map((problem) => problem.message).join(" "),
+                detail: checked.problems
+                  .map((problem) => problem.message)
+                  .join(" "),
               });
             }
             const opening = yield* challengerOpeningText(
@@ -4088,7 +4092,8 @@ const fleetHandlers = HttpApiBuilder.group(
             return { drafts, intents };
           }),
         ).pipe(Effect.orDie);
-        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
         return {
           roundId: params.roundId,
           drafts: found.drafts.map((draft) => ({
@@ -4130,7 +4135,8 @@ const fleetHandlers = HttpApiBuilder.group(
             };
           }),
         ).pipe(Effect.orDie);
-        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
         const text = found.text ?? "";
         return {
           roundId: params.roundId,
@@ -4159,7 +4165,8 @@ const fleetHandlers = HttpApiBuilder.group(
             };
           }),
         ).pipe(Effect.orDie);
-        if (found === undefined) return yield* roundNotFound(row.targetId, params);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
         const stage = found.stage;
         // A stage is narrated from its own session, as a round once was from its one.
         return yield* roundNarration({

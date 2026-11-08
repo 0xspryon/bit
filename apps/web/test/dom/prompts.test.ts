@@ -99,7 +99,7 @@ const open = async (
 };
 
 describe("Target settings › Agents (A10 T2)", () => {
-  test("lists bit's definitions with role, state, used by and edited; hides the challenger, New and Archive", async () => {
+  test("lists bit's definitions with role, state, used by and edited; the challenger, New and the filter (slice 4a)", async () => {
     const { app } = await open("agents", "", (fake) => {
       fake.onPrompts = (_b, targetId) =>
         ok(
@@ -121,17 +121,22 @@ describe("Target settings › Agents (A10 T2)", () => {
     const rows = [...document.querySelectorAll("li[data-definition]")].map(
       (row) => row.getAttribute("data-definition"),
     );
-    expect(rows).toEqual(["importer", "goal-agent", "main-agent", "worker"]);
+    expect(rows).toEqual([
+      "importer",
+      "goal-agent",
+      "main-agent",
+      "challenger",
+      "worker",
+    ]);
     const page = text();
     expect(page).toContain("These apply to acme-corp only.");
     expect(page).toContain("Planner main agent");
     expect(page).toContain("Target import");
     expect(page).toContain("bit's text changed since your edit");
     expect(page).toContain("No versions");
-    // Hidden this slice: no custom definitions, no archive.
-    expect(page).not.toContain("New agent definition");
-    expect(page).not.toContain("Archived");
-    expect(page).not.toContain("challenger");
+    // Custom challengers arrive with slice 4a: New, and the Active · Archived · All filter.
+    expect(page).toContain("New agent definition");
+    expect(page).toContain("Archived");
     expect(page).not.toContain("Compare");
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/settings/agents");
   });
@@ -251,7 +256,8 @@ describe("Target settings › Agents (A10 T2)", () => {
         .map((row) => row.getAttribute("data-definition"))
         .join(",");
     for (const [query, expected] of [
-      ["planner main", "main-agent"],
+      ["promotes its intents", "main-agent"],
+      ["drafts what they missed", "challenger"],
       ["passes ideas", "goal-agent"],
       ["record_imported_asset", "importer"],
       ["intent against the target", "worker"],
@@ -292,17 +298,19 @@ describe("Target settings › Agents (A10 T2)", () => {
 });
 
 describe("Target settings › Briefs (A10 T2b)", () => {
-  test("lists only the two briefs whose moment exists, with when they are sent and who to", async () => {
+  test("lists only the three briefs whose moment exists, with when they are sent and who to", async () => {
     await open("briefs");
     const rows = [...document.querySelectorAll("li[data-brief]")].map((row) =>
       text(row),
     );
-    expect(rows.length).toBe(2);
+    expect(rows.length).toBe(3);
     expect(rows[0]).toContain("Planner round brief");
     expect(rows[0]).toContain("Sent when: A round starts");
     expect(rows[0]).toContain("App → first stage");
-    expect(rows[1]).toContain("Worker attempt brief");
-    expect(rows[1]).toContain("App → Worker");
+    expect(rows[1]).toContain("Challenger stage brief");
+    expect(rows[1]).toContain("Stage → next stage");
+    expect(rows[2]).toContain("Worker attempt brief");
+    expect(rows[2]).toContain("App → Worker");
     expect(text()).not.toContain("Next-worker handoff");
   });
 });
@@ -619,9 +627,10 @@ describe("the brief editor (A10 T4)", () => {
 
 describe("fix round 1: what the review asked for", () => {
   test("a deep link to a hidden definition or brief shows not-found, never an editor (M3)", async () => {
-    await open("agents", "challenger");
-    expect(text()).toContain("This agent isn't available yet");
-    expect(text()).toContain("goal-loop slice 4");
+    // No definition bit hides any more (the challenger runs since slice 4a): an id nobody
+    // made is simply not found.
+    await open("agents", "challenger-nobody-made");
+    expect(text()).toContain("No such agent definition");
     expect(textareas().length).toBe(0);
     expect(text()).not.toContain("Save");
     mounted.forEach((each) => each.destroy());

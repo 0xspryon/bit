@@ -28,7 +28,7 @@
    * side panel goes under the text (M4, a container query on the body); in Preview the side
    * panel is "Filled from mock data" and the size breakdown (T5).
    *
-   * Hidden this slice: **Duplicate** (custom definitions, goal-loop slices 4 and 5) and the
+   * A custom challenger (goal-loop slice 4a) has no Reset: it has no built-in text. Hidden this slice: **Duplicate** (New agent definition on Agents does it) and the
    * **··· menu with Archive** (T8, the same slices) — customs are what they act on.
    */
   import type { PromptTemplate } from "@bit/contracts";
@@ -101,7 +101,10 @@
         },
       ];
     }
-    const definition = builtInDefinition(record.detail.id);
+    // A custom challenger has the built-in challenger's moments, variables and blocks.
+    const definition = builtInDefinition(
+      record.detail.custom ? "challenger" : record.detail.id,
+    );
     return (definition?.moments ?? []).map((moment) => ({
       key: moment.moment,
       label: moment.label,
@@ -119,7 +122,9 @@
   let prompts = $derived(app.prompts);
   let tabs = $derived(tabsOf(item));
   let definition = $derived(
-    item.kind === "definition" ? builtInDefinition(item.detail.id) : undefined,
+    item.kind === "definition"
+      ? builtInDefinition(item.detail.custom ? "challenger" : item.detail.id)
+      : undefined,
   );
   let brief = $derived(
     item.kind === "brief" ? builtInBrief(item.detail.id) : undefined,
@@ -399,7 +404,9 @@
         <span class="chip">Handoff brief</span>
       {/if}
       <span class={["chip", "state", recordState]}
-        >{promptStateLabel(recordState)}</span
+        >{item.kind === "definition" && item.detail.custom
+          ? "Custom"
+          : promptStateLabel(recordState)}</span
       >
       {#if item.detail.editedAt !== null && recordState !== "built_in"}
         <span class="edited"
@@ -842,7 +849,7 @@
           : "The next brief sent uses it."}
       {/if}
     </span>
-    {#if recordState !== "built_in"}
+    {#if recordState !== "built_in" && !(item.kind === "definition" && item.detail.custom)}
       <Button
         variant="outline"
         disabled={prompts.saving}

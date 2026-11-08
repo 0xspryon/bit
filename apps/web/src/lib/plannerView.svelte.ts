@@ -1,0 +1,256 @@
+/**
+ * The Planner tab's own state (goal-loop slice 4a, A9 H3/H3b): which round and stage are
+ * selected, which panel is open, and what the server answered for them.
+ *
+ * The rounds themselves are the app's (`app.planRounds`, re-read while one runs); this holds
+ * only what one selected stage needs — its drafts, its stored message and its transcript —
+ * each keyed by what it was read for, so an answer that lands after the selection moved is
+ * never shown under the wrong stage.
+ */
+import type {
+  IntentView,
+  PlanRoundView,
+  RoundDraftView,
+  RoundNarration,
+  RoundStageView,
+  StageBriefingView,
+} from "@bit/contracts";
+
+import type { App } from "./app.svelte";
+
+/** The panels beside a stage: H3's Transcript / Drafts / Briefing, H3b's Promoted. */
+export type StagePanel = "transcript" | "drafts" | "briefing" | "promoted";
+
+/** What the server said, or why there is nothing to show. */
+type Loaded<A> =
+  | { readonly key: string; readonly state: "loading" }
+  | { readonly key: string; readonly state: "ready"; readonly value: A }
+  | { readonly key: string; readonly state: "failed"; readonly detail: string };
+
+const detailOf = (error: unknown, fallback: string): string => {
+  const detail = (error as { readonly detail?: unknown }).detail;
+  return typeof detail === "string" && detail !== "" ? detail : fallback;
+};
+
+export interface RoundDrafts {
+  readonly drafts: readonly RoundDraftView[];
+  readonly promoted: readonly IntentView[];
+}
+
+export class PlannerView {
+  /** The round picked in the list; `undefined` follows the newest. */
+  roundId = $state<string | undefined>(undefined);
+  /** The stage picked in the stepper; `undefined` follows the running one, else the last. */
+  stage = $state<number | undefined>(undefined);
+  panel = $state<StagePanel>("transcript");
+  drafts = $state<Loaded<RoundDrafts> | undefined>(undefined);
+  briefing = $state<Loaded<StageBriefingView> | undefined>(undefined);
+  narration = $state<Loaded<RoundNarration> | undefined>(undefined);
+
+  readonly #appOf: () => App;
+
+  /** Takes the app as a getter, so a component's props stay reactive. */
+  constructor(appOf: () => App) {
+    this.#appOf = appOf;
+  }
+
+  /** Picks a round, back on its default stage and panel. */
+  pickRound(roundId: string): void {
+    this.roundId = roundId;
+    this.stage = undefined;
+    this.panel = "transcript";
+  }
+
+  /** Picks a stage; a stage's own panels differ, so an unavailable one falls back. */
+  pickStage(stage: RoundStageView): void {
+    this.stage = stage.stage;
+    if (stage.kind === "main" && this.panel === "drafts")
+      this.panel = "promoted";
+    if (stage.kind === "challenger" && this.panel === "promoted")
+      this.panel = "drafts";
+  }
+
+  /** Reads one round's drafts and what its main agent promoted or closed. */
+  async loadDrafts(roundId: string): Promise<void> {
+    const app = this.#appOf();
+    const key = roundId;
+    if (this.drafts?.key !== key) this.drafts = { key, state: "loading" };
+    const call = await app.client.roundDrafts(
+      app.serverUrl,
+      app.viewTargetId,
+      app.openGoalId,
+      roundId,
+    );
+    if (this.drafts?.key !== key) return;
+    this.drafts =
+      call._tag === "Ok"
+        ? {
+            key,
+            state: "ready",
+            value: { drafts: call.value.drafts, promoted: call.value.promoted },
+          }
+        : {
+            key,
+            state: "failed",
+            detail:
+              call._tag === "Unreachable"
+                ? "No server answered at this address."
+                : detailOf(
+                    call.error,
+                    "This round's drafts could not be read.",
+                  ),
+          };
+  }
+
+  /** Reads the exact message one stage was sent. */
+  async loadBriefing(roundId: string, stage: number): Promise<void> {
+    const app = this.#appOf();
+    const key = `${roundId}:${String(stage)}`;
+    if (this.briefing?.key !== key) this.briefing = { key, state: "loading" };
+    const call = await app.client.stageBriefing(
+      app.serverUrl,
+      app.viewTargetId,
+      app.openGoalId,
+      roundId,
+      stage,
+    );
+    if (this.briefing?.key !== key) return;
+    this.briefing =
+      call._tag === "Ok"
+        ? { key, state: "ready", value: call.value }
+        : {
+            key,
+            state: "failed",
+            detail:
+              call._tag === "Unreachable"
+                ? "No server answered at this address."
+                : detailOf(
+                    call.error,
+                    "This stage's briefing could not be read.",
+                  ),
+          };
+  }
+
+  /** Reads one stage's transcript from its harness session. */
+  async loadNarration(roundId: string, stage: number): Promise<void> {
+    const app = this.#appOf();
+    const key = `${roundId}:${String(stage)}`;
+    if (this.narration?.key !== key) this.narration = { key, state: "loading" };
+    const call = await app.client.stageNarration(
+      app.serverUrl,
+      app.viewTargetId,
+      app.openGoalId,
+      roundId,
+      stage,
+    );
+    if (this.narration?.key !== key) return;
+    this.narration =
+      call._tag === "Ok"
+        ? { key, state: "ready", value: call.value }
+        : {
+            key,
+            state: "failed",
+            detail:
+              call._tag === "Unreachable"
+                ? "No server answered at this address."
+                : detailOf(
+                    call.error,
+                    "This stage's transcript could not be read.",
+                  ),
+          };
+  }
+}
+
+/* ── The words ─────────────────────────────────────────────────────────────── */
+
+/** "Challenger 2", "Main agent". */
+export const stageLabel = (stage: Pick<RoundStageView, "kind" | "stage">) =>
+  stage.kind === "main" ? "Main agent" : `Challenger ${String(stage.stage)}`;
+
+/** A stage's status as a word. */
+export const stageStatusWord = (status: RoundStageView["status"]): string => {
+  switch (status) {
+    case "waiting":
+      return "waiting";
+    case "running":
+      return "running";
+    case "done":
+      return "done";
+    case "skipped":
+      return "skipped after a failure";
+    case "interrupted":
+      return "stopped";
+    case "not_run":
+      return "not run";
+  }
+};
+
+/** What a stage ran on, else what it asked for. */
+export const stageModel = (stage: RoundStageView): string =>
+  stage.ran?.modelId ??
+  stage.requested.model ??
+  (stage.requested.harness === null
+    ? "the server's default model"
+    : `${stage.requested.harness}'s default model`);
+
+/**
+ * The marker over a stage's transcript: what it was given (H3). "Challenger 2 · fresh
+ * session · input: the briefing + Challenger 1's drafts (3)".
+ */
+export const stageMarker = (stage: RoundStageView): string => {
+  const given =
+    stage.stage === 1
+      ? "the briefing"
+      : stage.given.drafts === 0 && stage.given.suggestions === 0
+        ? `the briefing + ${earlier(stage.stage)}, which saved no drafts`
+        : `the briefing + ${earlier(stage.stage)}'s drafts (${String(stage.given.drafts)})${
+            stage.given.suggestions === 0
+              ? ""
+              : ` and suggestions (${String(stage.given.suggestions)})`
+          }`;
+  return `${stageLabel(stage)} · fresh session · input: ${given}`;
+};
+
+const earlier = (stage: number): string =>
+  stage === 2 ? "Challenger 1" : `Challengers 1–${String(stage - 1)}`;
+
+/** The round list's second line (H3): where a round stands. */
+export const roundProgress = (round: PlanRoundView): string => {
+  if (round.status === "running") {
+    const running = round.stages.find((stage) => stage.status === "running");
+    const at =
+      running === undefined
+        ? "between stages"
+        : `${stageLabel(running)} of ${String(round.stages.length)}`;
+    return `${at} · ${
+      round.intentsAdded === 0
+        ? "nothing promoted yet"
+        : `${String(round.intentsAdded)} promoted so far`
+    }`;
+  }
+  if (round.nothingNew === true)
+    return `Nothing new · ${String(round.nothingNewStreak)} of ${String(round.notMetAfter ?? 0)} toward Not met`;
+  const promoted = `${String(round.intentsAdded)} of ${String(round.budget)} promoted`;
+  const closed = round.closed === 0 ? "" : ` · ${String(round.closed)} closed`;
+  if (round.status === "interrupted") return `Stopped · ${promoted}${closed}`;
+  if (round.status === "uncertain")
+    return `Ended without a definite outcome · ${promoted}`;
+  return `${promoted}${closed}`;
+};
+
+/** "5 stages · 1 skipped", "main agent only". */
+export const roundShape = (round: PlanRoundView): string => {
+  if (round.stages.length <= 1) return "main agent only";
+  const skipped = round.stages.filter(
+    (stage) => stage.status === "skipped",
+  ).length;
+  return `${String(round.stages.length)} stages${skipped === 0 ? "" : ` · ${String(skipped)} skipped`}`;
+};
+
+/** A promoted intent's chip (H3b). */
+export const promotedChip = (intent: IntentView): string => {
+  if (intent.status === "closed_by_planner")
+    return `Closed by planner · cites attempt${intent.closure?.attemptIds.length === 1 ? "" : "s"} ${intent.closure?.attemptIds.join(", ") ?? ""}`;
+  if (intent.status === "proposed") return "Promoted · needs your approval";
+  return "Promoted";
+};

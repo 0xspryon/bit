@@ -408,9 +408,7 @@ describe("what is left out of a replay, and said", () => {
     // The opening grew past one item's body cap (the chain's text and the data rule), so the
     // kept item is the untagged text, shortened: what matters is that it was kept.
     expect(
-      (answer.items[0]?.body ?? "").startsWith(
-        untagged(PROMPT).slice(0, 400),
-      ),
+      (answer.items[0]?.body ?? "").startsWith(untagged(PROMPT).slice(0, 400)),
     ).toBe(true);
   });
 

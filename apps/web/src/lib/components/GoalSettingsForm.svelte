@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { DefinitionAction } from "../modelPill";
   /**
    * The goal settings sections (A9 H6, A10 T1): **one component for a goal's Settings tab and
    * Target settings › Goal defaults**, so the two never drift. The defaults page adds the Goal
@@ -50,6 +51,7 @@
     onsave,
     onreload,
     onedit,
+    ondefinition,
     dirty = $bindable(false),
   }: {
     /** The record as last saved. */
@@ -72,6 +74,11 @@
     onedit: () => void;
     /** Whether the draft differs from the record. */
     dirty?: boolean;
+    /**
+     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * (A9 H6, A10 T1). Absent: the menu offers neither.
+     */
+    ondefinition?: ((action: DefinitionAction) => void) | undefined;
   } = $props();
 
   const copy = (value: GoalSettings): GoalSettings =>
@@ -385,6 +392,7 @@
         problems={marked}
         {warnings}
         onchange={(next) => edit({ plannerChain: [...next] })}
+        {ondefinition}
       />
     </div>
 
