@@ -699,11 +699,17 @@ export class App {
   /** Where the New goal dialog's goal copies its settings from: the split button's choice. */
   goalSettingsFrom = $state<GoalSettingsSource>("defaults");
   /** A pin or unpin is with the server for this goal id. */
-  goalPinning = $state("");
+  /** The goals whose pin or unpin is with the server: per row, so other rows stay usable. */
+  goalPinning = $state<readonly string[]>([]);
   /** A pause or resume is with the server for this goal id. */
-  goalPausing = $state("");
+  goalPausing = $state<readonly string[]>([]);
   /** The last pause or resume refusal, in the server's words. */
   goalPauseDetail = $state("");
+  /**
+   * The Goals list's line for a row action that failed (Pause, Resume, Pin): which goal, and
+   * the server's words. Cleared by the next row action that succeeds.
+   */
+  goalRowActionDetail = $state("");
 
   /* ── The Agent sessions list (importer conversation design, S8) ───────────── */
 
@@ -2567,9 +2573,10 @@ export class App {
     this.targetSettingsPage = "goal-defaults";
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
-    this.goalPinning = "";
-    this.goalPausing = "";
+    this.goalPinning = [];
+    this.goalPausing = [];
     this.goalPauseDetail = "";
+    this.goalRowActionDetail = "";
     this.goalDialogOpen = false;
     this.goalTitle = "";
     this.goalCreating = false;
@@ -3660,9 +3667,10 @@ export class App {
    */
   async pauseGoal(goalId: string, paused: boolean) {
     const targetId = this.viewTargetId;
-    if (targetId === "" || this.goalPausing !== "") return;
-    this.goalPausing = goalId;
+    if (targetId === "" || this.goalPausing.includes(goalId)) return;
+    this.goalPausing = [...this.goalPausing, goalId];
     this.goalPauseDetail = "";
+    const verb = paused ? "pause" : "resume";
     try {
       const call = await this.client.pauseGoal(
         this.serverUrl,
@@ -3673,6 +3681,7 @@ export class App {
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
         this.goalPauseDetail = "No server answered at this address.";
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
         return;
       }
       if (call._tag === "Refused") {
@@ -3686,13 +3695,15 @@ export class App {
             ? "That goal could not be paused."
             : "That goal could not be resumed.",
         );
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
         await this.refreshGoal(goalId);
         return;
       }
       this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
       void this.refreshTarget(targetId);
     } finally {
-      this.goalPausing = "";
+      this.goalPausing = this.goalPausing.filter((each) => each !== goalId);
     }
   }
 
@@ -3702,21 +3713,47 @@ export class App {
    */
   async pinGoal(goalId: string, pinned: boolean) {
     const targetId = this.viewTargetId;
-    if (targetId === "" || this.goalPinning !== "") return;
-    this.goalPinning = goalId;
+    if (targetId === "" || this.goalPinning.includes(goalId)) return;
+    this.goalPinning = [...this.goalPinning, goalId];
+    const verb = pinned ? "pin" : "unpin";
     try {
       const call = await this.client.pinGoal(this.serverUrl, targetId, goalId, {
         pinned,
       });
       if (this.viewTargetId !== targetId) return;
-      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
-        this.signOut("expired");
+      if (call._tag === "Unreachable") {
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          "No server answered at this address.",
+        );
         return;
       }
-      if (call._tag === "Ok") this.#placeGoal(call.value);
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          this.#refusalText(call.error, `That goal could not be ${verb}ned.`),
+        );
+        return;
+      }
+      this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
     } finally {
-      this.goalPinning = "";
+      this.goalPinning = this.goalPinning.filter((each) => each !== goalId);
     }
+  }
+
+  /** Says which goal a row action failed on, and why, on the Goals list's status line. */
+  #rowActionFailed(goalId: string, verb: string, why: string) {
+    const title =
+      this.goals.find((goal) => goal.goalId === goalId)?.title ?? goalId;
+    const short = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    this.goalRowActionDetail = `Could not ${verb} “${short}”: ${why}`;
   }
 
   openGoalEnd() {

@@ -28,6 +28,7 @@
     type AgentDefinitionView,
     type GoalSettings,
     type HarnessInstanceView,
+    type SettingsProblem,
   } from "@bit/contracts";
 
   import ModelPillPicker from "./ModelPillPicker.svelte";
@@ -43,6 +44,7 @@
     showGoalAgent = false,
     briefingCeilingChars,
     saving,
+    serverWarnings,
     refusal,
     saved,
     onsave,
@@ -59,6 +61,8 @@
     /** The server's configured ceiling on a rendered briefing, once read. */
     briefingCeilingChars: number | undefined;
     saving: boolean;
+    /** The server's warnings for {@link settings} (`warnings` on the view it answered). */
+    serverWarnings?: readonly SettingsProblem[] | undefined;
     refusal: SettingsRefusal | undefined;
     saved: string;
     onsave: (next: GoalSettings) => Promise<boolean>;
@@ -98,7 +102,17 @@
     goalSettingsCheck(draft, catalogue, { goalAgent: showGoalAgent }),
   );
   let problems = $derived(check.problems);
-  let warnings = $derived(check.warnings);
+  /**
+   * The warnings to show. **One source**: the server's, which knows whether each harness is
+   * ready right now, for the record it answered with; the form's own only for a draft that
+   * differs from that record, where the server has not looked yet.
+   */
+  let warnings = $derived(
+    serverWarnings !== undefined &&
+      JSON.stringify(draft) === JSON.stringify(settings)
+      ? serverWarnings
+      : check.warnings,
+  );
   /** The draft a refused save sent, so the server's problems show only while it stands. */
   let submitted = $state("");
   let serverProblems = $derived(
@@ -135,6 +149,24 @@
    * show: these are listed there in words instead of "marked above".
    */
   let unplaced = $derived(problems.filter((each) => !placed(each.path)));
+  /**
+   * The footer's sentence: never counts a problem the page does not mark. Problems with a
+   * field are "marked above"; those without one are said in words; both are said when both
+   * exist.
+   */
+  let footer = $derived.by(() => {
+    const marked = problems.length - unplaced.length;
+    const words = unplaced.map((each) => each.message).join(" ");
+    if (unplaced.length === 0) {
+      return problems.length === 1
+        ? "One thing to fix before saving: it is marked above."
+        : `${String(problems.length)} things to fix before saving: each is marked above.`;
+    }
+    if (marked === 0) return words;
+    return `${String(problems.length)} things to fix: ${
+      marked === 1 ? "one is" : `${String(marked)} are`
+    } marked above; ${unplaced.length === 1 ? "the other is" : "the others are"}: ${words}`;
+  });
 
   function edit(next: Partial<GoalSettings>): void {
     draft = { ...draft, ...next };
@@ -256,11 +288,16 @@
   <div class="field">
     <div class="about">
       <h3><label for="settings-not-met-after">End as not met</label></h3>
-      <p>
-        Nothing new: no stage drafted an intent, the main agent said there is no
-        useful next action, and no observation arrived since the previous such
-        round. A stage skipped for quota still counts.
-      </p>
+      {#if showGoalAgent}
+        <!-- T1's single line. -->
+        <p>A stage skipped for quota still counts.</p>
+      {:else}
+        <p>
+          Nothing new: no stage drafted an intent, the main agent said there is
+          no useful next action, and no observation arrived since the previous
+          such round. A stage skipped for quota still counts.
+        </p>
+      {/if}
       {@render later()}
     </div>
     <div class="control inline">
@@ -492,16 +529,10 @@
       {#if refusal.stale}
         <Button size="sm" variant="outline" onclick={onreload}>Reload</Button>
       {/if}
-    {:else if unplaced.length > 0}
-      <!-- A problem with no field on this page is said here, in words. -->
-      <p class="refusal" role="alert">
-        {unplaced.map((each) => each.message).join(" ")}
-      </p>
     {:else if problems.length > 0}
-      <p class="refusal">
-        {problems.length === 1
-          ? "One thing to fix before saving: it is marked above."
-          : `${String(problems.length)} things to fix before saving: each is marked above.`}
+      <!-- A problem with no field on this page is said here, in words. -->
+      <p class="refusal" role={unplaced.length > 0 ? "alert" : undefined}>
+        {footer}
       </p>
     {:else if dirty}
       <p class="status">Unsaved changes</p>

@@ -188,6 +188,7 @@
         instances={app.harnesses}
         {editable}
         saving={settingsState.saving}
+        serverWarnings={view.warnings}
         refusal={settingsState.refusal}
         saved={settingsState.saved}
         bind:dirty

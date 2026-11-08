@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   CHALLENGER_DEFINITION_ID,
+  GoalNotFound,
   GoalSettingsConflict,
   GoalSettingsInvalid,
   builtInGoalSettings,
@@ -1027,6 +1028,14 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
       ok(
         goalSettingsView({
           goalId,
+          // What the server answers for this record while OpenCode is down.
+          warnings: [
+            {
+              path: "plannerChain.0.pill",
+              message:
+                "OpenCode is not available right now; this choice is kept and checked again when it is.",
+            },
+          ],
           settings: {
             ...builtInGoalSettings(),
             plannerChain: [
@@ -1142,6 +1151,102 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
       "Intents per round",
       "New intents need my approval",
     ]);
+  });
+});
+
+describe("fix round 3: row action failures, per-row busy, one source of warnings", () => {
+  test("a failed Pin says which goal and why on the list's status line; the next success clears it", async () => {
+    const { fake } = await open([COUPON, ROUNDING]);
+    fake.onPinGoal = () =>
+      refused(
+        new GoalNotFound({
+          targetId: "acme-corp",
+          goalId: "goal_coupon",
+          detail: "no goal 'goal_coupon' is recorded in this target",
+        }),
+      );
+    click(pinOf(COUPON.title));
+    await settle();
+    const line = document.querySelector('.row-action-status[role="status"]');
+    expect(text(line ?? document)).toContain(
+      "Could not pin “Check that a single-use coupon",
+    );
+    expect(text(line ?? document)).toContain(
+      "no goal 'goal_coupon' is recorded in this target",
+    );
+    fake.onPinGoal = (_b, targetId, goalId, draft) =>
+      ok({ ...COUPON, targetId, goalId, pinned: draft.pinned });
+    click(pinOf(COUPON.title));
+    await settle();
+    expect(text(document.querySelector(".row-action-status") ?? document)).toBe(
+      "",
+    );
+  });
+
+  test("while one row's Pin is out, another row's Pin and Pause stay usable", async () => {
+    const { fake } = await open([COUPON, PAUSED]);
+    const release = fake.hold("pinGoal");
+    click(pinOf(COUPON.title));
+    await settle();
+    expect(pinOf(COUPON.title).getAttribute("aria-disabled")).toBe("true");
+    expect(pinOf(PAUSED.title).getAttribute("aria-disabled")).toBe(null);
+    expect(button(`Resume ${PAUSED.title}`).getAttribute("aria-disabled")).toBe(
+      null,
+    );
+    click(button(`Resume ${PAUSED.title}`));
+    await settle();
+    expect(
+      fake.calls.filter((call) => call.method === "pauseGoal").length,
+    ).toBe(1);
+    release();
+    await settle();
+  });
+
+  test("the New goal dialog says the defaults are loading until they land", async () => {
+    const { fake } = await open([COUPON]);
+    const release = fake.hold("goalDefaults");
+    click(document.querySelector(".split-main") as HTMLElement);
+    await settle();
+    expect(text(document.querySelector(".source") ?? document)).toContain(
+      "loading the target's defaults…",
+    );
+    release();
+    await settle();
+    await settle();
+    expect(text(document.querySelector(".source") ?? document)).toContain(
+      "built-in ones until you save some",
+    );
+  });
+
+  test("the form shows the server's warnings for the record it answered with", async () => {
+    const result = await open([COUPON]);
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          warnings: [
+            {
+              path: "defaultWorker.pill",
+              message:
+                "OpenCode is not available right now; this choice is kept and checked again when it is.",
+            },
+          ],
+        }),
+      );
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    // The browser's own harness list says OpenCode is ready; the server knows better.
+    expect(text()).toContain(
+      "OpenCode is not available right now; this choice is kept and checked again when it is.",
+    );
+  });
+
+  test("T1's End as not met is the design's single line", async () => {
+    const { app } = await open([COUPON]);
+    app.openTargetSettings();
+    await settle();
+    expect(text()).toContain("A stage skipped for quota still counts.");
+    expect(text()).not.toContain("Nothing new: no stage drafted an intent");
   });
 });
 

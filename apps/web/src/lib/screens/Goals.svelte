@@ -315,14 +315,14 @@
           : `${slot.label} goal`}
         data-goal-action="pause"
         data-goal-id={goal.goalId}
-        aria-disabled={slot.disabled || app.goalPausing === goal.goalId
+        aria-disabled={slot.disabled || app.goalPausing.includes(goal.goalId)
           ? "true"
           : undefined}
         onclick={() =>
           void rowAction(
             goal,
             "pause",
-            slot.disabled || app.goalPausing !== "",
+            slot.disabled || app.goalPausing.includes(goal.goalId),
             () => app.pauseGoal(goal.goalId, slot.pause),
           )}
       >
@@ -341,10 +341,15 @@
         title={goal.pinned ? "Pinned: press to unpin" : "Pin goal"}
         data-goal-action="pin"
         data-goal-id={goal.goalId}
-        aria-disabled={app.goalPinning === goal.goalId ? "true" : undefined}
+        aria-disabled={app.goalPinning.includes(goal.goalId)
+          ? "true"
+          : undefined}
         onclick={() =>
-          void rowAction(goal, "pin", app.goalPinning !== "", () =>
-            app.pinGoal(goal.goalId, !goal.pinned),
+          void rowAction(
+            goal,
+            "pin",
+            app.goalPinning.includes(goal.goalId),
+            () => app.pinGoal(goal.goalId, !goal.pinned),
           )}
       >
         <IconPin width="13" height="13" />
@@ -577,6 +582,19 @@
           {/if}
         </div>
 
+        <!--
+          A row action that failed (Pause, Resume, Pin): which goal, and the server's words.
+          Always in the DOM so a screen reader hears it arrive; empty until something fails.
+        -->
+        <p
+          class={[
+            "row-action-status",
+            app.goalRowActionDetail === "" && "empty",
+          ]}
+          role="status"
+        >
+          {app.goalRowActionDetail}
+        </p>
         {#if ordered.length === 0}
           <p class="no-match" role="status">
             No goals match{query.trim() === ""
@@ -731,7 +749,11 @@
           {#if app.goalSettingsFrom === "built_in"}
             Starts from the built-in defaults: the main agent alone, on the
             server's default harness, model and thinking.
-          {:else if defaults !== undefined && defaults.version > 0}
+          {:else if app.goalSettings.defaultsState === "loading" || defaults === undefined}
+            <!-- Read again on every opening: until it lands, no version is claimed. -->
+            Starts from a copy of this target's goal defaults (loading the target's
+            defaults…).
+          {:else if defaults.version > 0}
             Starts from a copy of this target's goal defaults (v{defaults.version}).
           {:else}
             Starts from a copy of this target's goal defaults, which are the
@@ -1118,6 +1140,14 @@
   .title:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;
+  }
+  .row-action-status {
+    margin: 4px 0 8px;
+    color: var(--state-fg-danger);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .row-action-status.empty {
+    margin: 0;
   }
   .no-match,
   .matched {

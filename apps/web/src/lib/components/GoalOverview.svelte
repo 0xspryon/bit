@@ -69,7 +69,7 @@
             <Button
               variant="outline"
               size="sm"
-              loading={app.goalPausing === goal.goalId}
+              loading={app.goalPausing.includes(goal.goalId)}
               title="Resume: new planner rounds and attempts may start again"
               onclick={() => void app.pauseGoal(goal.goalId, false)}
             >
@@ -80,7 +80,7 @@
             <Button
               variant="outline"
               size="sm"
-              loading={app.goalPausing === goal.goalId}
+              loading={app.goalPausing.includes(goal.goalId)}
               title="Pause: no new planner rounds or attempts start until you resume"
               onclick={() => void app.pauseGoal(goal.goalId, true)}
             >

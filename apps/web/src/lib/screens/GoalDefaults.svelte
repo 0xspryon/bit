@@ -119,6 +119,7 @@
           editable={true}
           showGoalAgent={true}
           saving={settingsState.saving}
+          serverWarnings={view.warnings}
           refusal={settingsState.refusal}
           saved={settingsState.saved}
           bind:dirty
