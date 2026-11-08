@@ -562,6 +562,7 @@
     font-size: 13px;
   }
   .table {
+    container: agents / inline-size;
     border: 1px solid var(--border-muted);
     border-radius: 10px;
   }
@@ -579,6 +580,27 @@
     border-top: 1px solid var(--border-muted);
     color: var(--text-muted);
     font: 400 13px/18px var(--font-sans);
+  }
+  /*
+   * M2: at 1024 px the table has about 513 px, less than five columns need. Below 640 px the
+   * name takes its own line and the four facts sit under it, so nothing pushes the page
+   * sideways.
+   */
+  @container agents (max-width: 640px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(
+          0,
+          0.9fr
+        );
+      gap: 6px 12px;
+    }
+    .row > .name,
+    .row.header > span:first-child {
+      grid-column: 1 / -1;
+    }
+    .edited {
+      white-space: normal;
+    }
   }
   .row.header {
     border-top: none;
@@ -628,10 +650,10 @@
     align-items: center;
   }
   .search {
-    flex: 0 1 280px;
+    flex: 1 1 160px;
     width: 280px;
     min-width: 160px;
-    max-width: 100%;
+    max-width: 280px;
     padding: 6px 10px;
     border: 1px solid var(--border-muted);
     border-radius: 6px;
@@ -645,6 +667,7 @@
   }
   .state-chip {
     align-self: flex-start;
+    white-space: nowrap;
     padding: 1px 8px;
     border: 1px solid var(--border-muted);
     border-radius: 999px;

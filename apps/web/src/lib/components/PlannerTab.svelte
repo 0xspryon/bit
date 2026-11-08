@@ -328,7 +328,13 @@
         <h3 tabindex="-1" bind:this={roundHeading}>
           Round {selected.number}
           <span class="sub"
-            >{selected.status === "running" ? "started" : "settled"}
+            >{selected.status === "running"
+              ? "started"
+              : selected.status === "interrupted"
+                ? "stopped"
+                : selected.status === "uncertain"
+                  ? "ended"
+                  : "settled"}
             {whenText(selected.endedAt ?? selected.startedAt)}</span
           >
         </h3>
@@ -442,22 +448,17 @@
                 <p class="skipped" role="status">
                   Skipped: {stage.failure}. The chain carried on.
                 </p>
-              {:else if stage.status === "waiting"}
-                <p class="hint">
-                  Waiting for the stages before it. It starts in a fresh
-                  session once they end.
-                </p>
-              {:else if stage.status === "not_run"}
-                <p class="hint">
-                  Not run: the round ended before its turn.
-                </p>
               {/if}
               {#if view.narration?.key === stageKey}
                 {#if view.narration.state === "failed"}
                   <p class="error">{view.narration.detail}</p>
                 {:else if view.narration.state === "ready"}
                   {#if view.narration.value.items.length === 0}
-                    <p class="hint">{view.narration.value.note}</p>
+                    <!-- A waiting or unreached stage's note is the server's, in its own words;
+                         a skipped one's reason is the line above, so it is not said twice. -->
+                    {#if stage.status !== "skipped"}
+                      <p class="hint">{view.narration.value.note}</p>
+                    {/if}
                   {:else}
                     <ol class="items">
                       {#each view.narration.value.items as item (item.id)}
@@ -737,9 +738,11 @@
   .round-head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 2px 8px;
   }
   .round-name {
+    white-space: nowrap;
     font: 600 13px/var(--lh-compact) var(--font-sans);
   }
   .round-status {
