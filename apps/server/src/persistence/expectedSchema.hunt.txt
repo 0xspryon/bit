@@ -48,6 +48,10 @@ CREATE UNIQUE INDEX outbox_sequence_idx ON outbox(sequence)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
 ## index round_drafts_round_idx (on round_drafts)
 CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)
+## index round_steers_goal_idx (on round_steers)
+CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)
+## index round_steers_round_idx (on round_steers)
+CREATE INDEX round_steers_round_idx ON round_steers(round_id, state, queued_at)
 ## index scope_entries_target_idx (on scope_entries)
 CREATE INDEX scope_entries_target_idx ON scope_entries(target_id)
 ## table agent_definition_edits (on agent_definition_edits)
@@ -104,6 +108,8 @@ CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFEREN
 CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage >= 1), thesis TEXT NOT NULL, conditions TEXT NOT NULL, requests TEXT NOT NULL, why_new TEXT NOT NULL, created_at INTEGER NOT NULL, intent_id TEXT REFERENCES intents(id) )
 ## table round_stages (on round_stages)
 CREATE TABLE round_stages ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), kind TEXT NOT NULL CHECK (kind IN ('challenger', 'main')), definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), brief TEXT NOT NULL, pill_harness TEXT, pill_model TEXT, pill_thinking TEXT, status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')), failure TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, thinking TEXT, message TEXT, given_drafts INTEGER NOT NULL DEFAULT 0, given_suggestions INTEGER NOT NULL DEFAULT 0, started_at INTEGER, ended_at INTEGER, PRIMARY KEY (round_id, stage) )
+## table round_steers (on round_steers)
+CREATE TABLE round_steers ( message_id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), directive TEXT NOT NULL CHECK (length(directive) > 0), urgency TEXT NOT NULL CHECK (urgency IN ('queued', 'preemptive')), state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'delivered', 'not_delivered')), reason TEXT, queued_at INTEGER NOT NULL, settled_at INTEGER, CHECK ((state = 'not_delivered') = (reason IS NOT NULL)) )
 ## table scope_entries (on scope_entries)
 CREATE TABLE scope_entries ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, effect TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, UNIQUE (target_id, effect, kind, value), CHECK (effect IN ('in', 'out')), CHECK (kind IN ('subtree', 'host', 'cidr')), CHECK (source IN ('operator', 'imported')), CHECK (length(value) > 0) )
 ## table sequence_cursor (on sequence_cursor)
@@ -408,6 +414,19 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   started_at INTEGER notnull=0 default=- pk=0
   status TEXT notnull=1 default='waiting' pk=0
   thinking TEXT notnull=0 default=- pk=0
+## columns round_steers
+  caller_scope TEXT notnull=1 default=- pk=0
+  directive TEXT notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  message_id TEXT notnull=0 default=- pk=1
+  operation_id TEXT notnull=1 default=- pk=0
+  queued_at INTEGER notnull=1 default=- pk=0
+  reason TEXT notnull=0 default=- pk=0
+  round_id TEXT notnull=1 default=- pk=0
+  settled_at INTEGER notnull=0 default=- pk=0
+  state TEXT notnull=1 default='queued' pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  urgency TEXT notnull=1 default=- pk=0
 ## columns scope_entries
   created_at INTEGER notnull=1 default=- pk=0
   effect TEXT notnull=1 default=- pk=0
@@ -527,6 +546,12 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure round_stages
   index sqlite_autoindex_round_stages_1 unique=1 origin=pk partial=0 cols=round_id/asc/BINARY/key|stage/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+## structure round_steers
+  index round_steers_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|queued_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index round_steers_round_idx unique=0 origin=c partial=0 cols=round_id/asc/BINARY/key|state/asc/BINARY/key|queued_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_round_steers_1 unique=1 origin=pk partial=0 cols=message_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure scope_entries
   index scope_entries_target_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl

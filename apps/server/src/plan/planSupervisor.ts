@@ -351,12 +351,17 @@ export type SteerAttempt =
        * A round is live but its main agent has not been prompted yet (goal-loop slice 4a,
        * fix 1): the steer is held for this round's main agent and appears in its opening.
        * It never reaches a challenger.
+       *
+       * **Held durably** (fix 2): a `round_steers` row, its receipt and
+       * `plan.round.steer.queued` are written before this answers. `plan.round.steered`
+       * follows only when the main agent takes it; if the round ends first it is marked
+       * not delivered, with the reason, and never moves to a later round.
        */
       readonly _tag: "queued";
       readonly roundId: string;
       readonly targetId: string;
       readonly goalId: string;
-      /** False when this message id was already queued: nothing was queued again. */
+      /** False when this operation was already queued: nothing was queued again. */
       readonly delivered: boolean;
     }
   | { readonly _tag: "noLiveRound" };
@@ -480,6 +485,11 @@ export class PlanSupervisor extends Context.Service<
       readonly urgency: SteerUrgency;
       /** Derived by the caller, so a retry cannot double-deliver. */
       readonly messageId: string;
+      /**
+       * The goal agent's own operation id: what keys the receipt of a steer this has to
+       * queue (fix 2). Defaults to `messageId`.
+       */
+      readonly operationId?: string | undefined;
     }) => Effect.Effect<SteerAttempt, PlanRefused>;
     /** The rounds this process is supervising right now, from the fiber map itself. */
     readonly running: Effect.Effect<readonly RunningRound[]>;
@@ -637,18 +647,19 @@ const make = Effect.fnUntraced(function* (options?: {
    * agent's opening carries it. Once the main agent has been prompted, a steer reaches its
    * session as before. A steer that lands while the main agent's message is being built is
    * queued too and delivered as a steer right after that message is accepted.
+   *
+   * **The queue is the store's** (fix 2): `round_steers` rows, written under this lock by
+   * {@link steer}, so a stopped or killed server leaves them for the startup sweep to mark
+   * not delivered rather than losing them. `taken` is the message ids the main agent's
+   * opening carries; they are delivered only once that opening is accepted.
    */
   interface LiveRound {
     readonly roundId: string;
     readonly targetId: string;
     readonly lock: Semaphore.Semaphore;
+    readonly store: ObservationStore["Service"];
     settled: boolean;
-    readonly queue: {
-      readonly messageId: string;
-      readonly directive: string;
-      readonly urgency: SteerUrgency;
-    }[];
-    readonly queuedIds: Set<string>;
+    taken: readonly string[];
     main:
       | {
           readonly harnessSessionId: string;
@@ -732,7 +743,11 @@ const make = Effect.fnUntraced(function* (options?: {
     }
   });
 
-  /** The steers queued for a round's main agent, taken once, in order. */
+  /**
+   * The steers queued for a round's main agent, read under the lock for its opening. They
+   * stay `queued` in the store until the opening is accepted: an opening that is refused or
+   * never sent delivered nothing, and the round's end marks them not delivered.
+   */
   const takeQueuedSteers = (
     goalId: string,
     roundId: string,
@@ -741,7 +756,18 @@ const make = Effect.fnUntraced(function* (options?: {
     if (live === undefined || live.roundId !== roundId)
       return Effect.succeed([]);
     return Semaphore.withPermit(live.lock)(
-      Effect.sync(() => live.queue.splice(0).map((steer) => steer.directive)),
+      Effect.gen(function* () {
+        const read = yield* Effect.result(live.store.queuedSteersOf(roundId));
+        if (read._tag === "Failure") {
+          yield* Effect.logWarning(
+            "the steers queued for a round's main agent could not be read for its opening; they are sent as steers once it is prompted",
+            { roundId, detail: read.failure.message },
+          );
+          return [];
+        }
+        live.taken = read.success.map((steer) => steer.messageId);
+        return read.success.map((steer) => steer.directive);
+      }),
     );
   };
 
@@ -1110,12 +1136,32 @@ const make = Effect.fnUntraced(function* (options?: {
         live !== undefined &&
         live.roundId === roundId
       ) {
-        // The main agent is prompted: from now on a steer reaches its session. Steers that
-        // landed while its message was being built are delivered now, in order.
+        // The main agent is prompted: from now on a steer reaches its session. The steers
+        // its opening carried are delivered now that the opening was accepted, and those
+        // that landed while its message was being built are sent as steers, in order.
         yield* Semaphore.withPermit(live.lock)(
           Effect.gen(function* () {
             live.main = { harnessSessionId: session.id, harness, report };
-            for (const late of live.queue.splice(0)) {
+            const carried = live.taken;
+            live.taken = [];
+            const delivered = yield* Effect.result(
+              store.markSteersDelivered(roundId, carried, "opening"),
+            );
+            if (delivered._tag === "Failure")
+              yield* Effect.logError(
+                "steers the main agent's opening carried could not be marked delivered; the startup sweep will call them not delivered although the agent has them",
+                { roundId, detail: delivered.failure.message },
+              );
+            const left = yield* Effect.result(store.queuedSteersOf(roundId));
+            if (left._tag === "Failure") {
+              yield* Effect.logError(
+                "steers queued while the main agent's message was built could not be read; the round's end marks them not delivered",
+                { roundId, detail: left.failure.message },
+              );
+              return;
+            }
+            for (const late of left.success) {
+              if (carried.includes(late.messageId)) continue;
               const sent = yield* Effect.result(
                 harness.prompt(session.id, steerMessage(late.directive), {
                   _tag: "steer",
@@ -1123,7 +1169,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   messageId: late.messageId,
                 }),
               );
-              if (sent._tag === "Failure")
+              if (sent._tag === "Failure") {
                 yield* Effect.logWarning(
                   "a steer queued for the main agent could not be delivered",
                   {
@@ -1132,6 +1178,18 @@ const make = Effect.fnUntraced(function* (options?: {
                     detail: sent.failure.message,
                   },
                 );
+                yield* Effect.ignore(
+                  store.markSteersNotDelivered({
+                    roundId,
+                    reason: "harness_refused",
+                    messageIds: [late.messageId],
+                  }),
+                );
+              } else {
+                yield* Effect.ignore(
+                  store.markSteersDelivered(roundId, [late.messageId], "late"),
+                );
+              }
             }
           }),
         );
@@ -1374,9 +1432,9 @@ const make = Effect.fnUntraced(function* (options?: {
           roundId,
           targetId: input.targetId,
           lock: Semaphore.makeUnsafe(1),
+          store,
           settled: false,
-          queue: [],
-          queuedIds: new Set(),
+          taken: [],
           main: undefined,
         };
         steerable.set(input.goalId, live);
@@ -1387,16 +1445,35 @@ const make = Effect.fnUntraced(function* (options?: {
             if (concluded) return Effect.void;
             concluded = true;
             return Effect.gen(function* () {
+              // Steers still queued never reached the main agent: each is marked not
+              // delivered with why, and its event tells the goal's conversation. They stay
+              // with this round; nothing moves them to a later one.
+              const reason =
+                stopping.has(roundId)
+                  ? "round_stopped"
+                  : ending._tag === "stopped"
+                    ? "server_stopped"
+                    : ending._tag === "crashed"
+                      ? "round_failed"
+                      : "main_stage_skipped";
               yield* Semaphore.withPermit(live.lock)(
                 Effect.gen(function* () {
                   live.settled = true;
                   live.main = undefined;
                   if (steerable.get(input.goalId) === live)
                     steerable.delete(input.goalId);
-                  if (live.queue.length > 0)
+                  const given = yield* Effect.result(
+                    store.markSteersNotDelivered({ roundId, reason }),
+                  );
+                  if (given._tag === "Failure")
+                    yield* Effect.logError(
+                      "steers left queued at a round's end could not be marked not delivered; the startup sweep will",
+                      { roundId, reason, detail: given.failure.message },
+                    );
+                  else if (given.success.length > 0)
                     yield* Effect.logWarning(
-                      "steers queued for a round's main agent were never delivered: the round ended before its main agent was prompted",
-                      { roundId, dropped: live.queue.length },
+                      "steers queued for a round's main agent were not delivered: the round ended before its main agent took them",
+                      { roundId, reason, notDelivered: given.success.length },
                     );
                 }),
               );
@@ -1732,41 +1809,54 @@ const make = Effect.fnUntraced(function* (options?: {
         const main = live.main;
         if (main === undefined) {
           // A challenger runs (or the main agent's message is being built): held for the
-          // main agent, never injected into a challenger.
-          const fresh = !live.queuedIds.has(input.messageId);
-          if (fresh) {
-            live.queuedIds.add(input.messageId);
-            live.queue.push({
-              messageId: input.messageId,
-              directive: input.directive,
-              urgency: input.urgency,
-            });
+          // main agent, never injected into a challenger — and held in the store, under
+          // this lock, so the main stage either carries it or finds it as a late steer.
+          const queued = yield* Effect.result(
+            live.store.queueRoundSteer(
+              {
+                _tag: "goal",
+                callerScope: callerScopeOf({
+                  _tag: "goal",
+                  targetId: live.targetId,
+                  goalId: input.goalId,
+                }),
+                targetId: live.targetId,
+                goalId: input.goalId,
+              },
+              {
+                operationId: input.operationId ?? input.messageId,
+                roundId: live.roundId,
+                urgency: input.urgency,
+                messageId: input.messageId,
+                directive: input.directive,
+              },
+            ),
+          );
+          if (queued._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a steer could not be queued for a round's main agent; nothing was queued",
+              {
+                roundId: live.roundId,
+                goalId: input.goalId,
+                detail: queued.failure.message,
+              },
+            );
+            return yield* refuse(queued.failure);
           }
           yield* Effect.logInfo("a steer was queued for a round's main agent", {
             roundId: live.roundId,
             goalId: input.goalId,
             messageId: input.messageId,
-            delivered: fresh,
+            delivered: !queued.success.replayed,
           });
           return {
             _tag: "queued",
             roundId: live.roundId,
             targetId: live.targetId,
             goalId: input.goalId,
-            delivered: fresh,
+            delivered: !queued.success.replayed,
           } as const;
         }
-        // Queued earlier and already handed to the main agent: a retry, sent once.
-        if (live.queuedIds.has(input.messageId))
-          return {
-            _tag: "steered",
-            roundId: live.roundId,
-            targetId: live.targetId,
-            goalId: input.goalId,
-            harnessSessionId: main.harnessSessionId,
-            urgency: input.urgency,
-            delivered: false,
-          } as const;
         const accepted = yield* Effect.result(
           main.harness.prompt(
             main.harnessSessionId,

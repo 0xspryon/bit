@@ -3950,6 +3950,7 @@ export class App {
       nothingNew: null,
       nothingNewStreak: 0,
       notMetAfter: null,
+      steers: [],
     };
     this.planRoundsGoalId = started.goalId;
     this.planRounds = [

@@ -1372,6 +1372,45 @@ const plannerChain = statements(
 );
 
 /**
+ * `0007` — steers queued for a round's main agent, held durably (goal-loop slice 4a, fix 2).
+ *
+ * A steer sent while a round's challengers run waits for that round's main agent. Until
+ * fix 2 that wait lived only in the server's memory, so a Stop round, a skipped main stage
+ * or a restart dropped it while the record already said "steered". Now each one is a row:
+ *
+ * - written when it is queued, with the receipt and a `plan.round.steer.queued` event, in
+ *   one transaction — nothing claims it was steered yet;
+ * - `delivered` once the main agent's opening carrying it is accepted, or it is sent as a
+ *   late steer, and only then is `plan.round.steered` written;
+ * - `not_delivered` with a `reason` when the round ends with it still queued (the round
+ *   stopped, its main stage skipped, the round failed, the harness refused it) or the
+ *   startup sweep finds it left by a stopped server, with `plan.round.steer.not_delivered`.
+ *
+ * The directive text is kept, because an operator told "not delivered" needs to know what
+ * was lost. A not-delivered steer never moves to a later round on its own.
+ */
+const roundSteers = statements(
+  `CREATE TABLE round_steers (
+     message_id TEXT PRIMARY KEY,
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     directive TEXT NOT NULL CHECK (length(directive) > 0),
+     urgency TEXT NOT NULL CHECK (urgency IN ('queued', 'preemptive')),
+     state TEXT NOT NULL DEFAULT 'queued'
+       CHECK (state IN ('queued', 'delivered', 'not_delivered')),
+     reason TEXT,
+     queued_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     CHECK ((state = 'not_delivered') = (reason IS NOT NULL))
+   )`,
+  `CREATE INDEX round_steers_round_idx ON round_steers(round_id, state, queued_at)`,
+  `CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1396,6 +1435,7 @@ export const MIGRATIONS: Record<
   "0004_goal_loop_goals": goalLoopGoals,
   "0005_prompt_edits": promptEdits,
   "0006_planner_chain": plannerChain,
+  "0007_round_steers": roundSteers,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

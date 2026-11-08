@@ -89,6 +89,8 @@ import {
   type RecordObservationInput,
   type RoundDisposition,
   type RoundStatus,
+  RoundSteerState,
+  SteerNotDeliveredReason,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -1062,6 +1064,23 @@ export interface RoundAuthority {
  * column, so a value outside the set is corruption and belongs in a typed error naming
  * the row.
  */
+/** A steer held for a round's main agent (`round_steers`, goal-loop slice 4a fix 2). */
+export interface StoredSteer {
+  readonly messageId: string;
+  readonly roundId: string;
+  readonly goalId: string;
+  readonly targetId: string;
+  /** The goal agent's scope: whose steer it is, and where its records are shown. */
+  readonly callerScope: string;
+  readonly operationId: string;
+  readonly directive: string;
+  readonly urgency: "queued" | "preemptive";
+  readonly state: typeof RoundSteerState.Type;
+  readonly reason: typeof SteerNotDeliveredReason.Type | null;
+  readonly queuedAt: number;
+  readonly settledAt: number | null;
+}
+
 export interface StoredRound {
   readonly roundId: string;
   readonly goalId: string;
@@ -8219,9 +8238,9 @@ const makeStore = Effect.fnUntraced(function* () {
                 )`.pipe(Effect.mapError(asDatabaseError("transaction")));
             // The event, on the `steered` branch only: an `opened` round was not
             // redirected and an event saying it was would be the one claim a later reader
-            // cannot check against anything else.
-            // A queued steer (slice 4a, fix 1) redirects the round's main agent too.
-            if (input.how !== "opened") {
+            // cannot check against anything else. A queued steer is recorded by
+            // `queueRoundSteer`, and `plan.round.steered` follows only once it is delivered.
+            if (input.how === "steered") {
               yield* appendEvent({
                 kind: "plan.round.steered",
                 targetId: agent.targetId,
@@ -8241,7 +8260,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   goalId: agent.goalId,
                   urgency: input.urgency,
                   messageId: input.messageId,
-                  queued: input.how === "queued",
+                  queued: false,
                 },
                 recordedAt: steeredAt,
               });
@@ -8258,6 +8277,402 @@ const makeStore = Effect.fnUntraced(function* () {
         );
     },
   );
+
+  /* ── Steers held for a round's main agent (goal-loop slice 4a, fix 2) ─────── */
+
+  const RoundSteerRow = Schema.Struct({
+    message_id: Schema.String,
+    round_id: Schema.String,
+    goal_id: Schema.String,
+    target_id: Schema.String,
+    caller_scope: Schema.String,
+    operation_id: Schema.String,
+    directive: Schema.String,
+    urgency: Schema.Literals(["queued", "preemptive"]),
+    state: RoundSteerState,
+    reason: Schema.NullOr(SteerNotDeliveredReason),
+    queued_at: Schema.Finite,
+    settled_at: Schema.NullOr(Schema.Finite),
+  });
+  const toStoredSteer = (row: typeof RoundSteerRow.Type): StoredSteer => ({
+    messageId: row.message_id,
+    roundId: row.round_id,
+    goalId: row.goal_id,
+    targetId: row.target_id,
+    callerScope: row.caller_scope,
+    operationId: row.operation_id,
+    directive: row.directive,
+    urgency: row.urgency,
+    state: row.state,
+    reason: row.reason,
+    queuedAt: row.queued_at,
+    settledAt: row.settled_at,
+  });
+  const STEER_COLUMNS = `message_id, round_id, goal_id, target_id, caller_scope,
+    operation_id, directive, urgency, state, reason, queued_at, settled_at`;
+  const selectSteersOfRound = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (roundId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE round_id = ?
+         ORDER BY queued_at, message_id`,
+        [roundId],
+      ),
+  });
+  const selectSteersOfGoal = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (goalId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE goal_id = ?
+         ORDER BY queued_at DESC, message_id DESC LIMIT 50`,
+        [goalId],
+      ),
+  });
+  const selectSteerByMessage = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (messageId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE message_id = ?`,
+        [messageId],
+      ),
+  });
+  const selectStillQueuedSteers = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RoundSteerRow,
+    execute: () =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE state = 'queued'
+         ORDER BY queued_at, message_id`,
+        [],
+      ),
+  });
+  const selectRoundNumber = SqlSchema.findOne({
+    Request: Schema.String,
+    Result: Schema.Struct({ n: Schema.Finite }),
+    execute: (roundId) =>
+      sql`SELECT COUNT(*) AS n FROM planner_rounds AS earlier
+          INNER JOIN planner_rounds AS this ON this.id = ${roundId}
+          WHERE earlier.goal_id = this.goal_id
+            AND (earlier.started_at < this.started_at
+              OR (earlier.started_at = this.started_at AND earlier.id <= this.id))`,
+  });
+
+  /** A round's place among its goal's rounds, from 1, for "round N" in a sentence. */
+  const roundNumberOf = (roundId: string) =>
+    selectRoundNumber(roundId).pipe(
+      Effect.map((row) => Math.max(1, row.n)),
+      Effect.mapError(lift("planner_rounds", roundId)),
+    );
+
+  /**
+   * Holds a steer for a round's main agent: the row, the receipt and a
+   * `plan.round.steer.queued` event, in one transaction.
+   *
+   * **Nothing here claims the round was steered.** That is `plan.round.steered`, written
+   * by {@link markSteersDelivered} once the main agent actually takes it. The supervisor
+   * calls this under the round's steer lock, so a main agent whose message is being built
+   * either takes this row into its opening or finds it as a late steer: there is no gap in
+   * which a queued steer is neither.
+   *
+   * A retry under the same operation id replays the receipt and writes nothing.
+   */
+  const queueRoundSteer = Effect.fn("ObservationStore.queueRoundSteer")(
+    function* (
+      caller: CallerContext,
+      input: {
+        readonly operationId: string;
+        readonly roundId: string;
+        readonly urgency: "queued" | "preemptive";
+        readonly messageId: string;
+        readonly directive: string;
+      },
+    ) {
+      const agent = yield* goalCallerOrFail(caller, "steer a planner round");
+      const key = `${agent.callerScope}:steer_planner:${input.operationId}`;
+      const requestHash = hashRequest(agent, {
+        operationId: input.operationId,
+        roundId: input.roundId,
+        how: "queued",
+        urgency: input.urgency,
+        messageId: input.messageId,
+      });
+      const queuedAt = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* findReceipt(key).pipe(
+              Effect.mapError(lift("command_receipts", key)),
+            );
+            if (Option.isSome(existing)) {
+              return {
+                ...(yield* replayResult(
+                  key,
+                  SteerResult,
+                  existing.value.result,
+                )),
+                replayed: true,
+              };
+            }
+            const round = yield* roundOrFail(input.roundId);
+            if (
+              round === undefined ||
+              round.goal_id !== agent.goalId ||
+              round.target_id !== agent.targetId
+            ) {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: `round ${input.roundId} is not a round of goal ${agent.goalId}, so no steer was queued for it`,
+              });
+            }
+            if (round.status !== "running") {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: `round ${input.roundId} is no longer running, so no steer was queued for it`,
+              });
+            }
+            const result: typeof SteerResult.Type = {
+              roundId: input.roundId,
+              goalId: agent.goalId,
+              how: "queued",
+              urgency: input.urgency,
+              messageId: input.messageId,
+              steeredAt: queuedAt,
+            };
+            yield* sql`INSERT INTO command_receipts (
+                  key, caller_scope, operation, operation_id, request_hash, result,
+                  created_at
+                ) VALUES (
+                  ${key}, ${agent.callerScope}, 'steer_planner', ${input.operationId},
+                  ${requestHash}, ${JSON.stringify(result)}, ${queuedAt}
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            yield* sql`INSERT INTO round_steers (
+                  message_id, round_id, goal_id, target_id, caller_scope, operation_id,
+                  directive, urgency, state, reason, queued_at, settled_at
+                ) VALUES (
+                  ${input.messageId}, ${input.roundId}, ${agent.goalId}, ${agent.targetId},
+                  ${agent.callerScope}, ${input.operationId}, ${input.directive},
+                  ${input.urgency}, 'queued', NULL, ${queuedAt}, NULL
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            const roundNumber = yield* roundNumberOf(input.roundId);
+            yield* appendEvent({
+              kind: "plan.round.steer.queued",
+              targetId: agent.targetId,
+              callerScope: agent.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "steer_planner",
+              operationId: input.operationId,
+              subjectId: input.roundId,
+              payload: {
+                roundId: input.roundId,
+                roundNumber,
+                goalId: agent.goalId,
+                urgency: input.urgency,
+                messageId: input.messageId,
+                queued: true,
+              },
+              recordedAt: queuedAt,
+            });
+            return { ...result, replayed: false };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /** A round's queued steers, oldest first: what its main agent's opening carries. */
+  const queuedSteersOf = Effect.fn("ObservationStore.queuedSteersOf")(
+    function* (roundId: string) {
+      const rows = yield* selectSteersOfRound(roundId).pipe(
+        Effect.mapError(lift("round_steers", roundId)),
+      );
+      return rows
+        .filter((row) => row.state === "queued")
+        .map(toStoredSteer);
+    },
+  );
+
+  /** Every steer queued for one round, whatever became of it, oldest first. */
+  const roundSteers = Effect.fn("ObservationStore.roundSteers")(function* (
+    roundId: string,
+  ) {
+    const rows = yield* selectSteersOfRound(roundId).pipe(
+      Effect.mapError(lift("round_steers", roundId)),
+    );
+    return rows.map(toStoredSteer);
+  });
+
+  /** The goal's most recent queued steers (up to 50), newest first. */
+  const goalSteers = Effect.fn("ObservationStore.goalSteers")(function* (
+    goalId: string,
+  ) {
+    const rows = yield* selectSteersOfGoal(goalId).pipe(
+      Effect.mapError(lift("round_steers", goalId)),
+    );
+    return rows.map(toStoredSteer);
+  });
+
+  /** One steer by its message id, for a replayed `steer_planner` to say what became of it. */
+  const steerByMessage = Effect.fn("ObservationStore.steerByMessage")(
+    function* (messageId: string) {
+      const row = yield* selectSteerByMessage(messageId).pipe(
+        Effect.mapError(lift("round_steers", messageId)),
+      );
+      return Option.isSome(row) ? toStoredSteer(row.value) : undefined;
+    },
+  );
+
+  /**
+   * Marks queued steers delivered and writes `plan.round.steered` for each: the record
+   * that the round's main agent was redirected, under the goal agent's own scope so it
+   * reaches the goal's conversation. Only rows still `queued` move; the count says how
+   * many did. `via` says how: in the main agent's opening, or sent once it was prompted.
+   */
+  const markSteersDelivered = Effect.fn("ObservationStore.markSteersDelivered")(
+    function* (
+      roundId: string,
+      messageIds: readonly string[],
+      via: "opening" | "late",
+    ) {
+      if (messageIds.length === 0) return 0;
+      const at = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* selectSteersOfRound(roundId).pipe(
+              Effect.mapError(lift("round_steers", roundId)),
+            );
+            const wanted = new Set(messageIds);
+            const moving = rows.filter(
+              (row) => row.state === "queued" && wanted.has(row.message_id),
+            );
+            if (moving.length === 0) return 0;
+            const roundNumber = yield* roundNumberOf(roundId);
+            for (const row of moving) {
+              yield* sql`UPDATE round_steers SET state = 'delivered', settled_at = ${at}
+                WHERE message_id = ${row.message_id} AND state = 'queued'`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              );
+              yield* appendEvent({
+                kind: "plan.round.steered",
+                targetId: row.target_id,
+                callerScope: row.caller_scope,
+                intentId: null,
+                attemptId: null,
+                operation: "steer_planner",
+                operationId: row.operation_id,
+                subjectId: roundId,
+                payload: {
+                  roundId,
+                  roundNumber,
+                  goalId: row.goal_id,
+                  urgency: row.urgency,
+                  messageId: row.message_id,
+                  queued: true,
+                  via,
+                },
+                recordedAt: at,
+              });
+            }
+            return moving.length;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /**
+   * Gives up on steers still queued: `not_delivered` with the reason, and a
+   * `plan.round.steer.not_delivered` event for each carrying the round, the reason and the
+   * directive. `roundId` limits it to one round (a round that ended); `undefined` takes
+   * every steer still queued in this target, which is the startup sweep's case — no
+   * process is driving any round when it runs. `messageIds` limits it further.
+   */
+  const markSteersNotDelivered = Effect.fn(
+    "ObservationStore.markSteersNotDelivered",
+  )(function* (input: {
+    readonly roundId: string | undefined;
+    readonly reason: typeof SteerNotDeliveredReason.Type;
+    readonly messageIds?: readonly string[] | undefined;
+  }) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows =
+            input.roundId === undefined
+              ? yield* selectStillQueuedSteers(undefined).pipe(
+                  Effect.mapError(lift("round_steers", "queued")),
+                )
+              : yield* selectSteersOfRound(input.roundId).pipe(
+                  Effect.mapError(lift("round_steers", input.roundId)),
+                );
+          const only =
+            input.messageIds === undefined
+              ? undefined
+              : new Set(input.messageIds);
+          const moving = rows.filter(
+            (row) =>
+              row.state === "queued" &&
+              (only === undefined || only.has(row.message_id)),
+          );
+          const numbers = new Map<string, number>();
+          for (const row of moving) {
+            yield* sql`UPDATE round_steers
+                SET state = 'not_delivered', reason = ${input.reason}, settled_at = ${at}
+                WHERE message_id = ${row.message_id} AND state = 'queued'`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const roundNumber =
+              numbers.get(row.round_id) ?? (yield* roundNumberOf(row.round_id));
+            numbers.set(row.round_id, roundNumber);
+            yield* appendEvent({
+              kind: "plan.round.steer.not_delivered",
+              targetId: row.target_id,
+              callerScope: row.caller_scope,
+              intentId: null,
+              attemptId: null,
+              operation: "steer_planner",
+              operationId: row.operation_id,
+              subjectId: row.round_id,
+              payload: {
+                roundId: row.round_id,
+                roundNumber,
+                goalId: row.goal_id,
+                urgency: row.urgency,
+                messageId: row.message_id,
+                reason: input.reason,
+                directive: row.directive,
+              },
+              recordedAt: at,
+            });
+          }
+          return moving.map((row) => toStoredSteer(row));
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
 
   const selectAttemptsForGoal = SqlSchema.findAll({
     Request: Schema.String,
@@ -9643,6 +10058,13 @@ const makeStore = Effect.fnUntraced(function* () {
     recordRoundDisposition,
     recordRoundSteer,
     steerReceipt,
+    queueRoundSteer,
+    queuedSteersOf,
+    roundSteers,
+    goalSteers,
+    steerByMessage,
+    markSteersDelivered,
+    markSteersNotDelivered,
     goalSession,
     recordGoalSession,
     recordGoalSessionModel,
@@ -10343,6 +10765,67 @@ export class ObservationStore extends Context.Service<
         | undefined,
         MutationError | DatabaseError | StoredRowError
       >;
+      /**
+       * Holds a steer for a round's main agent (fix 2): its `round_steers` row, the receipt
+       * and `plan.round.steer.queued`, in one transaction. Claims no redirect: see
+       * {@link markSteersDelivered}. Refuses `invalid` for a round not this goal's and
+       * `conflict` for one that is no longer running.
+       */
+      readonly queueRoundSteer: (
+        caller: CallerContext,
+        input: {
+          readonly operationId: string;
+          readonly roundId: string;
+          readonly urgency: "queued" | "preemptive";
+          readonly messageId: string;
+          readonly directive: string;
+        },
+      ) => Effect.Effect<
+        {
+          readonly roundId: string;
+          readonly goalId: string;
+          readonly how: "steered" | "opened" | "queued";
+          readonly urgency: "queued" | "preemptive";
+          readonly messageId: string;
+          readonly steeredAt: number;
+          readonly replayed: boolean;
+        },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** A round's steers still queued, oldest first. */
+      readonly queuedSteersOf: (
+        roundId: string,
+      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      /** Every steer queued for one round, whatever became of it, oldest first. */
+      readonly roundSteers: (
+        roundId: string,
+      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      /** A goal's most recent queued steers (up to 50), newest first. */
+      readonly goalSteers: (
+        goalId: string,
+      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      /** One queued steer by its message id. */
+      readonly steerByMessage: (
+        messageId: string,
+      ) => Effect.Effect<StoredSteer | undefined, DatabaseError | StoredRowError>;
+      /**
+       * Marks queued steers delivered, writing `plan.round.steered` for each. Rows no longer
+       * queued are left alone; answers how many moved.
+       */
+      readonly markSteersDelivered: (
+        roundId: string,
+        messageIds: readonly string[],
+        via: "opening" | "late",
+      ) => Effect.Effect<number, DatabaseError | StoredRowError>;
+      /**
+       * Gives up on steers still queued — one round's, or (no round) every one in this
+       * target, for the startup sweep — writing `plan.round.steer.not_delivered` for each.
+       */
+      readonly markSteersNotDelivered: (input: {
+        readonly roundId: string | undefined;
+        readonly reason: typeof SteerNotDeliveredReason.Type;
+        readonly messageIds?: readonly string[] | undefined;
+      }) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
       /**
        * The harness session this goal's conversation was last opened on.
        *

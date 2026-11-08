@@ -165,6 +165,20 @@ export const EventKind = Schema.Literals([
   "plan.round.settled",
   "plan.round.steered",
   /*
+   * A steer held for a round's main agent while its challengers run (goal-loop slice 4a,
+   * fix 2), and one that never reached it.
+   *
+   * `queued` is written with the steer's `round_steers` row and the receipt, in one
+   * transaction, and claims nothing was redirected yet: `plan.round.steered` follows only
+   * when the main agent actually takes it. `not_delivered` is written when the round ends
+   * with it still queued, or by the startup sweep, and carries the reason and the directive
+   * — the one place a directive is in the log, because an operator told a steer was lost
+   * has to know which. Both carry the goal agent's caller scope, so they reach the goal's
+   * conversation, and the round as subject, so they sit under the round.
+   */
+  "plan.round.steer.queued",
+  "plan.round.steer.not_delivered",
+  /*
    * The scope, authored and labelled.
    *
    * Six kinds and not two, because the six are what an operator reading the log needs to

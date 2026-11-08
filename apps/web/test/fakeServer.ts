@@ -665,6 +665,7 @@ export const planRoundView = (
   nothingNew: null,
   nothingNewStreak: 0,
   notMetAfter: null,
+  steers: [],
   ...over,
 });
 

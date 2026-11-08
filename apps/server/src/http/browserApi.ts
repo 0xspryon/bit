@@ -145,6 +145,7 @@ import {
   type StoredGoal,
   type StoredIntent,
   type StoredRound,
+  type StoredSteer,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { StoredStage } from "../persistence/chainStore";
@@ -1074,9 +1075,19 @@ const planRoundView = (
     readonly number: number;
     readonly stages: readonly StoredStage[];
     readonly closed: number;
+    readonly steers?: readonly StoredSteer[] | undefined;
   } = { number: 0, stages: [], closed: 0 },
 ): PlanRoundView => ({
   number: extra.number,
+  steers: (extra.steers ?? []).map((steer) => ({
+    messageId: steer.messageId,
+    directive: steer.directive,
+    urgency: steer.urgency,
+    state: steer.state,
+    reason: steer.reason,
+    queuedAt: steer.queuedAt,
+    settledAt: steer.settledAt,
+  })),
   stages: extra.stages.map((stage) => ({
     stage: stage.stage,
     kind: stage.kind,
@@ -1131,9 +1142,12 @@ const roundViews = (
         const stages = yield* store.roundStages(round.roundId);
         const drafts =
           stages.length === 0 ? [] : yield* store.roundDrafts(round.roundId);
+        const steers =
+          stages.length === 0 ? [] : yield* store.roundSteers(round.roundId);
         const view = planRoundView(round, {
           number: rounds.length - index,
           stages,
+          steers,
           closed: intents.filter(
             (intent) => intent.closure?.roundId === round.roundId,
           ).length,

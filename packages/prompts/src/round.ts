@@ -200,7 +200,7 @@ ${directive}
  * 1): a steer never reaches a challenger; it waits here for the main agent, in order.
  */
 export const queuedSteersText = (steers: readonly string[]): string =>
-  `${STEER_PROMPT_MARKER}${steers.length === 1 ? "" : "S"}
+  `${steers.length === 1 ? STEER_PROMPT_MARKER : "DIRECTIVES FROM THE GOAL AGENT"}
 
 While this round's challengers ran, the goal's own agent — the operator's
 conversation about this goal — sent ${steers.length === 1 ? "an instruction" : `${String(steers.length)} instructions`} for you, the main

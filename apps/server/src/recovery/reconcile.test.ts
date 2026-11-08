@@ -43,6 +43,7 @@ import {
 import { HarnessTransportError } from "../harness/errors";
 import { McpCredentials } from "../mcp/credentials";
 import { multiCaseInput } from "../persistence/fixtures";
+import { projectEvent } from "../run/liveTranscript";
 import {
   MutationError,
   ObservationStore,
@@ -61,6 +62,7 @@ import {
   mapObservedRound,
   sweptRoundStatus,
   reconcileRunningRounds,
+  abandonQueuedSteers,
   reconcileUnsettledAttempts,
   releaseOrphanedClaims,
 } from "./reconcile";
@@ -1676,6 +1678,67 @@ describe("a planner round a process left running", () => {
     // The restart answer, and the one that matters most for a round: left `running`, the
     // goal takes no further rounds for ever, because `openRound` refuses a second one.
     expect(mapObservedRound("abandoned")).toBe("uncertain");
+  });
+
+  test("a steer a killed server (SIGKILL) left queued is marked not delivered by the sweep, even on a round left running", async () => {
+    const path = newDatabasePath();
+    const goalAgent = {
+      _tag: "goal" as const,
+      callerScope: `${TARGET}/goal/goal-1`,
+      targetId: TARGET,
+      goalId: "goal-1",
+    };
+    // The process dies with the steer queued: no finalizer ran, so the row says `queued`.
+    await withRecovery(path, {}, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openRound(store, "rnd-1");
+        yield* store.queueRoundSteer(goalAgent, {
+          operationId: "op-1",
+          roundId: "rnd-1",
+          urgency: "queued",
+          messageId: "msg-1",
+          directive: "Look at the refund path first.",
+        });
+      }),
+    );
+    // The harness still reports the round's session live, so the round is left running —
+    // but no process drives it, so its queued steer can never be delivered.
+    const outcome = await withRecovery(
+      path,
+      { [ROUND_SESSION]: "running" },
+      (store) =>
+        Effect.gen(function* () {
+          const swept = yield* reconcileRunningRounds();
+          return {
+            swept,
+            steers: yield* store.roundSteers("rnd-1"),
+            events: (yield* store.eventsAfter()).filter((event) =>
+              event.kind.startsWith("plan.round.steer"),
+            ),
+            round: yield* store.loadRound("rnd-1"),
+          };
+        }),
+    );
+    expect(outcome.round?.status).toBe("running");
+    expect(
+      outcome.steers.map((steer) => `${steer.state}:${steer.reason ?? "-"}`),
+    ).toEqual(["not_delivered:server_stopped"]);
+    expect(outcome.events.map((event) => event.kind)).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    const shown = projectEvent(outcome.events[1]!);
+    expect(shown.goalId).toBe("goal-1");
+    expect(shown.body).toContain(
+      "was not delivered: the server stopped before the round's main agent ran.",
+    );
+    expect(shown.body).toContain("Look at the refund path first.");
+    // A second sweep finds nothing left to mark.
+    const again = await withRecovery(path, {}, () =>
+      Effect.map(abandonQueuedSteers(), (given) => given.length),
+    );
+    expect(again).toBe(0);
   });
 
   test("sweeps to uncertain when the harness cannot answer, and the goal takes a round again", async () => {

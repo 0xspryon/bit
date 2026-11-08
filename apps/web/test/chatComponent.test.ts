@@ -89,6 +89,7 @@ const row = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   nothingNew: null,
   nothingNewStreak: 0,
   notMetAfter: null,
+  steers: [],
   ...over,
 });
 

@@ -265,6 +265,76 @@ export const RoundStageView = Schema.Struct({
 });
 export type RoundStageView = typeof RoundStageView.Type;
 
+/**
+ * What became of a steer queued for a round's main agent (goal-loop slice 4a, fix 2).
+ *
+ * - `queued` — the round's challengers are running; it waits for the main agent.
+ * - `delivered` — the main agent's opening carrying it was accepted, or it was sent to the
+ *   main agent as a steer once it was prompted.
+ * - `not_delivered` — the round ended before that, and {@link SteerNotDeliveredReason}
+ *   says how. It is never moved to a later round on its own.
+ */
+export const RoundSteerState = Schema.Literals([
+  "queued",
+  "delivered",
+  "not_delivered",
+]);
+export type RoundSteerState = typeof RoundSteerState.Type;
+
+/**
+ * Why a queued steer never reached the main agent.
+ *
+ * - `round_stopped` — Stop round ended the round first.
+ * - `main_stage_skipped` — the main agent's stage was skipped (its session would not open,
+ *   the harness refused its message), so nothing carried the steer.
+ * - `round_failed` — the round's supervisor failed.
+ * - `server_stopped` — the server stopped or was killed with the steer still queued; the
+ *   startup sweep records it.
+ * - `harness_refused` — the main agent was prompted, but its harness would not take the
+ *   steer that arrived while its message was being built.
+ */
+export const SteerNotDeliveredReason = Schema.Literals([
+  "round_stopped",
+  "main_stage_skipped",
+  "round_failed",
+  "server_stopped",
+  "harness_refused",
+]);
+export type SteerNotDeliveredReason = typeof SteerNotDeliveredReason.Type;
+
+/** One steer queued for a round's main agent, with what became of it. */
+export const RoundSteerView = Schema.Struct({
+  messageId: Schema.String,
+  /** The directive as the goal agent wrote it. */
+  directive: Schema.String,
+  urgency: Schema.Literals(["queued", "preemptive"]),
+  state: RoundSteerState,
+  /** Set when, and only when, `state` is `not_delivered`. */
+  reason: Schema.NullOr(SteerNotDeliveredReason),
+  queuedAt: EpochMillis,
+  /** When it was delivered or given up on; null while queued. */
+  settledAt: Schema.NullOr(EpochMillis),
+});
+export type RoundSteerView = typeof RoundSteerView.Type;
+
+/** A not-delivered reason in the words an operator reads. */
+export const steerNotDeliveredWords = (
+  reason: SteerNotDeliveredReason,
+): string => {
+  switch (reason) {
+    case "round_stopped":
+      return "the round was stopped before its main agent ran";
+    case "main_stage_skipped":
+      return "the round's main agent stage was skipped, so nothing carried it";
+    case "round_failed":
+      return "the round failed before its main agent ran";
+    case "server_stopped":
+      return "the server stopped before the round's main agent ran";
+    case "harness_refused":
+      return "the main agent's harness would not take it";
+  }
+};
+
 export const PlanRoundView = Schema.Struct({
   roundId: Schema.String,
   goalId: Schema.String,
@@ -303,6 +373,12 @@ export const PlanRoundView = Schema.Struct({
   nothingNewStreak: Schema.Int,
   /** "End as not met after", as the round began; `null` for a round from before the chain. */
   notMetAfter: Schema.NullOr(Schema.Int),
+  /**
+   * Steers the goal agent queued for this round's main agent, oldest first, with what
+   * became of each (fix 2). A steer sent straight into a running main agent is not here:
+   * it was delivered as it was sent, and `plan.round.steered` records it.
+   */
+  steers: Schema.Array(RoundSteerView),
 });
 export type PlanRoundView = typeof PlanRoundView.Type;
 

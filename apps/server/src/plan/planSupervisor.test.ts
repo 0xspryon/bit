@@ -64,6 +64,7 @@ import { McpCallCounter } from "../mcp/server";
 import { FleetStore } from "../persistence/fleet";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type RunNarration } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import {
@@ -234,6 +235,16 @@ interface Faults {
    * `interrupted`.
    */
   readonly createDefect?: number;
+  /**
+   * Parks the `at`-th `createSession` call (1-based) until `gate` resolves, after
+   * resolving `entered`. Fix 2's late steer: the main agent's opening is built, its session
+   * not yet open, so a steer then is queued and must reach it once it is prompted.
+   */
+  readonly parkCreate?: {
+    readonly at: number;
+    readonly entered: Deferred.Deferred<void>;
+    readonly gate: Deferred.Deferred<void>;
+  };
 }
 
 const fakeClient = (
@@ -252,11 +263,27 @@ const fakeClient = (
    * would have let a strand test pass for the wrong reason.
    */
   const created = new Set<string>();
+  let creates = 0;
   return Layer.succeed(
     AgentHarness,
     stubHarness({
       createSession: (input) =>
         Effect.suspend(() => {
+          creates += 1;
+          const park = faults.parkCreate;
+          if (park !== undefined && park.at === creates) {
+            return Effect.andThen(
+              Effect.andThen(
+                Deferred.succeed(park.entered, undefined),
+                Deferred.await(park.gate),
+              ),
+              Effect.sync(() => {
+                const id = input.sessionId ?? "ses_chosen_by_harness";
+                created.add(id);
+                return { id };
+              }),
+            );
+          }
           if (createDefects > 0) {
             createDefects -= 1;
             // `die`, not `fail`: this is the shape of a bug in a seam — a thrown
@@ -616,11 +643,82 @@ const readAfterShutdown = (root: string) => {
           "SELECT status, failure FROM round_stages ORDER BY round_id, stage",
         )
         .all(),
+      steers: database
+        .query<{ message_id: string; state: string; reason: string | null }, []>(
+          "SELECT message_id, state, reason FROM round_steers ORDER BY queued_at",
+        )
+        .all(),
+      steerEvents: database
+        .query<{ kind: string; payload: string }, []>(
+          "SELECT kind, payload FROM events WHERE kind LIKE 'plan.round.steer%' ORDER BY sequence",
+        )
+        .all(),
     };
   } finally {
     database.close();
   }
 };
+
+/* ── The steer queue (slice 4a, fix 2) ──────────────────────────────────────── */
+
+/** Runs one read or write on the test target's store. */
+const onStore = <A, E>(
+  body: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(TargetStores, (stores) =>
+    withTargetStore(stores, TARGET, body),
+  ).pipe(Effect.orDie);
+
+/** Puts one challenger before the main agent in a goal's chain. */
+const withOneChallenger = (goalId: string) =>
+  onStore((store) =>
+    Effect.flatMap(store.goalSettings(goalId), (stored) =>
+      store.saveGoalSettings(
+        goalId,
+        {
+          ...stored.settings,
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Draft.",
+              pill: { harness: null, model: null, thinking: null },
+            },
+            ...stored.settings.plannerChain,
+          ],
+        },
+        stored.version,
+      ),
+    ),
+  );
+
+/**
+ * A round's queued steers as `message:state:reason`, the steer events' kinds in order, and
+ * what the goal chat shows for each (the live transcript's projection of the event).
+ */
+const steerRecord = (roundId: string) =>
+  onStore((store) =>
+    Effect.map(
+      Effect.all({
+        steers: store.roundSteers(roundId),
+        events: store.eventsAfter(),
+      }),
+      ({ steers, events }) => {
+        const mine = events.filter(
+          (event) =>
+            event.kind.startsWith("plan.round.steer") &&
+            event.subjectId === roundId,
+        );
+        return {
+          rows: steers.map(
+            (steer) =>
+              `${steer.messageId}:${steer.state}:${steer.reason ?? "-"}`,
+          ),
+          kinds: mine.map((event) => event.kind),
+          chat: mine.map((event) => projectEvent(event)),
+        };
+      },
+    ),
+  );
 
 /* ── Small waits on state, rather than on the clock ──────────────────────────── */
 
@@ -2797,27 +2895,7 @@ describe("a round runs its chain", () => {
     const outcome = await runtime.runPromise(
       Effect.gen(function* () {
         const input = yield* goal(root, workspace, "goal_steer");
-        yield* Effect.flatMap(TargetStores, (stores) =>
-          withTargetStore(stores, TARGET, (store) =>
-            Effect.flatMap(store.goalSettings("goal_steer"), (stored) =>
-              store.saveGoalSettings(
-                "goal_steer",
-                {
-                  ...stored.settings,
-                  plannerChain: [
-                    {
-                      definitionId: "challenger",
-                      brief: "Draft.",
-                      pill: { harness: null, model: null, thinking: null },
-                    },
-                    ...stored.settings.plannerChain,
-                  ],
-                },
-                stored.version,
-              ),
-            ),
-          ),
-        ).pipe(Effect.orDie);
+        yield* withOneChallenger("goal_steer");
         const planner = yield* PlanSupervisor;
         const started = yield* planner.start(input);
         const queued = yield* planner.steer({
@@ -2832,13 +2910,11 @@ describe("a round runs its chain", () => {
           urgency: "queued",
           messageId: "msg-1",
         });
+        // Queued is all that is recorded while the challenger runs: no claim of a steer.
+        const whileQueued = yield* steerRecord(started.roundId);
         yield* release(started.harnessSessionId);
         const stages = yield* waitFor(
-          Effect.flatMap(TargetStores, (stores) =>
-            withTargetStore(stores, TARGET, (store) =>
-              store.roundStages(started.roundId),
-            ),
-          ).pipe(Effect.orDie),
+          onStore((store) => store.roundStages(started.roundId)),
           (each) => each[1]?.status === "running",
         );
         const steered = yield* waitFor(
@@ -2852,18 +2928,13 @@ describe("a round runs its chain", () => {
             .pipe(Effect.orDie),
           (answer) => answer._tag === "steered",
         );
-        const mainMessage = yield* Effect.flatMap(TargetStores, (stores) =>
-          withTargetStore(stores, TARGET, (store) =>
-            store.stageMessage(started.roundId, 2),
-          ),
-        ).pipe(Effect.orDie);
-        const challengerMessage = yield* Effect.flatMap(
-          TargetStores,
-          (stores) =>
-            withTargetStore(stores, TARGET, (store) =>
-              store.stageMessage(started.roundId, 1),
-            ),
-        ).pipe(Effect.orDie);
+        const delivered = yield* steerRecord(started.roundId);
+        const mainMessage = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        const challengerMessage = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
         yield* release(stages[1]?.harnessSessionId ?? null);
         yield* awaitSettled(started.roundId);
         const after = yield* planner.steer({
@@ -2875,6 +2946,8 @@ describe("a round runs its chain", () => {
         return {
           queued,
           again,
+          whileQueued,
+          delivered,
           steered,
           mainMessage,
           challengerMessage,
@@ -2885,6 +2958,26 @@ describe("a round runs its chain", () => {
     );
     expect(outcome.queued._tag).toBe("queued");
     expect(outcome.again).toMatchObject({ _tag: "queued", delivered: false });
+    expect(outcome.whileQueued.rows).toEqual(["msg-1:queued:-"]);
+    expect(outcome.whileQueued.kinds).toEqual(["plan.round.steer.queued"]);
+    // The goal chat's row for it says queued, and that it reaches the main agent only if
+    // the round gets that far.
+    expect(outcome.whileQueued.chat[0]).toMatchObject({
+      goalId: "goal_steer",
+      headline: "Steer queued",
+    });
+    expect(outcome.whileQueued.chat[0]?.body).toContain(
+      "queued for the main agent of round 1",
+    );
+    // Steered only once the main agent's opening carrying it was accepted.
+    expect(outcome.delivered.rows).toEqual(["msg-1:delivered:-"]);
+    expect(outcome.delivered.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steered",
+    ]);
+    expect(outcome.delivered.chat[1]?.body).toContain(
+      "It was queued while the round's challengers ran and reached the main agent in its opening.",
+    );
     expect(outcome.mainMessage).toContain("Look at the refund path first.");
     expect(
       outcome.mainMessage?.split("Look at the refund path first.").length,
@@ -2900,6 +2993,233 @@ describe("a round runs its chain", () => {
     ).toEqual([`${outcome.mainSession ?? ""}:msg-2`]);
     expect(outcome.after._tag).toBe("noLiveRound");
     await runtime.dispose();
+  });
+
+  test("Stop round with a steer queued marks it not delivered, says so in the goal chat, and never claims it steered", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_lost");
+        yield* withOneChallenger("goal_lost");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_lost",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-lost",
+        });
+        yield* planner.stop(started.roundId);
+        yield* awaitSettled(started.roundId);
+        return yield* steerRecord(started.roundId);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.rows).toEqual(["msg-lost:not_delivered:round_stopped"]);
+    expect(outcome.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(outcome.chat[1]).toMatchObject({
+      goalId: "goal_lost",
+      headline: "Steer not delivered",
+    });
+    expect(outcome.chat[1]?.body).toContain(
+      "was not delivered: the round was stopped before its main agent ran.",
+    );
+    expect(outcome.chat[1]?.body).toContain("Look at the refund path first.");
+    expect(outcome.chat[1]?.body).toContain("It was not moved to a later round");
+    expect(recorder.steers).toEqual([]);
+    await runtime.dispose();
+  });
+
+  test("a main stage skipped after it took the queued steers delivers none of them", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    // The second session the round creates is the main agent's: its harness refuses the
+    // opening that carries the steer.
+    const seen: string[] = [];
+    const scripted = (sessionId: string): Script => {
+      if (!seen.includes(sessionId)) seen.push(sessionId);
+      const script = scriptFor(sessionId);
+      return seen.indexOf(sessionId) === 1
+        ? { ...script, promptFails: true }
+        : script;
+    };
+    const { root, workspace, runtime, ready } = world(scripted, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_skip");
+        yield* withOneChallenger("goal_skip");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_skip",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-skip",
+        });
+        yield* release(started.harnessSessionId);
+        yield* awaitSettled(started.roundId);
+        return {
+          record: yield* steerRecord(started.roundId),
+          stages: yield* onStore((store) => store.roundStages(started.roundId)),
+          message: yield* onStore((store) =>
+            store.stageMessage(started.roundId, 2),
+          ),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stages[1]?.status).toBe("skipped");
+    // It was taken into the opening, and the opening was refused: that is not delivery.
+    expect(outcome.message).toContain("Look at the refund path first.");
+    expect(outcome.record.rows).toEqual([
+      "msg-skip:not_delivered:main_stage_skipped",
+    ]);
+    expect(outcome.record.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(outcome.record.chat[1]?.body).toContain(
+      "the round's main agent stage was skipped, so nothing carried it",
+    );
+    await runtime.dispose();
+  });
+
+  test("a steer queued while the main agent's session opens reaches it as a late steer, and only then is recorded steered", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const entered = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+      faults: { parkCreate: { at: 2, entered, gate } },
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_late");
+        yield* withOneChallenger("goal_late");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_late",
+          directive: "Early directive.",
+          urgency: "queued",
+          messageId: "msg-early",
+        });
+        yield* release(started.harnessSessionId);
+        // The main agent's opening is built and its session is opening.
+        yield* Deferred.await(entered);
+        const late = yield* planner.steer({
+          goalId: "goal_late",
+          directive: "Late directive.",
+          urgency: "queued",
+          messageId: "msg-late",
+        });
+        const beforeOpen = yield* steerRecord(started.roundId);
+        yield* Deferred.succeed(gate, undefined);
+        const after = yield* waitFor(steerRecord(started.roundId), (read) =>
+          read.rows.every((row) => row.includes(":delivered:")),
+        );
+        const stages = yield* onStore((store) =>
+          store.roundStages(started.roundId),
+        );
+        const message = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          late,
+          beforeOpen,
+          after,
+          message,
+          mainSession: stages[1]?.harnessSessionId,
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.late._tag).toBe("queued");
+    expect(outcome.beforeOpen.rows).toEqual([
+      "msg-early:queued:-",
+      "msg-late:queued:-",
+    ]);
+    expect(outcome.beforeOpen.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.queued",
+    ]);
+    expect(outcome.message).toContain("Early directive.");
+    expect(outcome.message).not.toContain("Late directive.");
+    expect(
+      recorder.steers.map((each) => `${each.sessionId}:${each.messageId}`),
+    ).toEqual([`${outcome.mainSession ?? ""}:msg-late`]);
+    expect(outcome.after.rows).toEqual([
+      "msg-early:delivered:-",
+      "msg-late:delivered:-",
+    ]);
+    expect(outcome.after.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.queued",
+      "plan.round.steered",
+      "plan.round.steered",
+    ]);
+    expect(outcome.after.chat[3]?.body).toContain(
+      "reached the main agent as soon as it was prompted",
+    );
+    await runtime.dispose();
+  });
+
+  test("a shutdown (SIGTERM) with a steer queued marks it not delivered as the server stopping", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_term");
+        yield* withOneChallenger("goal_term");
+        const planner = yield* PlanSupervisor;
+        yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_term",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-term",
+        });
+      }).pipe(Effect.orDie),
+    );
+    await runtime.dispose();
+    const rows = readAfterShutdown(root);
+    expect(
+      rows.steers.map((row) => `${row.message_id}:${row.state}:${row.reason ?? "-"}`),
+    ).toEqual(["msg-term:not_delivered:server_stopped"]);
+    expect(rows.steerEvents.map((event) => event.kind)).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(JSON.parse(rows.steerEvents[1]?.payload ?? "{}")).toMatchObject({
+      reason: "server_stopped",
+      directive: "Look at the refund path first.",
+    });
+    // Nothing claims the round was steered.
+    expect(rows.events.map((event) => event.kind)).not.toContain(
+      "plan.round.steered",
+    );
   });
 
   test("a goal's settings change does not reach a round already running", async () => {

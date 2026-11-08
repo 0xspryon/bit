@@ -33,7 +33,14 @@ import {
   refused,
   runningRound,
 } from "../fakeServer";
-import { click, focused, mountInto, press, settle, type Mounted } from "./dom";
+import {
+  click,
+  focused,
+  mountInto,
+  press,
+  settle,
+  type Mounted,
+} from "./dom";
 
 let mounted: Mounted[] = [];
 afterEach(() => {
@@ -610,5 +617,71 @@ describe("the Briefing tab's Copy (L2)", () => {
         );
       },
     );
+  });
+});
+
+/* ── Fix round 2 ──────────────────────────────────────────────────────────── */
+
+describe("fix round 2 on the Planner tab", () => {
+  const settled = (number: number): PlanRoundView =>
+    planRoundView({
+      roundId: `rnd_${String(number)}`,
+      number,
+      stages: [stage({ stage: 1, kind: "main", definitionId: "main-agent" })],
+    });
+
+  test("a round shows the steers queued for its main agent, and why one was not delivered (F1)", async () => {
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onGoalRounds = () =>
+      ok({
+        rounds: [
+          {
+            ...settled(2),
+            status: "interrupted" as const,
+            steers: [
+              {
+                messageId: "msg-1",
+                directive: "Look at the refund path first.",
+                urgency: "queued" as const,
+                state: "not_delivered" as const,
+                reason: "round_stopped" as const,
+                queuedAt: AT,
+                settledAt: AT + 1,
+              },
+              {
+                messageId: "msg-2",
+                directive: "And the coupon after that.",
+                urgency: "queued" as const,
+                state: "delivered" as const,
+                reason: null,
+                queuedAt: AT,
+                settledAt: AT + 1,
+              },
+            ],
+          },
+        ],
+      });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "planner");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    const steers = [
+      ...document.querySelectorAll(
+        '[aria-label="Steers queued for the main agent"] li',
+      ),
+    ].map((each) => text(each));
+    expect(steers).toEqual([
+      "Steer not delivered “Look at the refund path first.” Not delivered: the round was stopped before its main agent ran. It was not moved to a later round; ask the goal agent to send it again if it still matters.",
+      "Steer delivered “And the coupon after that.” The main agent took it.",
+    ]);
   });
 });

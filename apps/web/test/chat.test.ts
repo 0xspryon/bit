@@ -85,6 +85,7 @@ const round = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   nothingNew: null,
   nothingNewStreak: 0,
   notMetAfter: null,
+  steers: [],
   ...over,
 });
 
@@ -828,6 +829,56 @@ describe("the goal conversation", () => {
       // agent passed is, since the record deliberately carries no directive text.
       expect(rows[0]?.proposedBy?.toolName).toBe("steer_planner");
       expect(rows[0]?.write).toBe("recorded");
+    });
+
+    test("a queued steer folds into its queued record; steered and not delivered are records of their own (fix 2)", () => {
+      /*
+       * A steer queued while the challengers run writes `plan.round.steer.queued`, not
+       * `plan.round.steered`: the call pairs with that, by the `how` its result names. The
+       * later `plan.round.steered` (delivered) or `plan.round.steer.not_delivered` has no
+       * call behind it and stands as its own row.
+       */
+      const queuedResult = activity({
+        kind: "tool.result",
+        goalId: GOAL,
+        roundId: null,
+        callId: "toolu_steer",
+        output: JSON.stringify({
+          round_id: "rnd_1",
+          round_number: 2,
+          how: "queued",
+          steer_state: "queued",
+          delivered: true,
+          recorded: true,
+        }),
+        outcome: "ok",
+      });
+      const view = built({
+        items: [
+          goalCall("steer_planner", "toolu_steer"),
+          queuedResult,
+          goalRecord(
+            "plan.round.steer.queued",
+            "The goal agent's steer is queued for the main agent of round 2.",
+          ),
+          goalRecord(
+            "plan.round.steer.not_delivered",
+            "The goal agent's steer for round 2 was not delivered: the round was stopped before its main agent ran.",
+          ),
+        ],
+        conversation: conversation(),
+      });
+      const rows = liveRows(view.groups[0]);
+      expect(rows.map((row) => `${row.item.kind}:${String(row.write)}`)).toEqual(
+        [
+          "plan.round.steer.queued:recorded",
+          "plan.round.steer.not_delivered:null",
+        ],
+      );
+      expect(rows[0]?.proposedBy?.toolName).toBe("steer_planner");
+      expect(kindLabel("plan.round.steer.not_delivered")).toBe(
+        "Steer not delivered",
+      );
     });
 
     test("a goal ending renders once, under the same rule", () => {

@@ -24,7 +24,11 @@
    * is stopped, or on the round's heading when Plan next is not offered — never the page.
    * Not yet: the T9 opening preview.
    */
-  import { bareToolName, bitMcpServerName } from "@bit/contracts";
+  import {
+    bareToolName,
+    bitMcpServerName,
+    steerNotDeliveredWords,
+  } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
   import { IconCheck, IconClose, IconLock, IconPlay } from "../icons";
@@ -384,6 +388,42 @@
       {/if}
       {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
         <p class="rationale pad">{selected.dispositionRationale}</p>
+      {/if}
+      {#if selected.steers.length > 0}
+        <!--
+          Steers the goal agent queued for this round's main agent (fix 2), with what became
+          of each. One that was not delivered says why and stays with this round.
+        -->
+        <ul class="steers pad" aria-label="Steers queued for the main agent">
+          {#each selected.steers as steer (steer.messageId)}
+            <li class={["steer", steer.state]}>
+              <span class={["chip", steer.state === "not_delivered" && "lost"]}
+                >{steer.state === "queued"
+                  ? "Steer queued"
+                  : steer.state === "delivered"
+                    ? "Steer delivered"
+                    : "Steer not delivered"}</span
+              >
+              <span class="steer-text">
+                “{steer.directive}”
+                {#if steer.state === "queued"}
+                  <span class="hint"
+                    >Waiting for the main agent; it is delivered only if the
+                    round gets that far.</span
+                  >
+                {:else if steer.state === "delivered"}
+                  <span class="hint">The main agent took it.</span>
+                {:else if steer.reason !== null}
+                  <span class="hint"
+                    >Not delivered: {steerNotDeliveredWords(steer.reason)}. It
+                    was not moved to a later round; ask the goal agent to send it
+                    again if it still matters.</span
+                  >
+                {/if}
+              </span>
+            </li>
+          {/each}
+        </ul>
       {/if}
 
       {#if stages.length === 0}
@@ -841,6 +881,31 @@
     font-weight: 400;
     font-size: 12px;
     color: var(--text-muted);
+  }
+  .steers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    list-style: none;
+  }
+  .steer {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .steer-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .chip.lost {
+    border-color: var(--state-border-danger, var(--border-base));
+    background: var(--state-bg-danger, transparent);
+    color: var(--state-fg-danger, var(--text-base));
   }
   .rationale {
     font-size: 12px;

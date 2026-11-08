@@ -345,6 +345,7 @@ describe("a fresh database", () => {
       "planner_rounds",
       "round_drafts",
       "round_stages",
+      "round_steers",
       "scope_entries",
       "sequence_cursor",
     ]);
@@ -448,6 +449,65 @@ describe("0006: the planner chain", () => {
     expect(read.settled.changed).toBe(true);
     expect(read.settled.finishedGoal).toBeUndefined();
     expect(read.after?.nothingNew).toBeNull();
+  });
+});
+
+describe("0007: steers queued for a round's main agent", () => {
+  /** The chain as it stood before `0007`: a database from slice 4a's first two rounds. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0007"),
+    ),
+  );
+
+  test("a database with a running round migrates, and a steer can be queued on it after", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO planner_rounds (
+            id, goal_id, target_id, status, started_at_sequence, budget, started_at
+          ) VALUES ('rnd-1', 'g-1', 't', 'running', 0, 5, 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goalAgent = {
+          _tag: "goal" as const,
+          callerScope: "t/goal/g-1",
+          targetId: "t",
+          goalId: "g-1",
+        };
+        const queued = yield* store.queueRoundSteer(goalAgent, {
+          operationId: "op-1",
+          roundId: "rnd-1",
+          urgency: "queued",
+          messageId: "msg-1",
+          directive: "Look at the refund path first.",
+        });
+        const delivered = yield* store.markSteersDelivered(
+          "rnd-1",
+          ["msg-1"],
+          "opening",
+        );
+        return {
+          queued,
+          delivered,
+          steers: yield* store.roundSteers("rnd-1"),
+          round: yield* store.loadRound("rnd-1"),
+        };
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(ObservationStore.layer(path)),
+      ),
+    );
+    expect(read.round?.status).toBe("running");
+    expect(read.queued).toMatchObject({ how: "queued", replayed: false });
+    expect(read.delivered).toBe(1);
+    expect(read.steers.map((steer) => steer.state)).toEqual(["delivered"]);
   });
 });
 

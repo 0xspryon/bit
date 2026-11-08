@@ -127,8 +127,10 @@ HOW TO WORK
    straight away if the main agent is working, or queued for it while the round's
    challengers run — or opens a round carrying it.
 3. Tell them what actually happened, including a refusal. "Round 3's challengers
-   are running, so it is queued for the main agent of round 3" is an answer;
-   silence is not.
+   are running, so it is queued for the main agent of round 3: it reaches it if the
+   round gets that far, and you will be told here if it does not" is an answer;
+   silence is not. A queued directive the round never delivered is not moved to a
+   later round: get_goal_briefing lists it, and you can send it again.
 
 WHAT YOU MUST NOT CLAIM
 

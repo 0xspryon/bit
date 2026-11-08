@@ -430,12 +430,41 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
   function* () {
     const store = yield* ObservationStore;
     const running = yield* store.roundsLeftRunning();
-    if (running.length === 0) return [];
-    yield* Effect.logInfo(
-      `reconciling ${String(running.length)} planner round(s) left running: ` +
-        running.map((round) => `${round.roundId}:${round.goalId}`).join(", "),
-    );
-    return yield* Effect.forEach(running, reconcileRound);
+    if (running.length > 0)
+      yield* Effect.logInfo(
+        `reconciling ${String(running.length)} planner round(s) left running: ` +
+          running.map((round) => `${round.roundId}:${round.goalId}`).join(", "),
+      );
+    const reconciled =
+      running.length === 0 ? [] : yield* Effect.forEach(running, reconcileRound);
+    yield* abandonQueuedSteers();
+    return reconciled;
+  },
+);
+
+/**
+ * Marks every steer a stopped or killed server left queued as not delivered (goal-loop
+ * slice 4a, fix 2), with `plan.round.steer.not_delivered` for each.
+ *
+ * Every one, including those of a round the harness still reports live and this sweep
+ * leaves running: a queued steer waits for the main agent's opening, and only a
+ * supervising fiber writes that — a fiber no process here has. So none of them can be
+ * delivered any more, and saying so is the honest record. Nothing moves one to a later
+ * round.
+ */
+export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(
+  function* () {
+    const store = yield* ObservationStore;
+    const given = yield* store.markSteersNotDelivered({
+      roundId: undefined,
+      reason: "server_stopped",
+    });
+    if (given.length > 0)
+      yield* Effect.logWarning(
+        `marked ${String(given.length)} queued steer(s) not delivered: the server stopped before their rounds' main agents ran: ` +
+          given.map((steer) => `${steer.roundId}:${steer.messageId}`).join(", "),
+      );
+    return given;
   },
 );
 

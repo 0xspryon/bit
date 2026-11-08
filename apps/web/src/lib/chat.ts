@@ -74,6 +74,10 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "plan.round.started": "Planner round",
   "plan.round.settled": "Planner round settled",
   "plan.round.steered": "Steered",
+  /** A steer held for a round's main agent while its challengers run (slice 4a, fix 2). */
+  "plan.round.steer.queued": "Steer queued",
+  /** A queued steer the round never delivered: its body says why and what it said. */
+  "plan.round.steer.not_delivered": "Steer not delivered",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**
@@ -1217,7 +1221,10 @@ const pairWrites = (
     [];
   items.forEach((item, position) => {
     if (item.kind !== "tool.call" || item.toolName === null) return;
-    const wanted = WRITE_TOOLS[item.toolName];
+    const wanted = writeKindFor(
+      item.toolName,
+      item.callId === null ? undefined : results.get(item.callId),
+    );
     if (wanted === undefined) return;
     /*
      * A call whose result says it wrote nothing takes no record.
@@ -1293,6 +1300,30 @@ export const claimedRecords = (
  * reading every result had before this existed — so a parse failure can leave a pairing
  * where it was, never move one.
  */
+/**
+ * The record a write call pairs with: {@link WRITE_TOOLS}'s, except a `steer_planner` whose
+ * result says it was QUEUED (slice 4a, fix 2). That call wrote `plan.round.steer.queued`,
+ * not `plan.round.steered`: the steer is recorded as steered only once the main agent
+ * takes it, as a record of its own with no call behind it.
+ */
+const writeKindFor = (
+  toolName: string,
+  result: LiveItem | undefined,
+): string | undefined => {
+  const kind = WRITE_TOOLS[toolName];
+  if (toolName !== "steer_planner" || result?.output == null) return kind;
+  try {
+    const parsed: unknown = JSON.parse(result.output);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as Record<string, unknown>)["how"] === "queued"
+      ? "plan.round.steer.queued"
+      : kind;
+  } catch {
+    return kind;
+  }
+};
+
 const wroteNothing = (result: LiveItem): boolean =>
   result.outcome === "failed" || replayed(result);
 

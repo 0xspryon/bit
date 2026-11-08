@@ -72,9 +72,11 @@
 import {
   LIVE_HEARTBEAT_SECONDS,
   ScopeKind,
+  SteerNotDeliveredReason,
   bareToolName,
   bitMcpServerName,
   describeScopeEntry,
+  steerNotDeliveredWords,
   type LiveCursor,
   type LiveFrame,
   type LiveItem,
@@ -229,7 +231,23 @@ const ROUND_SUBJECT_KINDS: ReadonlySet<string> = new Set([
   // agent's. So it is the one event that fills both `roundId` (from here) and `goalId`
   // (from the scope), which is exactly what puts it in both chats.
   "plan.round.steered",
+  // A steer held for the main agent, and one that never reached it (slice 4a, fix 2):
+  // the same two scopes, for the same reason.
+  "plan.round.steer.queued",
+  "plan.round.steer.not_delivered",
 ]);
+
+/**
+ * How a steer record names its round: "round 3" when the event carries the number, and
+ * the round id otherwise (a steer written before fix 2 has none).
+ */
+const roundPhrase = (event: RecordedEvent): string => {
+  const number = (event.payload as { roundNumber?: unknown } | null)
+    ?.roundNumber;
+  return typeof number === "number"
+    ? `round ${String(number)} (${event.subjectId})`
+    : `round ${event.subjectId}`;
+};
 
 /**
  * How an intent event names its intent: the question when the event carries it, and always
@@ -554,25 +572,59 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     }
     case "plan.round.steered": {
       const urgency = text(event.payload, "urgency");
+      const queued = (event.payload as { queued?: unknown } | null)?.queued;
+      const via = text(event.payload, "via");
+      const round = roundPhrase(event);
       /*
        * What a steer says on a screen, and what it deliberately cannot say.
        *
        * **No directive text, because the event carries none** (`event.ts`): the
-       * conversation that produced it is not stored, and a transcript holding the one
-       * sentence that redirected a round while holding none of the words around it would
-       * be worse than holding nothing. What the item gives a reader is the fact and the
-       * timing — `queued` let the round finish what it was doing, `preemptive` cut it off
-       * — because that is what explains the round's own output afterwards.
+       * conversation that produced it is not stored. What the item gives a reader is the
+       * fact and the timing. A steer that was queued while the challengers ran (fix 2)
+       * says so — it reached the main agent in its opening, or as soon as it was prompted —
+       * rather than the generic "queued behind the work in flight", which describes a steer
+       * into a working main agent.
        */
       const timing =
-        urgency === "preemptive"
-          ? "It was delivered pre-emptively, so work in flight was cut short."
-          : "It was queued behind the work already in flight.";
+        queued === true
+          ? via === "late"
+            ? "It was queued while the round's challengers ran and reached the main agent as soon as it was prompted."
+            : "It was queued while the round's challengers ran and reached the main agent in its opening."
+          : urgency === "preemptive"
+            ? "It was delivered pre-emptively, so work in flight was cut short."
+            : "It was queued behind the work already in flight.";
       return {
         ...base,
         kind: "plan.round.steered",
         headline: "Planner round steered",
-        body: `The goal agent steered round ${event.subjectId}. ${timing} The directive itself is not recorded; what the round does next is below.`,
+        body: `The goal agent steered ${round}. ${timing} The directive itself is not recorded; what the round does next is below.`,
+        outcome: null,
+      };
+    }
+    case "plan.round.steer.queued": {
+      const round = roundPhrase(event);
+      return {
+        ...base,
+        kind: "plan.round.steer.queued",
+        headline: "Steer queued",
+        body: `The goal agent's steer is queued for the main agent of ${round}, whose challengers are running. It reaches the main agent only if the round gets that far; if it does not, this conversation says so.`,
+        outcome: null,
+      };
+    }
+    case "plan.round.steer.not_delivered": {
+      const round = roundPhrase(event);
+      const reason = text(event.payload, "reason");
+      const directive = text(event.payload, "directive");
+      const why = Schema.is(SteerNotDeliveredReason)(reason)
+        ? steerNotDeliveredWords(reason)
+        : reason === ""
+          ? "the round ended first"
+          : reason;
+      return {
+        ...base,
+        kind: "plan.round.steer.not_delivered",
+        headline: "Steer not delivered",
+        body: `The goal agent's steer for ${round} was not delivered: ${why}. It said: “${directive}” It was not moved to a later round; send it again if it still matters.`,
         outcome: null,
       };
     }

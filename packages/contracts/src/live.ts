@@ -247,6 +247,13 @@ export const LIVE_ITEM_KINDS = [
    * it is the record half of the `steer_planner` tool call the agent made.
    */
   "plan.round.steered",
+  /**
+   * A steer queued for a round's main agent, and one that never reached it (slice 4a,
+   * fix 2). Records, from the events of the same names; both appear in the goal's
+   * conversation and under the round. A not-delivered item's body says what it was about.
+   */
+  "plan.round.steer.queued",
+  "plan.round.steer.not_delivered",
   "record.other",
   /* Live activity. */
   "turn.reply",
