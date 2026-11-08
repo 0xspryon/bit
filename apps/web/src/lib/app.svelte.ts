@@ -92,6 +92,7 @@ import {
 } from "./chat";
 import { server, type ServerClient } from "./client";
 import { GoalSettingsState } from "./goalSettings.svelte";
+import { PromptsState } from "./prompts.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -679,6 +680,28 @@ export class App {
   openGoalTab = $state<GoalTab>(DEFAULT_GOAL_TAB);
   /** Which page of Target settings is showing while `navItem` is `settings` (A10). */
   targetSettingsPage = $state<TargetSettingsPage>("goal-defaults");
+  /**
+   * The definition (Agents) or brief (Briefs) whose editor is open, or `""` for the page's
+   * index (A10 T3, T4). Always `""` on Goal defaults.
+   */
+  targetSettingsItem = $state("");
+  /** Target settings › Agents and › Briefs, as the server last said (A10 T2–T7). */
+  readonly prompts = new PromptsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   /** One goal's settings and the target's goal defaults, as the server last said. */
   readonly goalSettings = new GoalSettingsState(
     ((app: App) => ({
@@ -2118,8 +2141,8 @@ export class App {
     this.runIntentId = "";
     this.runFallback = null;
     this.runDetail = "";
-    // The next sign-in may be to another server, whose registry is its own.
-    this.#agentsRead = false;
+    // The next sign-in may be to another server, whose definitions are its own.
+    this.#agentsTargetId = "";
     this.importer.forgetServerAgents();
     this.#clearGoals();
     // The connection carries a bearer that has just been dropped, so it has to go with it:
@@ -2571,6 +2594,8 @@ export class App {
     this.openGoalId = "";
     this.openGoalTab = DEFAULT_GOAL_TAB;
     this.targetSettingsPage = "goal-defaults";
+    this.targetSettingsItem = "";
+    this.prompts.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];
@@ -3642,22 +3667,43 @@ export class App {
 
   /**
    * Opens Target settings on one of its pages (A10): the sidenav footer's Settings button,
-   * the Goals list's Defaults button and a goal Settings tab's "goal defaults" link. Only
-   * Goal defaults exists this slice; Agents, Briefs and Quotas arrive with their features.
+   * the Goals list's Defaults button and a goal Settings tab's "goal defaults" link — and,
+   * with `item`, one definition's (Agents) or brief's (Briefs) editor. Quotas arrives with
+   * its feature (goal-loop slice 7).
    */
-  openTargetSettings(page: TargetSettingsPage = "goal-defaults") {
+  openTargetSettings(page: TargetSettingsPage = "goal-defaults", item = "") {
     this.toSection("settings");
     this.targetSettingsPage = page;
-    void this.goalSettings.loadDefaults(this.viewTargetId);
+    this.targetSettingsItem = page === "goal-defaults" ? "" : item;
+    const targetId = this.viewTargetId;
+    // The briefing ceiling is shown on Goal defaults and in a preview's count (T5).
     void this.goalSettings.loadBriefingCeiling();
+    if (page === "goal-defaults") {
+      void this.goalSettings.loadDefaults(targetId);
+      return;
+    }
+    if (this.targetSettingsItem === "") {
+      this.prompts.clearItem();
+      void this.prompts.loadIndex(targetId);
+      return;
+    }
+    void this.prompts.loadItem(
+      targetId,
+      page === "agents" ? "definition" : "brief",
+      this.targetSettingsItem,
+    );
   }
 
   /** Target settings' path on the open target, for links that also have an `href`. */
-  targetSettingsHref(page: TargetSettingsPage = "goal-defaults"): string {
+  targetSettingsHref(
+    page: TargetSettingsPage = "goal-defaults",
+    item = "",
+  ): string {
     return pathOf({
       kind: "targetSettings",
       targetId: this.viewTargetId,
       page,
+      item,
     });
   }
 
@@ -4786,7 +4832,7 @@ export class App {
     void this.loadHarnesses();
     void this.loadImporterModel();
     void this.loadImporterSessions(targetId);
-    if (!this.#agentsRead) void this.loadAgents();
+    if (this.#agentsTargetId !== targetId) void this.loadAgents(targetId);
 
     const running =
       this.scopeImportId !== "" &&
@@ -4928,24 +4974,32 @@ export class App {
 
   /* ── The agent registry ──────────────────────────────────────────────────── */
 
-  /** Whether {@link loadAgents} has had the registry: it is read once per page load. */
-  #agentsRead = false;
+  /**
+   * The target {@link loadAgents} last had the agents of, or `""`. Definitions belong to a
+   * target (goal-loop slice 3), so the list is read again whenever the importer opens on
+   * another target.
+   */
+  #agentsTargetId = "";
 
   /**
-   * Reads the agents a conversation can run as (`GET /agents`), for the composer's agent
-   * chip (D7). Once per page load: the registry is the server's code, and it changes only
-   * when the server does. A failure is silent and tried again on the next visit; until then
-   * the chip names no agent and offers no list, and a first message goes as the server's
-   * default.
+   * Reads the agents a conversation on this target can run as (`GET /targets/:id/agents`),
+   * for the composer's agent chip (D7): this target's definitions for the role the importer
+   * admits. A failure is silent and tried again on the next visit; until then the chip names
+   * no agent and offers no list, and a first message goes as the server's default.
    */
-  async loadAgents() {
-    const call = await this.client.agents(this.serverUrl);
+  async loadAgents(targetId: string) {
+    if (this.#agentsTargetId !== targetId) {
+      this.#agentsTargetId = "";
+      this.importer.forgetServerAgents();
+    }
+    const call = await this.client.agents(this.serverUrl, targetId);
     if (call._tag === "Refused") {
       if (call.error._tag === "Unauthenticated") this.signOut("expired");
       return;
     }
     if (call._tag === "Unreachable") return;
-    this.#agentsRead = true;
+    if (this.viewTargetId !== targetId) return;
+    this.#agentsTargetId = targetId;
     this.importer.setServerAgents(call.value);
   }
 
