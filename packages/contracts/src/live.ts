@@ -215,6 +215,14 @@ export const LIVE_ITEM_KINDS = [
   "intent.abandoned",
   "intent.released",
   /**
+   * An intent rejected by the operator (goal-loop slice 5a; `intent.abandoned` before it),
+   * and every step of an intent's worker chain — a handoff, a worker skipped or failed, the
+   * chain stopping, the outcome, a worker suggested, a reopen — as `intent.chain`, whose
+   * body is the step in the Intents tab's history words. Both refresh an open Intents tab.
+   */
+  "intent.rejected",
+  "intent.chain",
+  /**
    * A planner round beginning and ending.
    *
    * **These two carry more weight than the kinds around them.** Every other item here is
@@ -260,6 +268,12 @@ export const LIVE_ITEM_KINDS = [
    * conversation — a note's item is the "Note #N · waiting for the next round" card there.
    * The question asked and the note resolved are a round's writes, under the round.
    */
+  /**
+   * A steer the round's main agent delivered into a running worker attempt (goal-loop slice
+   * 5a): written only once the harness took it, under the round (its caller scope). The
+   * body carries the message, which is the main agent's words.
+   */
+  "plan.attempt.steered",
   "plan.question.asked",
   "plan.question.answered",
   "plan.question.reopened",

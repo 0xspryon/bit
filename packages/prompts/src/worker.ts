@@ -78,8 +78,8 @@ export const WORKER_BRIEF = [
   block("scope"),
   block("data_rule"),
   block("continuation"),
-  { kind: "text", text: "{{ V.earlier_attempts }}" },
-  { kind: "text", text: "{{ V.intent_question }}" },
+  // One part: the section stands alone on its line, and an empty one leaves no line.
+  { kind: "text", text: "{{ V.earlier_attempts }}\n{{ V.intent_question }}" },
 ] as const;
 
 /** What a worker's brief is built from. */
