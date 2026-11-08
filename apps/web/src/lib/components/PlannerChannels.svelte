@@ -2,23 +2,29 @@
   /**
    * Overview's two planner channels (goal-loop slice 4b, A9 H1 and H1e).
    *
-   * - **Questions from the planner** — whenever any exist. Open ones each with who asked,
-   *   when, the answers the planner suggested and **Answer**, which sends the goal agent the
-   *   question in Chat; it works the answer out with the operator and records the one they
-   *   confirm. With none open the card is one line, "No open questions · N answered". The
-   *   answered ones fold under "N answered": each with its answer, "confirmed by you", when,
-   *   the chat it was settled in, and **Reopen**. A question holds nothing back.
-   * - **Notes to the planner** — whenever any exist. Each with its chat, when it was sent,
-   *   and its state: waiting for the next round, adopted → its intents, or declined with the
-   *   planner's reason. Resolved ones fold under "N resolved". Nothing starts a round by
-   *   itself yet, so a waiting note never promises one.
+   * - **Questions from the planner** — whenever any exist, as one bordered list. Open ones
+   *   each with who asked, when, the answers the planner suggested and **Answer**, which
+   *   sends the goal agent the question in Chat; it works the answer out with the operator
+   *   and records the one they confirm. With none open the header is one line, "No open
+   *   questions · N answered". The answered ones fold under "N answered": each with its
+   *   answer, "confirmed by you", when, the chat it was settled in, and **Reopen**. A
+   *   question holds nothing back.
+   * - **Notes to the planner** — whenever any exist. Each with its chat (by title), when it
+   *   was sent, and its state on the right — the shared words of `noteState` (fix 1, M1), so
+   *   Overview and the chat's card never disagree: waiting (with "start one with Plan next"
+   *   only while the goal runs), being resolved in a running round, adopted → its intents,
+   *   declined with the planner's reason, or never resolved on a goal that ended. Resolved
+   *   ones fold under "N resolved".
+   *
+   * Times are relative ("2 h ago"), the exact time in the element's title.
    */
   import { tick } from "svelte";
 
   import Button from "./Button.svelte";
+  import { IconAngleDown, IconCheck, IconClose, IconHelp } from "../icons";
   import { whenText } from "../goalFormat";
   import {
-    WAITING_WORDS,
+    agoText,
     noteAnchor,
     noteGroups,
     questionGroups,
@@ -32,6 +38,22 @@
   let notes = $derived(noteGroups(channels?.notes ?? []));
   let showAnswered = $state(false);
   let showResolved = $state(false);
+
+  /** The clock relative times are read against, moved once a minute. */
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => {
+      now = Date.now();
+    }, 60_000);
+    return () => {
+      clearInterval(timer);
+    };
+  });
+  const ago = (at: number): string => agoText(at, now, whenText);
+
+  /** A chat as the design names it: by its title, else "goal chat" — never a session id. */
+  const chatName = (title: string | null): string =>
+    title === null ? "goal chat" : `goal chat “${title}”`;
 
   /**
    * Reopen, then focus on the reopened question's Answer: its Reopen button went with the
@@ -55,14 +77,6 @@
       document.getElementById("goal-message")?.focus();
   }
 
-  /** An intent's question, for an adopted note's "→", or its id when it is not loaded. */
-  function intentText(intentId: string): string {
-    return (
-      app.intents.find((intent) => intent.intentId === intentId)?.question ??
-      intentId
-    );
-  }
-
   // A link asked for one note ("notes: #3", the chat's card): open its fold if it is
   // resolved, scroll to it and focus it, once.
   $effect(() => {
@@ -82,206 +96,259 @@
 
 {#if channels !== undefined && channels.questions.length > 0}
   <section class="channel" aria-labelledby="planner-questions">
-    <header>
+    <header class="head">
+      <IconHelp width="13" height="13" aria-hidden="true" />
       <h2 id="planner-questions">Questions from the planner</h2>
       {#if questions.open.length > 0}
         <span class="chip" data-tint="warning"
           >{questions.open.length} open</span
         >
+        <span class="spacer"></span>
         <span class="sub">The planner carries on while they wait</span>
       {:else}
         <span class="sub one-line"
           >No open questions · {questions.answered.length} answered</span
         >
+        <span class="spacer"></span>
       {/if}
       {#if questions.answered.length > 0}
-        <span class="spacer"></span>
         <Button
           size="sm"
           variant="quiet"
           expanded={showAnswered}
           onclick={() => (showAnswered = !showAnswered)}
         >
-          {showAnswered
-            ? "Hide answered"
-            : `${questions.answered.length} answered`}
+          <span class="fold"
+            >{showAnswered
+              ? "Hide answered"
+              : `${questions.answered.length} answered`}<span
+              class={["chevron", showAnswered && "open"]}
+              aria-hidden="true"><IconAngleDown width="11" height="11" /></span
+            ></span
+          >
         </Button>
       {/if}
     </header>
 
-    {#each questions.open as question (question.questionId)}
-      {@const busy = app.plannerQuestionBusy.includes(question.questionId)}
-      {@const said = app.plannerQuestionDetail[question.questionId] ?? ""}
-      <article class="item question">
-        <p class="text">{question.question}</p>
-        <p class="meta">
-          Planner · round {question.roundNumber} · {whenText(question.askedAt)}
-        </p>
-        {#if question.why !== ""}
-          <p class="why">Why it asks: {question.why}</p>
-        {/if}
-        {#if question.earlierAnswers.length > 0}
-          <p class="meta">
-            Reopened · answered before: “{question.earlierAnswers.at(-1)
-              ?.answer}”
-          </p>
-        {/if}
-        <div class="row">
-          {#each question.suggestedAnswers as answer, index (index)}
-            <span class="suggested">{answer}</span>
-          {/each}
-          <span class="spacer"></span>
-          <Button
-            size="sm"
-            variant="primary"
-            loading={busy}
-            ariaLabel={`Answer question ${String(question.number)}`}
-            title="Opens the goal chat, where the goal agent works the answer out with you and records the one you confirm"
-            onclick={() => void answer(question.questionId)}
-          >
-            Answer
-          </Button>
-        </div>
-        {#if said !== ""}
-          <p class="error" role="alert">{said}</p>
-        {/if}
-      </article>
-    {/each}
-
-    {#if showAnswered && questions.answered.length > 0}
-      <p class="fold-head">Answered</p>
-      {#each questions.answered as question (question.questionId)}
+    <ul class="rows">
+      {#each questions.open as question (question.questionId)}
         {@const busy = app.plannerQuestionBusy.includes(question.questionId)}
         {@const said = app.plannerQuestionDetail[question.questionId] ?? ""}
-        <article
-          class={[
-            "item",
-            "answered",
-            app.plannerQuestionAnswered === question.questionId && "just",
-          ]}
-        >
-          <p class="text">{question.question}</p>
-          <p class="meta">Planner · round {question.roundNumber}</p>
-          {#if question.answer !== null}
-            <p class="answer">{question.answer.answer}</p>
+        <li class="row question">
+          <div class="main">
+            <p class="text">{question.question}</p>
             <p class="meta">
-              confirmed by you · {whenText(question.answer.answeredAt)} · via
-              <button
-                type="button"
-                class="link"
-                title={question.answer.harnessSessionId === null
-                  ? "The goal chat"
-                  : `The goal chat, session ${question.answer.harnessSessionId}`}
-                onclick={() => app.showGoalTab("chat")}>goal chat</button
+              <span class="mono"
+                >Planner · round {question.roundNumber} ·
+                <time title={whenText(question.askedAt)}
+                  >{ago(question.askedAt)}</time
+                ></span
               >
+              {#each question.suggestedAnswers as suggested, index (index)}
+                <span class="suggested">{suggested}</span>
+              {/each}
             </p>
-          {/if}
-          {#if question.earlierAnswers.length > 0}
-            <p class="meta">
-              Reopened before; earlier answer: “{question.earlierAnswers.at(-1)
-                ?.answer}”
-            </p>
-          {/if}
-          <div class="row">
-            <span class="spacer"></span>
+            {#if question.why !== ""}
+              <p class="why">Why it asks: {question.why}</p>
+            {/if}
+            {#if question.earlierAnswers.length > 0}
+              <p class="why">
+                Reopened · answered before: “{question.earlierAnswers.at(-1)
+                  ?.answer}”
+              </p>
+            {/if}
+            {#if said !== ""}
+              <p class="error" role="alert">{said}</p>
+            {/if}
+          </div>
+          <div class="side">
             <Button
               size="sm"
               variant="outline"
               loading={busy}
-              ariaLabel={`Reopen question ${String(question.number)}`}
-              title="Open the question again; its answer is kept as an earlier one"
-              onclick={() => void reopen(question.questionId, question.number)}
+              ariaLabel={`Answer question ${String(question.number)}`}
+              title="Opens the goal chat, where the goal agent works the answer out with you and records the one you confirm"
+              onclick={() => void answer(question.questionId)}
             >
-              Reopen
+              Answer
             </Button>
           </div>
-          {#if said !== ""}
-            <p class="error" role="alert">{said}</p>
-          {/if}
-        </article>
+        </li>
       {/each}
-    {/if}
+
+      {#if showAnswered && questions.answered.length > 0}
+        <li class="group-head" aria-hidden="true">Answered</li>
+        {#each questions.answered as question (question.questionId)}
+          {@const busy = app.plannerQuestionBusy.includes(question.questionId)}
+          {@const said = app.plannerQuestionDetail[question.questionId] ?? ""}
+          <li
+            class={[
+              "row",
+              "answered",
+              app.plannerQuestionAnswered === question.questionId && "just",
+            ]}
+          >
+            <div class="main">
+              <p class="text">{question.question}</p>
+              <p class="meta">
+                <span class="mono">Planner · round {question.roundNumber}</span>
+              </p>
+              {#if question.answer !== null}
+                <p class="answer">{question.answer.answer}</p>
+                <p class="meta">
+                  confirmed by you ·
+                  <time title={whenText(question.answer.answeredAt)}
+                    >{ago(question.answer.answeredAt)}</time
+                  >
+                  · via
+                  <button
+                    type="button"
+                    class="link"
+                    onclick={() => app.showGoalTab("chat")}
+                    >{chatName(question.answer.chatTitle)}</button
+                  >
+                </p>
+              {/if}
+              {#if said !== ""}
+                <p class="error" role="alert">{said}</p>
+              {/if}
+            </div>
+            <div class="side">
+              <Button
+                size="sm"
+                variant="quiet"
+                loading={busy}
+                ariaLabel={`Reopen question ${String(question.number)}`}
+                title="Open the question again; its answer is kept as an earlier one"
+                onclick={() =>
+                  void reopen(question.questionId, question.number)}
+              >
+                Reopen
+              </Button>
+            </div>
+          </li>
+        {/each}
+      {/if}
+    </ul>
   </section>
 {/if}
 
 {#if channels !== undefined && channels.notes.length > 0}
   <section class="channel" aria-labelledby="planner-notes">
-    <header>
+    <header class="head">
       <h2 id="planner-notes">Notes to the planner</h2>
       {#if notes.waiting.length > 0}
         <span class="chip">{notes.waiting.length} waiting</span>
       {/if}
+      <span class="spacer"></span>
       <span class="sub">Sent from Chat · the planner resolves each one</span>
       {#if notes.resolved.length > 0}
-        <span class="spacer"></span>
         <Button
           size="sm"
           variant="quiet"
           expanded={showResolved}
           onclick={() => (showResolved = !showResolved)}
         >
-          {showResolved ? "Hide resolved" : `${notes.resolved.length} resolved`}
+          <span class="fold"
+            >{showResolved
+              ? "Hide resolved"
+              : `${notes.resolved.length} resolved`}<span
+              class={["chevron", showResolved && "open"]}
+              aria-hidden="true"><IconAngleDown width="11" height="11" /></span
+            ></span
+          >
         </Button>
       {/if}
     </header>
-    {#each [...notes.waiting, ...(showResolved ? notes.resolved : [])] as note (note.noteId)}
-      <article class="item note" id={noteAnchor(note.number)} tabindex="-1">
-        <p class="text">
-          <span class="number">#{note.number}</span>
-          {note.text}
-        </p>
-        <p class="meta">
-          From goal chat{note.harnessSessionId === null
-            ? ""
-            : ` (session ${note.harnessSessionId})`} · {whenText(note.sentAt)}
-        </p>
-        {#if note.resolution === null}
-          <p class="state waiting">{WAITING_WORDS}</p>
-        {:else if note.resolution.outcome === "adopted"}
-          <p class="state adopted">Adopted →</p>
-          <ul class="intents">
-            {#each note.resolution.intentIds as intentId (intentId)}
-              <li>{intentText(intentId)}</li>
-            {/each}
-          </ul>
-          <p class="meta">
-            round {note.resolution.roundNumber} · main agent{note.resolution
-              .reason === ""
-              ? ""
-              : ` · ${note.resolution.reason}`}
-          </p>
-        {:else}
-          <p class="state declined">Declined</p>
-          <p class="meta">
-            “{note.resolution.reason}” · round {note.resolution.roundNumber}
-          </p>
-        {/if}
-      </article>
-    {/each}
+    <ul class="rows">
+      {#each notes.waiting as note (note.noteId)}
+        {@render noteRow(note.number)}
+      {/each}
+      {#if showResolved && notes.resolved.length > 0}
+        <li class="group-head" aria-hidden="true">Resolved</li>
+        {#each notes.resolved as note (note.noteId)}
+          {@render noteRow(note.number)}
+        {/each}
+      {/if}
+    </ul>
   </section>
 {/if}
 {#if app.plannerChannelsDetail !== ""}
   <p class="error" role="status">{app.plannerChannelsDetail}</p>
 {/if}
 
+{#snippet noteRow(number: number)}
+  {@const found = app.plannerNote(number)}
+  {#if found !== undefined}
+    {@const note = found.view}
+    {@const state = found.state}
+    <li class="row note" id={noteAnchor(note.number)} tabindex="-1">
+      <span class="number mono">#{note.number}</span>
+      <div class="main">
+        <p class="text">{note.text}</p>
+        <p class="meta">
+          From {chatName(note.chatTitle)} ·
+          <time title={whenText(note.sentAt)}>{ago(note.sentAt)}</time>
+        </p>
+      </div>
+      <div class="side state-side">
+        <span class="pill" data-tone={state.tone}>
+          {#if state.tone === "adopted"}<IconCheck
+              width="11"
+              height="11"
+              aria-hidden="true"
+            />{:else if state.tone === "declined"}<IconClose
+              width="11"
+              height="11"
+              aria-hidden="true"
+            />{/if}{state.pill}{state.tone === "adopted" ? " →" : ""}
+        </span>
+        {#if state.tone === "adopted"}
+          <ul class="intents">
+            {#each found.intents as intent, index (index)}
+              <li class="mono">{intent}</li>
+            {/each}
+          </ul>
+        {/if}
+        {#if state.tone === "declined" && note.resolution !== null}
+          <p class="detail">
+            “{note.resolution.reason}” · round {note.resolution.roundNumber}
+          </p>
+        {:else if note.resolution !== null}
+          <p class="detail">
+            round {note.resolution.roundNumber} · main agent
+          </p>
+        {:else if state.detail !== ""}
+          <p class="detail">{state.detail}</p>
+        {/if}
+      </div>
+    </li>
+  {/if}
+{/snippet}
+
 <style>
   .channel {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border-base);
+    border-radius: 10px;
+    background: var(--bg-layer-01);
   }
-  header {
+  .head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    padding: 8px 10px 8px 14px;
+    border-bottom: 1px solid var(--border-base);
+    background: var(--bg-deep);
+    color: var(--icon-base);
   }
   h2 {
     margin: 0;
-    color: var(--text-faint);
-    font: 600 11px/16px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
   }
   .sub {
     color: var(--text-muted);
@@ -293,6 +360,17 @@
   .spacer {
     flex: 1;
   }
+  .fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .chevron {
+    display: inline-flex;
+  }
+  .chevron.open {
+    transform: rotate(180deg);
+  }
   .chip {
     display: inline-block;
     padding: 1px 6px;
@@ -300,9 +378,7 @@
     border-radius: var(--radius-sm);
     background: var(--bg-layer-01);
     color: var(--text-muted);
-    font: 600 10px/var(--lh-tight) var(--font-sans);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font: 600 10px/var(--lh-tight) var(--font-mono);
     white-space: nowrap;
   }
   .chip[data-tint="warning"] {
@@ -310,25 +386,61 @@
     background: var(--state-bg-warning);
     color: var(--state-fg-warning);
   }
-  .item {
+  .rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 14px;
+  }
+  .row + .row,
+  .group-head + .row {
+    border-top: 1px solid var(--border-base);
+  }
+  .row.just {
+    box-shadow: inset 2px 0 0 var(--border-focus);
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .group-head {
+    padding: 6px 14px;
+    border-top: 1px solid var(--border-base);
+    background: var(--bg-deep);
+    color: var(--text-faint);
+    font: 600 10px/14px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .side {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 14px;
-    border: 1px solid var(--border-base);
-    border-radius: 10px;
-    background: var(--bg-layer-01);
+    align-items: flex-end;
+    gap: 4px;
+    flex-shrink: 0;
   }
-  .item.question {
-    border-color: var(--state-border-warning);
+  .state-side {
+    max-width: 42%;
+    text-align: right;
   }
-  .item.just {
-    border-color: var(--border-focus);
-    box-shadow: 0 0 0 1px var(--border-focus);
-  }
-  .item:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: 2px;
+  .number {
+    flex-shrink: 0;
+    width: 22px;
+    color: var(--text-faint);
+    font-size: 11px;
+    line-height: 19px;
   }
   .text {
     margin: 0;
@@ -336,65 +448,80 @@
     font: 500 13px/19px var(--font-sans);
     overflow-wrap: anywhere;
   }
-  .number {
-    margin-right: 6px;
-    color: var(--text-muted);
-    font: 600 12px/19px var(--font-mono);
-  }
   .meta,
-  .why {
+  .why,
+  .detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
     margin: 0;
     color: var(--text-muted);
-    font: 400 12px/16px var(--font-sans);
+    font: 400 11px/16px var(--font-sans);
     overflow-wrap: anywhere;
+  }
+  .detail {
+    justify-content: flex-end;
+  }
+  .mono {
+    font-family: var(--font-mono);
   }
   .answer {
     margin: 0;
     color: var(--text-base);
     font: 600 13px/19px var(--font-sans);
   }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
   .suggested {
+    padding: 0 6px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-sm);
+    color: var(--text-base);
+    font: 400 11px/18px var(--font-sans);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     padding: 2px 8px;
     border: 1px solid var(--border-base);
     border-radius: 999px;
     color: var(--text-base);
-    font: 400 12px/18px var(--font-sans);
-  }
-  .fold-head {
-    margin: 4px 0 0;
-    color: var(--text-faint);
     font: 600 11px/16px var(--font-sans);
+    white-space: nowrap;
   }
-  .state {
-    margin: 0;
-    font: 600 12px/16px var(--font-sans);
-  }
-  .state.waiting {
+  .pill[data-tone="waiting"],
+  .pill[data-tone="ended"] {
     color: var(--text-muted);
   }
-  .state.adopted {
+  .pill[data-tone="running"] {
+    border-color: var(--border-focus);
+  }
+  .pill[data-tone="adopted"] {
+    border: 0;
     color: var(--state-fg-success, var(--text-base));
   }
-  .state.declined {
-    color: var(--text-base);
+  .pill[data-tone="declined"] {
+    border: 0;
   }
   .intents {
     margin: 0;
-    padding-left: 18px;
+    padding: 0;
+    list-style: none;
     color: var(--text-base);
-    font: 400 12px/18px var(--font-sans);
+    font-size: 11px;
+    line-height: 16px;
+  }
+  .intents li {
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .link {
     padding: 0;
     border: 0;
     background: none;
-    color: var(--text-link, var(--text-base));
+    color: var(--text-base);
     font: inherit;
     text-decoration: underline;
     cursor: pointer;

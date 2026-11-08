@@ -28,6 +28,7 @@ import {
   ok,
   planRoundView,
   runningRound,
+  unreachable,
 } from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -92,6 +93,7 @@ const CHANNELS: GoalPlannerChannelsView = {
         answer: "Only v2.",
         confirmedBy: "operator",
         harnessSessionId: "ses_goal",
+        chatTitle: "Scope chat",
         answeredAt: AT + 10,
         reopenedAt: null,
       },
@@ -106,6 +108,7 @@ const CHANNELS: GoalPlannerChannelsView = {
       text: "Test whether the export route takes the account from the header.",
       intentIds: [],
       harnessSessionId: "ses_goal",
+      chatTitle: "Account header, definite answer",
       sentAt: AT,
       state: "waiting",
       resolution: null,
@@ -118,6 +121,7 @@ const CHANNELS: GoalPlannerChannelsView = {
       text: "Try the admin page with the account in the body.",
       intentIds: [],
       harnessSessionId: "ses_goal",
+      chatTitle: null,
       sentAt: AT,
       state: "adopted",
       resolution: {
@@ -137,6 +141,7 @@ const CHANNELS: GoalPlannerChannelsView = {
       text: "Check deleted accounts through the export route.",
       intentIds: [],
       harnessSessionId: null,
+      chatTitle: null,
       sentAt: AT,
       state: "declined",
       resolution: {
@@ -256,7 +261,7 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     await settle();
     expect(text(section)).toContain("Only v2.");
     expect(text(section)).toContain("confirmed by you");
-    expect(text(section)).toContain("via goal chat");
+    expect(text(section)).toContain("via goal chat “Scope chat”");
     expect(byLabel("Reopen question 1").textContent).toContain("Reopen");
   });
 
@@ -270,8 +275,11 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     );
     expect(calls.map((each) => String(each.args[3]))).toEqual(["pq_2"]);
     expect(app.openGoalTab).toBe("chat");
-    expect(app.goalTurns.map((turn) => turn.text)).toEqual([
-      "Answer the planner's question #2: “Is account B a test account that workers may change?”",
+    // bit's line, never the operator's (fix 1, M2).
+    expect(
+      app.goalTurns.map((turn) => `${turn.from ?? "you"}|${turn.text}`),
+    ).toEqual([
+      "bit|bit asked the goal agent to answer the planner's question #2: “Is account B a test account that workers may change?”",
     ]);
   });
 
@@ -342,8 +350,13 @@ describe("Overview's Notes to the planner (H1)", () => {
     expect(text(section)).toContain(
       "#3 Test whether the export route takes the account from the header.",
     );
+    // The chat by its title, never a session id (fix 1).
     expect(text(section)).toContain(
-      "Waiting for the next round — start one with Plan next",
+      "From goal chat “Account header, definite answer”",
+    );
+    expect(text(section)).not.toContain("ses_goal");
+    expect(text(section)).toContain(
+      "Waiting for the next round Start one with Plan next.",
     );
     expect(text(section)).not.toContain("Adopted");
     click(button("2 resolved", section ?? document));
@@ -377,37 +390,145 @@ describe("the Planner tab's notes (H3)", () => {
 });
 
 describe("the goal chat (H2e)", () => {
-  test("a note sent shows as a card linking to it on Overview", async () => {
-    const { app } = await openGoal("chat", {
+  /** The goal chat after a reload: the replay holds the note's record, nothing else. */
+  const noteRecord = (number: number, body: string) =>
+    liveItem({
+      id: `record:evt-${String(number)}`,
+      kind: "plan.note.sent",
+      attemptId: null,
+      goalId: "goal_1",
+      headline: `Sent note #${String(number)} to the planner`,
+      body,
+      outcome: null,
+    });
+  const chatWith = (
+    numbers: readonly number[],
+    over: Parameters<typeof openGoal>[1] = {},
+  ) =>
+    openGoal("chat", {
+      ...over,
       conversation: {
         source: "harness",
         live: true,
         harnessSessionId: "ses_goal",
-        items: [
-          liveItem({
-            id: "record:evt-9",
-            kind: "plan.note.sent",
-            attemptId: null,
-            goalId: "goal_1",
-            headline: "Note #3 · waiting for the next round",
-            body: "Test whether the export route takes the account from the header.",
-            outcome: "waiting",
-          }),
-        ],
+        items: numbers.map((number) =>
+          noteRecord(number, `note ${String(number)}`),
+        ),
       },
     });
-    const card = document.querySelector(".note-card");
-    expect(text(card)).toContain("Note #3 · waiting for the next round");
-    expect(text(card)).toContain(
-      "Test whether the export route takes the account from the header.",
-    );
-    expect(text(card)).toContain(
-      "Waiting for the next round — start one with Plan next.",
-    );
+  const cards = () =>
+    [...document.querySelectorAll(".note-card")].map((card) => text(card));
+
+  test("a waiting note's card says so from the channels, and links to it on Overview", async () => {
+    const { app } = await chatWith([3]);
+    expect(cards()).toEqual([
+      "record Sent note #3 to the planner Note #3 · Waiting for the next round Overview note 3 Start one with Plan next.",
+    ]);
     click(byLabel("Note #3 on Overview"));
     await settle();
     await settle();
     expect(app.openGoalTab).toBe("overview");
+  });
+
+  test("an adopted note names its intents, a declined one its reason", async () => {
+    await chatWith([2, 1]);
+    expect(cards()).toEqual([
+      "record Sent note #2 to the planner Note #2 · Adopted Overview note 2 Does the admin page accept an account in the body?",
+      "record Sent note #1 to the planner Note #1 · Declined Overview note 1 “Deleted accounts are out of scope.”",
+    ]);
+  });
+
+  test("a note a running round took is being resolved in that round", async () => {
+    await chatWith([3], {
+      rounds: [
+        planRoundView({
+          roundId: "rnd_2",
+          number: 2,
+          status: "running",
+          endedAt: null,
+        }),
+      ],
+    });
+    expect(cards()[0]).toContain("Note #3 · Being resolved in round 2");
+    expect(cards()[0]).not.toContain("Plan next");
+  });
+
+  test("on an ended goal a waiting note was never resolved, and nothing promises a round", async () => {
+    await chatWith([3], {
+      goal: goalView({ goalId: "goal_1", status: "ended", endedAt: AT + 1 }),
+    });
+    expect(cards()[0]).toContain("Note #3 · Never resolved");
+    expect(cards()[0]).toContain(
+      "The goal ended before a planner round resolved this note.",
+    );
+    expect(cards()[0]).not.toContain("Plan next");
+    expect(cards()[0]).not.toContain("Waiting");
+  });
+
+  test("on a paused goal it waits without promising a round", async () => {
+    await chatWith([3], {
+      goal: goalView({ goalId: "goal_1", status: "paused" }),
+    });
+    expect(cards()[0]).toContain("Note #3 · Waiting for the next round");
+    expect(cards()[0]).not.toContain("Plan next");
+  });
+
+  test("when the channels cannot be read the card shows no state rather than a guess", async () => {
+    const { fake, app } = await chatWith([3]);
+    fake.onPlannerChannels = () => unreachable("down");
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    expect(cards()).toEqual([
+      "record Sent note #3 to the planner Note #3 Overview note 3",
+    ]);
+  });
+
+  test("Answer's line is bit's in the chat, not the operator's, and the replay's copy replaces it", async () => {
+    const line =
+      "bit asked the goal agent to answer the planner's question #2: “Is account B a test account that workers may change?”";
+    const { app, fake } = await openGoal("overview");
+    click(byLabel("Answer question 2"));
+    await settle();
+    await settle();
+    const rows = () =>
+      [...document.querySelectorAll("li.item, li.prose, li.block")]
+        .map((row) => text(row))
+        .filter((row) => row.includes("bit asked"));
+    expect(rows().length).toBe(1);
+    expect(rows()[0]).toContain("bit");
+    expect(rows()[0]).not.toMatch(/^You|activity You/);
+    // A reload: the replay brings the same line back, as bit's, and the tab's copy goes.
+    fake.onGoalConversation = (_b, targetId, goalId) =>
+      ok(
+        goalConversationView({
+          targetId,
+          goalId,
+          source: "harness",
+          live: true,
+          harnessSessionId: "ses_goal",
+          items: [
+            liveItem({
+              id: "replay:0",
+              origin: "activity",
+              sequence: null,
+              kind: "turn.other",
+              attemptId: null,
+              goalId: "goal_1",
+              headline: "bit",
+              body: line,
+              outcome: null,
+            }),
+          ],
+        }),
+      );
+    await app.loadGoalConversation("goal_1");
+    await settle();
+    expect(rows().length).toBe(1);
+    expect(
+      [...document.querySelectorAll("li")].some(
+        (row) => /^You/.test(text(row)) && text(row).includes("bit asked"),
+      ),
+    ).toBe(false);
   });
 
   test("a question the goal agent waits on takes the box's slot, and Edit first gives the box the note", async () => {

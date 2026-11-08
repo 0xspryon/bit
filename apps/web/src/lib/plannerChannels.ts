@@ -7,7 +7,9 @@
 import { getContext, setContext } from "svelte";
 
 import type {
+  GoalStatus,
   PendingQuestion,
+  PlanRoundView,
   PlannerNoteView,
   PlannerQuestionView,
   QuestionAnswers,
@@ -63,11 +65,87 @@ export const noteGroups = (
 });
 
 /**
- * A waiting note's state in words. Nothing starts a round by itself yet ("Plan
- * automatically" is held), so it never promises one.
+ * One note's state in words, from the goal's live channels (fix 1, M1) — the same on
+ * Overview and on the chat's card, so the two cannot disagree:
+ *
+ * - **Waiting for the next round** — with "start one with Plan next" only while the goal
+ *   runs: nothing starts a round by itself yet ("Plan automatically" is held), and a paused
+ *   or ended goal starts none at all.
+ * - **Being resolved in round N** — a round running now took it.
+ * - **Never resolved** — the goal ended with it waiting.
+ * - **Adopted** → its intents; **Declined**, with the planner's reason.
  */
-export const WAITING_WORDS =
-  "Waiting for the next round — start one with Plan next";
+export interface NoteState {
+  readonly tone: "waiting" | "running" | "adopted" | "declined" | "ended";
+  /** The pill: "Waiting for the next round", "Adopted", … */
+  readonly pill: string;
+  /** A line under it, when there is one: what to do, or the planner's reason. */
+  readonly detail: string;
+}
+
+export const noteState = (
+  note: PlannerNoteView,
+  goalStatus: GoalStatus | undefined,
+  rounds: readonly PlanRoundView[],
+): NoteState => {
+  if (note.resolution !== null) {
+    return note.resolution.outcome === "adopted"
+      ? { tone: "adopted", pill: "Adopted", detail: "" }
+      : {
+          tone: "declined",
+          pill: "Declined",
+          detail: note.resolution.reason,
+        };
+  }
+  const running = rounds.find(
+    (round) =>
+      round.status === "running" &&
+      note.rounds.some((taken) => taken.roundId === round.roundId),
+  );
+  if (running !== undefined)
+    return {
+      tone: "running",
+      pill: `Being resolved in round ${String(running.number)}`,
+      detail: "",
+    };
+  if (
+    goalStatus !== undefined &&
+    goalStatus !== "running" &&
+    goalStatus !== "paused"
+  )
+    return {
+      tone: "ended",
+      pill: "Never resolved",
+      detail: "The goal ended before a planner round resolved this note.",
+    };
+  return {
+    tone: "waiting",
+    pill: "Waiting for the next round",
+    detail:
+      goalStatus === "running"
+        ? "Start one with Plan next."
+        : goalStatus === "paused"
+          ? "The goal is paused, so no round starts until it is resumed."
+          : "",
+  };
+};
+
+/**
+ * "6 min ago", "2 h ago", and the date for anything older than a day (H1); the exact time
+ * goes in the element's `title`.
+ */
+export const agoText = (
+  at: number,
+  now: number,
+  exact: (at: number) => string,
+): string => {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${String(minutes)} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${String(hours)} h ago`;
+  return exact(at);
+};
 
 /** The DOM id a note's entry on Overview carries, which "notes: #3" links to. */
 export const noteAnchor = (number: number): string =>
@@ -99,19 +177,37 @@ export const carriedLine = (carried: readonly RoundNoteView[]): string => {
 /** The live kind of a note sent from the goal chat: its card (A9 H2e). */
 export const NOTE_SENT_KIND = "plan.note.sent";
 
-/** A note card's number, from its headline ("Note #3 · waiting for the next round"). */
+/** A note card's number, from its record's headline ("Sent note #3 to the planner"). */
 export const noteNumberOf = (headline: string): number | undefined => {
-  const found = /^Note #(\d+)/u.exec(headline);
+  const found = /#(\d+)/u.exec(headline);
   return found === null ? undefined : Number(found[1]);
 };
 
-const NOTE_OPENER = Symbol("planner-note-opener");
+/**
+ * What a chat's note cards can ask the page above them (fix 1, M1): a note's state as the
+ * goal's channels say it now, and a way to show it on Overview. A chat with no goal above
+ * sets nothing, and its cards show the record alone.
+ */
+export interface NoteContext {
+  readonly open: (number: number) => void;
+  /** The note and its state, or `undefined` when the channels are not read (no guess). */
+  readonly note: (number: number) =>
+    | {
+        readonly view: PlannerNoteView;
+        readonly state: NoteState;
+        /** An adopted note's intents, by their questions where loaded. */
+        readonly intents: readonly string[];
+      }
+    | undefined;
+}
 
-/** Gives the chat's note cards a way to show a note on Overview. Call during init. */
-export const setNoteOpener = (open: (number: number) => void): void => {
-  setContext(NOTE_OPENER, open);
+const NOTE_CONTEXT = Symbol("planner-note-context");
+
+/** Gives the chat's note cards their state and their link. Call during init. */
+export const setNoteContext = (context: NoteContext): void => {
+  setContext(NOTE_CONTEXT, context);
 };
 
-/** The note opener a chat above set, or `undefined` (a chat with no Overview to link to). */
-export const noteOpener = (): ((number: number) => void) | undefined =>
-  getContext<((number: number) => void) | undefined>(NOTE_OPENER);
+/** The note context a chat above set, or `undefined`. */
+export const noteContext = (): NoteContext | undefined =>
+  getContext<NoteContext | undefined>(NOTE_CONTEXT);

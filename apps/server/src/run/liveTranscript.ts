@@ -666,11 +666,11 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       return {
         ...base,
         kind: "plan.note.sent",
-        // The card's title (A9 H2e). Nothing starts a round by itself yet, so the body never
-        // promises one: it waits for the next round, which Plan next starts.
-        headline: `Note #${String(number)} · waiting for the next round`,
+        // What happened, and only that (fix 1, M1): the note's state moves after this record
+        // is written, so the chat's card reads it from the goal's channels, never from here.
+        headline: `Sent note #${String(number)} to the planner`,
         body: text(event.payload, "text"),
-        outcome: "waiting",
+        outcome: null,
       };
     }
     case "plan.note.resolved": {

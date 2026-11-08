@@ -145,3 +145,15 @@ export const answerQuestionValues = (input: AnswerQuestionInput) => ({
   },
   blocks: {},
 });
+
+/**
+ * What a goal chat shows for one Answer brief (slice 4b fix 1, M2): bit's own line — drawn
+ * live when Answer is clicked and by the replay for the stored brief — never the operator's
+ * words. One function for both, so the two cannot drift.
+ */
+export const answerBriefLine = (
+  question: { readonly number: number; readonly question: string } | undefined,
+): string =>
+  question === undefined
+    ? "bit asked the goal agent to answer one of the planner's questions."
+    : `bit asked the goal agent to answer the planner's question #${String(question.number)}: “${question.question}”`;

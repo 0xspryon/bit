@@ -243,6 +243,17 @@
     });
   });
 
+  /**
+   * A round header's note link, by name (fix 1): "Note #2: <its text>", from the goal's
+   * channels; "Note #2" alone when they are not read.
+   */
+  const noteLinkName = (number: number): string => {
+    const text = app.plannerNote(number)?.view.text;
+    return text === undefined
+      ? `Note #${String(number)}`
+      : `Note #${String(number)}: ${text}`;
+  };
+
   /** Stop round, then focus on Plan next, or the round's heading (M1). */
   const stop = async (roundId: string): Promise<void> => {
     await app.stopRound(roundId);
@@ -415,10 +426,8 @@
               <button
                 type="button"
                 class="note-link"
-                title="Note #{note.number} on Overview: {note.state ===
-                'waiting'
-                  ? 'waiting'
-                  : note.state}"
+                aria-label={noteLinkName(note.number)}
+                title="{noteLinkName(note.number)} · on Overview"
                 onclick={() => app.showPlannerNote(note.number)}
                 >#{note.number}</button
               >

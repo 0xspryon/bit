@@ -361,17 +361,6 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
 export const CONTINUATION_FIRST_LINE =
   "[bit] This server restarted while you were working";
 
-/**
- * What the goal chat shows for one sent Answer brief: bit's line, the same words the page
- * draws live when Answer is clicked (`plannerChannels.ts`'s `answerLine`).
- */
-export const answerBriefLine = (
-  question: { readonly number: number; readonly question: string } | undefined,
-): string =>
-  question === undefined
-    ? "bit asked the goal agent to answer one of the planner's questions."
-    : `bit asked the goal agent to answer the planner's question #${String(question.number)}: “${question.question}”`;
-
 const QUESTION_ID = /\bpq_[0-9a-f]{26}\b/u;
 
 /**

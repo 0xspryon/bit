@@ -1502,7 +1502,21 @@ export interface SentTurn {
    * turn shows each with its path before any replay could.
    */
   readonly attachments?: readonly MessageAttachmentView[];
+  /**
+   * `bit` when bit sent it on the operator's click — Answer's brief (slice 4b fix 1, M2) —
+   * and it is drawn as bit's line, never as the operator's words.
+   */
+  readonly from?: "bit" | undefined;
 }
+
+/** The headline a line of bit's own carries in a conversation (`turn.other`). */
+export const BIT_LINE_HEADLINE = "bit";
+
+/** What a row's kind column says: its kind's word, or "bit" on a line of bit's own. */
+export const rowLabel = (item: LiveItem): string =>
+  item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE
+    ? "bit"
+    : kindLabel(item.kind);
 
 /**
  * The kind of an operator's message: the one {@link operatorTurn} mints, and the one a
@@ -1547,16 +1561,19 @@ export const drawnAsRow = (item: LiveItem): boolean =>
  */
 export const operatorTurn = (turn: SentTurn): LiveItem => ({
   _tag: "item",
-  id: `operator:${String(turn.index)}`,
+  id:
+    turn.from === "bit"
+      ? `bit:${String(turn.index)}`
+      : `operator:${String(turn.index)}`,
   origin: "activity",
   sequence: null,
-  kind: OPERATOR_TURN_KIND,
+  kind: turn.from === "bit" ? "turn.other" : OPERATOR_TURN_KIND,
   at: turn.at,
   attemptId: null,
   roundId: null,
   goalId: null,
   importId: null,
-  headline: "You",
+  headline: turn.from === "bit" ? BIT_LINE_HEADLINE : "You",
   body: turn.text,
   tool: null,
   toolName: null,
@@ -1754,16 +1771,25 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
    * replay was asked for but had not caught up with stays on screen until a later read
    * brings it back, and then it is cancelled.
    */
+  // The operator's words and bit's own lines are matched apart: a line of bit's is never
+  // cancelled by the operator typing the same words, nor the other way round.
   const replayedUser = new Map<string, number>();
   for (const item of replayed) {
-    if (item.kind !== OPERATOR_TURN_KIND) continue;
-    replayedUser.set(item.body, (replayedUser.get(item.body) ?? 0) + 1);
+    const key =
+      item.kind === OPERATOR_TURN_KIND
+        ? `you:${item.body}`
+        : item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE
+          ? `bit:${item.body}`
+          : undefined;
+    if (key === undefined) continue;
+    replayedUser.set(key, (replayedUser.get(key) ?? 0) + 1);
   }
   const unreplayed = input.sent.filter((turn) => {
     if (turn.index > input.replayedThrough) return true;
-    const left = replayedUser.get(turn.text) ?? 0;
+    const key = `${turn.from === "bit" ? "bit" : "you"}:${turn.text}`;
+    const left = replayedUser.get(key) ?? 0;
     if (left === 0) return true;
-    replayedUser.set(turn.text, left - 1);
+    replayedUser.set(key, left - 1);
     return false;
   });
   const pending = [...unreplayed].sort(

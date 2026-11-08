@@ -48,10 +48,10 @@
     REPLY_PAST_CAP_LABEL,
     THINKING_KIND,
     callSignature,
-    kindLabel,
     outcomeTint,
     pastPartialCap,
     resultLine,
+    rowLabel,
     type StreamState,
     type WriteState,
   } from "../chat";
@@ -62,9 +62,8 @@
   import StreamCursor from "./StreamCursor.svelte";
   import {
     NOTE_SENT_KIND,
-    WAITING_WORDS,
+    noteContext,
     noteNumberOf,
-    noteOpener,
   } from "../plannerChannels";
 
   let {
@@ -104,8 +103,11 @@
     stream?: StreamState | undefined;
   } = $props();
 
-  /** Shows a note on Overview, when the chat above can (the goal chat, slice 4b). */
-  const openNote = noteOpener();
+  /**
+   * A note card's state and its link, when the chat above can give them (the goal chat,
+   * slice 4b fix 1, M1): read from the goal's live channels, never from the record.
+   */
+  const notes = noteContext();
 
   /** {@link stream}, or what the item alone says; `null` on a finished block. */
   let streamState = $derived<StreamState | null>(
@@ -216,27 +218,51 @@
 
 {#if item.kind === NOTE_SENT_KIND}
   <!--
-    A note sent to the planner (goal-loop slice 4b, A9 H2e): a small card, "Note #3 · waiting
-    for the next round", linking to the note on Overview, with the note's text. Nothing
-    starts a round by itself yet, so it says how one starts. The call that sent it is one
-    disclosure away.
+    A note sent to the planner (goal-loop slice 4b, A9 H2e): a small card, "Note #3 ·" its
+    state, linking to the note on Overview, with the note's text. The state is the goal's
+    channels' as they stand now (fix 1, M1) — waiting, being resolved, adopted → its intents,
+    declined with the reason, or never resolved on an ended goal — and none at all when they
+    cannot be read. The record's own words say only what happened. The call that sent it is
+    one disclosure away.
   -->
   {@const number = noteNumberOf(item.headline)}
+  {@const now = number === undefined ? undefined : notes?.note(number)}
   <li class="note-card" data-origin={item.origin}>
     <span class="visually-hidden">{item.origin}</span>
+    <p class="note-sent"><MarkedText text={item.headline} /></p>
     <div class="note-head">
-      <span class="note-title"><MarkedText text={item.headline} /></span>
-      {#if openNote !== undefined && number !== undefined}
+      <span class="note-title"
+        >{number === undefined
+          ? "Note"
+          : `Note #${String(number)}`}{#if now !== undefined}{" · "}<span
+            class="note-state"
+            data-tone={now.state.tone}>{now.state.pill}</span
+          >{/if}</span
+      >
+      {#if notes !== undefined && number !== undefined}
         <button
           type="button"
           class="note-open"
           aria-label="Note #{number} on Overview"
-          onclick={() => openNote(number)}>Overview</button
+          onclick={() => notes.open(number)}>Overview</button
         >
       {/if}
     </div>
     <p class="note-text"><MarkedText text={item.body} /></p>
-    <p class="note-hint">{WAITING_WORDS}.</p>
+    {#if now !== undefined && now.state.tone === "adopted"}
+      <ul class="note-intents">
+        {#each now.intents as intent, index (index)}
+          <li><MarkedText text={intent} /></li>
+        {/each}
+      </ul>
+    {/if}
+    {#if now !== undefined && now.state.detail !== ""}
+      <p class="note-hint">
+        {#if now.state.tone === "declined"}“<MarkedText
+            text={now.state.detail}
+          />”{:else}{now.state.detail}{/if}
+      </p>
+    {/if}
     {#if proposedBy?.input != null}
       <details class="raw">
         <summary>Full call</summary>
@@ -333,7 +359,7 @@
     >
       <span class="visually-hidden">{item.origin}</span>
       <div class="sig mono">
-        <span class="what">{kindLabel(item.kind)}</span>
+        <span class="what">{rowLabel(item)}</span>
         <span class="agent-type"><MarkedText text={item.headline} /></span>
         <span
           class="chip"
@@ -371,7 +397,7 @@
         {:else if item.kind === "tool.result"}
           <MarkedText text={item.toolName ?? item.headline} code />
         {:else}
-          <span class="what">{kindLabel(item.kind)}</span>
+          <span class="what">{rowLabel(item)}</span>
           <MarkedText text={item.headline} code />
         {/if}
       </div>
@@ -443,7 +469,7 @@
       : "Activity: live and in-process. Not part of the record; can be dropped under load."}
   >
     <div class="row">
-      <span class="kind mono">{kindLabel(item.kind)}</span>
+      <span class="kind mono">{rowLabel(item)}</span>
       <span class="visually-hidden">{item.origin}</span>
       <!--
       The call id, on the items that have one.
@@ -1089,6 +1115,24 @@
     border-radius: 2px;
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;
+  }
+  .note-sent {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .note-state[data-tone="adopted"] {
+    color: var(--state-fg-success, var(--text-base));
+  }
+  .note-state[data-tone="ended"],
+  .note-state[data-tone="declined"] {
+    color: var(--text-muted);
+  }
+  .note-intents {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
   }
   .note-text {
     margin: 0;

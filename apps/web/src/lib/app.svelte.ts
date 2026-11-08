@@ -109,7 +109,8 @@ import {
   type ModelMemory,
 } from "./modelMemory";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
-import { noteToEdit } from "./plannerChannels";
+import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
+import { answerBriefLine } from "@bit/prompts";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -4100,7 +4101,10 @@ export class App {
       goalId,
     );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    // A read that failed shows no state at all rather than the last one, which may no
+    // longer be true (fix 1, M1): the sentence says why.
     if (call._tag === "Unreachable") {
+      this.plannerChannels = undefined;
       this.plannerChannelsDetail = "No server answered at this address.";
       return;
     }
@@ -4109,6 +4113,7 @@ export class App {
         this.signOut("expired");
         return;
       }
+      this.plannerChannels = undefined;
       this.plannerChannelsDetail = this.#refusalText(
         call.error,
         "This goal's planner questions and notes could not be read.",
@@ -4131,6 +4136,35 @@ export class App {
     if (answered !== undefined)
       this.plannerQuestionAnswered = answered.questionId;
     this.plannerChannels = call.value;
+  }
+
+  /**
+   * One note of the open goal and its state, as its channels say it now (fix 1, M1): what
+   * Overview and the chat's card both draw. `undefined` when the channels are not read, so
+   * nothing guesses a state.
+   */
+  plannerNote(number: number):
+    | {
+        readonly view: GoalPlannerChannelsView["notes"][number];
+        readonly state: NoteState;
+        readonly intents: readonly string[];
+      }
+    | undefined {
+    const channels = this.plannerChannels;
+    if (channels === undefined || channels.goalId !== this.openGoalId)
+      return undefined;
+    const view = channels.notes.find((note) => note.number === number);
+    if (view === undefined) return undefined;
+    const rounds =
+      this.planRoundsGoalId === this.openGoalId ? this.planRounds : [];
+    return {
+      view,
+      state: noteState(view, this.openGoalView?.status, rounds),
+      intents: (view.resolution?.intentIds ?? []).map(
+        (id) =>
+          this.intents.find((intent) => intent.intentId === id)?.question ?? id,
+      ),
+    };
   }
 
   #plannerQuestionSays(questionId: string, detail: string) {
@@ -4187,15 +4221,16 @@ export class App {
       void this.loadPlannerChannels(goalId);
       return;
     }
-    // The click, in this tab's chat: the operator asked the agent to answer this question.
-    // The brief itself is bit's words; a reload replays it from the harness.
+    // The click, in this tab's chat, as **bit's** line (fix 1, M2): bit sent the brief, not
+    // the operator. The same words the replay draws for the stored brief.
     this.goalTurns = [
       ...this.goalTurns,
       {
         index: this.goalTurns.length + 1,
-        text: `Answer the planner's question #${String(question?.number ?? 0)}: “${question?.question ?? questionId}”`,
+        text: answerBriefLine(question),
         at: Date.now(),
         after,
+        from: "bit",
       },
     ];
     this.goalSessionNote =
@@ -6490,7 +6525,13 @@ export class App {
       frame.kind === "plan.question.reopened" ||
       frame.kind === "plan.note.sent" ||
       frame.kind === "plan.note.resolved";
-    if (!channel && frame.kind !== "plan.round.settled") return;
+    // A round takes its notes when it starts, and leaves the unresolved ones when it ends.
+    if (
+      !channel &&
+      frame.kind !== "plan.round.started" &&
+      frame.kind !== "plan.round.settled"
+    )
+      return;
     void this.loadPlannerChannels(this.openGoalId);
     if (channel) {
       void this.refreshGoal(this.openGoalId);

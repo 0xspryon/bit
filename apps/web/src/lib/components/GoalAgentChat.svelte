@@ -39,7 +39,7 @@
   import QuestionDock from "./QuestionDock.svelte";
   import { tick } from "svelte";
   import { composing } from "../composing";
-  import { setNoteOpener } from "../plannerChannels";
+  import { setNoteContext } from "../plannerChannels";
   import type { ChatQuestion } from "../chatShell";
   import { IconArrowUp, IconPlus } from "../icons";
   import { setAttachmentLoader } from "../attachmentFiles";
@@ -73,8 +73,12 @@
 
   // Attachment chips in this chat's turns ask this target's server for their files.
   setAttachmentLoader((path) => app.loadUploadedFile(path));
-  // A note card's "Overview" shows that note on Overview (goal-loop slice 4b).
-  setNoteOpener((number) => app.showPlannerNote(number));
+  // A note card's state and its "Overview" link (goal-loop slice 4b; fix 1, M1): the state is
+  // the goal's channels' as they stand now.
+  setNoteContext({
+    open: (number) => app.showPlannerNote(number),
+    note: (number) => app.plannerNote(number),
+  });
 
   /**
    * The question the goal agent waits on, in A7-Q's dock (goal-loop slice 4b): drawn in the

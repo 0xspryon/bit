@@ -1,10 +1,16 @@
 /** The planner channels' words and the note an Edit first takes (goal-loop slice 4b). */
 import { describe, expect, test } from "bun:test";
 
-import type { PendingQuestion } from "@bit/contracts";
+import type {
+  PendingQuestion,
+  PlanRoundView,
+  PlannerNoteView,
+} from "@bit/contracts";
 
 import {
+  agoText,
   carriedLine,
+  noteState,
   noteNumberOf,
   noteToEdit,
   notesCarried,
@@ -87,5 +93,59 @@ describe("a round's notes", () => {
   test("a card's number is read off its headline", () => {
     expect(noteNumberOf("Note #12 · waiting for the next round")).toBe(12);
     expect(noteNumberOf("Steer queued")).toBeUndefined();
+  });
+});
+
+describe("a note's state in words (fix 1, M1)", () => {
+  const note = (over: Partial<PlannerNoteView> = {}): PlannerNoteView => ({
+    noteId: "pn_1",
+    goalId: "g",
+    number: 1,
+    text: "t",
+    intentIds: [],
+    harnessSessionId: null,
+    chatTitle: null,
+    sentAt: 0,
+    state: "waiting",
+    resolution: null,
+    rounds: [],
+    ...over,
+  });
+
+  test("waiting promises Plan next only on a running goal", () => {
+    expect(noteState(note(), "running", []).detail).toBe(
+      "Start one with Plan next.",
+    );
+    expect(noteState(note(), "paused", []).detail).not.toContain("Plan next");
+    expect(noteState(note(), undefined, []).detail).toBe("");
+  });
+
+  test("an ended goal's waiting note was never resolved", () => {
+    for (const status of [
+      "ended",
+      "completed_met",
+      "completed_not_met",
+    ] as const)
+      expect(noteState(note(), status, []).pill).toBe("Never resolved");
+  });
+
+  test("a running round that took it is resolving it; a settled one is not", () => {
+    const taken = note({ rounds: [{ roundId: "r", roundNumber: 4 }] });
+    const round = (status: "running" | "settled") =>
+      ({ roundId: "r", number: 4, status }) as PlanRoundView;
+    expect(noteState(taken, "running", [round("running")]).pill).toBe(
+      "Being resolved in round 4",
+    );
+    expect(noteState(taken, "running", [round("settled")]).pill).toBe(
+      "Waiting for the next round",
+    );
+  });
+
+  test("relative times, and the date past a day", () => {
+    const exact = () => "08.11.2026, 10:12";
+    expect(agoText(0, 30_000, exact)).toBe("just now");
+    expect(agoText(0, 6 * 60_000, exact)).toBe("6 min ago");
+    expect(agoText(0, 2 * 3_600_000, exact)).toBe("2 h ago");
+    expect(agoText(0, 30 * 3_600_000, exact)).toBe("08.11.2026, 10:12");
   });
 });
