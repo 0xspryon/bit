@@ -33,13 +33,14 @@
  * touches no other target. To start over, remove the target's own directory —
  * `.runtime/hunt/targets/scope-demo/` — which is the whole of its state.
  *
- * `HUNT_ROOT` is resolved exactly as `main.ts` resolves it, so the server started by
+ * `HUNT_ROOT` is read through `@bit/env` exactly as `main.ts` reads it, so the server started by
  * `bun run dev` reads the file this writes. Point both at the same place with the
  * environment variable if you keep your fleet elsewhere.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { settingsOrExit } from "@bit/env";
 import { Effect, Layer } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
@@ -47,9 +48,11 @@ import { operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { runMain } from "../spike/main";
 
-/** The same default `main.ts` uses, so the server and this agree without being told. */
-const HUNT_ROOT =
-  process.env["HUNT_ROOT"] ?? join(process.cwd(), ".runtime", "hunt");
+/**
+ * Read through the same catalogue entry `main.ts` reads, so the server and this agree
+ * without being told — same variable, same default, same refusal of a malformed value.
+ */
+const HUNT_ROOT = settingsOrExit(["huntRoot"]).huntRoot;
 
 const TARGET_ID = "scope-demo";
 const GOAL_ID = "goal_scope_demo";

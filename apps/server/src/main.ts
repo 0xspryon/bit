@@ -95,25 +95,12 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
-import { join } from "node:path";
-
 import { API_PREFIX } from "@bit/contracts";
+import { ALL_KEYS, CATALOGUE, settingsOrExit } from "@bit/env";
 import { Context, Effect, Latch, Layer } from "effect";
 
-import { DEFAULT_GOAL_BRIEFING_MAX_CHARS } from "./briefing/goalBriefing";
 import { browserApiRoutes } from "./http/browserApi";
-import {
-  DEFAULT_UPLOAD_MAX_BYTES,
-  DEFAULT_UPLOAD_MAX_FILES,
-  DEFAULT_UPLOAD_MAX_IMAGE_BYTES,
-  DEFAULT_UPLOAD_MAX_TOTAL_BYTES,
-} from "./upload/uploads";
-import {
-  BrowserSessions,
-  PASSWORD_ENV_VAR,
-  ensureServerPassword,
-  takeConfiguredPassword,
-} from "./http/browserSessions";
+import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
 import { resolveRoot } from "./http/folders";
 import { AgentHarness } from "./harness/agentHarness";
@@ -149,7 +136,7 @@ import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses, plannerHarnessesOf } from "./mcp/plannerTools";
 import { GoalConversations } from "./plan/goalConversation";
-import { DEFAULT_ROUND_BUDGET, PlanSupervisor } from "./plan/planSupervisor";
+import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
 import { FleetStore } from "./persistence/fleet";
@@ -182,6 +169,24 @@ import {
   renderRoundReconciliation,
   type Reconciliation,
 } from "./recovery/reconcile";
+
+/**
+ * This process's settings, from the environment, **before anything else in this file**.
+ *
+ * Every variable bit reads is an entry in `@bit/env`'s catalogue, with its type, its
+ * default and the reasons for both; this is the one place the server reads them, and no
+ * other server module reads `process.env` for one of bit's own settings
+ * (`mainEnvironment.test.ts` holds that). An unset variable takes its default. **A
+ * malformed one stops startup here**, with a sentence naming the variable, the value and
+ * what was expected — before a database is opened or a child is spawned.
+ *
+ * First, too, because loading **deletes `BIT_PASSWORD` from `process.env`**, and it has to
+ * be gone before anything can spawn a child: a child inherits what is in `process.env` at
+ * the moment it is spawned. The reasoning is on the catalogue's `BIT_PASSWORD` entry; the
+ * short version is that the child here is an agent running model-chosen shell commands,
+ * and `env` is a command. Deliberately not inside an effect, for the same reason.
+ */
+const SETTINGS = settingsOrExit(ALL_KEYS);
 
 /**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
@@ -222,148 +227,41 @@ process.on("SIGINT", requestShutdown);
 process.on("SIGTERM", requestShutdown);
 
 /**
- * Where the fleet lives.
- *
- * A directory, not a file: the control database and every target's directory sit under
- * it. There is deliberately no in-memory default any more — the layout is a filesystem
- * guarantee, and an in-memory fleet would be a different thing wearing the same name.
- * The default is under the gitignored `.runtime/`.
+ * Where the fleet lives: a directory holding the control database and every target's
+ * directory. Default and reasons on the catalogue's `HUNT_ROOT` entry.
  */
-const HUNT_ROOT =
-  process.env["HUNT_ROOT"] ?? join(process.cwd(), ".runtime", "hunt");
-const PORT = Number(process.env["PORT"] ?? 3000);
+const HUNT_ROOT = SETTINGS.huntRoot;
+const PORT = SETTINGS.port;
 
 /**
- * How many intents one planner round may add, from `PLANNER_ROUND_BUDGET`.
- *
- * **Five by default**, which is `plan/planSupervisor.ts`'s `DEFAULT_ROUND_BUDGET` and a
- * starting point rather than a finding. It is read here, with the rest of this process's
- * configuration, and written onto each round's row — so the limit a round was opened under
- * is a fact about that round and not about whatever this variable happens to say later.
- * **`add_intent` is what enforces it**, inside the write transaction (the spec's decision
- * 10): `addRoundIntent` re-reads the round's budget and its count in the same transaction
- * as the insert, and refuses `budget_spent` naming what to do instead. That is the whole
- * reason the budget is a column rather than a constant — the limit a round was opened under
- * is a fact about that round. This comment used to say nothing enforced it, which was true
- * for one slice.
- *
- * An unparseable or non-positive value falls back to the default and says so, rather than
- * opening rounds with a budget of `NaN`. A budget is a ceiling on writes, and a ceiling
- * nobody can read is worse than the default.
+ * How many intents one planner round may add, from `PLANNER_ROUND_BUDGET`. It is written
+ * onto each round's row, so the limit a round was opened under is a fact about that round;
+ * `add_intent` enforces it. The default and the reasons are on the catalogue entry.
  */
-const PLANNER_ROUND_BUDGET = ((raw: string | undefined): number => {
-  if (raw === undefined) return DEFAULT_ROUND_BUDGET;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `PLANNER_ROUND_BUDGET='${raw}' is not a positive whole number; using the default of ${String(DEFAULT_ROUND_BUDGET)}`,
-    );
-    return DEFAULT_ROUND_BUDGET;
-  }
-  return parsed;
-})(process.env["PLANNER_ROUND_BUDGET"]);
+const PLANNER_ROUND_BUDGET = SETTINGS.plannerRoundBudget;
 
 /**
  * The ceiling on a rendered goal briefing, in characters, from `GOAL_BRIEFING_MAX_CHARS`.
- *
- * **320 000 by default**, which is `briefing/goalBriefing.ts`'s
- * `DEFAULT_GOAL_BRIEFING_MAX_CHARS`. It is a bound on the planner's whole input: a goal
- * briefing omits nothing, so the only thing standing between a long investigation and a
- * prompt no provider will take is this number. Above it the briefing is **refused naming
- * both figures** rather than shortened, because a planner given a silently shorter brief
- * would reason from a gap it cannot see.
- *
- * Characters rather than tokens, and that is an approximation stated as one: no tokenizer
- * exists on this seam, since the brief is tokenised inside whichever provider the round's
- * harness is pointed at. The reasoning is written out on the default constant.
- *
- * An unparseable or non-positive value falls back to the default and says so, like
- * {@link PLANNER_ROUND_BUDGET}. A ceiling of `NaN` would refuse every briefing, including
- * the ones that are nowhere near it.
+ * Above it a briefing is refused naming both figures, never shortened. The default and the
+ * reasons are on the catalogue entry.
  */
-const GOAL_BRIEFING_MAX_CHARS = ((raw: string | undefined): number => {
-  if (raw === undefined) return DEFAULT_GOAL_BRIEFING_MAX_CHARS;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `GOAL_BRIEFING_MAX_CHARS='${raw}' is not a positive whole number; using the default of ${String(DEFAULT_GOAL_BRIEFING_MAX_CHARS)}`,
-    );
-    return DEFAULT_GOAL_BRIEFING_MAX_CHARS;
-  }
-  return parsed;
-})(process.env["GOAL_BRIEFING_MAX_CHARS"]);
-
-/**
- * A positive whole number from the environment, or the default with a sentence.
- *
- * The third and fourth copy of {@link PLANNER_ROUND_BUDGET}'s little parser, so it stops
- * being copied: a cap of `NaN` refuses everything, including the uploads that are nowhere
- * near the limit, and falling back silently would leave an operator who mistyped a figure
- * wondering why raising it changed nothing.
- */
-const wholeNumberFromEnv = (
-  name: string,
-  raw: string | undefined,
-  fallback: number,
-): number => {
-  if (raw === undefined) return fallback;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `${name}='${raw}' is not a positive whole number; using the default of ${String(fallback)}`,
-    );
-    return fallback;
-  }
-  return parsed;
-};
+const GOAL_BRIEFING_MAX_CHARS = SETTINGS.goalBriefingMaxChars;
 
 /*
- * The upload caps (A6 F9), each from its variable or its default in `upload/uploads.ts`:
- * the environment wins, nothing else is consulted. Enforced on the server and **nowhere
- * else** — the browser is not told these figures, so there is no second copy to drift — and
- * a file over one is refused with the figure in the sentence, so an operator can tell
- * whether to send less or raise the number.
- *
- * - `UPLOAD_MAX_IMAGE_BYTES`, 10 MiB: per image. An image is a file too, so the cap in
- *   force is the smaller of this and `UPLOAD_MAX_BYTES`.
- * - `UPLOAD_MAX_BYTES`, 50 MiB: per file. Was 10 MiB when the goal attach route (retired
- *   in U13) was the only upload; the variable is the same.
- * - `UPLOAD_MAX_FILES`, 100: per message.
- * - `UPLOAD_MAX_TOTAL_BYTES`, 100 MiB: one request's files together, which is the memory a
- *   request can hold while it is read. The listener's body ceiling follows it.
+ * The upload caps (A6 F9), each from its variable or its default in the catalogue.
+ * Enforced on the server and **nowhere else** — the browser is not told these figures, so
+ * there is no second copy to drift. What each one bounds, and why, is on its entry.
  */
-const UPLOAD_MAX_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_BYTES",
-  process.env["UPLOAD_MAX_BYTES"],
-  DEFAULT_UPLOAD_MAX_BYTES,
-);
-const UPLOAD_MAX_IMAGE_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_IMAGE_BYTES",
-  process.env["UPLOAD_MAX_IMAGE_BYTES"],
-  DEFAULT_UPLOAD_MAX_IMAGE_BYTES,
-);
-const UPLOAD_MAX_FILES = wholeNumberFromEnv(
-  "UPLOAD_MAX_FILES",
-  process.env["UPLOAD_MAX_FILES"],
-  DEFAULT_UPLOAD_MAX_FILES,
-);
-const UPLOAD_MAX_TOTAL_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_TOTAL_BYTES",
-  process.env["UPLOAD_MAX_TOTAL_BYTES"],
-  DEFAULT_UPLOAD_MAX_TOTAL_BYTES,
-);
+const UPLOAD_MAX_BYTES = SETTINGS.uploadMaxBytes;
+const UPLOAD_MAX_IMAGE_BYTES = SETTINGS.uploadMaxImageBytes;
+const UPLOAD_MAX_FILES = SETTINGS.uploadMaxFiles;
+const UPLOAD_MAX_TOTAL_BYTES = SETTINGS.uploadMaxTotalBytes;
 
 /**
- * The configured server password, read and **removed from this process's environment**
- * at module scope.
- *
- * Deliberately the first thing this file does with the environment, and deliberately not
- * inside an effect: it has to happen before anything can spawn a child, and a child
- * inherits what is in `process.env` at the moment it is spawned. The reasoning is on
- * `http/browserSessions.ts`; the short version is that the child here is an agent running
- * model-chosen shell commands, and `env` is a command.
+ * The configured server password, already **removed from this process's environment** by
+ * the load above (see {@link SETTINGS}).
  */
-const CONFIGURED_PASSWORD = takeConfiguredPassword();
+const CONFIGURED_PASSWORD = SETTINGS.password;
 
 /**
  * The only directory the browser's folder picker may look inside.
@@ -379,9 +277,7 @@ const CONFIGURED_PASSWORD = takeConfiguredPassword();
  * single-operator tool is pointed at actually live. It is not the fleet root: the fleet
  * root holds what we recorded, and the picker is for choosing what to record *about*.
  */
-const WORKSPACE_ROOT = resolveRoot(
-  process.env["WORKSPACE_ROOT"] ?? process.env["HOME"] ?? process.cwd(),
-);
+const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
 const fleet = FleetStore.layer(HUNT_ROOT);
 
@@ -451,7 +347,7 @@ const prepareFleet = Effect.gen(function* () {
   // before anything spawns a child is on `http/browserSessions.ts`.
   const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
   if (CONFIGURED_PASSWORD !== undefined) {
-    console.log(`server password: taken from ${PASSWORD_ENV_VAR}`);
+    console.log(`server password: taken from ${CATALOGUE.password.name}`);
   }
   if (password.generated !== undefined) {
     console.log("");
@@ -547,7 +443,7 @@ const workerEndpoints = WorkerEndpoints.pending();
  * The mapping — including why an unset variable now means *every* driver this build has,
  * and why a typo is still not a fallback — is on `run/model.ts`.
  */
-const SELECTED_HARNESS = harnessSelection(process.env["HARNESS"]);
+const SELECTED_HARNESS = harnessSelection(SETTINGS.harness);
 
 /**
  * The OpenCode harness: an `opencode serve` this process owns, and a client over it.
@@ -993,7 +889,7 @@ interface SweptTarget {
 }
 
 const reconcile = Effect.gen(function* () {
-  if (process.env["RECONCILE_ON_START"] === "0") {
+  if (!SETTINGS.reconcileOnStart) {
     console.log("startup reconciliation skipped (RECONCILE_ON_START=0)");
     return [] as readonly SweptTarget[];
   }
@@ -1055,27 +951,12 @@ const reconcile = Effect.gen(function* () {
 /**
  * The environment variable that writes the global continuation setting.
  *
- * `CONTINUATION=0` or `=off` stores `off`; `=1` or `=on` stores `on`. It is how the switch
- * is *set* on a build with no screen for it, exactly as `BIT_PASSWORD` is how the browser
- * password is set — and like that one, what is stored in `control.sqlite` is what later
- * boots read, so it only has to be passed once.
- *
- * **A value that is neither is a refusal for this boot**, and nothing is stored: a server
- * that cannot tell what it was told does not prompt a model (S7.4, "never resume on a
- * guess"). Storing the odd value instead would make the mistake permanent.
+ * `on`/`1` or `off`/`0` is stored in `control.sqlite`, and what is stored is what later
+ * boots read, so it only has to be passed once. A value that is neither **stops startup**
+ * (`@bit/env`): a server that cannot tell what it was told does not prompt a model (S7.4,
+ * "never resume on a guess"), and nothing is stored. The reasons are on its catalogue entry.
  */
-const CONTINUATION_ENV_VAR = "CONTINUATION";
-
-const continuationFromEnvironment = ():
-  | { readonly _tag: "unset" }
-  | { readonly _tag: "set"; readonly value: "on" | "off" }
-  | { readonly _tag: "unreadable"; readonly raw: string } => {
-  const raw = process.env[CONTINUATION_ENV_VAR];
-  if (raw === undefined || raw === "") return { _tag: "unset" };
-  if (raw === "0" || raw === "off") return { _tag: "set", value: "off" };
-  if (raw === "1" || raw === "on") return { _tag: "set", value: "on" };
-  return { _tag: "unreadable", raw };
-};
+const CONTINUATION_ENV_VAR = CATALOGUE.continuation.name;
 
 /**
  * The turn that gets dispatched after the sweep: S7's second half.
@@ -1104,28 +985,22 @@ const continuationFromEnvironment = ():
  */
 const continueInterrupted = (swept: readonly SweptTarget[]) =>
   Effect.gen(function* () {
-    if (process.env["CONTINUE_ON_START"] === "0") {
+    if (!SETTINGS.continueOnStart) {
       console.log(
         "startup continuation skipped (CONTINUE_ON_START=0): nothing interrupted was picked back up, and anything already queued stays queued",
       );
       return;
     }
-    const asked = continuationFromEnvironment();
-    if (asked._tag === "unreadable") {
-      console.error(
-        `startup continuation skipped: ${CONTINUATION_ENV_VAR}='${asked.raw}' is neither 'on'/'1' nor 'off'/'0', and a continuation is a prompt into a model — this server does not send one on a setting it cannot read. Nothing was stored; fix the value or unset it.`,
-      );
-      return;
-    }
+    const asked = SETTINGS.continuation;
     const registry = yield* FleetStore;
-    if (asked._tag === "set") {
+    if (asked !== "unset") {
       const stored = yield* Effect.result(
-        registry.setSetting(CONTINUATION_SETTING, asked.value),
+        registry.setSetting(CONTINUATION_SETTING, asked),
       );
       console.log(
         stored._tag === "Success"
-          ? `continuation after a restart: ${asked.value}, from ${CONTINUATION_ENV_VAR} and now stored in control.sqlite (per target: '${continuationSettingFor("<targetId>")}')`
-          : `continuation after a restart: ${CONTINUATION_ENV_VAR}=${asked.value} could not be stored (${stored.failure.message}); the stored setting still decides`,
+          ? `continuation after a restart: ${asked}, from ${CONTINUATION_ENV_VAR} and now stored in control.sqlite (per target: '${continuationSettingFor("<targetId>")}')`
+          : `continuation after a restart: ${CONTINUATION_ENV_VAR}=${asked} could not be stored (${stored.failure.message}); the stored setting still decides`,
       );
     }
     if (swept.length === 0) return;
@@ -1311,7 +1186,7 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
  * meantime are held, not refused.
  */
 const releaseOrphans = Effect.gen(function* () {
-  if (process.env["RECONCILE_ON_START"] === "0") return;
+  if (!SETTINGS.reconcileOnStart) return;
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
   const rows = yield* registry.targets();

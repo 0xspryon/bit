@@ -56,6 +56,13 @@ export interface HarnessSelection {
 /**
  * Reads `HARNESS` into a selection.
  *
+ * The value arrives already split and checked: `@bit/env` reads the variable as a
+ * comma-separated list of `HARNESS_CHOICES`, and **an entry this build does not have stops
+ * startup** there, naming it. Not a silent fallback: a typo in a deployment variable that
+ * quietly ran a different agent than the operator named is the kind of thing nobody finds
+ * until they read the evidence. A test keeps that list equal to {@link KNOWN_DRIVERS} and
+ * `0`.
+ *
  * - **unset** → **every driver this build has**, which is the one deliberate change to
  *   slice B's reading of this variable. A picker over a single instance is not a picker,
  *   and the cost of configuring both is now bounded rather than fatal: a harness that will
@@ -66,27 +73,26 @@ export interface HarnessSelection {
  *   use, say — names it, which is what this variable was always for.
  * - **`0`** → no harness. Kept exactly as it was: the server boots, serves, sweeps and
  *   reconciles, and refuses every start by name.
- * - **a comma-separated list of driver slugs** → those harnesses, in that order,
- *   deduplicated. A single slug is the one-element case, so every slice-B deployment that
- *   set `HARNESS=opencode` or `HARNESS=claude-code` gets exactly what it got before.
- * - **anything unrecognised** → kept in {@link HarnessSelection.unknown} and reported. Not
- *   a silent fallback: a typo in a deployment variable that quietly ran a different agent
- *   than the operator named is the kind of thing nobody finds until they read the evidence.
+ * - **a list of driver slugs** → those harnesses, in that order, deduplicated. A single
+ *   slug is the one-element case, so every slice-B deployment that set `HARNESS=opencode`
+ *   or `HARNESS=claude-code` gets exactly what it got before.
+ * - **anything unrecognised** → kept in {@link HarnessSelection.unknown} and reported. The
+ *   loader refuses such a value first, so from `main.ts` this is unreachable; it stays so
+ *   that a caller handing in a list from somewhere else is still told rather than ignored.
  *
  * `0` anywhere in a list wins and turns the whole thing off, because "no harness" and "this
  * harness" cannot both be meant and the safe reading of a contradiction is the one that
  * runs nothing.
  */
 export const harnessSelection = (
-  value: string | undefined,
+  value: readonly string[] | undefined,
 ): HarnessSelection => {
-  if (value === undefined || value.trim() === "") {
-    return { drivers: KNOWN_DRIVERS, unknown: [], off: false };
-  }
-  const asked = value
-    .split(",")
+  const asked = (value ?? [])
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "");
+  if (asked.length === 0) {
+    return { drivers: KNOWN_DRIVERS, unknown: [], off: false };
+  }
   if (asked.includes("0")) {
     return { drivers: [], unknown: [], off: true };
   }

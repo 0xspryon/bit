@@ -83,6 +83,7 @@ import {
   type PlanRoundStarted,
   type RunningRound,
 } from "@bit/contracts";
+import { literalDefault } from "@bit/env";
 import {
   Cause,
   Context,
@@ -142,10 +143,11 @@ import { WorkerEndpoints } from "../run/supervisor";
  * Five, and the number is a starting point rather than a finding: it is written on the
  * round row so the limit a round was opened under is a fact about that round, and
  * `add_intent` is what enforces it, inside the write transaction (the spec's decision
- * 10). `main.ts` reads
- * `PLANNER_ROUND_BUDGET` over it.
+ * 10). The figure is the default of `@bit/env`'s `PLANNER_ROUND_BUDGET` entry, which
+ * `main.ts` reads over it.
  */
-export const DEFAULT_ROUND_BUDGET = 5;
+export const DEFAULT_ROUND_BUDGET: number =
+  literalDefault("plannerRoundBudget");
 
 /**
  * `AgentHarness.createSession`, narrowed so that the directory must have been checked.

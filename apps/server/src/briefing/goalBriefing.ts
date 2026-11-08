@@ -51,6 +51,7 @@ import {
   type GoalBriefingIntent,
   type Observation,
 } from "@bit/contracts";
+import { literalDefault } from "@bit/env";
 import { Effect, Schema } from "effect";
 
 import {
@@ -64,8 +65,8 @@ import { ObservationStore, type StoredIntent } from "../persistence/store";
 /**
  * The default ceiling on a rendered goal briefing, in characters.
  *
- * `main.ts` reads `GOAL_BRIEFING_MAX_CHARS` over it, with the default documented beside
- * that read. 320 000 characters is a starting point rather than a finding: it is roughly
+ * The figure is the default of `@bit/env`'s `GOAL_BRIEFING_MAX_CHARS` entry, which
+ * `main.ts` reads over it. 320 000 characters is a starting point rather than a finding: it is roughly
  * the order of a long-context window once a character is taken as a fraction of a token,
  * and it is set where a brief that large is a signal about the goal rather than a limit
  * anybody is expected to hit.
@@ -76,7 +77,9 @@ import { ObservationStore, type StoredIntent } from "../persistence/store";
  * character budget is honest about being an estimate; a "token" count computed from a
  * guessed ratio would be an estimate wearing a precise name.
  */
-export const DEFAULT_GOAL_BRIEFING_MAX_CHARS = 320_000;
+export const DEFAULT_GOAL_BRIEFING_MAX_CHARS: number = literalDefault(
+  "goalBriefingMaxChars",
+);
 
 /**
  * No goal to build a briefing for.
