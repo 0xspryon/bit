@@ -21,6 +21,13 @@
    * - **No versions.** Save replaces the text; Reset and Use bit's new text overwrite it with
    *   bit's. There is nothing to go back to.
    *
+   * **Fix 1:** the moment tabs follow the ARIA tab pattern (L6); focus returns to the control
+   * used, or to the heading when the form is re-read, never to the page (L7); a record whose
+   * stored text cannot be read is shown read-only with the reason and Reset (L3); "Use bit's
+   * new text" takes bit's text for the changed parts only (L10); below about 1200 px the
+   * side panel goes under the text (M4, a container query on the body); in Preview the side
+   * panel is "Filled from mock data" and the size breakdown (T5).
+   *
    * Hidden this slice: **Duplicate** (custom definitions, goal-loop slices 4 and 5) and the
    * **··· menu with Archive** (T8, the same slices) — customs are what they act on.
    */
@@ -34,13 +41,14 @@
     placeholder,
     render,
     roleSpec,
+    spellsReservedTag,
     validate,
     type BitMessageKind,
     type PreviewScenario,
     type TemplateProblem,
     type TemplateSpec,
   } from "@bit/prompts";
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
 
   import { IconLock } from "../icons";
   import {
@@ -50,11 +58,12 @@
     editorName,
     missingVariables,
     plainText,
+    previewSize,
     problemMessage,
     promptStateLabel,
     variableTag,
   } from "../promptEditor";
-  import type { PromptItem } from "../prompts.svelte";
+  import { changedParts, type PromptItem } from "../prompts.svelte";
   import type { App } from "../app.svelte";
   import Banner from "./Banner.svelte";
   import Button from "./Button.svelte";
@@ -130,6 +139,19 @@
   // svelte-ignore state_referenced_locally
   let tabKey = $state(tabsOf(item)[0]?.key ?? "");
   let mode = $state<"edit" | "preview">("edit");
+  /** The preview's scenario, by id: the side panel's "Filled from mock data" reads it. */
+  let chosen = $state("");
+  let heading: HTMLElement | undefined = $state();
+  let reloadButton: HTMLElement | undefined = $state();
+  let saveWrap: HTMLElement | undefined = $state();
+  let tabButtons: Record<string, HTMLButtonElement | undefined> = $state({});
+  /** The form is re-read after every write and Reload: focus goes to its heading (L7). */
+  onMount(() => {
+    if (prompts.focusHeading) {
+      prompts.focusHeading = false;
+      heading?.focus();
+    }
+  });
   let confirming = $state<"" | "reset" | "new-text">("");
   let editor: TemplateEdit | undefined = $state();
 
@@ -143,9 +165,23 @@
   let problems = $derived(tab === undefined ? [] : problemsOfTab(tab));
   let missing = $derived(missingVariables(problems));
   let descriptionProblem = $derived(
-    item.kind === "definition" && description.trim() === ""
-      ? "The description is empty. It is the one line lists and pickers show."
-      : "",
+    item.kind !== "definition"
+      ? ""
+      : description.trim() === ""
+        ? "The description is empty. It is the one line lists and pickers show."
+        : spellsReservedTag(description)
+          ? "The description spells <bit_message, bit's own tag. Only the app writes it."
+          : "",
+  );
+  /** Why this target's stored text cannot be read, when it cannot: then nothing is editable. */
+  let unreadable = $derived(item.detail.unreadable);
+  /** Each moment's state, for a definition: a tab whose text bit has changed says so. */
+  let partState = $derived(
+    new Map(
+      item.kind === "definition"
+        ? item.detail.parts.map((part) => [part.part, part.state])
+        : [],
+    ),
   );
   let errorCount = $derived(
     tabs.reduce((sum, each) => sum + problemsOfTab(each).length, 0) +
@@ -238,7 +274,11 @@
   };
 
   let saveDisabled = $derived(
-    prompts.saving || prompts.blocked || errorCount > 0 || !dirty,
+    prompts.saving ||
+      prompts.blocked ||
+      errorCount > 0 ||
+      !dirty ||
+      unreadable !== null,
   );
   let saveTitle = $derived(
     prompts.blocked
@@ -250,6 +290,87 @@
           : undefined,
   );
   const now = Date.now();
+
+  /** Save, then focus: a conflict puts it on Reload; success re-reads the form (heading). */
+  const saveAndFocus = async (): Promise<void> => {
+    await save();
+    await tick();
+    if (prompts.conflict !== undefined)
+      reloadButton?.querySelector("button")?.focus();
+    else if (prompts.refusal !== undefined)
+      saveWrap?.querySelector("button")?.focus();
+  };
+
+  /** Compare, then focus Save — which now keeps your text — or the heading if Save is off. */
+  const compareAndFocus = async (): Promise<void> => {
+    await prompts.startCompare();
+    await tick();
+    const button = saveWrap?.querySelector("button");
+    if (button !== null && button !== undefined && !button.disabled)
+      button.focus();
+    else heading?.focus();
+  };
+
+  /** The ARIA tab pattern's keys: arrows move and select, Home and End jump (L6). */
+  const tabKeydown = (event: KeyboardEvent, index: number): void => {
+    const last = tabs.length - 1;
+    const to =
+      event.key === "ArrowRight"
+        ? index === last
+          ? 0
+          : index + 1
+        : event.key === "ArrowLeft"
+          ? index === 0
+            ? last
+            : index - 1
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? last
+              : undefined;
+    if (to === undefined) return;
+    event.preventDefault();
+    const next = tabs[to];
+    if (next === undefined) return;
+    tabKey = next.key;
+    tabButtons[next.key]?.focus();
+  };
+
+  /** "Opening is the session's first message · …", for however many tabs there are. */
+  let tabsNote = $derived(
+    tabs.length === 1
+      ? "The session's first message"
+      : tabs.length === 2
+        ? `Opening is the session's first message · ${tabs[1]?.label ?? "the other"} is a later message into it`
+        : "Opening is the session's first message · the others are later messages into it",
+  );
+
+  /** The side panel in Preview (T5): each variable and what the sample fills it with. */
+  let previewScenario = $derived(
+    tab === undefined
+      ? undefined
+      : (tab.scenarios.find((each) => each.id === chosen) ?? tab.scenarios[0]),
+  );
+  let preview = $derived(
+    tab === undefined
+      ? undefined
+      : previewSize({
+          template: draft,
+          spec: tab.spec,
+          kind: tab.kind,
+          scenario: previewScenario,
+          briefing,
+        }),
+  );
+  const shortValue = (value: string): string => {
+    const line = value.replace(/\s+/g, " ").trim();
+    return line === ""
+      ? "(empty: the line is left out)"
+      : line.length > 80
+        ? `${line.slice(0, 79)}…`
+        : line;
+  };
+  const count = (value: number): string => value.toLocaleString("en-US");
 </script>
 
 <div class="page">
@@ -264,7 +385,7 @@
     >
     <div class="title-row">
       {#if item.kind === "definition"}
-        <h1 class="mono">{item.detail.id}</h1>
+        <h1 class="mono" tabindex="-1" bind:this={heading}>{item.detail.id}</h1>
         <span
           class="chip role"
           title="The role sets the tools. It can't be changed here."
@@ -272,7 +393,9 @@
             .label}</span
         >
       {:else}
-        <h1>{brief?.name ?? item.detail.id}</h1>
+        <h1 tabindex="-1" bind:this={heading}>
+          {brief?.name ?? item.detail.id}
+        </h1>
         <span class="chip">Handoff brief</span>
       {/if}
       <span class={["chip", "state", recordState]}
@@ -307,6 +430,7 @@
       <input
         class="description"
         aria-label="Description"
+        readonly={unreadable !== null}
         value={description}
         oninput={(event) => {
           description = event.currentTarget.value;
@@ -332,10 +456,24 @@
   </header>
 
   <div class="body">
-    {#if recordState === "changed"}
+    {#if unreadable !== null}
+      <Banner tone="danger">
+        <strong>This target's stored text can't be read by this build.</strong>
+        {unreadable}. Its messages are refused until it is reset, so nothing
+        here can be edited: Reset to built-in puts bit's text back.
+      </Banner>
+    {:else if recordState === "changed"}
       <Banner tone="warning">
-        bit's text changed since your edit: bit updated its built-in text. Your
-        edit stays in use until you switch to bit's new text.
+        bit's text changed since your edit: bit updated its built-in text{item.kind ===
+          "definition" && changedParts(item.detail.parts).length > 0
+          ? ` for ${changedParts(item.detail.parts)
+              .map((part) =>
+                part === "description"
+                  ? "the description"
+                  : (tabs.find((each) => each.key === part)?.label ?? part),
+              )
+              .join(", ")}`
+          : ""}. Your edit stays in use until you switch to bit's new text.
       </Banner>
     {/if}
 
@@ -353,16 +491,18 @@
             : "Below, your unsaved text beside the saved text. Save keeps yours."}
         </p>
         <div class="conflict-actions">
-          <Button
-            size="sm"
-            variant="outline"
-            onclick={() => void prompts.reload()}>Reload</Button
-          >
+          <span class="focus-wrap" bind:this={reloadButton}>
+            <Button
+              size="sm"
+              variant="outline"
+              onclick={() => void prompts.reload()}>Reload</Button
+            >
+          </span>
           {#if compare === undefined}
             <Button
               size="sm"
               variant="outline"
-              onclick={() => void prompts.startCompare()}>Compare</Button
+              onclick={() => void compareAndFocus()}>Compare</Button
             >
           {/if}
         </div>
@@ -406,179 +546,261 @@
     {:else}
       {#if item.kind === "definition"}
         <div class="tabs" role="tablist" aria-label="Moments">
-          {#each tabs as each (each.key)}
-            {@const count = problemsOfTab(each).length}
+          {#each tabs as each, index (each.key)}
+            {@const errors = problemsOfTab(each).length}
+            {@const selected = tab?.key === each.key}
             <button
               type="button"
               role="tab"
-              class={["tab", tab?.key === each.key && "on"]}
-              aria-selected={tab?.key === each.key}
+              id={`moment-tab-${each.key}`}
+              aria-controls={`moment-panel-${each.key}`}
+              tabindex={selected ? 0 : -1}
+              class={["tab", selected && "on"]}
+              aria-selected={selected}
+              bind:this={tabButtons[each.key]}
               onclick={() => (tabKey = each.key)}
-              >{each.label}{#if count > 0}<span
+              onkeydown={(event) => tabKeydown(event, index)}
+              >{each.label}{#if partState.get(each.key as "opening") === "changed"}<span
+                  class="tab-changed"
+                  title="bit's text changed since your edit">bit changed</span
+                >{/if}{#if errors > 0}<span
                   class="tab-errors"
-                  aria-label={`${String(count)} ${count === 1 ? "error" : "errors"}`}
-                  >{count}</span
+                  aria-label={`${String(errors)} ${errors === 1 ? "error" : "errors"}`}
+                  >{errors}</span
                 >{/if}</button
             >
           {/each}
         </div>
-        <p class="tabs-note">
-          {tabs.length > 1
-            ? "Opening is the session's first message · the others are later messages into it"
-            : "The session's first message"}
-        </p>
+        <p class="tabs-note">{tabsNote}</p>
       {/if}
 
-      {#if mode === "edit" && problems.length > 0}
-        <div class="errors" role="alert">
-          <p class="errors-title">
-            {problems.length}
-            {problems.length === 1 ? "error" : "errors"}
-          </p>
-          <ul>
-            {#each problems as problem, index (index)}
-              <li>
-                {problemMessage(
-                  problem,
-                  tab?.spec ?? { variables: [], blocks: [] },
-                )}
-                {#if problem.kind === "missing_variable"}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onclick={() => void insertVariable(problem.name)}
-                    >Insert at cursor</Button
+      <div
+        class="panel-body"
+        role={item.kind === "definition" ? "tabpanel" : undefined}
+        id={tab === undefined ? undefined : `moment-panel-${tab.key}`}
+        aria-labelledby={item.kind === "definition" && tab !== undefined
+          ? `moment-tab-${tab.key}`
+          : undefined}
+      >
+        {#if mode === "edit" && problems.length > 0}
+          <div class="errors" role="alert">
+            <p class="errors-title">
+              {problems.length}
+              {problems.length === 1 ? "error" : "errors"}
+            </p>
+            <ul>
+              {#each problems as problem, index (index)}
+                <li>
+                  {problemMessage(
+                    problem,
+                    tab?.spec ?? { variables: [], blocks: [] },
+                  )}
+                  {#if problem.kind === "missing_variable"}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onclick={() => void insertVariable(problem.name)}
+                      >Insert at cursor</Button
+                    >
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+
+        {#if tab !== undefined}
+          <div class="columns">
+            <section class="main" aria-label={`What bit sends · ${tab.label}`}>
+              {#if compare !== undefined && compareSaved !== undefined}
+                <div class="compare">
+                  <div>
+                    <p class="compare-title">Your unsaved text</p>
+                    <pre class="compare-text">{plainText(draft, tab.spec)}</pre>
+                  </div>
+                  <div>
+                    <p class="compare-title">
+                      Saved text{#if compare.detail.editedAt !== null}
+                        · {dayLabel(compare.detail.editedAt)}, by {editorName(
+                          compare.detail.editedBy,
+                        )}{/if}
+                    </p>
+                    <pre class="compare-text">{plainText(
+                        compareSaved,
+                        tab.spec,
+                      )}</pre>
+                  </div>
+                </div>
+              {/if}
+              {#if mode === "edit"}
+                <div class="bar">
+                  <span class="bar-title">What bit sends · {tab.label}</span>
+                  <span class="bar-count mono"
+                    >{draft
+                      .reduce(
+                        (sum, part) =>
+                          sum + (part.kind === "text" ? part.text.length : 0),
+                        0,
+                      )
+                      .toLocaleString("en-US")} characters · {draft.filter(
+                      (part) => part.kind === "block",
+                    ).length} locked {draft.filter(
+                      (part) => part.kind === "block",
+                    ).length === 1
+                      ? "block"
+                      : "blocks"}</span
                   >
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
-
-      {#if tab !== undefined}
-        <div class="columns">
-          <section class="main" aria-label={`What bit sends · ${tab.label}`}>
-            {#if compare !== undefined && compareSaved !== undefined}
-              <div class="compare">
-                <div>
-                  <p class="compare-title">Your unsaved text</p>
-                  <pre class="compare-text">{plainText(draft, tab.spec)}</pre>
                 </div>
-                <div>
-                  <p class="compare-title">
-                    Saved text{#if compare.detail.editedAt !== null}
-                      · {dayLabel(compare.detail.editedAt)}, by {editorName(
-                        compare.detail.editedBy,
-                      )}{/if}
-                  </p>
-                  <pre class="compare-text">{plainText(
-                      compareSaved,
-                      tab.spec,
-                    )}</pre>
-                </div>
-              </div>
-            {/if}
-            {#if mode === "edit"}
-              <div class="bar">
-                <span class="bar-title">What bit sends · {tab.label}</span>
-                <span class="bar-count mono"
-                  >{draft
-                    .reduce(
-                      (sum, part) =>
-                        sum + (part.kind === "text" ? part.text.length : 0),
-                      0,
-                    )
-                    .toLocaleString("en-US")} characters · {draft.filter(
-                    (part) => part.kind === "block",
-                  ).length} locked {draft.filter(
-                    (part) => part.kind === "block",
-                  ).length === 1
-                    ? "block"
-                    : "blocks"}</span
-                >
-              </div>
-              <TemplateEdit
-                bind:this={editor}
-                template={draft}
-                spec={tab.spec}
-                label={tab.label}
-                emptyPlaceholder={tab.emptyPlaceholder}
-                onchange={setDraft}
-              />
-            {:else}
-              <TemplatePreview
-                template={draft}
-                spec={tab.spec}
-                kind={tab.kind}
-                scenarios={tab.scenarios}
-                title={`What bit sends · ${tab.label}`}
-                ceiling={briefing === undefined
-                  ? undefined
-                  : app.goalSettings.briefingCeiling}
-                {briefing}
-              />
-              <p class="readonly">
-                Preview is read-only. Switch to Edit to change the prompt.
-              </p>
-            {/if}
-          </section>
-
-          <aside class="side">
-            <section class="panel" aria-label="Variables">
-              <p class="panel-title">
-                Variables · {item.kind === "definition"
-                  ? roleSpec(item.detail.role).label.toLowerCase()
-                  : "this brief"}
-              </p>
-              {#if tab.spec.variables.length === 0}
-                <p class="panel-note">This text takes no variables.</p>
+                <TemplateEdit
+                  bind:this={editor}
+                  template={draft}
+                  spec={tab.spec}
+                  label={tab.label}
+                  emptyPlaceholder={tab.emptyPlaceholder}
+                  readonly={unreadable !== null}
+                  onchange={setDraft}
+                />
               {:else}
-                <ul class="variables">
-                  {#each tab.spec.variables as variable (variable.name)}
-                    {@const tag = variableTag(variable, missing)}
-                    <li>
-                      <button
-                        type="button"
-                        class="var"
-                        title="Insert at the cursor"
-                        onclick={() => void insertVariable(variable.name)}
-                        >{placeholder(variable.name)}</button
-                      >
-                      <span
-                        class={[
-                          "var-tag",
-                          tag === "required · missing" && "missing",
-                        ]}>{tag}</span
-                      >
-                      <span class="var-description">{variable.description}</span
-                      >
-                    </li>
-                  {/each}
-                </ul>
-                <p class="panel-note">
-                  Click to insert at the cursor, or type two braces.
+                <TemplatePreview
+                  template={draft}
+                  spec={tab.spec}
+                  kind={tab.kind}
+                  scenarios={tab.scenarios}
+                  title={`What bit sends · ${tab.label}`}
+                  ceiling={briefing === undefined
+                    ? undefined
+                    : app.goalSettings.briefingCeiling}
+                  {briefing}
+                  bind:chosen
+                />
+                <p class="readonly">
+                  Preview is read-only. Switch to Edit to change the prompt.
                 </p>
               {/if}
             </section>
-            {#if role !== undefined}
-              <section class="panel" aria-label="Tools this role gets">
-                <p class="panel-title">Tools this role gets</p>
-                {#if roleSpec(role).tools.length === 0}
-                  <p class="panel-note">None.</p>
-                {:else}
-                  <ul class="tools">
-                    {#each roleSpec(role).tools as tool (tool)}
-                      <li class="mono">{tool}</li>
-                    {/each}
-                  </ul>
+
+            <aside class="side">
+              {#if mode === "preview" && preview !== undefined}
+                <section class="panel" aria-label="Filled from mock data">
+                  <p class="panel-title caps">Filled from mock data</p>
+                  {#if tab.spec.variables.length === 0}
+                    <p class="panel-note">This text takes no variables.</p>
+                  {:else}
+                    <ul class="filled">
+                      {#each tab.spec.variables as variable (variable.name)}
+                        <li>
+                          <span class="var static"
+                            >{placeholder(variable.name)}</span
+                          >
+                          <span class="filled-value"
+                            >{shortValue(
+                              preview.values.variables[variable.name] ?? "",
+                            )}</span
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                    <p class="panel-note">
+                      Filled values are tinted in the text.
+                    </p>
+                  {/if}
+                </section>
+                <section class="panel" aria-label="Size">
+                  <p class="panel-title caps">Size</p>
+                  <dl class="size">
+                    <div>
+                      <dt>
+                        {briefing === undefined
+                          ? "What bit sends"
+                          : "Prompt and locked blocks"}
+                      </dt>
+                      <dd class="mono">
+                        {count(preview.total - preview.briefingChars)}
+                      </dd>
+                    </div>
+                    {#if briefing !== undefined}
+                      <div>
+                        <dt>Round brief (sample)</dt>
+                        <dd class="mono">{count(preview.briefingChars)}</dd>
+                      </div>
+                    {/if}
+                  </dl>
+                  {#if briefing !== undefined}
+                    <p class="panel-note">
+                      {app.goalSettings.briefingCeiling === undefined
+                        ? "Ceiling set by the server"
+                        : `Ceiling ${count(app.goalSettings.briefingCeiling)} characters · set by the server`}
+                    </p>
+                    <p class="panel-note">
+                      Over the ceiling the planner brief is refused, not cut:
+                      too large to send — the planner never reasons from a gap
+                      it can't see.
+                    </p>
+                  {:else}
+                    <p class="panel-note">
+                      Counts only what bit sends; the harness adds its own
+                      system prompt and tools.
+                    </p>
+                  {/if}
+                </section>
+              {:else}
+                <section class="panel" aria-label="Variables">
+                  <p class="panel-title">
+                    Variables · {item.kind === "definition"
+                      ? roleSpec(item.detail.role).label.toLowerCase()
+                      : "this brief"}
+                  </p>
+                  {#if tab.spec.variables.length === 0}
+                    <p class="panel-note">This text takes no variables.</p>
+                  {:else}
+                    <ul class="variables">
+                      {#each tab.spec.variables as variable (variable.name)}
+                        {@const tag = variableTag(variable, missing)}
+                        <li>
+                          <button
+                            type="button"
+                            class="var"
+                            title="Insert at the cursor"
+                            onclick={() => void insertVariable(variable.name)}
+                            >{placeholder(variable.name)}</button
+                          >
+                          <span
+                            class={[
+                              "var-tag",
+                              tag === "required · missing" && "missing",
+                            ]}>{tag}</span
+                          >
+                          <span class="var-description"
+                            >{variable.description}</span
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                    <p class="panel-note">Click to insert at the cursor.</p>
+                  {/if}
+                </section>
+                {#if role !== undefined}
+                  <section class="panel" aria-label="Tools this role gets">
+                    <p class="panel-title">Tools this role gets</p>
+                    {#if roleSpec(role).tools.length === 0}
+                      <p class="panel-note">None.</p>
+                    {:else}
+                      <ul class="tools">
+                        {#each roleSpec(role).tools as tool (tool)}
+                          <li class="mono">{tool}</li>
+                        {/each}
+                      </ul>
+                    {/if}
+                    <p class="panel-note">
+                      Generated from the role's tool list.
+                    </p>
+                  </section>
                 {/if}
-                <p class="panel-note">Generated from the role's tool list.</p>
-              </section>
-            {/if}
-          </aside>
-        </div>
-      {/if}
+              {/if}
+            </aside>
+          </div>
+        {/if}
+      </div>
     {/if}
 
     {#if tabs.length === 0 && role !== undefined}
@@ -622,13 +844,17 @@
         onclick={() => (confirming = "new-text")}>Use bit's new text</Button
       >
     {/if}
-    <Button
-      variant="primary"
-      loading={prompts.saving && confirming === ""}
-      disabled={saveDisabled}
-      title={saveTitle}
-      onclick={() => void save()}>Save</Button
-    >
+    <span class="focus-wrap" bind:this={saveWrap}>
+      <Button
+        variant="primary"
+        loading={prompts.saving && confirming === ""}
+        disabled={saveDisabled}
+        title={unreadable !== null
+          ? "This text can't be read: reset it to bit's text first"
+          : saveTitle}
+        onclick={() => void saveAndFocus()}>Save</Button
+      >
+    </span>
   </footer>
 
   {#if confirming !== ""}
@@ -642,10 +868,16 @@
       workingLabel="Putting bit's text back…"
       working={prompts.saving}
       onconfirm={async () => {
+        const which = confirming;
         await prompts.resetItem(
-          confirming === "reset"
+          which === "reset"
             ? "Reset to bit's text."
             : "bit's new text is in use.",
+          // Use bit's new text takes bit's text for the parts bit changed, and keeps the
+          // rest of the edit (fix 1, L10). Reset takes it for everything.
+          which === "new-text" && item.kind === "definition"
+            ? changedParts(item.detail.parts)
+            : undefined,
         );
         confirming = "";
       }}
@@ -653,13 +885,11 @@
     >
       {#snippet body()}
         <p class="confirm">
-          This overwrites the current text with bit's text{item.kind ===
-          "definition"
-            ? ", every moment and the description"
-            : ""}. No version is kept: your edit is gone, and the next message
-          bit sends uses bit's text.{dirty
-            ? " Your unsaved changes go too."
-            : ""}
+          {confirming === "new-text" && item.kind === "definition"
+            ? "This takes bit's new text for the parts bit changed; the rest of your edit stays"
+            : `This overwrites the current text with bit's text${item.kind === "definition" ? ", every moment and the description" : ""}`}.
+          No version is kept: your edit is gone, and the next message bit sends
+          uses bit's text.{dirty ? " Your unsaved changes go too." : ""}
         </p>
       {/snippet}
     </ConfirmAction>
@@ -812,6 +1042,81 @@
     min-height: 0;
     padding: 16px var(--edge) 20px;
     overflow: auto;
+    /* The layout follows the room the body has, not the window: the sidebars take some. */
+    container-type: inline-size;
+  }
+  .panel-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  h1:focus {
+    outline: none;
+  }
+  h1:focus-visible {
+    border-radius: 4px;
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+  .focus-wrap {
+    display: contents;
+  }
+  .tab-changed {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+    font: 500 11px/16px var(--font-sans);
+  }
+  .caps {
+    color: var(--text-faint);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .filled {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .filled li {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+  }
+  .var.static {
+    cursor: default;
+  }
+  .filled-value {
+    max-width: 100%;
+    color: var(--text-base);
+    font: 400 12px/16px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .size {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    font: 400 12px/16px var(--font-sans);
+  }
+  .size div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .size dt {
+    color: var(--text-muted);
+  }
+  .size dd {
+    margin: 0;
+    color: var(--text-base);
   }
   .conflict {
     display: flex;
@@ -925,6 +1230,16 @@
     gap: 20px;
     align-items: start;
   }
+  /*
+   * Below about 1200 px of window (the body is the window less the sidebar and the settings
+   * nav), the side panel goes under the text so the text column has the full width (fix 1,
+   * M4): at 1024 px a 280 px panel left the text a column too narrow for its own chips.
+   */
+  @container (max-width: 860px) {
+    .columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
   .main {
     display: flex;
     flex-direction: column;
@@ -933,8 +1248,9 @@
   }
   .bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 12px;
+    gap: 4px 12px;
   }
   .bar-title {
     flex: 1;

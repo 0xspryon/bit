@@ -6,9 +6,15 @@
    * locked. A gap with no text beside it (before a leading block, between two blocks) offers
    * "Add text here".
    *
-   * {@link insert} puts text at the cursor of the textarea last focused — the variable
-   * panel's click and the validation banner's "Insert at cursor" — or at the end of the last
-   * text part when none has been.
+   * **Variables read as chips in the text** (fix 1, T3): behind each textarea is a mirror of
+   * its text, same font, padding and wrapping, in which every `{{ V.name }}` the spec
+   * declares is tinted as a chip. The textarea itself stays plain text over it, transparent,
+   * so typing, selection and the keyboard are the browser's own — no rich-text editor.
+   *
+   * {@link insert} puts text at the cursor of the textarea the operator last **put the cursor
+   * in** — by typing, clicking, selecting or moving it with a key — or at the end of the last
+   * text part when none has been. Focus alone does not move it (fix 1, M5): tabbing through a
+   * later textarea on the way to the variables panel leaves the insertion where it was.
    */
   import type { PromptTemplate } from "@bit/contracts";
   import type { TemplateSpec } from "@bit/prompts";
@@ -19,7 +25,9 @@
     addTextAt,
     blockLabel,
     canMove,
+    highlightPieces,
     insertText,
+    keyMovesCursor,
     moveBlock,
     setText,
     textGaps,
@@ -30,6 +38,7 @@
     spec,
     label,
     emptyPlaceholder = "Write what this agent should do…",
+    readonly = false,
     onchange,
   }: {
     template: PromptTemplate;
@@ -38,11 +47,13 @@
     label: string;
     /** What an empty text part shows. */
     emptyPlaceholder?: string;
+    /** Nothing can be changed: a record that cannot be read until it is reset. */
+    readonly?: boolean;
     onchange: (next: PromptTemplate) => void;
   } = $props();
 
   let root: HTMLElement | undefined = $state();
-  /** Where the cursor was in the textarea last focused, or nothing yet. */
+  /** Where the operator last put the cursor, or nothing yet. */
   let cursor:
     | { readonly index: number; readonly start: number; readonly end: number }
     | undefined;
@@ -57,6 +68,7 @@
 
   /** Types `value` at the remembered cursor, then puts the cursor after it. */
   export async function insert(value: string): Promise<void> {
+    if (readonly) return;
     const result = insertText(template, value, cursor);
     onchange(result.template);
     cursor = {
@@ -75,6 +87,7 @@
   }
 
   let gaps = $derived(new Set(textGaps(template)));
+  let known = $derived(new Set(spec.variables.map((each) => each.name)));
   /** An empty template (an empty-allowed follow-up) still offers one textarea. */
   let shown = $derived<PromptTemplate>(
     template.length === 0 ? [{ kind: "text", text: "" }] : template,
@@ -85,7 +98,7 @@
 
 <div class="template" bind:this={root}>
   {#each shown as part, index (index)}
-    {#if gaps.has(index)}
+    {#if gaps.has(index) && !readonly}
       <button
         type="button"
         class="add"
@@ -94,27 +107,44 @@
       >
     {/if}
     {#if part.kind === "text"}
-      <textarea
-        class="text"
-        data-part={index}
-        aria-label={label}
-        placeholder={emptyPlaceholder}
-        spellcheck="false"
-        rows={rowsOf(part.text)}
-        value={part.text}
-        oninput={(event) => {
-          const area = event.currentTarget;
-          remember(index, area);
-          onchange(
-            template.length === 0
-              ? [{ kind: "text", text: area.value }]
-              : setText(template, index, area.value),
-          );
-        }}
-        onfocus={(event) => remember(index, event.currentTarget)}
-        onkeyup={(event) => remember(index, event.currentTarget)}
-        onclick={(event) => remember(index, event.currentTarget)}
-        onselect={(event) => remember(index, event.currentTarget)}></textarea>
+      <div class="field">
+        <!-- The mirror: the same text, with each declared variable tinted as a chip. -->
+        <div class="mirror" aria-hidden="true">
+          {#each highlightPieces(part.text, known) as piece, at (at)}{#if piece.kind === "variable"}<mark
+                class="chip-var"
+                data-variable={piece.name}>{piece.text}</mark
+              >{:else}{piece.text}{/if}{/each}{"\u200b"}
+        </div>
+        <textarea
+          class="text"
+          data-part={index}
+          aria-label={label}
+          placeholder={emptyPlaceholder}
+          spellcheck="false"
+          {readonly}
+          rows={rowsOf(part.text)}
+          value={part.text}
+          oninput={(event) => {
+            const area = event.currentTarget;
+            remember(index, area);
+            onchange(
+              template.length === 0
+                ? [{ kind: "text", text: area.value }]
+                : setText(template, index, area.value),
+            );
+          }}
+          onkeyup={(event) => {
+            if (keyMovesCursor(event.key)) remember(index, event.currentTarget);
+          }}
+          onclick={(event) => remember(index, event.currentTarget)}
+          onselect={(event) => {
+            // A real selection the operator made. A collapsed one is a caret, which click
+            // and keyup already place; some engines fire `select` for a caret set by script.
+            const area = event.currentTarget;
+            if (area.selectionStart !== area.selectionEnd)
+              remember(index, area);
+          }}></textarea>
+      </div>
     {:else}
       {@const name = blockLabel(spec, part.block)}
       {@const why =
@@ -124,31 +154,38 @@
         data-block={part.block}
         title={`${why} It can't be edited or deleted.`}
       >
-        <IconLock width="12" height="12" />
-        <span class="block-name">{name}</span>
+        <span class="block-head">
+          <IconLock width="12" height="12" />
+          <span class="block-name">{name}</span>
+        </span>
         <span class="block-why">{why}</span>
-        <span class="app">app</span>
-        <span class="moves">
-          <button
-            type="button"
-            class="move"
-            aria-label={`Move ${name} up a line`}
-            disabled={!canMove(template, index, "up")}
-            onclick={() => onchange(moveBlock(template, index, "up"))}>↑</button
-          >
-          <button
-            type="button"
-            class="move"
-            aria-label={`Move ${name} down a line`}
-            disabled={!canMove(template, index, "down")}
-            onclick={() => onchange(moveBlock(template, index, "down"))}
-            >↓</button
-          >
+        <span class="block-tail">
+          <span class="app">app</span>
+          {#if !readonly}
+            <span class="moves">
+              <button
+                type="button"
+                class="move"
+                aria-label={`Move ${name} up a line`}
+                disabled={!canMove(template, index, "up")}
+                onclick={() => onchange(moveBlock(template, index, "up"))}
+                >↑</button
+              >
+              <button
+                type="button"
+                class="move"
+                aria-label={`Move ${name} down a line`}
+                disabled={!canMove(template, index, "down")}
+                onclick={() => onchange(moveBlock(template, index, "down"))}
+                >↓</button
+              >
+            </span>
+          {/if}
         </span>
       </div>
     {/if}
   {/each}
-  {#if gaps.has(template.length)}
+  {#if gaps.has(template.length) && !readonly}
     <button
       type="button"
       class="add"
@@ -163,27 +200,67 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
   }
-  .text {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 8px 10px;
-    border: 1px solid var(--border-muted);
+  .field {
+    position: relative;
+    min-width: 0;
     border-radius: 6px;
     background: var(--bg-base);
-    color: var(--text-base);
+  }
+  /*
+   * The mirror and the textarea must lay text out identically — same box, font, padding,
+   * border width, wrapping — so a chip sits exactly under its token.
+   */
+  .mirror,
+  .text {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid transparent;
     font: 400 13px/20px var(--font-mono);
-    resize: vertical;
+    letter-spacing: normal;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    word-break: normal;
+    tab-size: 8;
+  }
+  .mirror {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    color: transparent;
+    pointer-events: none;
+  }
+  .chip-var {
+    border-radius: 3px;
+    background: var(--state-bg-info);
+    box-shadow: 0 0 0 1px var(--state-border-info);
+    color: transparent;
+  }
+  .text {
+    position: relative;
+    display: block;
+    width: 100%;
+    border-color: var(--border-muted);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    resize: none;
     field-sizing: content;
   }
   .text:focus-visible {
     border-color: var(--border-focus);
     outline: 1px solid var(--border-focus);
   }
+  .text[readonly] {
+    color: var(--text-muted);
+  }
   .block {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 4px 8px;
     min-width: 0;
     padding: 6px 8px 6px 10px;
     border: 1px dashed var(--border-strong);
@@ -192,21 +269,34 @@
     color: var(--icon-muted);
     font: 400 12px/16px var(--font-sans);
   }
-  .block-name {
+  .block-head {
+    display: inline-flex;
     flex: none;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .block-name {
     color: var(--text-base);
     font-weight: 500;
   }
   .block-why {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     overflow: hidden;
     color: var(--text-faint);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .app {
+  /* The arrows stay inside the chip: they wrap with the label, never past the border. */
+  .block-tail {
+    display: inline-flex;
     flex: none;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .app {
     padding: 1px 6px;
     border: 1px solid var(--border-muted);
     border-radius: 999px;
@@ -215,7 +305,6 @@
   }
   .moves {
     display: flex;
-    flex: none;
     gap: 2px;
   }
   .move {

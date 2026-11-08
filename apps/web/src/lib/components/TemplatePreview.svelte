@@ -16,15 +16,17 @@
   import type { PromptTemplate } from "@bit/contracts";
   import {
     OPERATOR_MESSAGE_FOLLOWS,
-    render,
     renderSegments,
-    wrapBitMessage,
     type BitMessageKind,
     type PreviewScenario,
     type TemplateSpec,
   } from "@bit/prompts";
 
-  import { blockLabel } from "../promptEditor";
+  import {
+    blockLabel,
+    previewSize,
+    type PreviewBriefing,
+  } from "../promptEditor";
   import CopyButton from "./CopyButton.svelte";
 
   let {
@@ -35,6 +37,7 @@
     title,
     ceiling,
     briefing,
+    chosen = $bindable(""),
   }: {
     template: PromptTemplate;
     spec: TemplateSpec;
@@ -49,40 +52,22 @@
      * (the planner round brief), or a sample briefing's length sent after this text (the
      * main agent's opening). Absent for anything that is not a planner round.
      */
-    briefing?:
-      | { readonly kind: "variable" }
-      | { readonly kind: "after"; readonly chars: number }
-      | undefined;
+    briefing?: PreviewBriefing | undefined;
+    /** The scenario picked, by id; "" for the first. The side panel reads it (T5). */
+    chosen?: string;
   } = $props();
 
-  let chosen = $state("");
   let scenario = $derived(
     scenarios.find((each) => each.id === chosen) ?? scenarios[0],
   );
-  let values = $derived(scenario?.values ?? { variables: {}, blocks: {} });
-  let segments = $derived(renderSegments(template, spec, values));
-  let framing = $derived(render(template, spec, values));
-  let sent = $derived(
-    wrapBitMessage({
-      kind,
-      framing,
-      operatorMessage: scenario?.operatorMessage,
-    }),
-  );
-  let briefingChars = $derived(
-    briefing === undefined
-      ? 0
-      : briefing.kind === "after"
-        ? briefing.chars
-        : (values.variables["briefing"] ?? "").length,
-  );
   /** Everything bit sends: the tagged message, and a round's briefing after an opening. */
-  let total = $derived(
-    sent.length +
-      (briefing?.kind === "after" && briefing.chars > 0
-        ? briefing.chars + 1
-        : 0),
+  let size = $derived(
+    previewSize({ template, spec, kind, scenario, briefing }),
   );
+  let segments = $derived(renderSegments(template, spec, size.values));
+  let framing = $derived(size.framing);
+  let sent = $derived(size.sent);
+  let total = $derived(size.total);
   const count = (value: number): string => value.toLocaleString("en-US");
 </script>
 
@@ -138,30 +123,6 @@
     Counts only what bit sends. The harness adds its own system prompt, tool
     definitions and CLAUDE.md / AGENTS.md, not counted here.
   </p>
-  {#if briefing !== undefined}
-    <dl class="size">
-      <div>
-        <dt>Prompt and locked blocks</dt>
-        <dd class="mono">{count(total - briefingChars)}</dd>
-      </div>
-      <div>
-        <dt>Briefing (sample)</dt>
-        <dd class="mono">{count(briefingChars)}</dd>
-      </div>
-      <div>
-        <dt>Ceiling</dt>
-        <dd class="mono">
-          {ceiling === undefined
-            ? "set by the server"
-            : `${count(ceiling)} characters · set by the server`}
-        </dd>
-      </div>
-    </dl>
-    <p class="foot">
-      Over the ceiling the planner brief is refused, not cut: too large to send
-      — the planner never reasons from a gap it can't see.
-    </p>
-  {/if}
 </div>
 
 <style>
@@ -258,23 +219,5 @@
   .operator {
     color: var(--text-muted);
     font-style: italic;
-  }
-  .size {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 24px;
-    margin: 4px 0 0;
-    color: var(--text-muted);
-    font: 400 12px/16px var(--font-sans);
-  }
-  .size div {
-    display: flex;
-    gap: 6px;
-  }
-  .size dt {
-    color: var(--text-faint);
-  }
-  .size dd {
-    margin: 0;
   }
 </style>
