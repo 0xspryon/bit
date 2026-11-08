@@ -1494,6 +1494,96 @@ const plannerChannels = statements(
 );
 
 /**
+ * `0009` — intent outcomes and the worker chain (goal-loop slice 5a).
+ *
+ * **Statuses.** `answered` and `abandoned` are retired:
+ * - an `answered` intent gets the outcome its observations derive (`contracts/intent.ts`,
+ *   `deriveIntentOutcome`): at least one positive → `completed_positive`, otherwise at least
+ *   one inconclusive → `completed_inconclusive`, otherwise `completed_negative`. `answered`
+ *   always had at least one observation, so none is left without an outcome. Its
+ *   `completed_at` is its last attempt's end, or its creation when none is recorded.
+ * - an `abandoned` intent becomes `rejected`, with the reason "Abandoned before outcomes
+ *   existed" and the time of its `intent.abandoned` event (its creation when none is found).
+ * - every other status keeps its meaning and its spelling.
+ *
+ * **Intents** gain `rejection` (JSON `{reason, at}`), `suggested_workers` (JSON, the workers
+ * the operator added to the end of the chain), `chain_run` (how many times its chain was
+ * started), `chain_next` (the next worker of the running chain, 0-based, or `NULL` when no
+ * chain is running) and `completed_at`.
+ *
+ * **Attempts** gain their place in a chain (`chain_run`, `chain_index`, and `worker`: the
+ * chain worker it ran as, JSON), their handoff summary (`handoff_state`, `handoff_summary`,
+ * `handoff_reason`), the operator's stop (`stopped_at`, `stop_reason`), a technical
+ * `failure` and `resumed_from` (the attempt Resume in another worker… continued).
+ *
+ * **`attempt_steers`**: a steer the main agent delivered into a running attempt, written
+ * only once the harness accepted it (deliver, then record). One per attempt per round.
+ *
+ * **`events_subject_idx`**: an intent's history is read as the events whose subject it is.
+ */
+const workerChain = statements(
+  `ALTER TABLE intents ADD COLUMN rejection TEXT`,
+  `ALTER TABLE intents ADD COLUMN suggested_workers TEXT`,
+  `ALTER TABLE intents ADD COLUMN chain_run INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE intents ADD COLUMN chain_next INTEGER`,
+  `ALTER TABLE intents ADD COLUMN completed_at INTEGER`,
+  `UPDATE intents SET
+       status = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'positive')
+           THEN 'completed_positive'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'inconclusive')
+           THEN 'completed_inconclusive'
+         ELSE 'completed_negative'
+       END,
+       completed_at = COALESCE(
+         (SELECT MAX(attempts.ended_at) FROM attempts
+           WHERE attempts.intent_id = intents.id),
+         intents.created_at)
+     WHERE status = 'answered'`,
+  `UPDATE intents SET
+       status = 'rejected',
+       rejection = json_object(
+         'reason', 'Abandoned before outcomes existed',
+         'at', COALESCE(
+           (SELECT MAX(events.recorded_at) FROM events
+             WHERE events.kind = 'intent.abandoned'
+               AND events.subject_id = intents.id),
+           intents.created_at))
+     WHERE status = 'abandoned'`,
+  `ALTER TABLE attempts ADD COLUMN chain_run INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN chain_index INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN worker TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_state TEXT
+     CHECK (handoff_state IS NULL
+            OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked'))`,
+  `ALTER TABLE attempts ADD COLUMN handoff_summary TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stopped_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN stop_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN failure TEXT`,
+  `ALTER TABLE attempts ADD COLUMN resumed_from TEXT REFERENCES attempts(id)`,
+  `CREATE TABLE attempt_steers (
+     message_id TEXT PRIMARY KEY,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT NOT NULL CHECK (length(message) > 0),
+     delivered_at INTEGER NOT NULL,
+     UNIQUE (attempt_id, round_id)
+   )`,
+  `CREATE INDEX attempt_steers_goal_idx ON attempt_steers(goal_id, delivered_at)`,
+  // An intent's history is the events whose subject it is (the Intents tab's History).
+  `CREATE INDEX events_subject_idx ON events(subject_id, sequence)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1520,6 +1610,7 @@ export const MIGRATIONS: Record<
   "0006_planner_chain": plannerChain,
   "0007_round_steers": roundSteers,
   "0008_planner_channels": plannerChannels,
+  "0009_worker_chain": workerChain,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
