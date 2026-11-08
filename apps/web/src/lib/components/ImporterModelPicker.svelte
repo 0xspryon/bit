@@ -315,7 +315,7 @@
     onPickModel={(modelId) => app.pickImportModel(modelId)}
     onPickOption={(descriptorId, value) =>
       app.pickImportModelOption(descriptorId, value)}
-    chipLabel="Harness and model: {model}"
+    chipLabel="Harness, model and thinking"
     onLeave={closesWithBranch}
   >
     {#snippet note()}
@@ -344,7 +344,7 @@
     onPickModel={(modelId) => (stagedModel = modelId)}
     onPickOption={pickOption}
     switching={switching !== undefined}
-    chipLabel="Model: {model}. Change this session's model"
+    chipLabel="This session's harness, model and thinking"
     chipTitle="The harness, model and thinking level this session runs on. The model and thinking level can change at any time, including mid-run; the harness is fixed."
     footer={sessionFooter}
   />

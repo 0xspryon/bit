@@ -74,6 +74,57 @@
   $effect(() => {
     if (open) search?.focus();
   });
+
+  /**
+   * Where focus goes when the picker closes by a pick: the row that held it is gone with the
+   * popover, which would leave focus on `<body>`. The crumb is the one control certain to
+   * still be there (it is the switcher for the page the pick opened), so it takes focus
+   * unless something else on the page already has it.
+   */
+  let wasOpen = false;
+  $effect(() => {
+    if (open) {
+      wasOpen = true;
+      return;
+    }
+    if (!wasOpen) return;
+    wasOpen = false;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active === null || active === document.body) button?.focus();
+    });
+  });
+
+  /** The rows a keyboard walks: the caller's `button.option`s, then the footer's items. */
+  const rowButtons = (): HTMLButtonElement[] =>
+    root === undefined
+      ? []
+      : [
+          ...root.querySelectorAll<HTMLButtonElement>(
+            ".options button.option:not(:disabled), .foot button.foot-item:not(:disabled)",
+          ),
+        ];
+
+  /**
+   * ArrowDown and ArrowUp walk the rows from the search field and between rows; ArrowUp on
+   * the first row returns to the search. The row with focus is the highlighted one, so Enter
+   * opens that row — not always the top match, which is what Enter in the search field takes.
+   */
+  function walk(event: KeyboardEvent): void {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (composing(event)) return;
+    const rows = rowButtons();
+    if (rows.length === 0) return;
+    const at = rows.findIndex((row) => row === document.activeElement);
+    event.preventDefault();
+    if (event.key === "ArrowDown") {
+      rows[at === -1 ? 0 : Math.min(at + 1, rows.length - 1)]?.focus();
+    } else if (at <= 0) {
+      search?.focus();
+    } else {
+      rows[at - 1]?.focus();
+    }
+  }
 </script>
 
 <svelte:window
@@ -103,11 +154,13 @@
   </button>
 
   {#if open}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class={["picker", align === "end" && "end"]}
       role="dialog"
       aria-label={label}
       style:width="{width}px"
+      onkeydown={walk}
     >
       <label class={["search", !searchable && "off"]}>
         <IconSearch width="14" height="14" />
@@ -268,6 +321,13 @@
   }
   .options :global(.option:hover),
   .options :global(.option[aria-current="true"]) {
+    background: var(--overlay-hover);
+  }
+  /* The row the arrow keys are on: the one Enter opens. */
+  .options :global(.option:focus-visible),
+  .foot :global(.foot-item:focus-visible) {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
     background: var(--overlay-hover);
   }
   .options :global(.option-main) {

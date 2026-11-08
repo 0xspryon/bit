@@ -3556,6 +3556,11 @@ export class App {
 
   openGoalDialog(from: GoalSettingsSource = "defaults") {
     this.goalSettingsFrom = from;
+    // Read again on every opening: the dialog says which defaults version the goal copies,
+    // and another tab (or Save as defaults) may have saved a newer one since.
+    if (this.viewTargetId !== "") {
+      void this.goalSettings.loadDefaults(this.viewTargetId);
+    }
     this.goalDialogOpen = true;
     this.goalTitle = "";
     this.goalCreateDetail = "";

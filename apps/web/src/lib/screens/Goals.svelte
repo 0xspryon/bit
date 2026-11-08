@@ -47,7 +47,7 @@
     IconTrash,
     IconWarning,
   } from "../icons";
-  import { statusLabel } from "../goalFormat";
+  import { goalListOrder, statusLabel } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -112,15 +112,8 @@
           filters.some((filter) => matchesFilter(goal, filter))),
     ),
   );
-  /** Pinned first, then the rest; within each, the most recently updated first. */
-  let ordered = $derived(
-    [...matching].sort(
-      (a, b) =>
-        Number(b.pinned) - Number(a.pinned) ||
-        b.updatedAt - a.updatedAt ||
-        a.goalId.localeCompare(b.goalId),
-    ),
-  );
+  /** The list's order: see {@link goalListOrder}. */
+  let ordered = $derived([...matching].sort(goalListOrder));
   let pages = $derived(Math.max(1, Math.ceil(ordered.length / pageSize)));
   let shown = $derived(ordered.slice((page - 1) * pageSize, page * pageSize));
   let pinnedShown = $derived(shown.filter((goal) => goal.pinned));
@@ -239,8 +232,12 @@
   {@const slot = pauseSlot(goal)}
   <tr class={["row", !goalIsOpen(goal.status) && "ended"]}>
     <td class="title-cell">
-      <a class="title" {href} {title} onclick={(event) => open(goal, event)}
-        >{title}</a
+      <a
+        class="title"
+        id="goal-title-{goal.goalId}"
+        {href}
+        {title}
+        onclick={(event) => open(goal, event)}>{title}</a
       >
     </td>
     <td class="intents">{intentsLine(goal)}</td>
@@ -297,19 +294,25 @@
         type="button"
         class={["icon", goal.pinned && "pressed"]}
         aria-pressed={goal.pinned}
-        aria-label={goal.pinned ? `Unpin ${title}` : `Pin ${title}`}
-        title={goal.pinned ? "Unpin goal" : "Pin goal"}
+        aria-label="Pin"
+        aria-describedby="goal-title-{goal.goalId}"
+        title={goal.pinned ? "Pinned: press to unpin" : "Pin goal"}
         disabled={app.goalPinning === goal.goalId}
         onclick={() => void app.pinGoal(goal.goalId, !goal.pinned)}
       >
         <IconPin width="13" height="13" />
       </button>
+      <!--
+        Shown so the row's layout is final (A8 G3), and focusable: `aria-disabled` keeps
+        them in the tab order, where the reason is read as their description.
+      -->
       <button
         type="button"
         class="icon"
         aria-label="Archive {title}"
+        aria-disabled="true"
+        aria-describedby="goals-not-available"
         title="Archive goal · not available yet"
-        disabled
       >
         <IconArchive width="13" height="13" />
       </button>
@@ -317,14 +320,18 @@
         type="button"
         class="icon"
         aria-label="Delete {title}"
+        aria-disabled="true"
+        aria-describedby="goals-not-available"
         title="Delete goal · not available yet"
-        disabled
       >
         <IconTrash width="13" height="13" />
       </button>
     </td>
   </tr>
 {/snippet}
+
+<!-- The description of the row's disabled Archive and Delete. -->
+<span id="goals-not-available" class="visually-hidden">Not available yet</span>
 
 <PageFrame
   title="Goals"
@@ -436,7 +443,22 @@
             {/if}
           </label>
 
-          <span class="filter" bind:this={filterRoot}>
+          <span
+            class="filter"
+            bind:this={filterRoot}
+            onfocusout={(event) => {
+              // Tabbing out of the toggle and its popover closes it.
+              const next = event.relatedTarget;
+              if (
+                filterOpen &&
+                next instanceof Node &&
+                filterRoot !== undefined &&
+                !filterRoot.contains(next)
+              ) {
+                filterOpen = false;
+              }
+            }}
+          >
             <button
               bind:this={filterButton}
               type="button"
@@ -444,6 +466,13 @@
               aria-haspopup="true"
               aria-expanded={filterOpen}
               onclick={() => (filterOpen = !filterOpen)}
+              onkeydown={(event) => {
+                // Esc closes the popover from its toggle too, not only from inside it.
+                if (event.key === "Escape" && filterOpen) {
+                  event.preventDefault();
+                  filterOpen = false;
+                }
+              }}
             >
               <IconFilter width="11" height="11" />
               <span class="filter-label">Status:</span>
@@ -1023,7 +1052,7 @@
     vertical-align: middle;
     cursor: pointer;
   }
-  .icon:hover:not(:disabled) {
+  .icon:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--overlay-hover);
     color: var(--text-base);
   }
@@ -1031,7 +1060,8 @@
     background: var(--bg-layer-02);
     color: var(--text-base);
   }
-  .icon:disabled {
+  .icon:disabled,
+  .icon[aria-disabled="true"] {
     color: var(--icon-faint);
     cursor: default;
   }
@@ -1048,7 +1078,6 @@
   }
   /* Every bottom bar in a screen is 41px tall. */
   .pager {
-    position: sticky;
     bottom: 0;
     display: flex;
     align-items: center;
@@ -1056,7 +1085,11 @@
     height: 41px;
     margin-top: auto;
     border-top: 1px solid var(--border-muted);
+    /* Opaque and above the rows it sticks over, so none shows through underneath. */
+    position: sticky;
+    z-index: 2;
     background: var(--bg-base);
+    box-shadow: 0 1px 0 var(--bg-base);
   }
   .range {
     color: var(--text-muted);

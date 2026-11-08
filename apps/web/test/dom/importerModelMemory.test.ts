@@ -87,14 +87,15 @@ const server = (harnesses = HARNESSES()): FakeServer => {
 
 const chip = (): HTMLButtonElement => {
   const found = document.querySelector<HTMLButtonElement>(
-    'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+    'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
   );
   if (found === null) throw new Error("no model chip");
   return found;
 };
 
+/** The model segment of the pill: its name ends with `harness › model › thinking`. */
 const chipModel = (): string =>
-  chip().getAttribute("aria-label")?.replace("Harness and model: ", "") ?? "";
+  chip().querySelector(".model")?.textContent?.trim() ?? "";
 
 const autoLoad = async (app: App): Promise<void> => {
   app.openImporter();

@@ -702,25 +702,58 @@ describe("projecting the record", () => {
     expect(saved.body).toContain("v3");
   });
 
-  test("a goal being ended says how, by whom and why", () => {
+  test("a goal being ended says how, by whom and why, in the status's words", () => {
     const withReason = projectEvent(
       event({
         kind: "goal.ended",
-        payload: { status: "met", endedBy: "operator", reason: "Confirmed." },
+        payload: {
+          status: "completed_met",
+          endedBy: "planner",
+          reason: "Shown twice.",
+        },
       }),
     );
     expect(withReason.kind).toBe("goal.ended");
-    expect(withReason.outcome).toBe("met");
+    expect(withReason.outcome).toBe("Completed · Met");
     expect(withReason.body).toBe(
-      "The goal ended as met, ended by operator. Confirmed.",
+      "The goal was recorded as Completed · Met, by the planner. Shown twice.",
     );
-    const bare = projectEvent(
+    const ended = projectEvent(
       event({
         kind: "goal.ended",
-        payload: { status: "abandoned", endedBy: "operator", reason: "" },
+        payload: { status: "ended", endedBy: "operator", reason: "" },
       }),
     );
-    expect(bare.body).toBe("The goal ended as abandoned, ended by operator.");
+    // "Ended by operator" says who already, so the sentence does not say it twice.
+    expect(ended.body).toBe("The goal was recorded as Ended by operator.");
+    const notMet = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: {
+          status: "completed_not_met",
+          endedBy: "planner",
+          reason: "",
+        },
+      }),
+    );
+    expect(notMet.body).toBe(
+      "The goal was recorded as Completed · Not met, by the planner.",
+    );
+    // An event written before 0004 still reads in today's words.
+    const legacy = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "met", endedBy: "operator", reason: "" },
+      }),
+    );
+    expect(legacy.body).toBe(
+      "The goal was recorded as Completed · Met, by the operator.",
+    );
+    for (const item of [withReason, ended, notMet, legacy]) {
+      expect(item.body).not.toMatch(
+        /completed_met|completed_not_met|ended as ended/,
+      );
+    }
   });
 
   test("an intent being abandoned says so, with the reason and no attempt borrowed from its subject", () => {

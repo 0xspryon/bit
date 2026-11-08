@@ -256,6 +256,25 @@ const intentPhrase = (event: RecordedEvent): string => {
  * because the record channel's sequence is a contiguous claim and a silently dropped item
  * would leave a gap a client would be right to read as a loss.
  */
+/**
+ * A goal ending's status as an operator reads it (A8), and the two older spellings rows
+ * written before migration `0004` still carry in their event payloads.
+ */
+const GOAL_ENDING_WORDS: Readonly<Record<string, string>> = {
+  completed_met: "Completed · Met",
+  completed_not_met: "Completed · Not met",
+  ended: "Ended by operator",
+  met: "Completed · Met",
+  abandoned: "Ended by operator",
+};
+
+/** Who recorded an ending, in words. */
+const ENDER_WORDS: Readonly<Record<string, string>> = {
+  operator: "the operator",
+  planner: "the planner",
+  goal_agent: "the goal agent",
+};
+
 export const projectEvent = (event: RecordedEvent): LiveItem => {
   const base = {
     _tag: "item" as const,
@@ -465,16 +484,20 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       // person ending a goal and the planner concluding it are different facts. The
       // reason follows when there is one, and an ending with none says nothing rather
       // than a placeholder.
+      const words = GOAL_ENDING_WORDS[status] ?? status;
+      const by = ENDER_WORDS[endedBy] ?? endedBy;
+      // "Ended by operator" already says who; anything else names who recorded it.
       const sentence =
-        endedBy === ""
-          ? `The goal ended as ${status}.`
-          : `The goal ended as ${status}, ended by ${endedBy}.`;
+        endedBy === "" || (status === "ended" && endedBy === "operator")
+          ? `The goal was recorded as ${words}.`
+          : `The goal was recorded as ${words}, by ${by}.`;
       return {
         ...base,
         kind: "goal.ended",
         headline: "Goal ended",
         body: reason === "" ? sentence : `${sentence} ${reason}`,
-        outcome: status === "" ? null : status,
+        // The chip beside it shows this, so it is the status's words, not its id.
+        outcome: status === "" ? null : words,
       };
     }
     case "intent.abandoned": {

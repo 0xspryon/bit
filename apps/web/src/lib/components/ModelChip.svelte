@@ -45,7 +45,12 @@
     switching?: boolean;
     /** Marked in warning: H6's "same model as …". The words go beside the chip. */
     warning?: boolean;
-    /** The button's accessible name. */
+    /**
+     * What the pill is for: "Harness, model and thinking", "Main agent harness, model and
+     * thinking". The button's accessible name is this, a colon, then the pill's visible
+     * words, so the name a screen reader says includes what a sighted user sees (WCAG
+     * 2.5.3): "Harness, model and thinking: cc › claude-sonnet-5 › low".
+     */
     label?: string | undefined;
     title?: string | undefined;
     onclick?: (() => void) | undefined;
@@ -54,6 +59,14 @@
   } = $props();
 
   let short = $derived(harnessShortName(driver, harness));
+  /** The pill's words as a sighted user reads them, separators included. */
+  let visible = $derived(
+    [
+      short,
+      model === "" ? "No model" : model,
+      ...(thinking === undefined || thinking === "" ? [] : [thinking]),
+    ].join(" › "),
+  );
 </script>
 
 {#snippet segments()}
@@ -72,7 +85,7 @@
     type="button"
     aria-haspopup="dialog"
     aria-expanded={expanded}
-    aria-label={label}
+    aria-label={label === undefined ? undefined : `${label}: ${visible}`}
     {title}
     bind:this={trigger}
     {onclick}

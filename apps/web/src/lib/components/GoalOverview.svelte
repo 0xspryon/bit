@@ -103,7 +103,7 @@
           <Button
             variant="outline"
             size="sm"
-            disabled
+            unavailable="Not available yet"
             title="Archive goal · not available yet"
           >
             <IconArchive width="12" height="12" />
@@ -112,7 +112,7 @@
           <Button
             variant="outline"
             size="sm"
-            disabled
+            unavailable="Not available yet"
             title="Delete goal · not available yet"
           >
             <IconTrash width="12" height="12" />

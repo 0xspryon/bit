@@ -95,7 +95,7 @@ describe("the importer's picker", () => {
   test("has the same shape: the rail, then the model list and the options column together", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);
@@ -109,7 +109,7 @@ describe("an input method in the picker's filter (A7-Q review 2)", () => {
   test("Esc and the arrows while composing are the input method's, not the dialog's; after it, Esc closes", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);
@@ -189,7 +189,7 @@ describe("Tab from a picked model with no reasoning options wraps inside the pic
   test("in the new-session dialog", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);

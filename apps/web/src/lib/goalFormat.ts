@@ -30,6 +30,26 @@ export const shortGoalTitle = (title: string, max = 60): string => {
   return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}…`;
 };
 
+/**
+ * The Goals list's order (A8 G1, G3): pinned goals in a band on top, then everything else.
+ * Within each band, goals still in progress (running, paused) come first and finished ones
+ * (completed met, completed not met, ended) after them, dimmed; within each of those, most
+ * recently updated first. Archived goals will form the bands' tails once Archive exists.
+ */
+export const goalListOrder = (
+  a: Pick<GoalView, "pinned" | "status" | "updatedAt" | "goalId">,
+  b: Pick<GoalView, "pinned" | "status" | "updatedAt" | "goalId">,
+): number => {
+  const finished = (status: GoalStatus) =>
+    status === "running" || status === "paused" ? 0 : 1;
+  return (
+    Number(b.pinned) - Number(a.pinned) ||
+    finished(a.status) - finished(b.status) ||
+    b.updatedAt - a.updatedAt ||
+    a.goalId.localeCompare(b.goalId)
+  );
+};
+
 /** The words for a status, as A8 sets them. */
 export const statusLabel = (status: GoalStatus): string => {
   switch (status) {

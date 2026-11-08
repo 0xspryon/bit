@@ -67,7 +67,7 @@ const typeInto = (box: HTMLTextAreaElement, value: string): void => {
 /** A started session's model chip. */
 const sessionChip = (): HTMLButtonElement => {
   const found = document.querySelector<HTMLButtonElement>(
-    'button[aria-label^="Model: "]',
+    `button[aria-label^="This session's harness, model and thinking"]`,
   );
   if (found === null) throw new Error("no session model chip");
   return found;
@@ -170,7 +170,7 @@ describe("D6: the modal's footer", () => {
   test("over a new session the modal is as it was: picks apply at once, no footer", async () => {
     await openOn([], undefined);
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);
@@ -540,7 +540,7 @@ describe("U3: another harness is a new session", () => {
     expect(app.pickedImportInstanceId).toBe("claude-code");
     expect(app.pickedImportModel).toBe("claude-opus-5");
     const chip = document.querySelector(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     expect(said(chip)).toBe("cc › claude-opus-5");
     // The session it came from is untouched, still listed.
@@ -554,7 +554,7 @@ describe("U3: another harness is a new session", () => {
     fake.onOpenImporterConversation = (_baseUrl, targetId) =>
       ok(importerTurnAccepted({ targetId, conversation: "opened" }));
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);
@@ -648,7 +648,11 @@ describe("D3: the caption beside the model chip", () => {
       }),
     ]);
     expect(page()).not.toContain("for this session · any of its models");
-    expect(document.querySelector('button[aria-label^="Model: "]')).toBeNull();
+    expect(
+      document.querySelector(
+        `button[aria-label^="This session's harness, model and thinking"]`,
+      ),
+    ).toBeNull();
     expect(document.querySelector(".chip.held")?.tagName).toBe("SPAN");
   });
 
@@ -1168,7 +1172,7 @@ describe("U3 review: D6's frame and D3's caption", () => {
   test("a new session's modal has the same header", async () => {
     await openOn([], undefined);
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);

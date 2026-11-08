@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   CHALLENGER_DEFINITION_ID,
   GoalSettingsConflict,
+  GoalSettingsInvalid,
   builtInGoalSettings,
   type GoalSettings,
   type GoalView,
@@ -77,6 +78,52 @@ const button = (name: string, root: ParentNode = document): HTMLElement => {
 };
 
 const NOW = Date.now();
+
+/** Types a brief into a chain row, as the operator would. */
+const fillBrief = async (row: number, words: string): Promise<void> => {
+  const brief = document.querySelector<HTMLInputElement>(
+    `input[aria-label="One-line brief for Challenger ${String(row)}"]`,
+  );
+  if (brief === null) throw new Error("no brief");
+  brief.value = words;
+  brief.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+};
+
+/** A row's Pin toggle: named "Pin", and described by the goal's title. */
+const pinOf = (title: string): HTMLButtonElement => {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Pin"]'),
+  ].find(
+    (each) =>
+      document.getElementById(each.getAttribute("aria-describedby") ?? "")
+        ?.textContent === title,
+  );
+  if (found === undefined) throw new Error(`no Pin for "${title}"`);
+  return found;
+};
+
+/** An element's accessible name, as far as this form's controls need it computed. */
+const accessibleName = (element: HTMLElement): string => {
+  const labelledby = element.getAttribute("aria-labelledby");
+  if (labelledby !== null) {
+    return labelledby
+      .split(/\s+/)
+      .map((id) =>
+        text(document.getElementById(id) ?? document.createElement("i")),
+      )
+      .join(" ")
+      .trim();
+  }
+  const label = element.getAttribute("aria-label");
+  if (label !== null) return label.trim();
+  const wrapping = element.closest("label");
+  const forId =
+    element.id === ""
+      ? null
+      : document.querySelector(`label[for="${element.id}"]`);
+  return text(forId ?? wrapping ?? document.createElement("i"));
+};
 
 /** A target with these goals open on the Goals section, list or goal. */
 const open = async (
@@ -168,7 +215,7 @@ describe("the Goals list (A8)", () => {
       const row = document.querySelectorAll("tr.row").item(index);
       return [...row.querySelectorAll<HTMLElement>(".row-actions > *")].map(
         (each) =>
-          `${(each.getAttribute("aria-label") ?? "").split(" ")[0] ?? ""}${each.hasAttribute("disabled") ? "(disabled)" : ""}`,
+          `${(each.getAttribute("aria-label") ?? "").split(" ")[0] ?? ""}${each.hasAttribute("disabled") || each.getAttribute("aria-disabled") === "true" ? "(disabled)" : ""}`,
       );
     };
     expect(actionsOf(0)).toEqual([
@@ -210,7 +257,7 @@ describe("the Goals list (A8)", () => {
 
   test("Pin is a pressed toggle that asks the server and re-sorts on its answer", async () => {
     const { fake } = await open([COUPON, ROUNDING]);
-    const pin = button(`Pin ${COUPON.title}`);
+    const pin = pinOf(COUPON.title);
     expect(pin.getAttribute("aria-pressed")).toBe("false");
     click(pin);
     await settle();
@@ -218,6 +265,114 @@ describe("the Goals list (A8)", () => {
     expect(JSON.stringify(sent?.args.slice(1))).toBe(
       JSON.stringify(["acme-corp", "goal_coupon", { pinned: true }]),
     );
+    // Pressed while pinned, and the name stays "Pin": the state is said once, by
+    // aria-pressed, never also by the label.
+    const pinned = pinOf(ROUNDING.title);
+    expect(pinned.getAttribute("aria-pressed")).toBe("true");
+    expect(pinned.getAttribute("aria-label")).toBe("Pin");
+  });
+
+  test("Archive and Delete are focusable, aria-disabled, described as not available yet, and do nothing", async () => {
+    await open([COUPON]);
+    for (const verb of ["Archive", "Delete"]) {
+      const control = button(`${verb} ${COUPON.title}`);
+      expect(control.hasAttribute("disabled")).toBe(false);
+      expect(control.getAttribute("aria-disabled")).toBe("true");
+      expect(
+        text(
+          document.getElementById(
+            control.getAttribute("aria-describedby") ?? "",
+          ) ?? document.createElement("i"),
+        ),
+      ).toBe("Not available yet");
+      control.focus();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        `${verb} ${COUPON.title}`,
+      );
+    }
+  });
+
+  test("within each band, goals in progress come before finished ones, each most recently updated first", async () => {
+    const finishedNewest = goalView({
+      goalId: "goal_done_new",
+      title: "Finished, but updated a moment ago.",
+      status: "ended",
+      updatedAt: NOW - 1_000,
+    });
+    const pinnedDone = goalView({
+      goalId: "goal_pinned_done",
+      title: "Pinned and finished.",
+      status: "completed_met",
+      pinned: true,
+      updatedAt: NOW - 500,
+    });
+    const notMet = goalView({
+      goalId: "goal_not_met",
+      title: "Finished as not met.",
+      status: "completed_not_met",
+      updatedAt: NOW - 30 * 60_000,
+    });
+    await open([
+      REFUND,
+      finishedNewest,
+      COUPON,
+      pinnedDone,
+      ROUNDING,
+      PAUSED,
+      notMet,
+    ]);
+    const order = [...document.querySelectorAll("tr.row .title")].map(
+      (each) => each.getAttribute("id")?.replace("goal-title-", "") ?? "",
+    );
+    expect(order).toEqual([
+      // Pinned: in progress, then finished.
+      "goal_rounding",
+      "goal_pinned_done",
+      // Everything else: running and paused by update, then the finished by update.
+      "goal_coupon",
+      "goal_paused",
+      "goal_done_new",
+      "goal_not_met",
+      "goal_refund",
+    ]);
+    // The finished rows are dimmed.
+    expect(
+      [...document.querySelectorAll("tr.row.ended .title")].map(
+        (each) => each.getAttribute("id") ?? "",
+      ),
+    ).toEqual([
+      "goal-title-goal_pinned_done",
+      "goal-title-goal_done_new",
+      "goal-title-goal_not_met",
+      "goal-title-goal_refund",
+    ]);
+  });
+
+  test("the status filter closes on Esc from its toggle, and when focus tabs out of it", async () => {
+    await open([COUPON, REFUND]);
+    const filter = document.querySelector<HTMLButtonElement>(".filter-button");
+    if (filter === null) throw new Error("no filter");
+    click(filter);
+    await settle();
+    expect(filter.getAttribute("aria-expanded")).toBe("true");
+    filter.focus();
+    filter.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await settle();
+    expect(filter.getAttribute("aria-expanded")).toBe("false");
+
+    click(filter);
+    await settle();
+    const lastBox = [
+      ...document.querySelectorAll<HTMLInputElement>(".filter-pop input"),
+    ].at(-1);
+    const next = document.querySelector<HTMLElement>("tr.row a.title");
+    lastBox?.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: next }),
+    );
+    await settle();
+    expect(filter.getAttribute("aria-expanded")).toBe("false");
   });
 
   test("search narrows the list, says how many match, and Clear filters brings it back", async () => {
@@ -332,9 +487,12 @@ describe("the Goals list (A8)", () => {
       ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ][1];
     if (builtIn === undefined) throw new Error("no item");
+    const readsBefore = fake.countOf("goalDefaults");
     click(builtIn);
     await settle();
     expect(app.goalDialogOpen).toBe(true);
+    // The dialog reads the defaults again, so its version line is never stale.
+    expect(fake.countOf("goalDefaults")).toBe(readsBefore + 1);
     expect(text()).toContain("Starts from the built-in defaults");
     app.goalTitle = "Check that a coupon cannot be applied twice.";
     await app.createGoal();
@@ -400,7 +558,10 @@ describe("the goal page (A9)", () => {
     );
     const actions = [
       ...document.querySelectorAll<HTMLButtonElement>(".actions button"),
-    ].map((each) => `${text(each)}${each.disabled ? "(disabled)" : ""}`);
+    ].map(
+      (each) =>
+        `${text(each)}${each.disabled || each.getAttribute("aria-disabled") === "true" ? "(disabled)" : ""}`,
+    );
     expect(actions).toEqual([
       "Pause",
       "Mark as complete",
@@ -500,6 +661,57 @@ describe("the goal page (A9)", () => {
     expect(app.openGoalId).toBe("goal_0");
     expect(app.openGoalTab).toBe("intents");
   });
+
+  test("the switcher walks by arrow keys, Enter opens the highlighted row, and focus lands on the crumb", async () => {
+    const goals = [
+      COUPON,
+      ...Array.from({ length: 3 }, (_, index) =>
+        goalView({
+          goalId: `goal_${String(index)}`,
+          title: `Rounding check ${String(index)}.`,
+          updatedAt: NOW - (index + 10) * 60_000,
+        }),
+      ),
+    ];
+    const { app } = await open(goals, { goal: "goal_coupon" });
+    const crumb = [
+      ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
+    ].find((each) => text(each).includes("single-use coupon"));
+    if (crumb === undefined) throw new Error("no goal crumb");
+    click(crumb);
+    await settle();
+    const search = document.activeElement as HTMLElement;
+    expect(search.tagName).toBe("INPUT");
+    const key = (target: Element, name: string) =>
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { key: name, bubbles: true }),
+      );
+    key(search, "ArrowDown");
+    key(document.activeElement ?? search, "ArrowDown");
+    key(document.activeElement ?? search, "ArrowDown");
+    await settle();
+    // Rows are most recently active first: the coupon goal, then goal_0, goal_1…
+    expect(text(document.activeElement ?? document)).toContain(
+      "Rounding check 1.",
+    );
+    // ArrowUp walks back, and from the first row returns to the search.
+    key(document.activeElement ?? search, "ArrowUp");
+    await settle();
+    expect(text(document.activeElement ?? document)).toContain(
+      "Rounding check 0.",
+    );
+    key(document.activeElement ?? search, "ArrowDown");
+    await settle();
+    // Enter on the highlighted row is a press of that row, not of the top match.
+    click(document.activeElement as HTMLElement);
+    await settle();
+    await settle();
+    expect(app.openGoalId).toBe("goal_1");
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+    expect(document.activeElement?.getAttribute("aria-haspopup")).toBe(
+      "dialog",
+    );
+  });
 });
 
 /** The built-in record with one challenger on `model` before the main agent. */
@@ -549,6 +761,66 @@ describe("a goal's Settings tab (H6)", () => {
     expect(text()).toContain("Default worker");
   });
 
+  test("every switch on the form has a non-empty accessible name", async () => {
+    await open([COUPON], { goal: "goal_coupon", tab: "settings" });
+    const switches = [
+      ...document.querySelectorAll<HTMLInputElement>('input[role="switch"]'),
+    ];
+    expect(switches.length).toBe(5);
+    expect(switches.map(accessibleName)).toEqual([
+      "New intents need my approval",
+      "Observations",
+      "Completed and rejected intents, with their conditions",
+      "Summaries of every worker attempt",
+      "Plan automatically",
+    ]);
+  });
+
+  test("a challenger with no brief is marked on its row and Save waits; the server's refusal is shown next to its field", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    click(button("Add challenger"));
+    await settle();
+    const brief = document.querySelector<HTMLInputElement>(
+      'input[aria-label="One-line brief for Challenger 1"]',
+    );
+    expect(brief?.getAttribute("aria-invalid")).toBe("true");
+    expect(text(document.querySelector(".chain .row") ?? document)).toContain(
+      "Challenger 1 needs a one-line brief.",
+    );
+    const save = button("Save") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+
+    // A brief, then a refusal the form could not see coming (another tab removed the
+    // harness): the server's problem is shown on the row it names.
+    if (brief === null) throw new Error("no brief");
+    brief.value = "Race two checkouts.";
+    brief.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    fake.onSaveGoalSettings = () =>
+      refused(
+        new GoalSettingsInvalid({
+          record: "goal_coupon",
+          problems: [
+            {
+              path: "plannerChain.0.pill",
+              message:
+                "Challenger 1 names the harness 'gone', which this server does not configure.",
+            },
+          ],
+          detail:
+            "Challenger 1 names the harness 'gone', which this server does not configure.",
+        }),
+      );
+    click(button("Save"));
+    await settle();
+    expect(text(document.querySelector(".chain .row") ?? document)).toContain(
+      "names the harness 'gone'",
+    );
+  });
+
   test("adding a challenger and saving sends the chain with the main agent last", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",
@@ -557,7 +829,8 @@ describe("a goal's Settings tab (H6)", () => {
     expect(text()).toContain("Challengers run from a later release");
     click(button("Add challenger"));
     await settle();
-    expect(text()).toContain("Unsaved changes");
+    // An empty brief is a problem until it is filled in.
+    expect(text()).toContain("One thing to fix before saving");
     const box = document.querySelector<HTMLInputElement>(
       'input[aria-label="One-line brief for Challenger 1"]',
     );
@@ -660,6 +933,7 @@ describe("a goal's Settings tab (H6)", () => {
       );
     click(button("Add challenger"));
     await settle();
+    await fillBrief(1, "Race two checkouts with one coupon.");
     click(button("Save"));
     await settle();
     expect(text()).toContain("changed elsewhere (now version 2)");
@@ -694,9 +968,7 @@ describe("a goal's Settings tab (H6)", () => {
       );
     result.app.openGoal("goal_coupon", "settings");
     await settle();
-    expect(text()).toContain(
-      "No challenger definition 'reviewer-old' on this server",
-    );
+    expect(text()).toContain("Challenger 1 names no challenger definition.");
   });
 });
 
@@ -727,7 +999,7 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     expect(
       text(
         document.querySelector(
-          'button[aria-label="Goal agent: harness, model and thinking"]',
+          'button[aria-label^="Goal agent harness, model and thinking"]',
         ) ?? document,
       ),
     ).toBe("oc › anthropic/claude-opus-5 › default");
@@ -739,6 +1011,7 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
 
     click(button("Add challenger"));
     await settle();
+    await fillBrief(1, "Race two checkouts with one coupon.");
     click(button("Save"));
     await settle();
     const sent = fake.calls.find((call) => call.method === "saveGoalDefaults");
