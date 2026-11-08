@@ -436,7 +436,9 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
           running.map((round) => `${round.roundId}:${round.goalId}`).join(", "),
       );
     const reconciled =
-      running.length === 0 ? [] : yield* Effect.forEach(running, reconcileRound);
+      running.length === 0
+        ? []
+        : yield* Effect.forEach(running, reconcileRound);
     yield* abandonQueuedSteers();
     return reconciled;
   },
@@ -462,7 +464,9 @@ export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(
     if (given.length > 0)
       yield* Effect.logWarning(
         `marked ${String(given.length)} queued steer(s) not delivered: the server stopped before their rounds' main agents ran: ` +
-          given.map((steer) => `${steer.roundId}:${steer.messageId}`).join(", "),
+          given
+            .map((steer) => `${steer.roundId}:${steer.messageId}`)
+            .join(", "),
       );
     return given;
   },

@@ -8495,9 +8495,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const rows = yield* selectSteersOfRound(roundId).pipe(
         Effect.mapError(lift("round_steers", roundId)),
       );
-      return rows
-        .filter((row) => row.state === "queued")
-        .map(toStoredSteer);
+      return rows.filter((row) => row.state === "queued").map(toStoredSteer);
     },
   );
 
@@ -10795,19 +10793,31 @@ export class ObservationStore extends Context.Service<
       /** A round's steers still queued, oldest first. */
       readonly queuedSteersOf: (
         roundId: string,
-      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
       /** Every steer queued for one round, whatever became of it, oldest first. */
       readonly roundSteers: (
         roundId: string,
-      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
       /** A goal's most recent queued steers (up to 50), newest first. */
       readonly goalSteers: (
         goalId: string,
-      ) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
       /** One queued steer by its message id. */
       readonly steerByMessage: (
         messageId: string,
-      ) => Effect.Effect<StoredSteer | undefined, DatabaseError | StoredRowError>;
+      ) => Effect.Effect<
+        StoredSteer | undefined,
+        DatabaseError | StoredRowError
+      >;
       /**
        * Marks queued steers delivered, writing `plan.round.steered` for each. Rows no longer
        * queued are left alone; answers how many moved.
@@ -10825,7 +10835,10 @@ export class ObservationStore extends Context.Service<
         readonly roundId: string | undefined;
         readonly reason: typeof SteerNotDeliveredReason.Type;
         readonly messageIds?: readonly string[] | undefined;
-      }) => Effect.Effect<readonly StoredSteer[], DatabaseError | StoredRowError>;
+      }) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
       /**
        * The harness session this goal's conversation was last opened on.
        *

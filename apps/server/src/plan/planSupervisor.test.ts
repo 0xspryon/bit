@@ -644,7 +644,10 @@ const readAfterShutdown = (root: string) => {
         )
         .all(),
       steers: database
-        .query<{ message_id: string; state: string; reason: string | null }, []>(
+        .query<
+          { message_id: string; state: string; reason: string | null },
+          []
+        >(
           "SELECT message_id, state, reason FROM round_steers ORDER BY queued_at",
         )
         .all(),
@@ -3032,7 +3035,9 @@ describe("a round runs its chain", () => {
       "was not delivered: the round was stopped before its main agent ran.",
     );
     expect(outcome.chat[1]?.body).toContain("Look at the refund path first.");
-    expect(outcome.chat[1]?.body).toContain("It was not moved to a later round");
+    expect(outcome.chat[1]?.body).toContain(
+      "It was not moved to a later round",
+    );
     expect(recorder.steers).toEqual([]);
     await runtime.dispose();
   });
@@ -3206,7 +3211,9 @@ describe("a round runs its chain", () => {
     await runtime.dispose();
     const rows = readAfterShutdown(root);
     expect(
-      rows.steers.map((row) => `${row.message_id}:${row.state}:${row.reason ?? "-"}`),
+      rows.steers.map(
+        (row) => `${row.message_id}:${row.state}:${row.reason ?? "-"}`,
+      ),
     ).toEqual(["msg-term:not_delivered:server_stopped"]);
     expect(rows.steerEvents.map((event) => event.kind)).toEqual([
       "plan.round.steer.queued",

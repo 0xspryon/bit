@@ -869,12 +869,12 @@ describe("the goal conversation", () => {
         conversation: conversation(),
       });
       const rows = liveRows(view.groups[0]);
-      expect(rows.map((row) => `${row.item.kind}:${String(row.write)}`)).toEqual(
-        [
-          "plan.round.steer.queued:recorded",
-          "plan.round.steer.not_delivered:null",
-        ],
-      );
+      expect(
+        rows.map((row) => `${row.item.kind}:${String(row.write)}`),
+      ).toEqual([
+        "plan.round.steer.queued:recorded",
+        "plan.round.steer.not_delivered:null",
+      ]);
       expect(rows[0]?.proposedBy?.toolName).toBe("steer_planner");
       expect(kindLabel("plan.round.steer.not_delivered")).toBe(
         "Steer not delivered",

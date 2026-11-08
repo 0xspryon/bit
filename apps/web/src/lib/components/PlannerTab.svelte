@@ -439,8 +439,8 @@
                 {:else if steer.reason !== null}
                   <span class="hint"
                     >Not delivered: {steerNotDeliveredWords(steer.reason)}. It
-                    was not moved to a later round; ask the goal agent to send it
-                    again if it still matters.</span
+                    was not moved to a later round; ask the goal agent to send
+                    it again if it still matters.</span
                   >
                 {/if}
               </span>

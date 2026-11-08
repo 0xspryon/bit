@@ -499,10 +499,7 @@ describe("0007: steers queued for a round's main agent", () => {
           steers: yield* store.roundSteers("rnd-1"),
           round: yield* store.loadRound("rnd-1"),
         };
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(ObservationStore.layer(path)),
-      ),
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
     expect(read.round?.status).toBe("running");
     expect(read.queued).toMatchObject({ how: "queued", replayed: false });

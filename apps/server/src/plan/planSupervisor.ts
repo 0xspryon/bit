@@ -1448,14 +1448,13 @@ const make = Effect.fnUntraced(function* (options?: {
               // Steers still queued never reached the main agent: each is marked not
               // delivered with why, and its event tells the goal's conversation. They stay
               // with this round; nothing moves them to a later one.
-              const reason =
-                stopping.has(roundId)
-                  ? "round_stopped"
-                  : ending._tag === "stopped"
-                    ? "server_stopped"
-                    : ending._tag === "crashed"
-                      ? "round_failed"
-                      : "main_stage_skipped";
+              const reason = stopping.has(roundId)
+                ? "round_stopped"
+                : ending._tag === "stopped"
+                  ? "server_stopped"
+                  : ending._tag === "crashed"
+                    ? "round_failed"
+                    : "main_stage_skipped";
               yield* Semaphore.withPermit(live.lock)(
                 Effect.gen(function* () {
                   live.settled = true;
