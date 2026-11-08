@@ -1,0 +1,483 @@
+/**
+ * Every environment variable bit reads, in one place.
+ *
+ * **This is the single source of truth.** The server's composition root loads it once
+ * (`load.ts`); the Vite dev proxy loads the two entries it needs; the scrub list a Claude
+ * Code CLI's environment is cleaned with is {@link BIT_ONLY_NAMES}; `turbo.json`'s
+ * `dev.passThroughEnv` and the repository's `.env.example` are checked against it by test.
+ * Before this package the list was kept by hand in three places and held together by
+ * tests that scanned source text, which found a missing name only after somebody had
+ * already forgotten it.
+ *
+ * **Server-side only.** `load.ts` beside it reads and *deletes from* `process.env`, and
+ * nothing in a browser should be shaped by which variables a server process reads.
+ * ESLint's browser-safety boundary refuses an import of `@bit/env` from `apps/web` and
+ * `@bit/contracts`; `apps/web/vite.config.ts` runs in Node and is the one exception.
+ *
+ * ## What an entry says
+ *
+ * - `name`: the variable.
+ * - `type`: how its value is read. A value that does not read as its type **stops
+ *   startup**, with a sentence naming the variable, the value and what was expected. This
+ *   replaced "log and use the default" (goal-loop slice 1): a mistyped ceiling that is
+ *   silently replaced by the default leaves an operator wondering why raising it changed
+ *   nothing, and the log line saying so scrolls away under everything a boot prints.
+ * - `default`: what an **unset** variable means. An empty value counts as unset, which is
+ *   what lets `.env.example`'s `NAME=` lines be copied as they are.
+ * - `description`: one line, for `.env.example` and for the startup refusal.
+ * - `secret`: read once, then **deleted from `process.env`** (see {@link BIT_PASSWORD}'s
+ *   entry for why the deletion is the point).
+ * - `bitOnly`: never handed to a harness child. Every entry today is, because every one
+ *   names something about this process and nothing about an agent; the flag exists so an
+ *   entry that is not would have to say so.
+ *
+ * The longer comment on an entry is the *why*: why a limit exists, why its default is what
+ * it is. Those used to sit beside the hand-written parsers in `apps/server/src/main.ts`.
+ */
+
+import { join } from "node:path";
+
+/** How a variable's text becomes a value. */
+export type EnvType =
+  | { readonly kind: "string" }
+  | { readonly kind: "path" }
+  | { readonly kind: "port" }
+  | { readonly kind: "positiveInteger" }
+  | { readonly kind: "flag" }
+  | { readonly kind: "enumList"; readonly choices: readonly string[] }
+  | { readonly kind: "continuation" };
+
+/**
+ * A default that depends on where the process runs, with the text that describes it.
+ *
+ * `HUNT_ROOT` defaults to a directory under the working directory and `WORKSPACE_ROOT` to
+ * the operator's home: neither can be a literal, and `.env.example` still has to say what
+ * an unset one means.
+ */
+export interface ComputedDefault<T> {
+  readonly compute: (context: DefaultContext) => T;
+  readonly shown: string;
+}
+
+/** What a computed default may look at. Passed in, so a test can set it. */
+export interface DefaultContext {
+  readonly cwd: string;
+  readonly home: string | undefined;
+}
+
+export interface EnvEntry<T, HasDefault extends boolean = boolean> {
+  readonly name: string;
+  readonly type: EnvType;
+  readonly default: HasDefault extends true
+    ? T | ComputedDefault<T>
+    : undefined;
+  readonly description: string;
+  readonly secret: boolean;
+  readonly bitOnly: boolean;
+  /** Phantom: the value's type, carried for {@link Settings}. */
+  readonly _value?: T;
+}
+
+const entry = <T, const D extends boolean>(
+  spec: Omit<EnvEntry<T, D>, "_value">,
+): EnvEntry<T, D> => spec as EnvEntry<T, D>;
+
+const string = { kind: "string" } as const satisfies EnvType;
+const path = { kind: "path" } as const satisfies EnvType;
+const port = { kind: "port" } as const satisfies EnvType;
+const positiveInteger = { kind: "positiveInteger" } as const satisfies EnvType;
+const flag = { kind: "flag" } as const satisfies EnvType;
+const continuation = { kind: "continuation" } as const satisfies EnvType;
+
+const MiB = 1024 * 1024;
+
+/** `HARNESS`'s accepted entries: each driver this build has, and `0` for none. */
+export const HARNESS_CHOICES = ["opencode", "claude-code", "0"] as const;
+export type HarnessChoice = (typeof HARNESS_CHOICES)[number];
+
+/** `CONTINUATION`'s reading: `unset` stores nothing and the stored setting decides. */
+export type ContinuationSetting = "unset" | "on" | "off";
+
+/**
+ * The server password an operator may set.
+ *
+ * Named after this application rather than after the harness, because
+ * `OPENCODE_PASSWORD` is a *different* secret that `harness/openCodeServer.ts` mints and
+ * hands to the child it spawns. Two passwords in one process is already a thing to be
+ * careful about, and one name covering both would be the way they got confused.
+ *
+ * **Read and removed from this process's environment**, and the removal is the point, not
+ * a tidy-up. This server spawns an agent that runs model-chosen shell commands, and a
+ * child inherits its parent's environment — so a password left in `process.env` is a
+ * password the worker can read out of its own environment with `env`, and from there
+ * present to our own browser API. OpenCode guards the same hazard the same way
+ * (`cli/src/env.ts` filters its two password variables out of the environment it hands a
+ * session, and `cli/src/server-process.ts` deletes one from its own), which is where this
+ * approach comes from.
+ *
+ * Deleting at load rather than scrubbing at each spawn site is deliberate: a list of spawn
+ * sites to remember is a list somebody will fail to add to. The two that start an agent
+ * today scrub as well — `openCodeServer.ts` hands its child an allowlist
+ * (`HARNESS_ENVIRONMENT_ALLOWLIST`), and the Claude Code CLI gets its environment less
+ * every `bitOnly` name here (`harness/agentEnvironment.ts`), this one among them — but the
+ * deletion is what covers whichever spawn site is added next.
+ *
+ * **An empty value is not a password**: it would be one that opens everything, so it
+ * reads as unset, and is deleted all the same. Unset means one is generated on the first
+ * boot against a fleet root, stored in `control.sqlite` as an argon2id hash, and printed
+ * once.
+ */
+const BIT_PASSWORD = entry<string, false>({
+  name: "BIT_PASSWORD",
+  type: string,
+  default: undefined,
+  description:
+    "The browser password. Unset: one is generated on first boot and printed once.",
+  secret: true,
+  bitOnly: true,
+});
+
+/**
+ * Where the Vite dev server forwards `/api`: a whole origin, for a control plane on
+ * another host. Read by `apps/web/vite.config.ts` only.
+ *
+ * The browser reaches the control plane **same-origin** — through that proxy in
+ * development — so this is the only thing that decides which fleet a dev browser talks
+ * to. Unset, the proxy targets `http://127.0.0.1:<PORT>`, so `PORT=3100 bun run dev` moves
+ * both halves together.
+ */
+const BIT_SERVER_URL = entry<string, false>({
+  name: "BIT_SERVER_URL",
+  type: string,
+  default: undefined,
+  description:
+    "Dev only: the origin Vite proxies /api to. Unset: http://127.0.0.1:<PORT>.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Where the fleet lives.
+ *
+ * A directory, not a file: the control database and every target's directory sit under
+ * it. There is deliberately no in-memory default — the layout is a filesystem guarantee,
+ * and an in-memory fleet would be a different thing wearing the same name. The default is
+ * under the gitignored `.runtime/`, relative to the working directory, which is why the
+ * scope fixture and the server agree on it without being told when both are started from
+ * the same place.
+ */
+const HUNT_ROOT = entry<string, true>({
+  name: "HUNT_ROOT",
+  type: path,
+  default: {
+    compute: ({ cwd }) => join(cwd, ".runtime", "hunt"),
+    shown: "<working directory>/.runtime/hunt",
+  },
+  description:
+    "The fleet directory: control.sqlite and every target's files live under it.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * The only directory the browser's folder picker may look inside, and where
+ * `opencode serve` is started.
+ *
+ * The default is the operator's home directory, because that is where the folders a local
+ * single-operator tool is pointed at actually live — and the working directory if there is
+ * no `HOME`. It is not the fleet root: the fleet root holds what we recorded, and the
+ * picker is for choosing what to record *about*.
+ */
+const WORKSPACE_ROOT = entry<string, true>({
+  name: "WORKSPACE_ROOT",
+  type: path,
+  default: {
+    compute: ({ cwd, home }) => home ?? cwd,
+    shown: "$HOME (the working directory if HOME is unset)",
+  },
+  description:
+    "The folder picker's root, and the directory opencode serve starts in.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * The control plane's port. Read by the server for its listener and by the Vite dev proxy
+ * for its target, so one variable moves both.
+ */
+const PORT = entry<number, true>({
+  name: "PORT",
+  type: port,
+  default: 3000,
+  description: "The control plane's port; the Vite dev proxy follows it.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Which agent harnesses this server drives, as a comma-separated list in preference order.
+ *
+ * Unset means **every driver this build has**; `0` means none, and every start is refused
+ * by name. The mapping and its reasons are on `apps/server/src/run/model.ts`. An entry
+ * this build does not have **stops startup**: a typo in a deployment variable that quietly
+ * ran a different agent than the operator named is the kind of thing nobody finds until
+ * they read the evidence.
+ */
+const HARNESS = entry<readonly HarnessChoice[], false>({
+  name: "HARNESS",
+  type: { kind: "enumList", choices: HARNESS_CHOICES },
+  default: undefined,
+  description:
+    "Harnesses to drive, comma-separated in preference order (opencode, claude-code; 0 for none). Unset: all.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Startup reconciliation: attempts and planner rounds a previous process left `running`
+ * are reconciled against the harness before work is dispatched. Off is for an operator
+ * who wants to inspect the rows first; it also skips releasing orphaned intent claims.
+ */
+const RECONCILE_ON_START = entry<boolean, true>({
+  name: "RECONCILE_ON_START",
+  type: flag,
+  default: true,
+  description:
+    "Reconcile what a previous process left running, at startup. 0 to inspect the rows first.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Writes the global continuation setting.
+ *
+ * `0`/`off` stores `off`; `1`/`on` stores `on`. It is how the switch is *set* on a build
+ * with no screen for it, exactly as `BIT_PASSWORD` is how the browser password is set — and
+ * like that one, what is stored in `control.sqlite` is what later boots read, so it only
+ * has to be passed once. Unset stores nothing and the stored setting decides.
+ *
+ * **A value that is neither stops startup**, and nothing is stored: a server that cannot
+ * tell what it was told does not prompt a model (S7.4, "never resume on a guess"). Storing
+ * the odd value instead would make the mistake permanent. (Until goal-loop slice 1 this
+ * skipped continuation for the boot and carried on; it now follows every other variable.)
+ */
+const CONTINUATION = entry<ContinuationSetting, true>({
+  name: "CONTINUATION",
+  type: continuation,
+  default: "unset",
+  description:
+    "Store the continue-after-restart switch: on/1 or off/0. Unset: the stored setting decides.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Continuation for this boot only.
+ *
+ * Off skips the whole continuation pass without storing anything, for an operator who wants
+ * to look at what the sweep did before a model is prompted. The sibling of
+ * `RECONCILE_ON_START` and deliberately not the same variable: skipping reconciliation
+ * leaves rows lying, while skipping this only means nothing is picked back up — and the
+ * queued rows are still there on the next boot.
+ */
+const CONTINUE_ON_START = entry<boolean, true>({
+  name: "CONTINUE_ON_START",
+  type: flag,
+  default: true,
+  description:
+    "Continue interrupted work at startup. 0 skips it for this boot; queued rows stay queued.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * How many intents one planner round may add.
+ *
+ * **Five by default**, a starting point rather than a finding. It is read with the rest of
+ * the server's configuration and written onto each round's row — so the limit a round was
+ * opened under is a fact about that round and not about whatever this variable happens to
+ * say later. **`add_intent` is what enforces it**, inside the write transaction (the
+ * spec's decision 10): `addRoundIntent` re-reads the round's budget and its count in the
+ * same transaction as the insert, and refuses `budget_spent` naming what to do instead.
+ *
+ * A budget is a ceiling on writes, and a ceiling nobody can read is worse than the
+ * default — so a value that is not a positive whole number stops startup rather than
+ * opening rounds with a budget of `NaN`.
+ */
+const PLANNER_ROUND_BUDGET = entry<number, true>({
+  name: "PLANNER_ROUND_BUDGET",
+  type: positiveInteger,
+  default: 5,
+  description: "How many intents one planner round may add.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * The ceiling on a rendered goal briefing, in characters.
+ *
+ * **320 000 by default.** It is a bound on the planner's whole input: a goal briefing
+ * omits nothing, so the only thing standing between a long investigation and a prompt no
+ * provider will take is this number. Above it the briefing is **refused naming both
+ * figures** rather than shortened, because a planner given a silently shorter brief would
+ * reason from a gap it cannot see. The figure is roughly the order of a long-context window
+ * once a character is taken as a fraction of a token, and it is set where a brief that
+ * large is a signal about the goal rather than a limit anybody is expected to hit.
+ *
+ * **Characters, not tokens, and that is an approximation stated as one.** No tokenizer
+ * exists on this seam — the brief is tokenised inside whichever provider the round's
+ * harness is pointed at, under a vocabulary this process does not have.
+ *
+ * A ceiling of `NaN` would refuse every briefing, including the ones nowhere near it, so a
+ * malformed value stops startup.
+ */
+const GOAL_BRIEFING_MAX_CHARS = entry<number, true>({
+  name: "GOAL_BRIEFING_MAX_CHARS",
+  type: positiveInteger,
+  default: 320_000,
+  description:
+    "The ceiling on a goal briefing, in characters. Over it, a briefing is refused, never shortened.",
+  secret: false,
+  bitOnly: true,
+});
+
+/*
+ * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
+ * not told these figures, so there is no second copy to drift — and a file over one is
+ * refused with the figure in the sentence, so an operator can tell whether to send less or
+ * raise the number. A cap of `NaN` refuses everything, including the uploads nowhere near
+ * the limit, so a malformed value stops startup.
+ */
+
+/**
+ * Per file: 50 MiB (T3's `PROVIDER_SEND_TURN_MAX_FILE_BYTES`). Was 10 MiB when the goal
+ * attach route (retired in U13) was the only upload; the variable is the same.
+ */
+const UPLOAD_MAX_BYTES = entry<number, true>({
+  name: "UPLOAD_MAX_BYTES",
+  type: positiveInteger,
+  default: 50 * MiB,
+  description: "Upload cap per file, in bytes.",
+  secret: false,
+  bitOnly: true,
+});
+
+/** Per message: 100 files (T3's `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`). */
+const UPLOAD_MAX_FILES = entry<number, true>({
+  name: "UPLOAD_MAX_FILES",
+  type: positiveInteger,
+  default: 100,
+  description: "Upload cap per message, in files.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Per image: 10 MiB (T3's `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`). An image is a file too,
+ * so the cap in force is the smaller of this and `UPLOAD_MAX_BYTES`.
+ */
+const UPLOAD_MAX_IMAGE_BYTES = entry<number, true>({
+  name: "UPLOAD_MAX_IMAGE_BYTES",
+  type: positiveInteger,
+  default: 10 * MiB,
+  description:
+    "Upload cap per image, in bytes (the smaller of this and UPLOAD_MAX_BYTES applies).",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Per request, all files together: 100 MiB.
+ *
+ * Not one of T3's figures, because T3 stages each file on disk before the message and bit
+ * reads a request into memory: this is the memory a request can hold. It is under Bun's
+ * own request-body ceiling of 128 MiB, and the listener's body ceiling follows it when an
+ * operator raises it past that.
+ */
+const UPLOAD_MAX_TOTAL_BYTES = entry<number, true>({
+  name: "UPLOAD_MAX_TOTAL_BYTES",
+  type: positiveInteger,
+  default: 100 * MiB,
+  description: "Upload cap per request, all files together, in bytes.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * The catalogue, keyed by the name the settings object uses.
+ *
+ * The order is the order `.env.example` and `turbo.json` list them in.
+ */
+export const CATALOGUE = {
+  password: BIT_PASSWORD,
+  serverUrl: BIT_SERVER_URL,
+  huntRoot: HUNT_ROOT,
+  workspaceRoot: WORKSPACE_ROOT,
+  port: PORT,
+  harness: HARNESS,
+  reconcileOnStart: RECONCILE_ON_START,
+  continuation: CONTINUATION,
+  continueOnStart: CONTINUE_ON_START,
+  plannerRoundBudget: PLANNER_ROUND_BUDGET,
+  goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+  uploadMaxBytes: UPLOAD_MAX_BYTES,
+  uploadMaxFiles: UPLOAD_MAX_FILES,
+  uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
+  uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+} as const;
+
+export type Catalogue = typeof CATALOGUE;
+export type SettingKey = keyof Catalogue;
+
+/** An entry's value: the type itself when it has a default, else possibly `undefined`. */
+export type ValueOf<E> =
+  E extends EnvEntry<infer T, infer D>
+    ? D extends true
+      ? T
+      : T | undefined
+    : never;
+
+/** The loaded settings, one field per catalogue key. */
+export type Settings<K extends SettingKey = SettingKey> = {
+  readonly [P in K]: ValueOf<Catalogue[P]>;
+};
+
+/** Every entry, in catalogue order. */
+export const ENTRIES: readonly EnvEntry<unknown>[] = Object.values(
+  CATALOGUE,
+) as readonly EnvEntry<unknown>[];
+
+/** Every variable name bit reads, in catalogue order. */
+export const ENV_NAMES: readonly string[] = ENTRIES.map((entry) => entry.name);
+
+/**
+ * The names a harness child must never be handed.
+ *
+ * `apps/server/src/harness/agentEnvironment.ts` scrubs exactly these from a Claude Code
+ * CLI's environment, and OpenCode's allowlist is tested to name none of them.
+ */
+export const BIT_ONLY_NAMES: readonly string[] = ENTRIES.filter(
+  (entry) => entry.bitOnly,
+).map((entry) => entry.name);
+
+/** The names deleted from `process.env` once read. */
+export const SECRET_NAMES: readonly string[] = ENTRIES.filter(
+  (entry) => entry.secret,
+).map((entry) => entry.name);
+
+/** A literal default, or `undefined` for a computed one or none. */
+export const literalDefault = <K extends SettingKey>(
+  key: K,
+): Exclude<Catalogue[K]["default"], ComputedDefault<unknown>> => {
+  const value: unknown = CATALOGUE[key].default;
+  if (isComputed(value)) {
+    throw new Error(`${CATALOGUE[key].name}'s default is computed at load`);
+  }
+  return value as Exclude<Catalogue[K]["default"], ComputedDefault<unknown>>;
+};
+
+export const isComputed = (value: unknown): value is ComputedDefault<unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  "compute" in value &&
+  typeof (value as { compute: unknown }).compute === "function";

@@ -73,6 +73,15 @@
         "effect": "4.0.6",
       },
     },
+    "packages/env": {
+      "name": "@bit/env",
+      "dependencies": {
+        "effect": "4.0.6",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.3",
+      },
+    },
   },
   "overrides": {
     "effect": "4.0.6",
@@ -105,6 +114,8 @@
     "@babel/runtime": ["@babel/runtime@7.29.10", "", {}, "sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA=="],
 
     "@bit/contracts": ["@bit/contracts@workspace:packages/contracts"],
+
+    "@bit/env": ["@bit/env@workspace:packages/env"],
 
     "@bit/server": ["@bit/server@workspace:apps/server"],
 

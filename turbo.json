@@ -4,6 +4,9 @@
     "@bit/contracts#build": {
       "outputs": []
     },
+    "@bit/env#build": {
+      "outputs": []
+    },
     "dev": {
       "cache": false,
       "persistent": true,

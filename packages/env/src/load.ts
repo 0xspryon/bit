@@ -1,0 +1,266 @@
+/**
+ * Loads the catalogue into a typed settings object, once.
+ *
+ * Each entry becomes an Effect `Config` for its type (`Config.Port`, `Config.Boolean`, a
+ * `Config.schema` over a positive integer, …), read through a `ConfigProvider.fromEnv`
+ * over a **snapshot** of the environment taken before any secret is deleted. Empty values
+ * read as unset — that is `fromEnv`'s default, and it is what lets `.env.example`'s
+ * `NAME=` lines be copied as they are.
+ *
+ * **An unset variable takes its default. A malformed one stops startup.** Every malformed
+ * variable is collected before failing, so an operator with two typos is told about both
+ * at once rather than one per restart. The sentence names the variable, the value (never a
+ * secret's) and what was expected.
+ *
+ * **Secrets are deleted from the environment they were read from**, before anything is
+ * validated and whether or not loading succeeds: a password is gone from `process.env` by
+ * the time a caller could spawn anything. Only the entries a caller asks for are read, so
+ * only their secrets are deleted — the Vite config, which asks for two non-secret entries,
+ * leaves `BIT_PASSWORD` alone in its own process.
+ */
+import { Config, ConfigProvider, Data, Effect, Option, Schema } from "effect";
+
+import {
+  CATALOGUE,
+  isComputed,
+  type ContinuationSetting,
+  type DefaultContext,
+  type EnvEntry,
+  type EnvType,
+  type SettingKey,
+  type Settings,
+} from "./catalogue";
+
+/** One malformed variable. `value` is `undefined` for a secret, which is never echoed. */
+export interface EnvironmentProblem {
+  readonly name: string;
+  readonly value: string | undefined;
+  readonly expected: string;
+  readonly fallback: string | undefined;
+}
+
+/** Startup refused: at least one variable did not read as its type. */
+export class EnvironmentError extends Data.TaggedError("EnvironmentError")<{
+  readonly problems: readonly EnvironmentProblem[];
+}> {
+  override get message(): string {
+    return renderProblems(this.problems);
+  }
+}
+
+/** One line per problem, under a sentence saying startup stopped. */
+export const renderProblems = (
+  problems: readonly EnvironmentProblem[],
+): string => {
+  const count =
+    problems.length === 1
+      ? "an environment variable is malformed"
+      : `${String(problems.length)} environment variables are malformed`;
+  return [
+    `bit did not start: ${count}.`,
+    ...problems.map((problem) => {
+      const value =
+        problem.value === undefined
+          ? "(secret, not shown)"
+          : `'${problem.value}'`;
+      const fix =
+        problem.fallback === undefined
+          ? "Fix the value or unset it."
+          : `Fix the value, or unset it for the default (${problem.fallback}).`;
+      return `  ${problem.name}=${value}: expected ${problem.expected}. ${fix}`;
+    }),
+  ].join("\n");
+};
+
+/** What a value of each type has to look like, in the words the refusal uses. */
+export const expectedOf = (type: EnvType): string => {
+  switch (type.kind) {
+    case "string":
+      return "any text";
+    case "path":
+      return "a path";
+    case "port":
+      return "a port number from 1 to 65535";
+    case "positiveInteger":
+      return "a positive whole number";
+    case "flag":
+      return "a flag: 1/0, on/off, true/false, yes/no or y/n";
+    case "enumList":
+      return `a comma-separated list of ${type.choices.join(", ")}`;
+    case "continuation":
+      return "on/1 or off/0";
+  }
+};
+
+const CONTINUATION_VALUES = ["0", "1", "on", "off"] as const;
+
+const configOf = (entry: EnvEntry<unknown>): Config.Config<unknown> => {
+  const name = entry.name;
+  const type = entry.type;
+  switch (type.kind) {
+    case "string":
+      return Config.String(name);
+    case "path":
+      return Config.schema(Schema.Trim.check(Schema.isNonEmpty()), name);
+    case "port":
+      return Config.Port(name);
+    case "positiveInteger":
+      return Config.schema(Schema.Int.check(Schema.isGreaterThan(0)), name);
+    case "flag":
+      return Config.Boolean(name);
+    case "enumList":
+      return Config.schema(
+        Schema.String.check(
+          Schema.makeFilter((raw: string) => {
+            const unknown = splitList(raw).filter(
+              (item) => !type.choices.includes(item),
+            );
+            return (
+              unknown.length === 0 || `not one of ${type.choices.join(", ")}`
+            );
+          }),
+        ),
+        name,
+      ).pipe(Config.map(splitList));
+    case "continuation":
+      return Config.schema(Schema.Literals(CONTINUATION_VALUES), name).pipe(
+        Config.map((raw): ContinuationSetting =>
+          raw === "1" || raw === "on" ? "on" : "off",
+        ),
+      );
+  }
+};
+
+/** A comma-separated list, trimmed, empties dropped and duplicates kept in first place. */
+const splitList = (raw: string): readonly string[] => {
+  const items: string[] = [];
+  for (const item of raw.split(",")) {
+    const trimmed = item.trim();
+    if (trimmed !== "" && !items.includes(trimmed)) items.push(trimmed);
+  }
+  return items;
+};
+
+export interface LoadOptions {
+  /**
+   * The environment to read, and to delete secrets from. `process.env` unless a test
+   * passes its own record.
+   */
+  readonly environment?: Record<string, string | undefined>;
+  /** For computed defaults. `process.cwd()` unless given. */
+  readonly cwd?: string;
+}
+
+/** Every key, in catalogue order. */
+export const ALL_KEYS = Object.keys(CATALOGUE) as readonly SettingKey[];
+
+/**
+ * Loads the named entries. Fails with {@link EnvironmentError} listing every malformed one.
+ */
+export const loadSettings = <const K extends SettingKey>(
+  keys: readonly K[],
+  options: LoadOptions = {},
+): Effect.Effect<Settings<K>, EnvironmentError> =>
+  Effect.gen(function* () {
+    const environment = options.environment ?? process.env;
+    const context: DefaultContext = {
+      cwd: options.cwd ?? process.cwd(),
+      home: nonEmpty(environment["HOME"]),
+    };
+
+    // The snapshot first, then the deletion, then the reading: a secret is out of the
+    // environment before anything else here can fail.
+    const snapshot: Record<string, string> = {};
+    for (const key of keys) {
+      const name = CATALOGUE[key].name;
+      const value = environment[name];
+      if (value !== undefined) snapshot[name] = value;
+    }
+    for (const key of keys) {
+      const entry: EnvEntry<unknown> = CATALOGUE[key];
+      if (entry.secret) delete environment[entry.name];
+    }
+
+    const provider = ConfigProvider.fromEnv({ env: snapshot });
+    const settings: Record<string, unknown> = {};
+    const problems: EnvironmentProblem[] = [];
+    for (const key of keys) {
+      const entry: EnvEntry<unknown> = CATALOGUE[key];
+      const read = yield* Effect.result(
+        Config.option(configOf(entry)).parse(provider),
+      );
+      if (read._tag === "Failure") {
+        problems.push({
+          name: entry.name,
+          value: entry.secret ? undefined : snapshot[entry.name],
+          expected: expectedFor(entry, snapshot[entry.name]),
+          fallback: shownDefault(entry),
+        });
+        continue;
+      }
+      settings[key] = Option.isSome(read.success)
+        ? read.success.value
+        : defaultValue(entry, context);
+    }
+    if (problems.length > 0) {
+      return yield* new EnvironmentError({ problems });
+    }
+    return settings as Settings<K>;
+  });
+
+/**
+ * {@link expectedOf}, plus the entries of a list that are not choices: "'opencod' is not
+ * one" says which part of `HARNESS=opencode,opencod` to fix.
+ */
+const expectedFor = (
+  entry: EnvEntry<unknown>,
+  raw: string | undefined,
+): string => {
+  const type = entry.type;
+  if (type.kind !== "enumList" || raw === undefined) return expectedOf(type);
+  const unknown = splitList(raw).filter((item) => !type.choices.includes(item));
+  return unknown.length === 0
+    ? expectedOf(type)
+    : `${expectedOf(type)} (${unknown.map((item) => `'${item}'`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not)`;
+};
+
+const nonEmpty = (value: string | undefined): string | undefined =>
+  value === undefined || value === "" ? undefined : value;
+
+const defaultValue = (
+  entry: EnvEntry<unknown>,
+  context: DefaultContext,
+): unknown => {
+  const fallback: unknown = entry.default;
+  return isComputed(fallback) ? fallback.compute(context) : fallback;
+};
+
+/** How a default reads in a sentence, or `undefined` when an entry has none. */
+export const shownDefault = (entry: EnvEntry<unknown>): string | undefined => {
+  const fallback: unknown = entry.default;
+  if (fallback === undefined) return undefined;
+  if (isComputed(fallback)) return fallback.shown;
+  if (typeof fallback === "boolean") return fallback ? "1" : "0";
+  if (Array.isArray(fallback)) return fallback.join(",");
+  return String(fallback);
+};
+
+/** {@link loadSettings}, run now. Throws {@link EnvironmentError}. */
+export const loadSettingsSync = <const K extends SettingKey>(
+  keys: readonly K[],
+  options: LoadOptions = {},
+): Settings<K> => Effect.runSync(loadSettings(keys, options));
+
+/**
+ * {@link loadSettingsSync} for a process's entry point: a malformed variable is printed to
+ * stderr and the process exits `1`, with no stack trace in the way of the sentence.
+ */
+export const settingsOrExit = <const K extends SettingKey>(
+  keys: readonly K[],
+  options: LoadOptions = {},
+): Settings<K> => {
+  const result = Effect.runSync(Effect.result(loadSettings(keys, options)));
+  if (result._tag === "Success") return result.success;
+  console.error(result.failure.message);
+  process.exit(1);
+};
