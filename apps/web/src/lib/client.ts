@@ -229,6 +229,8 @@ export const REFUSAL_TAGS = new Set([
   // A settings save over a version another tab has since replaced: the form says so and
   // offers Reload. Transport trouble it is not.
   "GoalSettingsConflict",
+  // A save that breaks the settings' rules: the form puts each problem next to its field.
+  "GoalSettingsInvalid",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble

@@ -56,6 +56,7 @@ import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
 import {
   BriefingCeilingView,
   GoalDefaultsView,
+  SettingsProblem,
   GoalPinDraft,
   GoalSettingsDraft,
   GoalSettingsResetDraft,
@@ -994,6 +995,29 @@ export class GoalRefused extends Schema.TaggedError<GoalRefused>()(
 ) {
   override get message(): string {
     return `${this.reason} (${this.goalId}): ${this.detail}`;
+  }
+}
+
+/**
+ * A settings save the server will not store, with every problem named (goal-loop slice 2).
+ *
+ * The record's shape decoded, but it breaks the settings' rules (`goalSettingsProblems`):
+ * a definition the target does not have, a harness, model or thinking level this server
+ * does not offer, a challenger with no brief. Each problem carries the field it is about,
+ * so the form shows the sentence next to that field. `400`: the request is what is wrong.
+ */
+export class GoalSettingsInvalid extends Schema.TaggedError<GoalSettingsInvalid>()(
+  "GoalSettingsInvalid",
+  {
+    /** `"defaults"` for the target's defaults, else the goal's id. */
+    record: Schema.String,
+    problems: Schema.Array(SettingsProblem),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return `invalid settings (${this.record}): ${this.detail}`;
   }
 }
 
@@ -2146,7 +2170,12 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         params: { targetId: Schema.String },
         payload: GoalSettingsDraft,
         success: GoalDefaultsView,
-        error: [GoalSettingsConflict, TargetNotFound, TargetUnavailable],
+        error: [
+          GoalSettingsInvalid,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
       },
     ),
     /** One goal's settings, with where they came from and what changed since. */
@@ -2168,6 +2197,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: GoalSettingsDraft,
         success: GoalSettingsView,
         error: [
+          GoalSettingsInvalid,
           GoalNotFound,
           GoalSettingsConflict,
           TargetNotFound,
@@ -2184,6 +2214,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: GoalSettingsResetDraft,
         success: GoalSettingsView,
         error: [
+          GoalSettingsInvalid,
           GoalNotFound,
           GoalSettingsConflict,
           TargetNotFound,
@@ -2200,6 +2231,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: SaveAsDefaultsDraft,
         success: SaveAsDefaultsResult,
         error: [
+          GoalSettingsInvalid,
           GoalNotFound,
           GoalSettingsConflict,
           TargetNotFound,

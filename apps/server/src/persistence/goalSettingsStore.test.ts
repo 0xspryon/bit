@@ -21,8 +21,12 @@ import {
   CHALLENGER_DEFINITION_ID,
   GoalSettings,
   builtInGoalSettings,
+  goalSettingsProblems,
   type GoalSettings as GoalSettingsType,
+  type SettingsCatalogue,
 } from "@bit/contracts";
+
+import { BUILT_IN_GOAL_AGENT_DEFINITIONS } from "../agent/registry";
 import { Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -375,10 +379,13 @@ describe("the list's facts", () => {
 });
 
 describe("the one validator", () => {
-  const decode = Schema.decodeUnknownResult(GoalSettings);
+  const problemsOf = (settings: unknown, catalogue?: SettingsCatalogue) =>
+    goalSettingsProblems(settings as GoalSettingsType, catalogue);
+  const pathsOf = (settings: unknown, catalogue?: SettingsCatalogue) =>
+    problemsOf(settings, catalogue).map((problem) => problem.path);
 
   test("the built-in record is valid, and a chain without its main agent last is not", () => {
-    expect(decode(builtInGoalSettings())._tag).toBe("Success");
+    expect(problemsOf(builtInGoalSettings())).toEqual([]);
     const base = builtInGoalSettings();
     const reversed = {
       ...base,
@@ -391,15 +398,24 @@ describe("the one validator", () => {
         },
       ],
     };
-    expect(decode(reversed)._tag).toBe("Failure");
-    expect(decode({ ...base, plannerChain: [] })._tag).toBe("Failure");
-    expect(decode({ ...base, intentsPerRound: 0 })._tag).toBe("Failure");
-    expect(decode({ ...base, maxConcurrent: 2.5 })._tag).toBe("Failure");
-    expect(decode({ ...base, endAsNotMetAfter: 0 })._tag).toBe("Failure");
-    expect(decode({ ...base, endAsNotMetAfter: 1 })._tag).toBe("Success");
+    expect(pathsOf(reversed)).toContain("plannerChain");
+    expect(pathsOf({ ...base, plannerChain: [] })).toEqual(["plannerChain"]);
+    expect(pathsOf({ ...base, intentsPerRound: 0 })).toEqual([
+      "intentsPerRound",
+    ]);
+    expect(pathsOf({ ...base, maxConcurrent: 2.5 })).toEqual(["maxConcurrent"]);
+    expect(pathsOf({ ...base, endAsNotMetAfter: 0 })).toEqual([
+      "endAsNotMetAfter",
+    ]);
+    expect(pathsOf({ ...base, endAsNotMetAfter: 1 })).toEqual([]);
+    // The shape alone decodes: the rules are the save routes', not the schema's.
+    expect(
+      Schema.decodeUnknownResult(GoalSettings)({ ...base, plannerChain: [] })
+        ._tag,
+    ).toBe("Success");
   });
 
-  test("a challenger's brief is one line, and its definition is a challenger's", () => {
+  test("a challenger's brief is one line and not empty, and its definition is a challenger's", () => {
     const chain = (brief: string, definitionId = CHALLENGER_DEFINITION_ID) => {
       const base = builtInGoalSettings();
       return {
@@ -414,17 +430,102 @@ describe("the one validator", () => {
         ],
       };
     };
-    expect(decode(chain("One line."))._tag).toBe("Success");
-    expect(decode(chain("Two\nlines."))._tag).toBe("Failure");
-    expect(decode(chain("x", "challenger-boundary"))._tag).toBe("Success");
-    expect(decode(chain("x", "worker"))._tag).toBe("Failure");
+    expect(pathsOf(chain("One line."))).toEqual([]);
+    expect(pathsOf(chain("Two\nlines."))).toEqual(["plannerChain.0.brief"]);
+    expect(pathsOf(chain("   "))).toEqual(["plannerChain.0.brief"]);
+    expect(problemsOf(chain(""))[0]?.message).toBe(
+      "Challenger 1 needs a one-line brief.",
+    );
+    expect(pathsOf(chain("x", "challenger-boundary"))).toEqual([]);
+    expect(pathsOf(chain("x", "worker"))).toEqual([
+      "plannerChain.0.definitionId",
+    ]);
     const base = builtInGoalSettings();
     expect(
-      decode({
+      pathsOf({
         ...base,
         defaultWorker: { ...base.defaultWorker, definitionId: "challenger" },
-      })._tag,
-    ).toBe("Failure");
+      }),
+    ).toEqual(["defaultWorker.definitionId"]);
+  });
+
+  test("against the catalogue: unknown definitions, harnesses, models and thinking levels are each named", () => {
+    const catalogue: SettingsCatalogue = {
+      definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      instances: [
+        {
+          instanceId: "opencode",
+          isDefault: true,
+          defaultModel: "openai/gpt-5.6-sol",
+          models: [
+            {
+              id: "openai/gpt-5.6-sol",
+              optionDescriptors: [
+                { options: [{ id: "default" }, { id: "high" }] },
+              ],
+            },
+            { id: "plain/model" },
+          ],
+        },
+      ],
+    };
+    const base = builtInGoalSettings();
+    const pill = (
+      harness: string | null,
+      model: string | null,
+      thinking: string | null,
+    ) => ({ harness, model, thinking });
+    expect(problemsOf(base, catalogue)).toEqual([]);
+    const bad = {
+      ...base,
+      goalAgent: pill(null, "openai/gpt-5.6-sol", "high"),
+      plannerChain: [
+        {
+          definitionId: "challenger-doesnotexist",
+          brief: "Look elsewhere.",
+          pill: pill("opencode", "plain/model", "ultra-mega"),
+        },
+        {
+          definitionId: "main-agent",
+          brief: "",
+          pill: pill("nope", "nomodel", null),
+        },
+      ],
+      defaultWorker: {
+        definitionId: "worker-ghost",
+        pill: pill("opencode", "openai/gpt-5.6-sol", "max"),
+      },
+    };
+    const found = problemsOf(bad, catalogue);
+    expect(found.map((problem) => problem.path)).toEqual([
+      "plannerChain.0.definitionId",
+      "plannerChain.0.pill",
+      "plannerChain.1.pill",
+      "defaultWorker.definitionId",
+      "defaultWorker.pill",
+    ]);
+    const message = (path: string) =>
+      found.find((problem) => problem.path === path)?.message ?? "";
+    expect(message("plannerChain.0.definitionId")).toContain(
+      "'challenger-doesnotexist'",
+    );
+    expect(message("plannerChain.0.pill")).toContain(
+      "offers no thinking levels",
+    );
+    expect(message("plannerChain.1.pill")).toContain(
+      "harness 'nope', which this server does not configure",
+    );
+    expect(message("defaultWorker.definitionId")).toContain("'worker-ghost'");
+    expect(message("defaultWorker.pill")).toContain(
+      "does not offer (it offers default, high)",
+    );
+    // A model the harness does not list is named too.
+    expect(
+      problemsOf(
+        { ...base, goalAgent: pill("opencode", "nomodel", null) },
+        catalogue,
+      ).map((problem) => problem.path),
+    ).toEqual(["goalAgent"]);
   });
 });
 

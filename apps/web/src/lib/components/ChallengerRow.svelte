@@ -33,6 +33,8 @@
     instances,
     editable,
     sameModelAs,
+    problems = [],
+    briefProblems = [],
     onchange,
     onremove,
     onmove,
@@ -51,6 +53,10 @@
     editable: boolean;
     /** The other agents on the same model, by name: the warning under the row. */
     sameModelAs: readonly string[];
+    /** Everything wrong with this row, from the settings' one validator or the server. */
+    problems?: readonly string[];
+    /** The ones about its brief, which mark the brief field itself. */
+    briefProblems?: readonly string[];
     onchange: (next: ChainAgent) => void;
     onremove: () => void;
     /** Moves this row by `by` places (−1 up, +1 down). */
@@ -66,6 +72,7 @@
   let definition = $derived(
     challengers.find((entry) => entry.id === agent.definitionId),
   );
+  const problemsId = $props.id();
 </script>
 
 <li
@@ -122,6 +129,8 @@
         maxlength={MAX_BRIEF_CHARS}
         disabled={!editable}
         aria-label="One-line brief for {name}"
+        aria-invalid={briefProblems.length > 0}
+        aria-describedby={problems.length > 0 ? problemsId : undefined}
         placeholder="What should this challenger look for that the main agent might miss?"
         oninput={(event) =>
           onchange({
@@ -166,12 +175,19 @@
         {instances}
         disabled={!editable}
         warning={sameModelAs.length > 0}
-        label="{name}: harness, model and thinking"
+        label="{name} harness, model and thinking"
         subject={name}
         onchange={(next) => onchange({ ...agent, pill: next })}
       />
     </div>
-    {#if definition === undefined}
+    {#if problems.length > 0}
+      <div id={problemsId}>
+        {#each problems as message (message)}
+          <p class="problem" role="alert">{message}</p>
+        {/each}
+      </div>
+    {/if}
+    {#if definition === undefined && problems.length === 0}
       <p class="flag" role="note">
         <IconWarning width="12" height="12" />
         No challenger definition '{agent.definitionId}' on this server. It was
@@ -270,6 +286,14 @@
   .brief:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;
+  }
+  .brief[aria-invalid="true"] {
+    border-color: var(--state-border-danger, var(--state-fg-danger));
+  }
+  .problem {
+    margin: 0;
+    color: var(--state-fg-danger);
+    font: 400 12px/16px var(--font-sans);
   }
   .brief:disabled {
     color: var(--text-muted);

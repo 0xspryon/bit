@@ -24,6 +24,7 @@
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
     goalSettingsProblems,
+    problemsAt,
     type AgentDefinitionView,
     type GoalSettings,
     type HarnessInstanceView,
@@ -79,7 +80,35 @@
     dirty = JSON.stringify(draft) !== JSON.stringify(settings);
   });
 
-  let problems = $derived(goalSettingsProblems(draft));
+  /**
+   * What the record is checked against, as the server checks it: the definitions it may
+   * name and this server's harnesses. While the harness list has not loaded, the pills are
+   * left to the server rather than all flagged as unknown.
+   */
+  let catalogue = $derived(
+    instances.length === 0 ? undefined : { definitions, instances },
+  );
+  /** The one validator, over the draft: what Save would be refused for. */
+  let problems = $derived(goalSettingsProblems(draft, catalogue));
+  /** The draft a refused save sent, so the server's problems show only while it stands. */
+  let submitted = $state("");
+  let serverProblems = $derived(
+    refusal !== undefined && submitted === JSON.stringify(draft)
+      ? refusal.problems
+      : [],
+  );
+  /** Every problem to mark: the form's own, and the server's for the draft it refused. */
+  let marked = $derived([
+    ...problems,
+    ...serverProblems.filter(
+      (each) =>
+        !problems.some(
+          (own) => own.path === each.path && own.message === each.message,
+        ),
+    ),
+  ]);
+  /** The sentences for one field, shown next to it. */
+  const at = (path: string): readonly string[] => problemsAt(marked, path);
 
   function edit(next: Partial<GoalSettings>): void {
     draft = { ...draft, ...next };
@@ -88,6 +117,7 @@
 
   async function save(): Promise<void> {
     if (problems.length > 0) return;
+    submitted = JSON.stringify(draft);
     await onsave(copy(draft));
   }
 
@@ -111,11 +141,22 @@
   <span class="later">Saved now; applied from a later release.</span>
 {/snippet}
 
+{#snippet fieldProblems(path: string)}
+  {#each at(path) as message (message)}
+    <p class="field-problem" role="alert">{message}</p>
+  {/each}
+{/snippet}
+
+<!--
+  A switch. `label` is its visible words; a switch with none beside it (the field's own
+  heading says what it is) names that heading with `labelledby`, so no switch is nameless.
+-->
 {#snippet toggle(
   label: string,
   checked: boolean,
   onflip: (next: boolean) => void,
   id: string,
+  labelledby?: string,
 )}
   <label class="switch" for={id}>
     <input
@@ -124,6 +165,7 @@
       role="switch"
       {checked}
       disabled={!editable}
+      aria-labelledby={labelledby}
       onchange={(event) => onflip(event.currentTarget.checked)}
     />
     <span class="track" aria-hidden="true"></span>
@@ -147,10 +189,11 @@
             value={draft.goalAgent}
             {instances}
             disabled={!editable}
-            label="Goal agent: harness, model and thinking"
+            label="Goal agent harness, model and thinking"
             subject="The goal agent"
             onchange={(next) => edit({ goalAgent: next })}
           />
+          {@render fieldProblems("goalAgent")}
         </div>
       </div>
     </section>
@@ -171,11 +214,15 @@
         gets the briefing plus every earlier stage's drafts. The main agent
         closes the round and promotes it.
       </p>
+      {#each marked.filter((each) => each.path === "plannerChain") as problem (problem.message)}
+        <p class="field-problem" role="alert">{problem.message}</p>
+      {/each}
       <PlannerChainEditor
         chain={draft.plannerChain}
         {definitions}
         {instances}
         {editable}
+        problems={marked}
         onchange={(next) => edit({ plannerChain: [...next] })}
       />
     </div>
@@ -201,12 +248,15 @@
           oninput={(event) =>
             edit({ intentsPerRound: event.currentTarget.valueAsNumber })}
         />
+        {@render fieldProblems("intentsPerRound")}
       </div>
     </div>
 
     <div class="field">
       <div class="about">
-        <h3>New intents need my approval</h3>
+        <h3 id="settings-require-approval-name">
+          New intents need my approval
+        </h3>
         <p>
           On: every promoted intent arrives as Proposed and waits for Approve.
           Off: they arrive Open — except any the main agent flags as needing
@@ -220,6 +270,7 @@
           draft.requireApproval,
           (next) => edit({ requireApproval: next }),
           "settings-require-approval",
+          "settings-require-approval-name",
         )}
       </div>
     </div>
@@ -251,6 +302,7 @@
         <span class="unit"
           >rounds in a row where the whole chain finds nothing new</span
         >
+        {@render fieldProblems("endAsNotMetAfter")}
       </div>
     </div>
   </section>
@@ -278,11 +330,12 @@
           value={draft.defaultWorker.pill}
           {instances}
           disabled={!editable}
-          label="Default worker: harness, model and thinking"
+          label="Default worker harness, model and thinking"
           subject="A worker"
           onchange={(next) =>
             edit({ defaultWorker: { ...draft.defaultWorker, pill: next } })}
         />
+        {@render fieldProblems("defaultWorker")}
       </div>
     </div>
   </section>
@@ -329,7 +382,7 @@
     <h2 id="settings-running">While the goal is running</h2>
     <div class="field">
       <div class="about">
-        <h3>Plan automatically</h3>
+        <h3 id="settings-plan-automatically-name">Plan automatically</h3>
         <p>Start the next planner round when running intents settle.</p>
         {@render later()}
       </div>
@@ -339,6 +392,7 @@
           draft.planAutomatically,
           (next) => edit({ planAutomatically: next }),
           "settings-plan-automatically",
+          "settings-plan-automatically-name",
         )}
       </div>
     </div>
@@ -366,6 +420,7 @@
             edit({ maxConcurrent: event.currentTarget.valueAsNumber })}
         />
         <span class="unit">intents at once</span>
+        {@render fieldProblems("maxConcurrent")}
       </div>
     </div>
   </section>
@@ -381,7 +436,11 @@
         <Button size="sm" variant="outline" onclick={onreload}>Reload</Button>
       {/if}
     {:else if problems.length > 0}
-      <p class="refusal" role="alert">{problems.join(" ")}</p>
+      <p class="refusal">
+        {problems.length === 1
+          ? "One thing to fix before saving: it is marked above."
+          : `${String(problems.length)} things to fix before saving: each is marked above.`}
+      </p>
     {:else if dirty}
       <p class="status">Unsaved changes</p>
     {:else}
@@ -461,6 +520,7 @@
   }
   .control {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     min-height: 28px;
@@ -492,6 +552,12 @@
   }
   .ceiling {
     font-family: var(--font-mono);
+  }
+  .field-problem {
+    flex-basis: 100%;
+    margin: 4px 0 0;
+    color: var(--state-fg-danger);
+    font: 400 12px/16px var(--font-sans);
   }
   .chain-field {
     padding-bottom: 14px;

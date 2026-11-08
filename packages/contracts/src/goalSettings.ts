@@ -3,9 +3,9 @@
  *
  * **One schema, one validator, one form.** {@link GoalSettings} is what a goal holds
  * (`goals.settings`), what a target's defaults hold (`goal_defaults.settings`) and what the
- * settings form edits, and {@link goalSettingsProblems} is the one validator: the schema runs
- * it as its check, so the server refuses what the form would refuse and the form says why in
- * the same words.
+ * settings form edits, and {@link goalSettingsProblems} is the one validator: every save
+ * route on the server runs it, so the server refuses what the form would refuse and the form
+ * says why in the same words, next to the field.
  *
  * ## Copied on create, never linked
  *
@@ -137,22 +137,126 @@ export const isWorkerDefinition = (id: string): boolean =>
   id === WORKER_DEFINITION_ID || id.startsWith(`${WORKER_DEFINITION_ID}-`);
 
 /**
- * Everything wrong with a settings record, as sentences. Empty means valid.
+ * One thing wrong with a settings record: where, and why, in the form's words.
  *
- * **The one validator.** {@link GoalSettings} runs it as its check, the server's decode of a
- * save is therefore this function, and the form calls it to say the same sentences before
- * anything is sent.
+ * `path` names the field the way the form lays it out, so the form can put the sentence
+ * next to it: `plannerChain.0.brief`, `plannerChain.1.pill`, `defaultWorker.definitionId`,
+ * `goalAgent`, `intentsPerRound`, or `plannerChain` for the chain as a whole.
+ */
+export const SettingsProblem = Schema.Struct({
+  path: Schema.String,
+  message: Schema.String,
+});
+export type SettingsProblem = typeof SettingsProblem.Type;
+
+/**
+ * What a settings record is checked against beyond its own shape: the agent definitions the
+ * target can name, and the harness instances this server configures with their model
+ * catalogues. Structural, so `HarnessInstanceView` satisfies it without this module
+ * importing the API contract.
+ */
+export interface SettingsCatalogue {
+  readonly definitions: readonly AgentDefinitionView[];
+  readonly instances: readonly {
+    readonly instanceId: string;
+    readonly isDefault: boolean;
+    readonly defaultModel: string;
+    readonly models: readonly {
+      readonly id: string;
+      readonly optionDescriptors?:
+        | readonly { readonly options: readonly { readonly id: string }[] }[]
+        | undefined;
+    }[];
+  }[];
+}
+
+/**
+ * Everything wrong with a pill against the catalogue. A `null` part is the server's default
+ * and always valid; a named harness must be configured here, a named model must be in that
+ * harness's catalogue, and a thinking level must be one the model offers — none at all when
+ * it offers none.
+ */
+const pillProblems = (
+  pill: ModelPill,
+  path: string,
+  name: string,
+  instances: SettingsCatalogue["instances"],
+): SettingsProblem[] => {
+  const instance =
+    pill.harness === null
+      ? (instances.find((each) => each.isDefault) ?? instances[0])
+      : instances.find((each) => each.instanceId === pill.harness);
+  if (instance === undefined) {
+    return pill.harness === null &&
+      pill.model === null &&
+      pill.thinking === null
+      ? []
+      : [
+          {
+            path,
+            message:
+              pill.harness === null
+                ? `${name} names a model, but this server configures no harness to run it on.`
+                : `${name} names the harness '${pill.harness}', which this server does not configure.`,
+          },
+        ];
+  }
+  const modelId = pill.model ?? instance.defaultModel;
+  const model = instance.models.find((each) => each.id === modelId);
+  if (pill.model !== null && model === undefined) {
+    return [
+      {
+        path,
+        message: `${name} names the model '${pill.model}', which ${instance.instanceId} does not list.`,
+      },
+    ];
+  }
+  if (pill.thinking === null) return [];
+  const levels = model?.optionDescriptors?.[0]?.options.map((each) => each.id);
+  if (levels === undefined || levels.length === 0) {
+    return [
+      {
+        path,
+        message: `${name} sets the thinking level '${pill.thinking}', but ${modelId} offers no thinking levels.`,
+      },
+    ];
+  }
+  return levels.includes(pill.thinking)
+    ? []
+    : [
+        {
+          path,
+          message: `${name} sets the thinking level '${pill.thinking}', which ${modelId} does not offer (it offers ${levels.join(", ")}).`,
+        },
+      ];
+};
+
+/**
+ * Everything wrong with a settings record. Empty means valid.
+ *
+ * **The one validator.** Every save route on the server runs it — goal defaults, a goal's
+ * settings, Save as defaults — and refuses with its problems (`GoalSettingsInvalid`, a typed
+ * 400); the form runs the same function to mark each field before anything is sent.
+ *
+ * Without `catalogue` it checks the record's own rules. With it, it also checks that every
+ * definition id is one the target can name and every pill names a harness, model and
+ * thinking level this server has. The server always passes one; it is optional only so a
+ * reader of a stored record can ask the structural question alone.
  */
 export const goalSettingsProblems = (
   settings: GoalSettingsShape,
-): readonly string[] => {
-  const problems: string[] = [];
+  catalogue?: SettingsCatalogue,
+): readonly SettingsProblem[] => {
+  const problems: SettingsProblem[] = [];
+  const add = (path: string, message: string) =>
+    problems.push({ path, message });
   const chain = settings.plannerChain;
   const last = chain.at(-1);
   if (last === undefined) {
-    problems.push("The planner chain needs its main agent.");
+    add("plannerChain", "The planner chain needs its main agent.");
   } else if (last.definitionId !== MAIN_AGENT_DEFINITION_ID) {
-    problems.push(
+    add(
+      "plannerChain",
       "The main agent must be the last agent in the planner chain.",
     );
   }
@@ -160,33 +264,93 @@ export const goalSettingsProblems = (
     chain.filter((agent) => agent.definitionId === MAIN_AGENT_DEFINITION_ID)
       .length > 1
   ) {
-    problems.push("A planner chain has exactly one main agent.");
+    add("plannerChain", "A planner chain has exactly one main agent.");
   }
   if (chain.length - 1 > MAX_CHALLENGERS) {
-    problems.push(
+    add(
+      "plannerChain",
       `A planner chain holds at most ${String(MAX_CHALLENGERS)} challengers.`,
     );
   }
+  const known = (id: string, role: AgentDefinitionView["role"]) =>
+    catalogue === undefined ||
+    catalogue.definitions.some(
+      (definition) => definition.id === id && definition.role === role,
+    );
   chain.slice(0, -1).forEach((agent, index) => {
     const name = `Challenger ${String(index + 1)}`;
+    const at = `plannerChain.${String(index)}`;
     if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
     if (!isChallengerDefinition(agent.definitionId)) {
-      problems.push(`${name} names no challenger definition.`);
+      add(`${at}.definitionId`, `${name} names no challenger definition.`);
+    } else if (!known(agent.definitionId, "challenger")) {
+      add(
+        `${at}.definitionId`,
+        `${name} names the challenger definition '${agent.definitionId}', which this target does not have.`,
+      );
     }
-    if (/[\r\n]/.test(agent.brief)) {
-      problems.push(`${name}'s brief is one line.`);
+    if (agent.brief.trim() === "") {
+      add(`${at}.brief`, `${name} needs a one-line brief.`);
+    } else if (/[\r\n]/.test(agent.brief)) {
+      add(`${at}.brief`, `${name}'s brief is one line.`);
     }
     if (agent.brief.length > MAX_BRIEF_CHARS) {
-      problems.push(
+      add(
+        `${at}.brief`,
         `${name}'s brief is over ${String(MAX_BRIEF_CHARS)} characters.`,
       );
     }
+    if (catalogue !== undefined) {
+      problems.push(
+        ...pillProblems(agent.pill, `${at}.pill`, name, catalogue.instances),
+      );
+    }
   });
-  if (last?.definitionId === MAIN_AGENT_DEFINITION_ID && last.brief !== "") {
-    problems.push("The main agent takes no brief: its brief is the round's.");
+  if (last?.definitionId === MAIN_AGENT_DEFINITION_ID) {
+    const at = `plannerChain.${String(chain.length - 1)}`;
+    if (last.brief !== "") {
+      add(
+        `${at}.brief`,
+        "The main agent takes no brief: its brief is the round's.",
+      );
+    }
+    if (catalogue !== undefined) {
+      problems.push(
+        ...pillProblems(
+          last.pill,
+          `${at}.pill`,
+          "The main agent",
+          catalogue.instances,
+        ),
+      );
+    }
   }
   if (!isWorkerDefinition(settings.defaultWorker.definitionId)) {
-    problems.push("The default worker names no worker definition.");
+    add(
+      "defaultWorker.definitionId",
+      "The default worker names no worker definition.",
+    );
+  } else if (!known(settings.defaultWorker.definitionId, "worker")) {
+    add(
+      "defaultWorker.definitionId",
+      `The default worker names the worker definition '${settings.defaultWorker.definitionId}', which this target does not have.`,
+    );
+  }
+  if (catalogue !== undefined) {
+    problems.push(
+      ...pillProblems(
+        settings.defaultWorker.pill,
+        "defaultWorker.pill",
+        "The default worker",
+        catalogue.instances,
+      ),
+      ...pillProblems(
+        settings.goalAgent,
+        "goalAgent",
+        "The goal agent",
+        catalogue.instances,
+      ),
+    );
   }
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
@@ -197,32 +361,46 @@ export const goalSettingsProblems = (
       MAX_INTENTS_PER_ROUND,
     )
   ) {
-    problems.push(
+    add(
+      "intentsPerRound",
       `Intents per round is a whole number from ${String(MIN_INTENTS_PER_ROUND)} to ${String(MAX_INTENTS_PER_ROUND)}.`,
     );
   }
   if (
     !whole(settings.endAsNotMetAfter, MIN_NOT_MET_ROUNDS, MAX_NOT_MET_ROUNDS)
   ) {
-    problems.push(
+    add(
+      "endAsNotMetAfter",
       `End as not met after is a whole number of rounds from ${String(MIN_NOT_MET_ROUNDS)} to ${String(MAX_NOT_MET_ROUNDS)}.`,
     );
   }
   if (!whole(settings.maxConcurrent, MIN_CONCURRENT, MAX_CONCURRENT)) {
-    problems.push(
+    add(
+      "maxConcurrent",
       `Intents at once is a whole number from ${String(MIN_CONCURRENT)} to ${String(MAX_CONCURRENT)}.`,
     );
   }
   return problems;
 };
 
-/** A goal's settings, or a target's goal defaults: the same record. */
-export const GoalSettings = GoalSettingsFields.check(
-  Schema.makeFilter((settings: GoalSettingsShape) => {
-    const problems = goalSettingsProblems(settings);
-    return problems.length === 0 ? undefined : problems.join(" ");
-  }),
-);
+/** The problems whose field is `path` or lies under it: a form row's own sentences. */
+export const problemsAt = (
+  problems: readonly SettingsProblem[],
+  path: string,
+): readonly string[] =>
+  problems
+    .filter((each) => each.path === path || each.path.startsWith(`${path}.`))
+    .map((each) => each.message);
+
+/**
+ * A goal's settings, or a target's goal defaults: the same record.
+ *
+ * **Shape only.** The rules ({@link goalSettingsProblems}) are not a schema check, so a save
+ * that breaks them reaches the route and is refused with every problem named
+ * (`GoalSettingsInvalid`) instead of failing the payload's decode with an empty 400, and a
+ * stored record written under older rules still reads.
+ */
+export const GoalSettings = GoalSettingsFields;
 export type GoalSettings = typeof GoalSettings.Type;
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */

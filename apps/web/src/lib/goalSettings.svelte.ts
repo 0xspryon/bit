@@ -16,6 +16,7 @@ import type {
   GoalDefaultsView,
   GoalSettings,
   GoalSettingsView,
+  SettingsProblem,
 } from "@bit/contracts";
 
 import type { Call, ServerClient } from "./client";
@@ -34,6 +35,8 @@ export interface GoalSettingsHost {
 export interface SettingsRefusal {
   readonly detail: string;
   readonly stale: boolean;
+  /** A `GoalSettingsInvalid` refusal's problems, each shown next to its field. */
+  readonly problems: readonly SettingsProblem[];
 }
 
 const UNREACHABLE = "No server answered at this address.";
@@ -124,6 +127,10 @@ export class GoalSettingsState {
         error._tag === "GoalSettingsConflict" &&
         "reason" in error &&
         error.reason === "stale",
+      problems:
+        error._tag === "GoalSettingsInvalid" && "problems" in error
+          ? (error.problems as readonly SettingsProblem[])
+          : [],
     };
   }
 
@@ -210,7 +217,7 @@ export class GoalSettingsState {
     try {
       const call = await send();
       if (call._tag === "Unreachable") {
-        this.refusal = { detail: UNREACHABLE, stale: false };
+        this.refusal = { detail: UNREACHABLE, stale: false, problems: [] };
         return false;
       }
       if (call._tag === "Refused") {

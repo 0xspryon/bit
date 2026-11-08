@@ -197,7 +197,14 @@
           void settingsState.loadGoal(app.viewTargetId, app.openGoalId);
         }}
         onedit={() => {
-          if (settingsState.saved !== "") settingsState.acknowledge();
+          // A saved line, or a refusal of the rules (its problems are the draft's own
+          // now), is put away by the next edit. A stale refusal keeps Reload.
+          if (
+            settingsState.saved !== "" ||
+            settingsState.refusal?.stale === false
+          ) {
+            settingsState.acknowledge();
+          }
         }}
       />
     {/key}

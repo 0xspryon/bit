@@ -190,3 +190,12 @@ export const BUILT_IN_GOAL_AGENT_DEFINITIONS: readonly AgentDefinitionView[] = [
     builtIn: true,
   },
 ];
+
+/**
+ * The agent definitions one target's goal settings may name. **The one lookup** every save
+ * route checks definition ids against: today the built-ins, for every target; once a target
+ * has definitions of its own (goal-loop slice 3) they join here and nowhere else.
+ */
+export const agentDefinitionsFor = (
+  _targetId: string,
+): readonly AgentDefinitionView[] => BUILT_IN_GOAL_AGENT_DEFINITIONS;

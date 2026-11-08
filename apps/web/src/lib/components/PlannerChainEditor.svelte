@@ -15,10 +15,12 @@
     MAIN_AGENT_DEFINITION_ID,
     MAX_CHALLENGERS,
     newChallenger,
+    problemsAt,
     sameModelIndices,
     type AgentDefinitionView,
     type ChainAgent,
     type HarnessInstanceView,
+    type SettingsProblem,
   } from "@bit/contracts";
   import { tick } from "svelte";
 
@@ -32,9 +34,12 @@
     definitions,
     instances,
     editable,
+    problems = [],
     onchange,
   }: {
     chain: readonly ChainAgent[];
+    /** Every problem the form marks; each row shows those under `plannerChain.<index>`. */
+    problems?: readonly SettingsProblem[];
     definitions: readonly AgentDefinitionView[];
     instances: readonly HarnessInstanceView[];
     editable: boolean;
@@ -115,6 +120,11 @@
             {instances}
             {editable}
             sameModelAs={sameModel[index] ?? []}
+            problems={problemsAt(problems, `plannerChain.${String(index)}`)}
+            briefProblems={problemsAt(
+              problems,
+              `plannerChain.${String(index)}.brief`,
+            )}
             bind:grip={grips[index]}
             onchange={(next) => replace(index, next)}
             onremove={() => remove(index)}
@@ -155,13 +165,16 @@
             {instances}
             disabled={!editable}
             warning={(sameModel.at(-1) ?? []).length > 0}
-            label="Main agent: harness, model and thinking"
+            label="Main agent harness, model and thinking"
             subject="The main agent"
             onchange={(next) =>
               replace(chain.length - 1, { ...main, pill: next })}
           />
         </span>
         <span class="last">Always last</span>
+        {#each problemsAt(problems, `plannerChain.${String(chain.length - 1)}`) as message (message)}
+          <p class="problem" role="alert">{message}</p>
+        {/each}
         {#if (sameModel.at(-1) ?? []).length > 0}
           <p class="warning">
             <IconWarning width="12" height="12" />
@@ -268,6 +281,12 @@
     gap: 6px;
     margin: 0;
     color: var(--state-fg-warning);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .problem {
+    grid-column: 2 / -1;
+    margin: 0;
+    color: var(--state-fg-danger);
     font: 400 12px/16px var(--font-sans);
   }
   .later {

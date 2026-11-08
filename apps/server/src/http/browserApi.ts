@@ -45,6 +45,7 @@ import {
   GoalMessageDraft,
   GoalRefused,
   GoalSettingsConflict,
+  GoalSettingsInvalid,
   builtInGoalSettings,
   type GoalDefaultsView,
   type GoalSettingsView,
@@ -75,6 +76,9 @@ import {
   type GoalObservationView,
   type GoalView,
   goalIsOpen,
+  goalSettingsProblems,
+  type GoalSettings,
+  type SettingsCatalogue,
   type HarnessInstanceView,
   type IntentView,
   type HostScopeLabel,
@@ -148,6 +152,7 @@ import {
   agentById,
   agentView,
   BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  agentDefinitionsFor,
   unknownAgentDetail,
 } from "../agent/registry";
 import { chooseImporterModel } from "../import/importerModel";
@@ -701,7 +706,9 @@ const settingsGoal = (
 const keepSettingsRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.catch((error) =>
-      error instanceof GoalSettingsConflict || error instanceof GoalNotFound
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalNotFound ||
+      error instanceof GoalSettingsInvalid
         ? Effect.fail(error)
         : Effect.die(error),
     ),
@@ -719,11 +726,34 @@ const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const keepConflict = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.catch((error) =>
-      error instanceof GoalSettingsConflict
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalSettingsInvalid
         ? Effect.fail(error)
         : Effect.die(error),
     ),
   );
+
+/**
+ * Refuses a settings record that breaks the settings' rules, naming every problem: the one
+ * check every save route runs (goal defaults, a goal's settings, Save as defaults), against
+ * the definitions the target may name and the harnesses this server configures.
+ */
+const checkSettings = (
+  record: string,
+  settings: GoalSettings,
+  catalogue: SettingsCatalogue,
+): Effect.Effect<void, GoalSettingsInvalid> => {
+  const problems = goalSettingsProblems(settings, catalogue);
+  return problems.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new GoalSettingsInvalid({
+          record,
+          problems,
+          detail: problems.map((problem) => problem.message).join(" "),
+        }),
+      );
+};
 
 /** The store's settings refusals, as the contract's. */
 const settingsRefusal = (targetId: string) =>
@@ -1096,6 +1126,26 @@ const fleetHandlers = HttpApiBuilder.group(
     // And the resolver holds the built harnesses — for OpenCode, a child process. One per
     // process, resolved here, for exactly the reason the two above are.
     const harnesses = yield* HarnessResolver;
+    /** Every configured harness instance as the browser sees it, ready or not. */
+    const harnessViews = (): HarnessInstanceView[] =>
+      harnesses.instances.map((listing): HarnessInstanceView => ({
+        instanceId: listing.instance.instanceId,
+        driver: listing.instance.driver,
+        displayName: listing.instance.displayName,
+        version: listing.instance.version,
+        ready: isReady(listing),
+        ...(listing.reason === undefined ? {} : { reason: listing.reason }),
+        ...(listing.setup === undefined ? {} : { setup: listing.setup }),
+        auth: listing.instance.auth,
+        isDefault: listing.isDefault,
+        defaultModel: listing.instance.defaultModel,
+        models: listing.instance.models,
+      }));
+    /** What a target's settings are checked against: its definitions, this server's harnesses. */
+    const settingsCatalogue = (targetId: string): SettingsCatalogue => ({
+      definitions: agentDefinitionsFor(targetId),
+      instances: harnessViews(),
+    });
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
     // above: it holds the fiber map for the whole process, and `main.ts` hands this layer
     // the instance the rest of the program uses rather than letting a second one be built
@@ -2040,22 +2090,7 @@ const fleetHandlers = HttpApiBuilder.group(
             config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
         }),
 
-      harnesses: () =>
-        Effect.succeed(
-          harnesses.instances.map((listing): HarnessInstanceView => ({
-            instanceId: listing.instance.instanceId,
-            driver: listing.instance.driver,
-            displayName: listing.instance.displayName,
-            version: listing.instance.version,
-            ready: isReady(listing),
-            ...(listing.reason === undefined ? {} : { reason: listing.reason }),
-            ...(listing.setup === undefined ? {} : { setup: listing.setup }),
-            auth: listing.instance.auth,
-            isDefault: listing.isDefault,
-            defaultModel: listing.instance.defaultModel,
-            models: listing.instance.models,
-          })),
-        ),
+      harnesses: () => Effect.succeed(harnessViews()),
 
       /**
        * One past attempt's transcript, asked of the harness now. This server keeps no copy.
@@ -2536,6 +2571,11 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       saveGoalDefaults: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        yield* checkSettings(
+          "defaults",
+          payload.settings,
+          settingsCatalogue(row.targetId),
+        );
         const saved = yield* keepConflict(
           withTargetStore(stores, row.targetId, (store) =>
             store
@@ -2569,6 +2609,11 @@ const fleetHandlers = HttpApiBuilder.group(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
+              yield* checkSettings(
+                params.goalId,
+                payload.settings,
+                settingsCatalogue(row.targetId),
+              );
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
                 payload.settings,
@@ -2609,6 +2654,14 @@ const fleetHandlers = HttpApiBuilder.group(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
+              // What would become the defaults is the goal's saved record: checked as any
+              // defaults save is, since every new goal will copy it.
+              const current = yield* store.goalSettings(params.goalId);
+              yield* checkSettings(
+                "defaults",
+                current.settings,
+                settingsCatalogue(row.targetId),
+              );
               return yield* store.saveGoalSettingsAsDefaults(
                 row.targetId,
                 params.goalId,

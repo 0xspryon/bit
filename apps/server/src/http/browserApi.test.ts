@@ -36,6 +36,7 @@ import { join } from "node:path";
 
 import {
   IMPORTER_MESSAGE_MAX_CHARS,
+  builtInGoalSettings,
   LIVE_HEARTBEAT_SECONDS,
   LIVE_SILENCE_LIMIT_SECONDS,
   RunRefused,
@@ -2609,6 +2610,139 @@ describe("a target's goals", () => {
       { method: "POST", body: { paused: true } },
     );
     expect(missing.status).toBe(404);
+  });
+
+  test("every settings save route refuses a record that breaks the rules, with a typed 400 naming each problem", async () => {
+    const created = await read(
+      await create(first, { title: "Settings that must be checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const instance = STUB_INSTANCE.instanceId;
+    const pill = (
+      harness: string | null,
+      model: string | null,
+      thinking: string | null,
+    ) => ({ harness, model, thinking });
+    const base = builtInGoalSettings();
+    const withChain = (challenger: object, main = base.plannerChain[0]) => ({
+      ...base,
+      plannerChain: [challenger, main],
+    });
+    const challenger = {
+      definitionId: "challenger",
+      brief: "Race two checkouts.",
+      pill: pill(null, null, null),
+    };
+    const cases: ReadonlyArray<readonly [string, object, string]> = [
+      [
+        "an unknown challenger definition",
+        withChain({ ...challenger, definitionId: "challenger-doesnotexist" }),
+        "plannerChain.0.definitionId",
+      ],
+      [
+        "an unknown worker definition",
+        {
+          ...base,
+          defaultWorker: {
+            ...base.defaultWorker,
+            definitionId: "worker-ghost",
+          },
+        },
+        "defaultWorker.definitionId",
+      ],
+      [
+        "a harness and model this server does not have, on the main agent",
+        withChain(challenger, {
+          definitionId: "main-agent",
+          brief: "",
+          pill: pill("nope", "nomodel", null),
+        }),
+        "plannerChain.1.pill",
+      ],
+      [
+        "a thinking level on a model that offers none",
+        withChain({
+          ...challenger,
+          pill: pill(instance, "scripted/other", "ultra-mega"),
+        }),
+        "plannerChain.0.pill",
+      ],
+      [
+        "a thinking level the model does not offer",
+        { ...base, goalAgent: pill(instance, "scripted/model", "ultra-mega") },
+        "goalAgent",
+      ],
+      [
+        "a challenger with no brief",
+        withChain({ ...challenger, brief: "" }),
+        "plannerChain.0.brief",
+      ],
+    ];
+    for (const [what, settings, path] of cases) {
+      for (const route of [
+        `/targets/${first}/goal-defaults`,
+        `/targets/${first}/goals/${goalId}/settings`,
+      ]) {
+        const refused = await read(
+          await signedIn(route, {
+            method: "PUT",
+            body: { settings, version: route.endsWith("defaults") ? 0 : 1 },
+          }),
+        );
+        expect([what, route, refused.status]).toEqual([what, route, 400]);
+        expect(refused.body["_tag"]).toBe("GoalSettingsInvalid");
+        const problems = refused.body["problems"] as ReadonlyArray<{
+          path: string;
+          message: string;
+        }>;
+        expect([what, problems.map((problem) => problem.path)]).toEqual([
+          what,
+          [path],
+        ]);
+        expect(String(refused.body["detail"])).toBe(problems[0]?.message ?? "");
+      }
+    }
+    // Nothing was written: the defaults are still the built-in ones, never saved.
+    const defaults = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(defaults.body["version"]).toBe(0);
+
+    // A valid record on a real harness, model and thinking level is saved.
+    const valid = withChain({
+      ...challenger,
+      pill: pill(instance, "scripted/model", "high"),
+    });
+    const saved = await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+      method: "PUT",
+      body: { settings: valid, version: 1 },
+    });
+    expect(saved.status).toBe(200);
+
+    // Save as defaults checks the goal's stored record, which a database edit broke.
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(
+          withChain({ ...challenger, definitionId: "challenger-gone" }),
+        ),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const asDefaults = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: { goalVersion: 2, defaultsVersion: 0 },
+        },
+      ),
+    );
+    expect(asDefaults.status).toBe(400);
+    expect(asDefaults.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(asDefaults.body["record"]).toBe("defaults");
   });
 
   test("the briefing ceiling is readable, and is the server's configured one", async () => {
