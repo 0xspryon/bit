@@ -711,7 +711,7 @@ export const mockHarnesses = (): HarnessInstanceView[] => [
         optionDescriptors: [
           {
             id: "variant",
-            label: "Reasoning",
+            label: "Thinking",
             type: "select",
             options: [
               { id: "default", label: "Default", isDefault: true },

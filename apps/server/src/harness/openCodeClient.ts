@@ -278,7 +278,8 @@ export const OPENCODE_VARIANT_OPTION = "variant";
  * OpenCode's own composer labels a variant with its raw id, and the ids are minted from
  * provider *reasoning* support (`core/src/variant.ts` builds them out of
  * `ConfigProvider.Reasoning`: the effort ladder, or a `none`/`thinking` toggle), which is
- * what makes "Reasoning" an honest label for the descriptor rather than an interpretation.
+ * what makes "Thinking" (A6 D6's word for it) an honest label for the descriptor rather
+ * than an interpretation.
  *
  * An id this map does not know is shown **verbatim**. A provider that mints a variant for
  * something other than reasoning would therefore read as itself rather than being dressed
@@ -405,7 +406,7 @@ const openCodeModelView = (
   if (variants.length === 0) return { id, ...limit };
   const descriptor: ModelOptionDescriptor = {
     id: OPENCODE_VARIANT_OPTION,
-    label: "Reasoning",
+    label: "Thinking",
     type: "select",
     options: [
       // The way back to the model's own behaviour, and OpenCode's own spelling for it:

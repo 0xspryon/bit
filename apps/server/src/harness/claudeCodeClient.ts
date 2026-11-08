@@ -246,7 +246,7 @@ export const CLAUDE_CODE_EFFORT_OPTION = "effort";
  */
 const CLAUDE_CODE_EFFORT: ModelOptionDescriptor = {
   id: CLAUDE_CODE_EFFORT_OPTION,
-  label: "Reasoning",
+  label: "Thinking",
   type: "select",
   options: [
     // Absence is how the SDK is told "your default", so this choice is dropped at the

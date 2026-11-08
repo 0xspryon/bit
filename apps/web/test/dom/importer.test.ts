@@ -616,7 +616,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
     const dialog = document.querySelector('[role="dialog"]');
     // D6's third column: the descriptor's label and its harness id, every choice, the
     // default marked, and the sentence about what is sent.
-    expect(dialog?.textContent).toContain("Reasoning");
+    expect(dialog?.textContent).toContain("Thinking");
     expect(dialog?.textContent).toContain("variant");
     const rows = [
       ...(dialog?.querySelectorAll<HTMLButtonElement>(".option-row") ?? []),

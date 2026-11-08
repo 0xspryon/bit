@@ -77,7 +77,7 @@ export const STUB_INSTANCE: HarnessInstance = {
       optionDescriptors: [
         {
           id: "effort",
-          label: "Reasoning",
+          label: "Thinking",
           type: "select",
           options: [
             { id: "default", label: "Default", isDefault: true },

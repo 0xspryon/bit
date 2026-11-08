@@ -744,7 +744,7 @@ export const harnessInstance = (
       optionDescriptors: [
         {
           id: "effort",
-          label: "Reasoning",
+          label: "Thinking",
           type: "select" as const,
           options: [
             { id: "default", label: "Default", isDefault: true },

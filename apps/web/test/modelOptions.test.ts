@@ -30,7 +30,7 @@ import { FakeServer, harnessInstance, ok } from "./fakeServer";
 /** `effort`, with a default and two levels. The shape both harnesses report. */
 const effort: ModelOptionDescriptor = {
   id: "effort",
-  label: "Reasoning",
+  label: "Thinking",
   type: "select",
   options: [
     { id: "default", label: "Default", isDefault: true },

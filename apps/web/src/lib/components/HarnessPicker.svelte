@@ -34,10 +34,10 @@
    * not need windowing, and running one prompt on several models at once is a different
    * feature with its own provenance questions.
    */
-  import Badge from "./Badge.svelte";
   import HarnessChoice from "./HarnessChoice.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
   import { IconAngleDown } from "../icons";
+  import { harnessShortName, thinkingSegment } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -52,6 +52,10 @@
    * than nothing.
    */
   let active = $derived(app.pickedInstance);
+  /** The pill's third segment: the run's thinking level, when the model offers one. */
+  let thinking = $derived(
+    thinkingSegment(app.modelDescriptors, app.pickedModelOptions),
+  );
 
   /**
    * Tab wraps inside the panel; the arrows belong to the columns.
@@ -93,8 +97,16 @@
     onclick={() => app.togglePicker()}
   >
     {#if active !== undefined}
-      <Badge name={active.displayName} size={16} />
+      <!-- The model pill (A6): harness › model › thinking. -->
+      <span class="trigger-harness mono"
+        >{harnessShortName(active.driver, active.displayName)}</span
+      >
+      <span class="trigger-sep" aria-hidden="true">›</span>
       <span class="trigger-model mono">{app.effectiveModel}</span>
+      {#if thinking !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{thinking}</span>
+      {/if}
     {:else}
       <span class="trigger-model">No harness</span>
     {/if}
@@ -189,6 +201,15 @@
   .trigger:hover {
     background: var(--overlay-hover);
     color: var(--text-base);
+  }
+  .trigger-harness,
+  .trigger-thinking {
+    flex: none;
+    color: var(--text-muted);
+  }
+  .trigger-sep {
+    flex: none;
+    color: var(--icon-muted);
   }
   .trigger-model {
     min-width: 0;
