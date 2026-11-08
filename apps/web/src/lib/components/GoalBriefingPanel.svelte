@@ -25,12 +25,39 @@
    * seam, so it is an approximation of what a provider will charge for — an honest one,
    * because it is visibly not a token count rather than a token count that is quietly
    * wrong.
+   *
+   * **Copy** (A9 H5; slice 4a fix 1, L2) copies the rendered text as it stands, and a status
+   * line says what happened: copied, with the count, or refused — the clipboard needs a
+   * secure context and the browser's leave — with what to do instead.
    */
+  import Button from "./Button.svelte";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
 
   let briefing = $derived(app.goalBriefing);
+  /** What the last Copy did, said under the header until the next one. */
+  let copyStatus = $state<"" | "copied" | "failed">("");
+  let copiedChars = $state(0);
+  const copy = (): void => {
+    if (briefing === undefined) return;
+    const text = briefing.rendered;
+    const clipboard =
+      typeof navigator === "undefined" ? undefined : navigator.clipboard;
+    if (clipboard === undefined) {
+      copyStatus = "failed";
+      return;
+    }
+    clipboard.writeText(text).then(
+      () => {
+        copiedChars = text.length;
+        copyStatus = "copied";
+      },
+      () => {
+        copyStatus = "failed";
+      },
+    );
+  };
   /** Thousands separators: a six-figure character count is unreadable without them. */
   let number = new Intl.NumberFormat();
   /**
@@ -60,7 +87,18 @@
           ? ""
           : ` (${String(usedPercent)}%)`}
       </span>
+      <Button size="sm" variant="outline" onclick={copy}>Copy</Button>
     {/if}
+    <span
+      class={["copy-status", copyStatus === "failed" && "error"]}
+      role="status"
+    >
+      {copyStatus === "copied"
+        ? `Copied the briefing: ${number.format(copiedChars)} characters.`
+        : copyStatus === "failed"
+          ? "Couldn't copy: this browser refused the clipboard. Select the text below and copy it instead."
+          : ""}
+    </span>
   </div>
 
   <p class="hint">
@@ -142,7 +180,16 @@
     text-transform: uppercase;
     color: var(--text-faint);
   }
+  .copy-status {
+    flex-basis: 100%;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .copy-status:empty {
+    display: contents;
+  }
   .size {
+    margin-left: auto;
     font-size: 12px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
