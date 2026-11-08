@@ -13,6 +13,7 @@
    *   archived, so they arrive with them, slices 4 and 5.
    */
   import { builtInDefinition, roleSpec } from "@bit/prompts";
+  import { tick } from "svelte";
 
   import { definitionSearchText, matchesSearch } from "../promptEditor";
 
@@ -51,6 +52,30 @@
     ),
   );
   let targetName = $derived(app.selected?.name ?? app.viewTargetId);
+  /**
+   * A row action (Reset to built-in, Use bit's new text), then focus back on that row's
+   * name: the button it was pressed on goes away with the state it offered, and focus
+   * would otherwise fall to the page body (slice 3 review 2, L-c).
+   */
+  const resetRow = async (
+    id: string,
+    version: number,
+    parts?: Parameters<typeof prompts.resetFromIndex>[4],
+  ): Promise<void> => {
+    await prompts.resetFromIndex(
+      app.viewTargetId,
+      "definition",
+      id,
+      version,
+      parts,
+    );
+    await tick();
+    document
+      .querySelector<HTMLElement>(
+        `li[data-definition="${CSS.escape(id)}"] .name a`,
+      )
+      ?.focus();
+  };
 </script>
 
 <div class="page">
@@ -137,13 +162,8 @@
                       loading={prompts.indexBusy ===
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
-                      onclick={() =>
-                        void prompts.resetFromIndex(
-                          app.viewTargetId,
-                          "definition",
-                          row.id,
-                          row.version,
-                        )}>Reset to built-in</Button
+                      onclick={() => void resetRow(row.id, row.version)}
+                      >Reset to built-in</Button
                     >
                   </span>
                 {:else if row.state === "changed"}
@@ -160,9 +180,7 @@
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
                       onclick={() =>
-                        void prompts.resetFromIndex(
-                          app.viewTargetId,
-                          "definition",
+                        void resetRow(
                           row.id,
                           row.version,
                           changedParts(row.parts),

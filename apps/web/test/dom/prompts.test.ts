@@ -180,6 +180,8 @@ describe("Target settings › Agents (A10 T2)", () => {
     expect(fake.calls.filter((call) => call.method === "prompts").length).toBe(
       reads + 1,
     );
+    // Focus goes back to the row's name, not the page body (review 2, L-c).
+    expect(document.activeElement?.textContent).toBe("importer");
   });
 
   test("a row action over a version saved since says so in the editor's words (L10)", async () => {
@@ -211,6 +213,8 @@ describe("Target settings › Agents (A10 T2)", () => {
     expect(text()).toContain(
       "This was saved in another tab since you opened it",
     );
+    // A refused action keeps the keyboard on the row too (review 2, L-c).
+    expect(document.activeElement?.textContent).toBe("importer");
   });
 
   test("a row that can't be read says so and offers Reset, over its version (L3)", async () => {
