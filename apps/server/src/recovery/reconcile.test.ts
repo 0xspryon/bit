@@ -2219,3 +2219,212 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
     ).toBe("settled");
   });
 });
+
+describe("the startup sweep and this process's own rounds (slice 4a review 3, carried into 4b)", () => {
+  const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET };
+  const CHAIN = {
+    plannerChain: [
+      {
+        definitionId: "challenger",
+        brief: "Narrow it.",
+        pill: { harness: "opencode", model: "m", thinking: null },
+      },
+      {
+        definitionId: "main-agent",
+        brief: "",
+        pill: { harness: null, model: null, thinking: null },
+      },
+    ],
+    intentsPerRound: 2,
+    requireApproval: false,
+    endAsNotMetAfter: 2,
+    defaultWorker: {
+      definitionId: "worker",
+      pill: { harness: "opencode", model: "m", thinking: null },
+    },
+  };
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+  });
+  const openChainRound = (
+    store: ObservationStore["Service"],
+    goalId: string,
+    roundId: string,
+  ) =>
+    store.openRound(HOST, {
+      goalId,
+      roundId,
+      budget: 2,
+      harnessInstanceId: null,
+      providerId: null,
+      modelId: null,
+      harnessSessionId: null,
+      chain: CHAIN,
+    });
+  /** Runs a body with scripted answers, collecting the sessions the sweep ended. */
+  const withEnds = <A, E>(
+    path: string,
+    answers: Readonly<Record<string, HarnessObservedStatus>>,
+    ended: string[],
+    use: (
+      store: ObservationStore["Service"],
+    ) => Effect.Effect<
+      A,
+      E,
+      ObservationStore | HarnessSessionStatus | McpCredentials
+    >,
+  ): Promise<A> =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ObservationStore.layer(path),
+              HarnessSessionStatus.fromAnswers(answers, ended),
+              McpCredentials.layer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+  test("4b: a chain round whose stage the harness reports live is ended and settled uncertain, and its note waits for the next round", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* store.sendNote(goalAgent("goal-1"), {
+          operationId: "op-note",
+          text: "Try the export route.",
+          intentIds: [],
+        });
+        yield* openChainRound(store, "goal-1", "rnd-chain");
+        yield* store.startStage("rnd-chain", 1, {
+          harnessSessionId: "ses_stage_1",
+          instanceId: "opencode",
+          providerId: "p",
+          modelId: "m",
+          thinking: null,
+          message: "stage 1",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+      }),
+    );
+    // A restart: OpenCode outlived bit, so the stage's session still has a turn in flight.
+    const outcome = await withEnds(
+      path,
+      { ses_stage_1: "running" },
+      ended,
+      (store) =>
+        Effect.gen(function* () {
+          const swept = yield* reconcileRunningRounds();
+          return {
+            swept,
+            round: yield* store.loadRound("rnd-chain"),
+            stages: yield* store.roundStages("rnd-chain"),
+            notes: yield* store.plannerNotes("goal-1"),
+            next: yield* Effect.result(
+              openChainRound(store, "goal-1", "rnd-next"),
+            ),
+            nextNotes: yield* store.roundNotes("rnd-next"),
+          };
+        }),
+    );
+    expect(ended).toEqual(["ses_stage_1"]);
+    expect(outcome.swept[0]?.observed).toBe("running");
+    expect(outcome.round?.status).toBe("uncertain");
+    expect(outcome.round?.writeFence).toBe(1);
+    expect(outcome.stages.map((stage) => stage.status)).toEqual([
+      "interrupted",
+      "not_run",
+    ]);
+    // The goal is free: Plan next opens a round again.
+    expect(outcome.next._tag).toBe("Success");
+    // The note the swept round took is still waiting, and the next round took it.
+    expect(outcome.notes.map((note) => note.state)).toEqual(["waiting"]);
+    expect(outcome.nextNotes.map((note) => note.number)).toEqual([1]);
+  });
+
+  test("4a: a round this process opened while the sweep ran, and a steer queued into it, are left alone", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-old");
+        yield* store.queueRoundSteer(goalAgent("goal-1"), {
+          operationId: "op-old",
+          roundId: "rnd-old",
+          urgency: "queued",
+          messageId: "msg-old",
+          directive: "An old steer.",
+        });
+      }),
+    );
+    await Bun.sleep(5);
+    const processStartedAt = Date.now();
+    await Bun.sleep(5);
+    const outcome = await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        // This process opens a round on another goal and queues a steer into it while
+        // its own sweep has not run yet.
+        yield* store.openGoal(HOST, {
+          operationId: "op-goal-2",
+          goalId: "goal-2",
+          title: "A second goal.",
+        });
+        yield* openChainRound(store, "goal-2", "rnd-new");
+        yield* store.queueRoundSteer(goalAgent("goal-2"), {
+          operationId: "op-new",
+          roundId: "rnd-new",
+          urgency: "queued",
+          messageId: "msg-new",
+          directive: "A fresh steer.",
+        });
+        const swept = yield* reconcileRunningRounds({
+          startedBefore: processStartedAt,
+        });
+        return {
+          swept: swept.map((entry) => entry.round.roundId),
+          old: yield* store.loadRound("rnd-old"),
+          fresh: yield* store.loadRound("rnd-new"),
+          oldSteers: yield* store.roundSteers("rnd-old"),
+          freshSteers: yield* store.roundSteers("rnd-new"),
+        };
+      }),
+    );
+    expect(outcome.swept).toEqual(["rnd-old"]);
+    expect(outcome.old?.status).toBe("uncertain");
+    expect(outcome.fresh?.status).toBe("running");
+    expect(outcome.oldSteers.map((steer) => steer.state)).toEqual([
+      "not_delivered",
+    ]);
+    expect(outcome.freshSteers.map((steer) => steer.state)).toEqual(["queued"]);
+  });
+
+  test("4a: a round this process is driving is never swept, whatever its start time", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-driven");
+      }),
+    );
+    const outcome = await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        const swept = yield* reconcileRunningRounds({
+          driving: new Set(["rnd-driven"]),
+        });
+        return { swept, round: yield* store.loadRound("rnd-driven") };
+      }),
+    );
+    expect(outcome.swept).toEqual([]);
+    expect(outcome.round?.status).toBe("running");
+  });
+});

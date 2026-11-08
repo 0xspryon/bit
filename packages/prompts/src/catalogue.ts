@@ -453,10 +453,13 @@ export const importerResumeMessage = (
     operatorMessage: message,
   });
 
-/** The goal agent's opening, with the operator's first message after the tag. */
+/**
+ * The goal agent's opening, with the operator's first message after the tag — or, with no
+ * `message`, the opening alone (a message of bit's follows it: Answer's brief, slice 4b).
+ */
 export const goalOpeningMessage = (
   template: PromptTemplate,
-  input: GoalOpeningInput & { readonly message: string },
+  input: GoalOpeningInput & { readonly message?: string | undefined },
 ): string =>
   wrapBitMessage({
     kind: "goal-agent.opening",
@@ -468,10 +471,10 @@ export const goalOpeningMessage = (
     operatorMessage: input.message,
   });
 
-/** The first message into a goal session this process resumed. */
+/** The first message into a goal session this process resumed; `message` as the opening's. */
 export const goalResumeMessage = (
   template: PromptTemplate,
-  message: string,
+  message?: string,
 ): string =>
   wrapBitMessage({
     kind: "goal-agent.resume",

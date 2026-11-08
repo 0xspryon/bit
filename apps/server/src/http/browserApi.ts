@@ -43,6 +43,8 @@ import {
   GoalBriefingRefused,
   GoalNotFound,
   GoalMessageDraft,
+  PlannerQuestionRefused,
+  type GoalPlannerChannelsView,
   GoalRefused,
   GoalSettingsConflict,
   PromptConflict,
@@ -88,6 +90,7 @@ import {
   type IntentView,
   type HostScopeLabel,
   type PlanRoundView,
+  type RoundNoteView,
   type ScopeEntry,
   type ScopeImportView,
   type ScopeState,
@@ -150,6 +153,7 @@ import {
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { StoredStage } from "../persistence/chainStore";
 import {
+  answerQuestionMessage,
   briefRevision,
   isCustomChallengerId,
   renderScopeBlock,
@@ -164,6 +168,7 @@ import {
 import {
   agentDefinitionsFor,
   briefDetail,
+  briefText,
   checkBriefDraft,
   checkDefinitionDraft,
   customDetail,
@@ -687,6 +692,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
     observations: goal.observationCount,
   },
   intentStatus: goal.intentStatus,
+  openPlannerQuestions: goal.openPlannerQuestions,
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
@@ -1076,9 +1082,11 @@ const planRoundView = (
     readonly stages: readonly StoredStage[];
     readonly closed: number;
     readonly steers?: readonly StoredSteer[] | undefined;
+    readonly notes?: readonly RoundNoteView[] | undefined;
   } = { number: 0, stages: [], closed: 0 },
 ): PlanRoundView => ({
   number: extra.number,
+  notes: extra.notes ?? [],
   steers: (extra.steers ?? []).map((steer) => ({
     messageId: steer.messageId,
     directive: steer.directive,
@@ -1126,6 +1134,19 @@ const planRoundView = (
   endedAt: round.endedAt,
 });
 
+/** A goal's planner questions and notes, newest first (goal-loop slice 4b). */
+const plannerChannelsView = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.map(
+    Effect.all({
+      questions: store.plannerQuestions(goalId),
+      notes: store.plannerNotes(goalId),
+    }),
+    (read): GoalPlannerChannelsView => ({ goalId, ...read }),
+  );
+
 /**
  * A goal's rounds as views: each with its number, its stages (with what each saved) and how
  * many drafts its main agent closed. `rounds` is newest first, as the store reads them.
@@ -1144,10 +1165,12 @@ const roundViews = (
           stages.length === 0 ? [] : yield* store.roundDrafts(round.roundId);
         const steers =
           stages.length === 0 ? [] : yield* store.roundSteers(round.roundId);
+        const notes = yield* store.roundNotes(round.roundId);
         const view = planRoundView(round, {
           number: rounds.length - index,
           stages,
           steers,
+          notes,
           closed: intents.filter(
             (intent) => intent.closure?.roundId === round.roundId,
           ).length,
@@ -3980,6 +4003,131 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: row.targetId,
           goalId: params.goalId,
         });
+      }),
+
+      /** Answers the goal agent's question (goal-loop slice 4b): its dock in the goal chat. */
+      answerGoalQuestion: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* conversations.answerQuestion({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          questionId: params.questionId,
+          answers: payload.answers,
+        });
+      }),
+
+      /** Dismisses the goal agent's question: it is told the operator declined. */
+      dismissGoalQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* conversations.dismissQuestion({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          questionId: params.questionId,
+        });
+      }),
+
+      /** One goal's planner questions and notes, newest first (goal-loop slice 4b, H1). */
+      plannerChannels: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          plannerChannelsView(store, params.goalId),
+        ).pipe(Effect.orDie);
+      }),
+
+      /**
+       * Answer on a planner question (H1): the "Answer the planner's question" brief, as this
+       * target has it, goes to the goal agent, which records the answer the operator confirms.
+       * V2(slice 6): a goal with several sessions sends it into a NEW goal-agent session, as
+       * the design says; until then it goes into the current conversation, opening one if
+       * none is open. Nothing is recorded as answered here.
+       */
+      answerPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (!goalIsOpen(goal.status)) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "goal_ended",
+            detail: `goal ${params.goalId} is ${goal.status}; nothing is asked or answered under an ended goal`,
+          });
+        }
+        const read = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.all({
+            questions: store.plannerQuestions(params.goalId),
+            template: briefText(store, row.targetId, "answer-question"),
+          }),
+        ).pipe(Effect.orDie);
+        const question = read.questions.find(
+          (candidate) => candidate.questionId === params.questionId,
+        );
+        if (question === undefined) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "unknown_question",
+            detail: `goal ${params.goalId} has no planner question ${params.questionId}`,
+          });
+        }
+        if (question.state !== "open") {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "not_open",
+            detail: `planner question #${String(question.number)} is ${question.state}; Reopen it first to answer it again`,
+          });
+        }
+        return yield* conversations.send({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          bitMessage: true,
+          text: answerQuestionMessage(read.template, {
+            questionId: question.questionId,
+            question: question.question,
+            suggestedAnswers: question.suggestedAnswers,
+            why: question.why,
+          }),
+        });
+      }),
+
+      /** Reopen on an answered planner question (H1e): open again, its answer kept. */
+      reopenPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (!goalIsOpen(goal.status)) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "goal_ended",
+            detail: `goal ${params.goalId} is ${goal.status}; an ended goal's questions are not reopened`,
+          });
+        }
+        const reopened = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.result(
+            store.reopenQuestion({
+              targetId: row.targetId,
+              goalId: params.goalId,
+              questionId: params.questionId,
+              callerScope: operatorScope(row.targetId),
+            }),
+          ),
+        ).pipe(Effect.orDie);
+        if (reopened._tag === "Failure") {
+          const failure = reopened.failure;
+          if (failure._tag === "ChannelWriteRefused") {
+            return yield* new PlannerQuestionRefused({
+              questionId: params.questionId,
+              reason:
+                failure.reason === "unknown_question"
+                  ? "unknown_question"
+                  : "not_answered",
+              detail: failure.detail,
+            });
+          }
+          return yield* Effect.die(failure);
+        }
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          plannerChannelsView(store, params.goalId),
+        ).pipe(Effect.orDie);
       }),
 
       /**

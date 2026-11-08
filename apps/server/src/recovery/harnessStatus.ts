@@ -92,6 +92,17 @@ export class HarnessSessionStatus extends Context.Service<
       harnessSessionId: string | null,
       harnessInstanceId: string | null,
     ) => Effect.Effect<HarnessSessionReport>;
+    /**
+     * Ends a session a dead process left running in the harness (slice 4a review 3's
+     * carry-over, 4b): its turn is interrupted and the session ended, so nothing of it runs
+     * on with authority nobody holds. Never fails: answers what it managed, in a sentence
+     * for the sweep's log line. For a planner stage only — a chain round left running has
+     * no fiber to continue it.
+     */
+    readonly end: (
+      harnessSessionId: string,
+      harnessInstanceId: string | null,
+    ) => Effect.Effect<string>;
   }
 >()("bit/recovery/HarnessSessionStatus") {
   /**
@@ -139,7 +150,37 @@ export class HarnessSessionStatus extends Context.Service<
     HarnessSessionStatus,
     Effect.gen(function* () {
       const resolver = yield* HarnessResolver;
+      const end = Effect.fn("HarnessSessionStatus.end")(function* (
+        harnessSessionId: string,
+        harnessInstanceId: string | null,
+      ) {
+        const resolved = yield* Effect.result(
+          resolver.resolve(harnessInstanceId ?? undefined),
+        );
+        if (
+          resolved._tag === "Failure" ||
+          (harnessInstanceId !== null &&
+            resolved.success.instance.instanceId !== harnessInstanceId)
+        ) {
+          return `no harness here holds instance '${harnessInstanceId ?? "default"}', so session ${harnessSessionId} could not be ended`;
+        }
+        const harness = resolved.success.harness;
+        const interrupted = yield* Effect.result(
+          harness
+            .interruptSession(harnessSessionId)
+            .pipe(Effect.timeout("10 seconds")),
+        );
+        // A ref this process never handed out: OpenCode empties and interrupts the session
+        // anyway; Claude Code holds no CLI for it, so there is nothing of it running here.
+        const ended = yield* Effect.result(
+          harness
+            .endSession({ id: harnessSessionId })
+            .pipe(Effect.timeout("10 seconds")),
+        );
+        return `session ${harnessSessionId}: interrupt ${interrupted._tag === "Success" ? String(interrupted.success) : `failed (${interrupted.failure.message})`}, end ${ended._tag === "Success" ? "done" : `failed (${ended.failure.message})`}`;
+      });
       return HarnessSessionStatus.of({
+        end,
         of: Effect.fn("HarnessSessionStatus.of")(
           function* (harnessSessionId, harnessInstanceId) {
             if (harnessSessionId === null || harnessSessionId === "") {
@@ -227,10 +268,17 @@ export class HarnessSessionStatus extends Context.Service<
    */
   static readonly fromAnswers = (
     answers: Readonly<Record<string, HarnessObservedStatus>>,
+    /** Collects the sessions `end` was asked to end, for a test to read. */
+    ended?: string[],
   ) =>
     Layer.succeed(
       HarnessSessionStatus,
       HarnessSessionStatus.of({
+        end: (harnessSessionId) =>
+          Effect.sync(() => {
+            ended?.push(harnessSessionId);
+            return `scripted end of session ${harnessSessionId}`;
+          }),
         // The instance is accepted and ignored: a scripted answer is keyed by session id,
         // and a test that wants the foreign-instance branch wants the live layer.
         of: (harnessSessionId) =>

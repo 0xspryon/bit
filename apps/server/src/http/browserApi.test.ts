@@ -1662,8 +1662,10 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
       "planner-round",
+      "planner-notes",
       "challenger-stage",
       "worker-attempt",
+      "answer-question",
     ]);
   });
 
@@ -1808,8 +1810,8 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     for (const path of [
       `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
       `/targets/${targetId}/prompts/definitions/quota-probe`,
-      `/targets/${targetId}/prompts/briefs/planner-notes`,
       `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
+      `/targets/${targetId}/prompts/briefs/resume-after-pause`,
     ]) {
       const brief = path.includes("/briefs/");
       const responses = [
@@ -3744,6 +3746,7 @@ describe("what a goal refusal is allowed to claim", () => {
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
+    openPlannerQuestions: 0,
     intentStatus: {
       proposed: 0,
       open: 0,
