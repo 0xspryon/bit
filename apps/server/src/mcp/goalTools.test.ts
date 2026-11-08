@@ -128,6 +128,8 @@ const script: {
   openGate: Promise<void> | undefined;
   /** Resolved the first time `openRound` is entered, before it parks. */
   openEntered: (() => void) | undefined;
+  /** When true, a live round's challengers run: the stub answers `queued` (fix 2). */
+  queued?: boolean;
 } = {
   live: true,
   roundId: ROUND,
@@ -168,6 +170,14 @@ const planning = Layer.succeed(
         });
         const fresh = !deliveredIds.has(input.messageId);
         deliveredIds.add(input.messageId);
+        if (script.queued === true)
+          return {
+            _tag: "queued" as const,
+            roundId: script.roundId,
+            targetId: TARGET,
+            goalId: input.goalId,
+            delivered: fresh,
+          };
         return {
           _tag: "steered" as const,
           roundId: script.roundId,
@@ -602,6 +612,34 @@ describe("steering the planner", () => {
      */
     expect(JSON.stringify(event?.payload)).not.toContain("admin console");
     expect(JSON.stringify(event?.payload)).toContain("queued");
+  });
+
+  test("a queued steer answers queued and not delivered, and the tool writes no steered record (fix 2)", async () => {
+    script.live = true;
+    script.queued = true;
+    asked.steers.length = 0;
+    const before = await readStore((store) => store.currentEventSequence);
+    try {
+      const outcome = await callGoal("steer_planner", {
+        operation_id: "op-steer-queued",
+        directive: "Look at the refund path first.",
+      });
+      expect(outcome.isError).toBe(false);
+      expect(outcome.data["how"]).toBe("queued");
+      expect(outcome.data["steer_state"]).toBe("queued");
+      // Not reached the planner yet, and maybe never: never `true` here.
+      expect(outcome.data["delivered"]).toBe(false);
+      expect(outcome.data["round_number"]).toBeGreaterThanOrEqual(1);
+      expect(asked.steers).toHaveLength(1);
+      // The queue writes its own row, receipt and event (the supervisor's store call, not
+      // stubbed here); the tool adds no `plan.round.steered` of its own.
+      const events = await readStore((store) => store.eventsAfter(before));
+      expect(
+        events.filter((event) => event.kind === "plan.round.steered"),
+      ).toHaveLength(0);
+    } finally {
+      script.queued = false;
+    }
   });
 
   test("an explicit preemptive steer says so in the record", async () => {

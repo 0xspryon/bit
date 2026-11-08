@@ -343,6 +343,10 @@ export const SteerPlannerOutcome = Schema.Struct({
    * than the message id alone: a retry replays what the id already did — whether that was a
    * steer into a live round or a round opened carrying the directive — and `how` and
    * `round_id` are the first call's answer.
+   *
+   * **Always false for `queued`** (fix 2): a queued directive has not reached the planner
+   * yet, and may never — `steer_state` says what became of it. Read live, a `true` there
+   * was taken by the goal agent for "delivered to the main agent".
    */
   delivered: Schema.Boolean,
   /**
@@ -1111,7 +1115,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   how: "queued" as const,
                   steer_state: "queued" as const,
                   urgency,
-                  delivered: steered.delivered,
+                  // Not delivered yet: it waits for the main agent (see the field's doc).
+                  delivered: false,
                   recorded: true,
                 };
               }
