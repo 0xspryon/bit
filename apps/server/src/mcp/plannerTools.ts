@@ -60,7 +60,8 @@ import {
   type OpenQuestion,
 } from "@bit/contracts";
 import { Context, Effect, Layer, Schema } from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import { Tool } from "effect/ai";
+import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
 import { openQuestionsOf } from "../briefing/briefing";
@@ -583,14 +584,15 @@ export const ListHarnesses = Tool.make("list_harnesses", {
  * and is not reachable: it is on the worker endpoint, which refuses a round credential at
  * the door.
  */
-export const PlannerToolkit = Toolkit.make(
-  AddIntent,
-  RecordRoundDisposition,
-  ListIntents,
-  ListObservations,
-  ListOpenQuestions,
-  ListHarnesses,
-);
+// Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+export const PlannerToolkit = roleToolkit("main", {
+  add_intent: AddIntent,
+  record_round_disposition: RecordRoundDisposition,
+  list_intents: ListIntents,
+  list_observations: ListObservations,
+  list_open_questions: ListOpenQuestions,
+  list_harnesses: ListHarnesses,
+});
 
 /* ── Handlers ────────────────────────────────────────────────────────────────── */
 
@@ -833,147 +835,157 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     const stores = yield* TargetStores;
     const harnesses = yield* PlannerHarnesses;
 
-    return PlannerToolkit.of({
-      add_intent: Effect.fn("add_intent")(function* (input) {
-        const caller = yield* roundCaller();
-        const added = yield* onCallersStore(stores, caller.targetId, (store) =>
-          store.addRoundIntent(caller, {
-            operationId: input.operation_id,
-            goalId: caller.goalId,
-            // Derived, never minted. See `derivedIntentId` for why a fresh id would
-            // make every retry a conflict.
-            intentId: derivedIntentId(caller.callerScope, input.operation_id),
-            question: input.question,
-            anchorObservationIds: input.anchor_observation_ids,
-            addressesDimension: input.addresses_dimension,
-            // Forwarded only when present, so an absent suggestion stays absent in the
-            // store rather than becoming an empty opinion.
-            ...(input.suggested_instance_id === undefined
-              ? {}
-              : { suggestedInstanceId: input.suggested_instance_id }),
-            ...(input.suggested_model === undefined
-              ? {}
-              : { suggestedModel: input.suggested_model }),
-            ...(input.suggested_model_options === undefined
-              ? {}
-              : { suggestedModelOptions: input.suggested_model_options }),
-          }),
-        );
-        return {
-          intent_id: added.intentId,
-          goal_id: added.goalId,
-          anchored_to: added.anchoredTo,
-          addresses_dimension_id: added.addressesDimensionId,
-          top_level: added.topLevel,
-          replayed: added.replayed,
-          budget: added.budget,
-          intents_added: added.intentsAdded,
-          intents_remaining: Math.max(0, added.budget - added.intentsAdded),
-        };
-      }),
-
-      record_round_disposition: Effect.fn("record_round_disposition")(
-        function* (input) {
+    return PlannerToolkit.of(
+      // Held to the role list at run time too: a handler not listed, or a listed tool
+      // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+      roleHandlers("main", {
+        add_intent: Effect.fn("add_intent")(function* (input) {
           const caller = yield* roundCaller();
-          const recorded = yield* onCallersStore(
+          const added = yield* onCallersStore(
             stores,
             caller.targetId,
             (store) =>
-              store.recordRoundDisposition(
-                caller,
-                input.disposition,
-                input.rationale,
-              ),
+              store.addRoundIntent(caller, {
+                operationId: input.operation_id,
+                goalId: caller.goalId,
+                // Derived, never minted. See `derivedIntentId` for why a fresh id would
+                // make every retry a conflict.
+                intentId: derivedIntentId(
+                  caller.callerScope,
+                  input.operation_id,
+                ),
+                question: input.question,
+                anchorObservationIds: input.anchor_observation_ids,
+                addressesDimension: input.addresses_dimension,
+                // Forwarded only when present, so an absent suggestion stays absent in the
+                // store rather than becoming an empty opinion.
+                ...(input.suggested_instance_id === undefined
+                  ? {}
+                  : { suggestedInstanceId: input.suggested_instance_id }),
+                ...(input.suggested_model === undefined
+                  ? {}
+                  : { suggestedModel: input.suggested_model }),
+                ...(input.suggested_model_options === undefined
+                  ? {}
+                  : { suggestedModelOptions: input.suggested_model_options }),
+              }),
           );
           return {
-            round_id: recorded.roundId,
-            goal_id: caller.goalId,
-            disposition: recorded.disposition,
-            goal_ended: recorded.goalEnded,
-            intents_added: recorded.intentsAdded,
+            intent_id: added.intentId,
+            goal_id: added.goalId,
+            anchored_to: added.anchoredTo,
+            addresses_dimension_id: added.addressesDimensionId,
+            top_level: added.topLevel,
+            replayed: added.replayed,
+            budget: added.budget,
+            intents_added: added.intentsAdded,
+            intents_remaining: Math.max(0, added.budget - added.intentsAdded),
           };
-        },
-      ),
+        }),
 
-      list_intents: Effect.fn("list_intents")(function* (input) {
-        const caller = yield* roundCaller();
-        const all = yield* onCallersStore(stores, caller.targetId, (store) =>
-          store.intentsForGoal(caller.goalId),
-        );
-        const wanted =
-          input.include_finished === true
-            ? all
-            : all.filter((intent) =>
-                LIVE_INTENT_STATUSES.includes(intent.status),
-              );
-        return {
-          goal_id: caller.goalId,
-          intents: wanted.map((intent) => ({
-            intent_id: intent.intentId,
-            question: intent.question,
-            status: intent.status,
-            anchored_to: intent.anchoredTo,
-            addresses_dimension: intent.addressesDimension,
-            attempts: intent.attemptCount,
-          })),
-          finished_omitted: all.length - wanted.length,
-        };
-      }),
+        record_round_disposition: Effect.fn("record_round_disposition")(
+          function* (input) {
+            const caller = yield* roundCaller();
+            const recorded = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.recordRoundDisposition(
+                  caller,
+                  input.disposition,
+                  input.rationale,
+                ),
+            );
+            return {
+              round_id: recorded.roundId,
+              goal_id: caller.goalId,
+              disposition: recorded.disposition,
+              goal_ended: recorded.goalEnded,
+              intents_added: recorded.intentsAdded,
+            };
+          },
+        ),
 
-      list_observations: Effect.fn("list_observations")(function* () {
-        const caller = yield* roundCaller();
-        const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-          Effect.all({
-            observations: store.observationsForGoal(caller.goalId),
-            sequence: store.currentSequence,
-          }),
-        );
-        return {
-          goal_id: caller.goalId,
-          graph_sequence: read.sequence,
-          // Sorted here rather than trusted from the statement, so "oldest first" — which
-          // is what a planner reads the sequence numbers against — is a property of this
-          // handler.
-          observations: [...read.observations]
-            .sort((left, right) => left.sequence - right.sequence)
-            .map(observationWire),
-        };
-      }),
+        list_intents: Effect.fn("list_intents")(function* (input) {
+          const caller = yield* roundCaller();
+          const all = yield* onCallersStore(stores, caller.targetId, (store) =>
+            store.intentsForGoal(caller.goalId),
+          );
+          const wanted =
+            input.include_finished === true
+              ? all
+              : all.filter((intent) =>
+                  LIVE_INTENT_STATUSES.includes(intent.status),
+                );
+          return {
+            goal_id: caller.goalId,
+            intents: wanted.map((intent) => ({
+              intent_id: intent.intentId,
+              question: intent.question,
+              status: intent.status,
+              anchored_to: intent.anchoredTo,
+              addresses_dimension: intent.addressesDimension,
+              attempts: intent.attemptCount,
+            })),
+            finished_omitted: all.length - wanted.length,
+          };
+        }),
 
-      list_open_questions: Effect.fn("list_open_questions")(function* () {
-        const caller = yield* roundCaller();
-        const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-          Effect.all({
-            observations: store.observationsForGoal(caller.goalId),
-            dimensions: store.dimensionsForGoal(caller.goalId),
-            links: store.dimensionLinksForGoal(caller.goalId),
-            schedules: store.dimensionSchedulesForGoal(caller.goalId),
-            sequence: store.currentSequence,
-          }),
-        );
-        return {
-          goal_id: caller.goalId,
-          graph_sequence: read.sequence,
-          // The briefing's own derivation, reused rather than reimplemented: the
-          // de-duplication across a goal's intents is a join over these four reads, and a
-          // second implementation of it is how a tool and a briefing come to disagree
-          // about whether a question is still open. `includedIds` defaults to every
-          // observation handed in, which for a goal is all of them.
-          questions: openQuestionsOf(
-            read.observations,
-            read.dimensions,
-            read.links,
-            read.schedules,
-          ).map(questionWire),
-        };
-      }),
+        list_observations: Effect.fn("list_observations")(function* () {
+          const caller = yield* roundCaller();
+          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+            Effect.all({
+              observations: store.observationsForGoal(caller.goalId),
+              sequence: store.currentSequence,
+            }),
+          );
+          return {
+            goal_id: caller.goalId,
+            graph_sequence: read.sequence,
+            // Sorted here rather than trusted from the statement, so "oldest first" — which
+            // is what a planner reads the sequence numbers against — is a property of this
+            // handler.
+            observations: [...read.observations]
+              .sort((left, right) => left.sequence - right.sequence)
+              .map(observationWire),
+          };
+        }),
 
-      list_harnesses: Effect.fn("list_harnesses")(function* () {
-        // Narrowed first even though this read touches no target: a tool a round may call
-        // is a tool only a round may call, and the kind check is what says so.
-        yield* roundCaller();
-        return { harnesses: yield* harnesses.listed };
+        list_open_questions: Effect.fn("list_open_questions")(function* () {
+          const caller = yield* roundCaller();
+          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+            Effect.all({
+              observations: store.observationsForGoal(caller.goalId),
+              dimensions: store.dimensionsForGoal(caller.goalId),
+              links: store.dimensionLinksForGoal(caller.goalId),
+              schedules: store.dimensionSchedulesForGoal(caller.goalId),
+              sequence: store.currentSequence,
+            }),
+          );
+          return {
+            goal_id: caller.goalId,
+            graph_sequence: read.sequence,
+            // The briefing's own derivation, reused rather than reimplemented: the
+            // de-duplication across a goal's intents is a join over these four reads, and a
+            // second implementation of it is how a tool and a briefing come to disagree
+            // about whether a question is still open. `includedIds` defaults to every
+            // observation handed in, which for a goal is all of them.
+            questions: openQuestionsOf(
+              read.observations,
+              read.dimensions,
+              read.links,
+              read.schedules,
+            ).map(questionWire),
+          };
+        }),
+
+        list_harnesses: Effect.fn("list_harnesses")(function* () {
+          // Narrowed first even though this read touches no target: a tool a round may call
+          // is a tool only a round may call, and the kind check is what says so.
+          yield* roundCaller();
+          return { harnesses: yield* harnesses.listed };
+        }),
       }),
-    });
+    );
   }),
 );

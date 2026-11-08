@@ -48,7 +48,8 @@ import {
   RecordObservationResultWire,
 } from "@bit/contracts";
 import { Effect, Schema } from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import { Tool } from "effect/ai";
+import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
 import type { ObservationStore } from "../persistence/store";
@@ -343,11 +344,12 @@ export const ListAssets = Tool.make("list_assets", {
  * an attempt's, by the shape of `asset_discoveries`, and no other role has an attempt to
  * record one against.
  */
-export const WorkerToolkit = Toolkit.make(
-  RecordObservation,
-  RecordAsset,
-  ListAssets,
-);
+// Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+export const WorkerToolkit = roleToolkit("worker", {
+  record_observation: RecordObservation,
+  record_asset: RecordAsset,
+  list_assets: ListAssets,
+});
 
 /** The reasons both worker tools refuse with. One list, so the two cannot diverge. */
 type WorkerRefusalReason =
@@ -513,102 +515,106 @@ const onWorkersStore = <A, E>(
 export const WorkerToolkitLayer = WorkerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
-    return WorkerToolkit.of({
-      record_observation: Effect.fn("record_observation")(function* (input) {
-        const caller = yield* McpInvocation;
-        return yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "record_observation",
-            consequence: "this observation was NOT recorded",
-            refuse: (refusal) => new RecordObservationRefused(refusal),
-          },
-          (store) => store.recordObservation(caller, input),
-        );
+    return WorkerToolkit.of(
+      // Held to the role list at run time too: a handler not listed, or a listed tool
+      // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+      roleHandlers("worker", {
+        record_observation: Effect.fn("record_observation")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* onWorkersStore(
+            stores,
+            {
+              targetId: caller.targetId,
+              tool: "record_observation",
+              consequence: "this observation was NOT recorded",
+              refuse: (refusal) => new RecordObservationRefused(refusal),
+            },
+            (store) => store.recordObservation(caller, input),
+          );
+        }),
+        record_asset: Effect.fn("record_asset")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* onWorkersStore(
+            stores,
+            {
+              targetId: caller.targetId,
+              tool: "record_asset",
+              consequence: "this asset was NOT recorded",
+              refuse: (refusal) => new RecordAssetRefused(refusal),
+            },
+            (store) => store.recordAsset(caller, input),
+          );
+        }),
+        /**
+         * The estate, as the whole hunt has recorded it.
+         *
+         * No scope filter and no paging. D10 is explicit that scope state is never a filter
+         * on what the agent can read: ScopeWeaver drops out-of-scope ids from a read
+         * *silently*, and silently is the problem — an agent that cannot see a host it
+         * already found will find it again, because nothing tells it the host is known.
+         * Returning the row removes the rediscovery loop.
+         *
+         * The caller's target is the credential's, so there is no argument here that
+         * reaches another engagement's estate.
+         */
+        list_assets: Effect.fn("list_assets")(function* () {
+          const caller = yield* McpInvocation;
+          const assets = yield* onWorkersStore(
+            stores,
+            {
+              targetId: caller.targetId,
+              tool: "list_assets",
+              consequence: "nothing was read",
+              refuse: (refusal) =>
+                new ListAssetsRefused({
+                  // `conflict` and `stale` cannot reach a read, so they are not in this
+                  // tool's reason list. Mapped to `unavailable` rather than widened: a
+                  // reason that cannot happen is better absent than declared.
+                  reason:
+                    refusal.reason === "unauthorized" ||
+                    refusal.reason === "stored"
+                      ? refusal.reason
+                      : "unavailable",
+                  detail: refusal.detail,
+                }),
+            },
+            /*
+             * `assetsWithScope`, because the label is part of the answer.
+             *
+             * It is the one read that implements the D5 ladder — asset label over host
+             * label over entries — and D5 says plainly that no caller should assemble it.
+             * Mapping the rows here and deciding their state here would have been a second
+             * implementation of the ladder on the agent's side of the house, which is the
+             * anti-goal about two code paths that can disagree. It also filters to this
+             * target's own rows, which is what the credential already means.
+             */
+            (store) => store.assetsWithScope(caller.targetId),
+          );
+          // Counted off the same array it returns, so `total` and `assets.length` cannot
+          // disagree.
+          return {
+            total: assets.length,
+            assets: assets.map(({ asset, scope }) => ({
+              asset_id: asset.id,
+              kind:
+                asset.kind === "endpoint"
+                  ? ("endpoint" as const)
+                  : ("host" as const),
+              identity: asset.identity,
+              host: asset.host,
+              port: asset.port,
+              method: asset.method,
+              path: asset.path,
+              discoveries: asset.discoveries,
+              first_attempt_id: asset.first_attempt_id,
+              imports: asset.imports,
+              first_source_url: asset.first_source_url,
+              scope_state: scope.state,
+              scope_detail: describeScopeState(scope),
+            })),
+          };
+        }),
       }),
-      record_asset: Effect.fn("record_asset")(function* (input) {
-        const caller = yield* McpInvocation;
-        return yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "record_asset",
-            consequence: "this asset was NOT recorded",
-            refuse: (refusal) => new RecordAssetRefused(refusal),
-          },
-          (store) => store.recordAsset(caller, input),
-        );
-      }),
-      /**
-       * The estate, as the whole hunt has recorded it.
-       *
-       * No scope filter and no paging. D10 is explicit that scope state is never a filter
-       * on what the agent can read: ScopeWeaver drops out-of-scope ids from a read
-       * *silently*, and silently is the problem — an agent that cannot see a host it
-       * already found will find it again, because nothing tells it the host is known.
-       * Returning the row removes the rediscovery loop.
-       *
-       * The caller's target is the credential's, so there is no argument here that
-       * reaches another engagement's estate.
-       */
-      list_assets: Effect.fn("list_assets")(function* () {
-        const caller = yield* McpInvocation;
-        const assets = yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "list_assets",
-            consequence: "nothing was read",
-            refuse: (refusal) =>
-              new ListAssetsRefused({
-                // `conflict` and `stale` cannot reach a read, so they are not in this
-                // tool's reason list. Mapped to `unavailable` rather than widened: a
-                // reason that cannot happen is better absent than declared.
-                reason:
-                  refusal.reason === "unauthorized" ||
-                  refusal.reason === "stored"
-                    ? refusal.reason
-                    : "unavailable",
-                detail: refusal.detail,
-              }),
-          },
-          /*
-           * `assetsWithScope`, because the label is part of the answer.
-           *
-           * It is the one read that implements the D5 ladder — asset label over host
-           * label over entries — and D5 says plainly that no caller should assemble it.
-           * Mapping the rows here and deciding their state here would have been a second
-           * implementation of the ladder on the agent's side of the house, which is the
-           * anti-goal about two code paths that can disagree. It also filters to this
-           * target's own rows, which is what the credential already means.
-           */
-          (store) => store.assetsWithScope(caller.targetId),
-        );
-        // Counted off the same array it returns, so `total` and `assets.length` cannot
-        // disagree.
-        return {
-          total: assets.length,
-          assets: assets.map(({ asset, scope }) => ({
-            asset_id: asset.id,
-            kind:
-              asset.kind === "endpoint"
-                ? ("endpoint" as const)
-                : ("host" as const),
-            identity: asset.identity,
-            host: asset.host,
-            port: asset.port,
-            method: asset.method,
-            path: asset.path,
-            discoveries: asset.discoveries,
-            first_attempt_id: asset.first_attempt_id,
-            imports: asset.imports,
-            first_source_url: asset.first_source_url,
-            scope_state: scope.state,
-            scope_detail: describeScopeState(scope),
-          })),
-        };
-      }),
-    });
+    );
   }),
 );
