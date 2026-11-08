@@ -1148,7 +1148,7 @@ describe("goals", () => {
 
   test("opening a target lands on Goals and reads that target's goals", async () => {
     const [app, fake] = await onTarget([
-      { goalId: "goal_a", name: "Auth" },
+      { goalId: "goal_a", title: "Auth" },
       { goalId: "goal_b" },
     ]);
     expect(app.navItem).toBe("goals");
@@ -1224,18 +1224,16 @@ describe("goals", () => {
     expect(app.goals.map((goal) => goal.goalId)).toEqual(["goal_of_beta"]);
   });
 
-  test("creating a goal sends the objective trimmed and no id, and the row appears at once", async () => {
+  test("creating a goal sends the title trimmed and no id, and the row appears at once", async () => {
     const [app, fake] = await onTarget([{ goalId: "goal_old" }]);
     app.openGoalDialog();
-    app.goalName = "  Auth bypass ";
-    app.goalObjective = "  Can the limiter be bypassed?  ";
+    app.goalTitle = "  Can the limiter be bypassed?  ";
     fake.onCreateGoal = (_baseUrl, targetId, draft) =>
       ok(
         goalView({
           goalId: "goal_new",
           targetId,
-          ...draft,
-          name: "Auth bypass",
+          title: draft.title,
         }),
       );
 
@@ -1245,8 +1243,7 @@ describe("goals", () => {
     expect(sent?.args[1]).toBe("acme-corp");
     // The split button's main action: the copy comes from the target's goal defaults.
     expect(sent?.args[2]).toEqual({
-      name: "Auth bypass",
-      description: "Can the limiter be bypassed?",
+      title: "Can the limiter be bypassed?",
       settingsFrom: "defaults",
     });
     expect(app.goalDialogOpen).toBe(false);
@@ -1257,20 +1254,20 @@ describe("goals", () => {
     expect(app.goalCount).toBe(2);
   });
 
-  test("an empty objective asks the server nothing and keeps the dialog open", async () => {
+  test("an empty title asks the server nothing and keeps the dialog open", async () => {
     const [app, fake] = await onTarget();
     app.openGoalDialog();
-    app.goalObjective = "   ";
+    app.goalTitle = "   ";
     await app.createGoal();
     expect(fake.countOf("createGoal")).toBe(0);
     expect(app.goalDialogOpen).toBe(true);
-    expect(app.goalCreateDetail).toContain("objective");
+    expect(app.goalCreateDetail).toContain("title");
   });
 
   test("a refused create keeps what was typed and says why", async () => {
     const [app, fake] = await onTarget();
     app.openGoalDialog();
-    app.goalObjective = "Something";
+    app.goalTitle = "Something";
     fake.onCreateGoal = () =>
       refused(
         new TargetUnavailable({
@@ -1281,7 +1278,7 @@ describe("goals", () => {
       );
     await app.createGoal();
     expect(app.goalDialogOpen).toBe(true);
-    expect(app.goalObjective).toBe("Something");
+    expect(app.goalTitle).toBe("Something");
     expect(app.goalCreateDetail).toBe("the schema did not migrate");
     expect(app.goalCreating).toBe(false);
   });
@@ -1291,17 +1288,17 @@ describe("goals", () => {
     app.openGoal("goal_a");
     await settle();
     app.openGoalEnd();
-    app.goalEndStatus = "abandoned";
+    app.goalEndStatus = "ended";
     app.goalEndReason = "  out of scope ";
     await app.endGoal();
 
     const sent = fake.calls.find((call) => call.method === "endGoal");
     expect(sent?.args.slice(1, 3)).toEqual(["acme-corp", "goal_a"]);
     expect(sent?.args[3]).toEqual({
-      status: "abandoned",
+      status: "ended",
       reason: "out of scope",
     });
-    expect(app.openGoalView?.status).toBe("abandoned");
+    expect(app.openGoalView?.status).toBe("ended");
     expect(app.openGoalView?.endedBy).toBe("operator");
     expect(app.goalEndOpen).toBe(false);
     expect(app.goalEnding).toBe(false);
@@ -1326,7 +1323,7 @@ describe("goals", () => {
         goalView({
           targetId,
           goalId,
-          status: "met",
+          status: "completed_met",
           endedAt: AT + 5,
           endedBy: "operator",
           endReason: "done in the other tab",
@@ -1338,7 +1335,7 @@ describe("goals", () => {
       "goal goal_a is already met, ended by operator",
     );
     expect(app.goalEndOpen).toBe(false);
-    expect(app.openGoalView?.status).toBe("met");
+    expect(app.openGoalView?.status).toBe("completed_met");
     expect(app.openGoalView?.endReason).toBe("done in the other tab");
   });
 
@@ -1379,7 +1376,7 @@ describe("goals", () => {
     expect(app.counts?.events).toBe(0);
 
     app.openGoalDialog();
-    app.goalObjective = "A new objective";
+    app.goalTitle = "A new objective";
     // The server has recorded `goal.added` by the time it answers the create.
     events = 1;
     await app.createGoal();

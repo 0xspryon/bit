@@ -66,19 +66,33 @@ export type GoalTab = (typeof GOAL_TABS)[number];
 export const DEFAULT_GOAL_TAB: GoalTab = "overview";
 
 /**
- * The goal defaults page's segment under `goals` (H7): `/t/<id>/goals/defaults`.
- *
- * It sits where a goal id would, and cannot collide with one: the server mints goal ids as
- * `goal_<…>`, so no goal is ever called `defaults`.
+ * Target settings' pages (A10), each its own URL: `/t/<id>/settings/goal-defaults`. Only
+ * Goal defaults exists this slice; Agents, Briefs and Quotas join this list with the
+ * features they configure, and stay off it (and out of the settings nav) until then.
  */
-const GOAL_DEFAULTS = "defaults";
+export const TARGET_SETTINGS_PAGES = ["goal-defaults"] as const;
+
+export type TargetSettingsPage = (typeof TARGET_SETTINGS_PAGES)[number];
+
+/** The page Target settings opens on, and what a path naming none (or an unknown one) means. */
+export const DEFAULT_SETTINGS_PAGE: TargetSettingsPage = "goal-defaults";
+
+/** Target settings' segment: `/t/<id>/settings/…`. */
+const SETTINGS = "settings";
+
+/**
+ * Where an older build put the goal defaults page, under `goals` (H7): `/t/<id>/goals/defaults`.
+ * Read as Target settings › Goal defaults and never written. It cannot collide with a goal:
+ * the server mints goal ids as `goal_<…>`.
+ */
+const LEGACY_GOAL_DEFAULTS = "defaults";
 
 /**
  * The sections that are nothing but a section.
  *
- * Every nav id from `navGroups` except two, plus `settings` — which is a `navItem` value
- * the rail's footer sets and so is addressable like any other, even though it is not a
- * `navGroups` row.
+ * Every nav id from `navGroups` except two. `settings` — the `navItem` the rail's footer
+ * sets — is not here either: Target settings has pages of its own, so it is its own case in
+ * {@link Place}.
  *
  * `goals` and `assets` are absent **on purpose**: both hold addressable records beneath
  * them, so they have their own cases in {@link Place} and `/t/x/goals` is a spelling of
@@ -96,7 +110,6 @@ export const PLAIN_SECTIONS = [
   "blockers",
   "events",
   "agent-sessions",
-  "settings",
 ] as const;
 
 export type PlainSection = (typeof PLAIN_SECTIONS)[number];
@@ -135,8 +148,12 @@ export type Place =
       /** Which of the goal page's tabs is showing. */
       readonly tab: GoalTab;
     }
-  /** The target's goal defaults page (H7): a settings record, not a goal. */
-  | { readonly kind: "goalDefaults"; readonly targetId: string }
+  /** Target settings, on one of its pages (A10). */
+  | {
+      readonly kind: "targetSettings";
+      readonly targetId: string;
+      readonly page: TargetSettingsPage;
+    }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
   /** The Auto-load page on one of the importer's sessions: the AI asset chat. */
@@ -236,8 +253,11 @@ export const placeOf = (app: App): Place => {
   // list however the screen got here.
   if (targetId === "") return TARGETS;
 
+  if (app.navItem === SETTINGS) {
+    return { kind: "targetSettings", targetId, page: app.targetSettingsPage };
+  }
+
   if (app.navItem === "goals") {
-    if (app.goalDefaultsOpen) return { kind: "goalDefaults", targetId };
     return app.openGoalId === ""
       ? { kind: "target", targetId }
       : {
@@ -330,8 +350,8 @@ export const pathOf = (place: Place): string => {
       return place.tab === DEFAULT_GOAL_TAB
         ? `${target}/goals/${segment(place.goalId)}`
         : `${target}/goals/${segment(place.goalId)}/${place.tab}`;
-    case "goalDefaults":
-      return `${target}/goals/${GOAL_DEFAULTS}`;
+    case "targetSettings":
+      return `${target}/${SETTINGS}/${place.page}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -375,7 +395,9 @@ export const parsePath = (path: string): Place => {
 
   if (second === "goals") {
     if (third === "") return { kind: "target", targetId };
-    if (third === GOAL_DEFAULTS) return { kind: "goalDefaults", targetId };
+    if (third === LEGACY_GOAL_DEFAULTS) {
+      return { kind: "targetSettings", targetId, page: "goal-defaults" };
+    }
     // A tab this app does not have is the goal on its landing tab: one level out.
     const tab =
       GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
@@ -396,6 +418,14 @@ export const parsePath = (path: string): Place => {
     // tab this app does not have. A tab is not a resource that can be missing, so there is
     // nothing here to report as gone.
     return { kind: "estate", targetId, filter: filterOf(query) };
+  }
+
+  if (second === SETTINGS) {
+    // No page named, or one this build does not have: the page Target settings opens on.
+    const page =
+      TARGET_SETTINGS_PAGES.find((known) => known === third) ??
+      DEFAULT_SETTINGS_PAGE;
+    return { kind: "targetSettings", targetId, page };
   }
 
   if (second === ATTEMPTS) {
@@ -491,19 +521,16 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
     case "section":
       app.toSection(place.section);
       return SETTLED;
-    case "goalDefaults":
-      app.toSection("goals");
-      app.openGoalDefaults();
+    case "targetSettings":
+      if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {
+        app.openTargetSettings(place.page);
+      }
       return SETTLED;
     case "goal":
       // Another tab of the goal already open is a tab change and nothing more: reopening
       // it would re-read every panel and drop the conversation this tab holds, which a
       // Back between two tabs of one goal must not do.
-      if (
-        app.navItem === "goals" &&
-        !app.goalDefaultsOpen &&
-        app.openGoalId === place.goalId
-      ) {
+      if (app.navItem === "goals" && app.openGoalId === place.goalId) {
         app.openGoalTab = place.tab;
         return SETTLED;
       }

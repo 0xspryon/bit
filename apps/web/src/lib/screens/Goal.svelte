@@ -9,7 +9,7 @@
    * starts with the tabs; the full title is at the top of Overview.
    *
    * **The tabs carry their own signals** (H1's notes): a warning dot on Chat while the goal
-   * needs the operator — the server's one `needsAttention` derivation — a dot on Planner while
+   * needs the operator — the server's one attention derivation — a dot on Planner while
    * this process drives a round on it, and the intent count on Intents.
    *
    * Chat, Planner, Intents and Briefing mount the components the single-page goal screen
@@ -44,8 +44,8 @@
     settings: "Settings",
   };
 
-  let running = $derived(goal?.status === "active");
-  let attention = $derived(running && goal?.needsAttention === true);
+  let running = $derived(goal?.status === "running");
+  let attention = $derived(goal?.attention.needed === true);
   let planning = $derived(running && app.openGoalRunningRound !== undefined);
   let intentCount = $derived(goal?.counts.intents ?? 0);
 
@@ -141,7 +141,7 @@
         </div>
       {:else if tab === "intents"}
         <div class="narrow stack">
-          {#if goal.status === "active"}
+          {#if goal.status === "running"}
             <div class="intent-actions">
               <Button
                 variant="primary"

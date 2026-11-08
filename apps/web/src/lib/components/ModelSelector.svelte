@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * The Harness · Model · Reasoning selector: the model chip and the dialog it opens, with the
-   * harness rail, the model list and the options column (A6 D6). Extracted from the
+   * The Harness · Model · Thinking selector: the model pill and the dialog it opens, with the
+   * harness rail, the model list and the thinking column (A6 D6). Extracted from the
    * importer's picker (A6 chat generalisation, slice 2) so it mounts outside a chat — A9
    * H4f's Suggest-a-worker dialog, H6's planner chain rows — and the chat's own pickers are
    * built on it.
@@ -24,6 +24,7 @@
   import HarnessDialog from "./HarnessDialog.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
+  import { thinkingSegment } from "../modelPill";
 
   let {
     instances,
@@ -35,6 +36,8 @@
     dropped,
     harness,
     chipModel,
+    chipThinking,
+    chipWarning = false,
     open = $bindable(false),
     query = $bindable(""),
     onOpen,
@@ -44,7 +47,7 @@
     chipLabel,
     chipTitle,
     switching = false,
-    dialogTitle = "Harness, model and reasoning",
+    dialogTitle = "Harness, model and thinking",
     subject = "A session",
     note,
     footer,
@@ -68,6 +71,13 @@
      * while the dialog stages another. {@link model} when absent.
      */
     chipModel?: string;
+    /**
+     * The pill's thinking segment, when it is not the one being picked: a started session's.
+     * Read from {@link descriptors} and {@link selections} when absent.
+     */
+    chipThinking?: string | undefined;
+    /** Marks the pill in warning (H6's same-model rows). */
+    chipWarning?: boolean;
     open?: boolean;
     query?: string;
     /** The chip was pressed. Absent: it toggles {@link open}. */
@@ -100,7 +110,12 @@
 <div class="picker" {@attach leaves}>
   <ModelChip
     {harness}
+    driver={active?.driver}
     model={chipModel ?? model}
+    thinking={chipModel === undefined
+      ? thinkingSegment(descriptors, selections)
+      : chipThinking}
+    warning={chipWarning}
     expanded={open}
     {switching}
     label={chipLabel}

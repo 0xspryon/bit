@@ -54,6 +54,7 @@
   import ErrorDialog from "./ErrorDialog.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelSelector from "./ModelSelector.svelte";
+  import { thinkingSegment } from "../modelPill";
 
   /** A started session, as far as its model goes. */
   interface PinnedModel {
@@ -129,6 +130,20 @@
       : pinned.instanceId !== undefined
         ? app.harnesses.find((each) => each.instanceId === pinned.instanceId)
         : app.harnesses.find((each) => each.displayName === pinned.harness),
+  );
+  /**
+   * The pill's thinking segment for a started session: what this tab knows the session is
+   * set to on its own model, or that model's default.
+   */
+  let sessionThinking = $derived(
+    pinned === null
+      ? undefined
+      : thinkingSegment(
+          modelOptionDescriptors(
+            sessionInstance?.models.find((entry) => entry.id === pinned.model),
+          ),
+          pinned.modelOptions ?? [],
+        ),
   );
   /** The session on screen, as a value: a new `pinned` for the same session is no change. */
   let sessionKey = $derived(pinned?.sessionId);
@@ -256,8 +271,8 @@
         stagedInstanceId} is another harness, so this opens a new session on it and
       leaves this one as it is.
     {:else}
-      This session stays on {harness} — picking another harness opens a new one. Models
-      and reasoning inside it can change at any time, including mid-run.
+      This session stays on {harness} — picking another harness opens a new one. The
+      model and thinking level inside it can change at any time, including mid-run.
     {/if}
   </p>
   <button
@@ -320,6 +335,7 @@
     dropped={stagedDropped}
     harness={pinned.harness}
     chipModel={model}
+    chipThinking={sessionThinking}
     bind:open={sessionOpen}
     bind:query
     bind:trigger
@@ -329,14 +345,16 @@
     onPickOption={pickOption}
     switching={switching !== undefined}
     chipLabel="Model: {model}. Change this session's model"
-    chipTitle="The model this session runs on. Models and reasoning can change at any time, including mid-run; the harness is fixed."
+    chipTitle="The harness, model and thinking level this session runs on. The model and thinking level can change at any time, including mid-run; the harness is fixed."
     footer={sessionFooter}
   />
 {:else}
   <ModelChip
     kind="held"
     {harness}
+    driver={sessionInstance?.driver}
     {model}
+    thinking={sessionThinking}
     title="The model this session ran on. Changing harness starts a new session; it never moves this one."
   />
 {/if}

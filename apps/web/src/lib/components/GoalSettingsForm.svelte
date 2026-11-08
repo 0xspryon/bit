@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
-   * The goal settings sections (A9 H6, H7): **one component for a goal's Settings tab and the
-   * target's goal defaults page**, so the two never drift. The defaults page adds the Goal
-   * agent section (`showGoalAgent`); a goal's tab does not have one — its goal agent's harness
-   * and model are picked in the Chat tab's composer.
+   * The goal settings sections (A9 H6, A10 T1): **one component for a goal's Settings tab and
+   * Target settings › Goal defaults**, so the two never drift. The defaults page adds the Goal
+   * agent section (`showGoalAgent`); a goal's tab does not have one — its goal agent's
+   * harness, model and thinking are picked in the Chat tab's composer.
    *
    * **The draft is this form's.** It starts as a copy of `settings` (the parent re-keys the
    * form when the saved record changes), every control edits the copy, and nothing reaches
@@ -16,17 +16,20 @@
    * says so in one muted line rather than pretending.
    */
   import {
+    GOAL_AGENT_DEFINITION_ID,
     MAX_CONCURRENT,
     MAX_INTENTS_PER_ROUND,
+    MAX_NOT_MET_ROUNDS,
     MIN_CONCURRENT,
     MIN_INTENTS_PER_ROUND,
+    MIN_NOT_MET_ROUNDS,
     goalSettingsProblems,
-    type ChainAgentDefinitionView,
+    type AgentDefinitionView,
     type GoalSettings,
     type HarnessInstanceView,
   } from "@bit/contracts";
 
-  import AgentChoicePicker from "./AgentChoicePicker.svelte";
+  import ModelPillPicker from "./ModelPillPicker.svelte";
   import Button from "./Button.svelte";
   import PlannerChainEditor from "./PlannerChainEditor.svelte";
   import type { SettingsRefusal } from "../goalSettings.svelte";
@@ -48,12 +51,12 @@
   }: {
     /** The record as last saved. */
     settings: GoalSettings;
-    definitions: readonly ChainAgentDefinitionView[];
+    definitions: readonly AgentDefinitionView[];
     instances: readonly HarnessInstanceView[];
     editable: boolean;
     showGoalAgent?: boolean;
-    /** The server's configured ceiling on a rendered briefing. */
-    briefingCeilingChars: number;
+    /** The server's configured ceiling on a rendered briefing, once read. */
+    briefingCeilingChars: number | undefined;
     saving: boolean;
     refusal: SettingsRefusal | undefined;
     saved: string;
@@ -93,10 +96,14 @@
     onedit();
   }
 
+  /** "320,000": the ceiling as the designs write it. */
   let ceiling = $derived(
-    briefingCeilingChars >= 1000
-      ? `${String(Math.round(briefingCeilingChars / 1000))}k`
-      : String(briefingCeilingChars),
+    briefingCeilingChars === undefined
+      ? undefined
+      : briefingCeilingChars.toLocaleString("en-US"),
+  );
+  let workers = $derived(
+    definitions.filter((entry) => entry.role === "worker"),
   );
 </script>
 
@@ -130,16 +137,17 @@
       <h2 id="settings-goal-agent">Goal agent</h2>
       <div class="field">
         <div class="about">
-          <h3>Harness and model</h3>
+          <h3>Harness, model and thinking</h3>
           <p>Preselected in a new goal's chat; each goal changes it there.</p>
           {@render later()}
         </div>
-        <div class="control">
-          <AgentChoicePicker
+        <div class="control pills">
+          <span class="definition">{GOAL_AGENT_DEFINITION_ID}</span>
+          <ModelPillPicker
             value={draft.goalAgent}
             {instances}
             disabled={!editable}
-            label="Goal agent harness and model"
+            label="Goal agent: harness, model and thinking"
             subject="The goal agent"
             onchange={(next) => edit({ goalAgent: next })}
           />
@@ -159,9 +167,9 @@
         </span>
       </div>
       <p class="chain-about">
-        Each round runs these agents in order. Each starts a fresh session,
-        reads only the drafts of the agent before it, and saves its own. The
-        main agent closes the round and promotes it.
+        Each round runs these agents in order. Each starts a fresh session and
+        gets the briefing plus every earlier stage's drafts. The main agent
+        closes the round and promotes it.
       </p>
       <PlannerChainEditor
         chain={draft.plannerChain}
@@ -215,26 +223,65 @@
         )}
       </div>
     </div>
+
+    <div class="field">
+      <div class="about">
+        <h3><label for="settings-not-met-after">End as not met</label></h3>
+        <p>
+          Nothing new: no stage drafted an intent, the main agent said there is
+          no useful next action, and no observation arrived since the previous
+          such round. A stage skipped for quota still counts.
+        </p>
+        {@render later()}
+      </div>
+      <div class="control inline">
+        <span class="unit">after</span>
+        <input
+          id="settings-not-met-after"
+          class="number"
+          type="number"
+          min={MIN_NOT_MET_ROUNDS}
+          max={MAX_NOT_MET_ROUNDS}
+          step="1"
+          disabled={!editable}
+          value={draft.endAsNotMetAfter}
+          oninput={(event) =>
+            edit({ endAsNotMetAfter: event.currentTarget.valueAsNumber })}
+        />
+        <span class="unit"
+          >rounds in a row where the whole chain finds nothing new</span
+        >
+      </div>
+    </div>
   </section>
 
   <section aria-labelledby="settings-workers">
     <h2 id="settings-workers">Workers</h2>
     <div class="field">
       <div class="about">
-        <h3>Default harness and model</h3>
+        <h3>Default worker</h3>
         <p>
           Used only when the main agent does not choose a worker for an intent.
         </p>
         {@render later()}
       </div>
-      <div class="control">
-        <AgentChoicePicker
-          value={draft.workerDefault}
+      <div class="control pills">
+        <span
+          class="definition"
+          title={workers.find(
+            (entry) => entry.id === draft.defaultWorker.definitionId,
+          )?.description ??
+            `'${draft.defaultWorker.definitionId}' is not a worker definition this server has.`}
+          >{draft.defaultWorker.definitionId}</span
+        >
+        <ModelPillPicker
+          value={draft.defaultWorker.pill}
           {instances}
           disabled={!editable}
-          label="Default worker harness and model"
+          label="Default worker: harness, model and thinking"
           subject="A worker"
-          onchange={(next) => edit({ workerDefault: next })}
+          onchange={(next) =>
+            edit({ defaultWorker: { ...draft.defaultWorker, pill: next } })}
         />
       </div>
     </div>
@@ -246,8 +293,9 @@
       <div class="about">
         <h3>Include in the briefing</h3>
         <p>
-          What the first agent in each round is given. The ceiling is app-wide:
-          {ceiling} characters.
+          What every stage of each round is given. Ceiling
+          <span class="ceiling">{ceiling ?? "—"}</span> characters · set by the server.
+          A briefing over it is refused, never cut.
         </p>
         {@render later()}
       </div>
@@ -299,7 +347,8 @@
         <h3><label for="settings-max-concurrent">Run at most</label></h3>
         <p>
           The agent loop runs every eligible intent by itself; this caps how
-          many run at the same time.
+          many run at the same time. Pause stops new rounds and attempts; Resume
+          lets them start again.
         </p>
         {@render later()}
       </div>
@@ -422,6 +471,28 @@
     align-items: flex-start;
     gap: 8px;
   }
+  .control.inline {
+    flex-wrap: wrap;
+  }
+  .control.pills {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .definition {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 9px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font: 400 12px/1 var(--font-mono);
+    white-space: nowrap;
+  }
+  .ceiling {
+    font-family: var(--font-mono);
+  }
   .chain-field {
     padding-bottom: 14px;
   }
@@ -452,7 +523,7 @@
   }
   .unit {
     color: var(--text-muted);
-    font: 400 13px/1 var(--font-sans);
+    font: 400 13px/18px var(--font-sans);
   }
   .switch {
     position: relative;

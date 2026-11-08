@@ -16,23 +16,35 @@ import type {
 } from "@bit/contracts";
 
 /**
- * What a goal is called: its name, or its objective when it has none.
- *
- * An unnamed goal is ordinary, not an error — goals that predate names read this way, and
- * so does any the operator did not label — so falling back to the objective is the whole
- * rule. It is never a placeholder like "Untitled", which would hide the one thing that
- * identifies the row.
+ * What a goal is called: its title, which is the goal itself (A8). A goal has no separate
+ * name, so there is nothing to fall back from.
  */
-export const goalTitle = (goal: Pick<GoalView, "name" | "description">) =>
-  goal.name === "" ? goal.description : goal.name;
+export const goalTitle = (goal: Pick<GoalView, "title">) => goal.title;
 
 /**
- * The words for a status, as A8/A9 set them. The stored words are the contract's; these are
- * what a person reads: `active` is "Running", `met` is "Completed" (the objective was
- * established) and `abandoned` is "Ended" (stopped without being established).
+ * A goal's title cut short for a crumb: its first sentence, then an ellipsis past `max`
+ * characters. The full title is always on the page and in the crumb's own title.
  */
-export const statusLabel = (status: GoalStatus): string =>
-  status === "active" ? "Running" : status === "met" ? "Completed" : "Ended";
+export const shortGoalTitle = (title: string, max = 48): string => {
+  const first = /^(.+?[.!?])(\s|$)/.exec(title.trim())?.[1] ?? title.trim();
+  return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}…`;
+};
+
+/** The words for a status, as A8 sets them. */
+export const statusLabel = (status: GoalStatus): string => {
+  switch (status) {
+    case "running":
+      return "Running";
+    case "paused":
+      return "Paused";
+    case "completed_met":
+      return "Completed · Met";
+    case "completed_not_met":
+      return "Completed · Not met";
+    case "ended":
+      return "Ended by operator";
+  }
+};
 
 const plural = (count: number, one: string, many: string) =>
   `${String(count)} ${count === 1 ? one : many}`;
@@ -126,8 +138,11 @@ export const notRunnableBecause = (
   }
   if (intent.status === "abandoned") return "It was abandoned.";
   if (intent.status === "proposed") return "It is only proposed.";
-  if (goalStatus !== undefined && goalStatus !== "active") {
-    return `This goal has ${goalStatus === "met" ? "been met" : "been abandoned"}, and nothing new runs under a goal that has ended.`;
+  if (goalStatus === "paused") {
+    return "This goal is paused, and nothing new runs under it until it is resumed.";
+  }
+  if (goalStatus !== undefined && goalStatus !== "running") {
+    return `This goal is ${statusLabel(goalStatus)}, and nothing new runs under a goal that has ended.`;
   }
   return null;
 };

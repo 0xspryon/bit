@@ -1,35 +1,50 @@
 <script lang="ts">
   /**
-   * A6's model chip: a letter for the harness and the model in mono, with a caret when it
-   * opens something. Extracted from the importer's picker (A6 chat generalisation, slice 2)
-   * so the same chip heads every Harness · Model · Reasoning selector, in a chat's strip or
-   * outside one (A9 H4f's Suggest-a-worker dialog, H6's chain rows).
+   * The model pill: `oc › openai/gpt-5.6-sol › high` — harness, model and thinking level in
+   * one chip (A6, A7, A9, A10). Every Harness · Model · Thinking selector is headed by it, in
+   * a chat's strip or outside one (H6's chain rows, T1's defaults, H4f's Suggest a worker).
+   *
+   * - **Harness** is the short code: `cc` for Claude Code, `oc` for OpenCode, otherwise the
+   *   first two letters of the harness's name.
+   * - **Model** is the model id, as `provider/model`; `""` reads "No model".
+   * - **Thinking** is the model's reasoning level, when the model offers one. A model with no
+   *   such option shows two segments.
    *
    * Two kinds: a **button** that opens a picker (`expanded`, `onclick`), and a **held** chip
    * for a model that cannot be changed from here.
    */
+  import { harnessShortName } from "../modelPill";
   import { IconAngleDown } from "../icons";
 
   let {
     harness,
+    driver,
     model,
+    thinking,
     kind = "button",
     expanded = false,
     switching = false,
+    warning = false,
     label,
     title,
     onclick,
     trigger = $bindable(null),
   }: {
-    /** The harness's display name: its first letter is the glyph. */
+    /** The harness's display name: the short code is read from it when no driver is known. */
     harness: string;
+    /** The harness's driver (`claude-code`, `opencode`), which names its short code. */
+    driver?: string | undefined;
     /** The model id, as `provider/model`; `""` reads "No model". */
     model: string;
+    /** The thinking level, when the model offers one: the third segment. */
+    thinking?: string | undefined;
     kind?: "button" | "held";
     /** Whether the picker this chip opens is open. */
     expanded?: boolean;
     /** A switch is with the server: the chip shows the model it is still on, quietly. */
     switching?: boolean;
+    /** Marked in warning: H6's "same model as …". The words go beside the chip. */
+    warning?: boolean;
     /** The button's accessible name. */
     label?: string | undefined;
     title?: string | undefined;
@@ -38,12 +53,22 @@
     trigger?: HTMLButtonElement | null;
   } = $props();
 
-  let letter = $derived((harness.slice(0, 1) || "?").toLowerCase());
+  let short = $derived(harnessShortName(driver, harness));
 </script>
+
+{#snippet segments()}
+  <span class="harness">{short}</span>
+  <span class="sep" aria-hidden="true">›</span>
+  <span class="model">{model === "" ? "No model" : model}</span>
+  {#if thinking !== undefined && thinking !== ""}
+    <span class="sep" aria-hidden="true">›</span>
+    <span class="thinking">{thinking}</span>
+  {/if}
+{/snippet}
 
 {#if kind === "button"}
   <button
-    class={["chip", switching && "switching"]}
+    class={["chip", switching && "switching", warning && "warning"]}
     type="button"
     aria-haspopup="dialog"
     aria-expanded={expanded}
@@ -52,19 +77,17 @@
     bind:this={trigger}
     {onclick}
   >
-    <span class="glyph" aria-hidden="true">{letter}</span>
-    <span class="model">{model === "" ? "No model" : model}</span>
+    {@render segments()}
     <IconAngleDown class="caret" width="11" height="11" />
   </button>
 {:else}
-  <span class={["chip", "held"]} {title}>
-    <span class="glyph" aria-hidden="true">{letter}</span>
-    <span class="model">{model}</span>
+  <span class={["chip", "held", warning && "warning"]} {title}>
+    {@render segments()}
   </span>
 {/if}
 
 <style>
-  /* A6's chip: 28px, a hairline border, a letter for the harness and the model in mono. */
+  /* A6's pill: 28px, a hairline border, harness › model › thinking in mono. */
   .chip {
     display: inline-flex;
     /*
@@ -74,8 +97,8 @@
     flex: 0 1 auto;
     min-width: 0;
     align-items: center;
-    gap: 8px;
-    max-width: 280px;
+    gap: 6px;
+    max-width: 340px;
     height: 28px;
     padding: 0 9px;
     box-sizing: border-box;
@@ -104,23 +127,28 @@
     color: var(--text-muted);
     cursor: progress;
   }
-  .glyph {
-    display: inline-flex;
+  /* H6: two chain agents on one model are both marked. */
+  .chip.warning {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+  }
+  .harness {
     flex: none;
-    align-items: center;
-    justify-content: center;
-    width: 15px;
-    height: 15px;
-    border-radius: 4px;
-    background: var(--bg-layer-03);
-    color: var(--text-base);
-    font: 500 9px/15px var(--font-mono);
+    color: var(--text-muted);
+  }
+  .sep {
+    flex: none;
+    color: var(--icon-muted);
   }
   .model {
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .thinking {
+    flex: none;
+    color: var(--text-muted);
   }
   .chip :global(.caret) {
     flex: none;

@@ -64,6 +64,25 @@ export class GoalSettingsState {
   goalState = $state<GoalSettingsReadState>("idle");
   goalDetail = $state("");
 
+  /* ── The server's briefing ceiling ──────────────────────────────────────── */
+
+  /**
+   * The server's ceiling on a rendered briefing, in characters, once read: a fact about the
+   * process (`GOAL_BRIEFING_MAX_CHARS`), shown read-only in H6 and T1. `undefined` until the
+   * read lands or when it failed; the Briefing section then says "set by the server".
+   */
+  briefingCeiling = $state<number | undefined>(undefined);
+
+  /** Reads the briefing ceiling, once per page load: it changes only with a restart. */
+  async loadBriefingCeiling(): Promise<void> {
+    if (this.briefingCeiling !== undefined) return;
+    const call = await this.#host.client.briefingCeiling(this.#host.serverUrl);
+    if (call._tag === "Ok") this.briefingCeiling = call.value.maxChars;
+    else if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.#host.signOut("expired");
+    }
+  }
+
   /* ── Writes ─────────────────────────────────────────────────────────────── */
 
   /** A save, reset or save-as-defaults is with the server. */

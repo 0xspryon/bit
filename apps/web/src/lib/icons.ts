@@ -89,3 +89,7 @@ export { default as IconGrip } from "line-awesome/svg/grip-vertical-solid.svg?co
 export { default as IconFlag } from "line-awesome/svg/flag-solid.svg?component";
 export { default as IconFilter } from "line-awesome/svg/filter-solid.svg?component";
 export { default as IconSliders } from "line-awesome/svg/sliders-h-solid.svg?component";
+
+/** A goal's Pause and Resume (A8 row actions, A9 Goal actions). */
+export { default as IconPause } from "line-awesome/svg/pause-solid.svg?component";
+export { default as IconPlay } from "line-awesome/svg/play-solid.svg?component";

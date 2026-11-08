@@ -65,7 +65,6 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/goals/goal_1/chat",
     { kind: "goal", targetId: T, goalId: "goal_1", tab: "chat" },
   ],
-  ["/t/acme-corp/goals/defaults", { kind: "goalDefaults", targetId: T }],
   [
     "/t/acme-corp/assets/estate",
     { kind: "estate", targetId: T, filter: "all" },
@@ -94,8 +93,8 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     { kind: "attempt", targetId: T, attemptId: "attempt-7" },
   ],
   [
-    "/t/acme-corp/settings",
-    { kind: "section", targetId: T, section: "settings" },
+    "/t/acme-corp/settings/goal-defaults",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
 ];
 
@@ -186,9 +185,19 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/goals/goal_1/overview",
     { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
   ],
+  // Target settings with no page, or a page this build does not have yet: Goal defaults.
   [
-    "/t/acme-corp/settings/notifications",
-    { kind: "section", targetId: T, section: "settings" },
+    "/t/acme-corp/settings",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+  ],
+  [
+    "/t/acme-corp/settings/quotas",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+  ],
+  // Where an older build put the defaults page.
+  [
+    "/t/acme-corp/goals/defaults",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
   // The Assets page without a tab, and with a tab it does not have.
   ["/t/acme-corp/assets", { kind: "estate", targetId: T, filter: "all" }],
@@ -481,14 +490,33 @@ describe("replaying a place", () => {
     expect(app.goalMessage).toBe("kept across tabs");
   });
 
-  test("the goal defaults page opens with no goal open", async () => {
-    const app = await landed({ kind: "goalDefaults", targetId: T });
-    expect(app.navItem).toBe("goals");
-    expect(app.goalDefaultsOpen).toBe(true);
+  test("Target settings opens on Goal defaults with no goal open, and Goals leaves it", async () => {
+    const app = await landed({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
+    expect(app.navItem).toBe("settings");
+    expect(app.targetSettingsPage).toBe("goal-defaults");
     expect(app.openGoalId).toBe("");
-    expect(placeOf(app)).toEqual({ kind: "goalDefaults", targetId: T });
+    expect(placeOf(app)).toEqual({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
     applyPlace(app, { kind: "target", targetId: T });
-    expect(app.goalDefaultsOpen).toBe(false);
+    expect(app.navItem).toBe("goals");
+  });
+
+  test("the sidenav's Settings button opens Target settings, addressable", async () => {
+    const app = await landed({ kind: "target", targetId: T });
+    app.toSettings();
+    expect(placeOf(app)).toEqual({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/settings/goal-defaults");
   });
 
   test("the goal list closes a goal that is open", async () => {

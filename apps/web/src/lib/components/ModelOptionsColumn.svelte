@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The Reasoning column: what the picked *model* offers, rendered into
+   * The Thinking column (A6 D6, once "Reasoning"): what the picked *model* offers, rendered into
    * {@link HarnessChoice}'s `options` snippet.
    *
    * What the model offers, which on both harnesses today is how hard it should think. Not a
@@ -53,7 +53,7 @@
   } = $props();
 </script>
 
-<p class="rail-label">Reasoning</p>
+<p class="rail-label">Thinking</p>
 
 {#if instance === undefined}
   <p class="models-empty">Nothing to choose from.</p>

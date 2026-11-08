@@ -49,6 +49,7 @@ import {
   type ConversationModelDraft,
   type GoalDraft,
   type GoalEndDraft,
+  type GoalPauseDraft,
   type GoalPinDraft,
   type GoalSettingsDraft,
   type GoalSettingsResetDraft,
@@ -799,6 +800,19 @@ export const server = {
       ),
     ),
 
+  /** Pauses a running goal (`paused: true`) or resumes a paused one. */
+  pauseGoal: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalPauseDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.pauseGoal({ params: { targetId, goalId }, payload: draft }),
+      ),
+    ),
+
   /** The intents under one goal, oldest first. Refused if the target lacks the goal. */
   intents: (baseUrl: string, targetId: string, goalId: string) =>
     run(
@@ -1027,6 +1041,10 @@ export const server = {
    */
   harnesses: (baseUrl: string) =>
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.harnesses())),
+
+  /** The server's ceiling on a rendered goal briefing, in characters. */
+  briefingCeiling: (baseUrl: string) =>
+    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.briefingCeiling())),
 
   /**
    * Which model a scope import would run on right now (D15).

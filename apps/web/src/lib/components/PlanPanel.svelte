@@ -74,7 +74,7 @@
     nothing itself: each intent it adds is started from the list above.
   </p>
 
-  {#if goal !== undefined && goal.status === "active"}
+  {#if goal !== undefined && goal.status === "running"}
     {#if inFlight !== undefined}
       <!--
         In flight *in this process*, which is a stronger claim than a row saying

@@ -1,6 +1,6 @@
 /**
- * Goals slice 1 in a DOM: the Goals list (A8), the tabbed goal page (A9 H1, H1b, H1c, H1d),
- * a goal's Settings tab (H6) and the goal defaults page (H7).
+ * Goal-loop slice 2 in a DOM: the Goals list (A8), the tabbed goal page (A9 H1, H1b, H1d),
+ * a goal's Settings tab (H6) and Target settings › Goal defaults (A10 T1).
  *
  * Every assertion compares strings — text, attributes, call arguments — never a node.
  */
@@ -40,14 +40,31 @@ const text = (root: ParentNode = document.body): string =>
 
 const harness = (instanceId: string, displayName: string, model: string) => ({
   instanceId,
-  driver: "opencode" as const,
+  driver: instanceId,
   displayName,
   version: "1.0.0",
   ready: true,
   auth: "authenticated" as const,
   isDefault: instanceId === "opencode",
   defaultModel: model,
-  models: [{ id: model }, { id: "openai/gpt-5.6-sol" }],
+  models: [
+    {
+      id: model,
+      optionDescriptors: [
+        {
+          id: "variant",
+          label: "Thinking",
+          type: "select" as const,
+          options: [
+            { id: "default", label: "Default", isDefault: true },
+            { id: "high", label: "High" },
+            { id: "max", label: "Max" },
+          ],
+        },
+      ],
+    },
+    { id: "openai/gpt-5.6-sol" },
+  ],
 });
 
 const button = (name: string, root: ParentNode = document): HTMLElement => {
@@ -90,24 +107,29 @@ const open = async (
 
 const COUPON = goalView({
   goalId: "goal_coupon",
-  description:
-    "Check that a single-use coupon can only be applied once per order.",
+  title:
+    "Check that a single-use coupon can only be applied once per order. Two checkouts at the same moment should not both get the discount.",
   updatedAt: NOW - 3 * 60_000,
   intentStatus: { proposed: 2, open: 1, claimed: 0, answered: 0, abandoned: 0 },
-  needsAttention: true,
+  attention: { needed: true, reasons: ["approvals"] },
   counts: { intents: 3, attempts: 1, observations: 2 },
 });
 const ROUNDING = goalView({
   goalId: "goal_rounding",
-  description:
-    "Find out whether an order total rounds each line or the whole order.",
+  title: "Find out whether an order total rounds each line or the whole order.",
   updatedAt: NOW - 60 * 60_000,
   pinned: true,
 });
+const PAUSED = goalView({
+  goalId: "goal_paused",
+  title: "Compare the public GraphQL schema with the documented API.",
+  status: "paused",
+  updatedAt: NOW - 2 * 60 * 60_000,
+});
 const REFUND = goalView({
   goalId: "goal_refund",
-  description: "Confirm a refund restores the coupon it was paid with.",
-  status: "met",
+  title: "Confirm a refund restores the coupon it was paid with.",
+  status: "completed_met",
   endedAt: NOW - 86_400_000,
   endedBy: "operator",
   endReason: "A refund restores the coupon on every path we tried.",
@@ -129,17 +151,66 @@ describe("the Goals list (A8)", () => {
     expect(rows[1]).toContain("2 proposed · 1 open");
     expect(rows[1]).toContain("Running");
     expect(rows[1]).toContain("Needs your attention");
-    expect(rows[2]).toContain("Completed");
+    expect(rows[2]).toContain("Completed · Met");
+    // A goal with no intents says so; only non-zero statuses are counted.
+    expect(rows[0]).toContain("No intents yet");
+    expect(rows[1]).not.toContain("0 claimed");
     // The subtitle names the defaults; there is no template row.
-    expect(text()).toContain("A new goal starts from the goal defaults");
+    expect(text()).toContain(
+      "New goals start from this target's goal defaults",
+    );
     expect(text()).not.toContain("Template");
+  });
+
+  test("the row actions are fixed: View · Pause/Resume · Pin · Archive · Delete, the last two disabled", async () => {
+    await open([COUPON, PAUSED, REFUND]);
+    const actionsOf = (index: number) => {
+      const row = document.querySelectorAll("tr.row").item(index);
+      return [...row.querySelectorAll<HTMLElement>(".row-actions > *")].map(
+        (each) =>
+          `${(each.getAttribute("aria-label") ?? "").split(" ")[0] ?? ""}${each.hasAttribute("disabled") ? "(disabled)" : ""}`,
+      );
+    };
+    expect(actionsOf(0)).toEqual([
+      "View",
+      "Pause",
+      "Pin",
+      "Archive(disabled)",
+      "Delete(disabled)",
+    ]);
+    expect(actionsOf(1)).toEqual([
+      "View",
+      "Resume",
+      "Pin",
+      "Archive(disabled)",
+      "Delete(disabled)",
+    ]);
+    // A completed goal's slot is disabled.
+    expect(actionsOf(2)[1]).toBe("Pause(disabled)");
+  });
+
+  test("Pause and Resume ask the server and the row takes its answer", async () => {
+    const { fake } = await open([COUPON, PAUSED]);
+    click(button(`Pause ${COUPON.title}`));
+    await settle();
+    const paused = fake.calls.find((call) => call.method === "pauseGoal");
+    expect(JSON.stringify(paused?.args.slice(1))).toBe(
+      JSON.stringify(["acme-corp", "goal_coupon", { paused: true }]),
+    );
+    click(button(`Resume ${PAUSED.title}`));
+    await settle();
+    const resumed = fake.calls.filter((call) => call.method === "pauseGoal")[1];
+    expect(JSON.stringify(resumed?.args.slice(1))).toBe(
+      JSON.stringify(["acme-corp", "goal_paused", { paused: false }]),
+    );
+    expect(text(document.querySelectorAll("tr.row")[0] ?? document)).toContain(
+      "Paused",
+    );
   });
 
   test("Pin is a pressed toggle that asks the server and re-sorts on its answer", async () => {
     const { fake } = await open([COUPON, ROUNDING]);
-    const pin = button(
-      "Pin Check that a single-use coupon can only be applied once per order.",
-    );
+    const pin = button(`Pin ${COUPON.title}`);
     expect(pin.getAttribute("aria-pressed")).toBe("false");
     click(pin);
     await settle();
@@ -155,24 +226,47 @@ describe("the Goals list (A8)", () => {
       'input[type="search"]',
     );
     if (search === null) throw new Error("no search");
-    search.value = "coupon order";
+    // Any word of the title matches.
+    search.value = "discount restores";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    expect(document.querySelectorAll("tr.row").length).toBe(1);
-    expect(text()).toContain("1 of 3 goals match “coupon order”");
+    expect(document.querySelectorAll("tr.row").length).toBe(2);
+    expect(text()).toContain("2 of 3 goals match “discount restores”");
+    search.value = "graphql";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.querySelectorAll("tr.row").length).toBe(0);
 
     click(button("Clear filters"));
     await settle();
     expect(document.querySelectorAll("tr.row").length).toBe(3);
   });
 
-  test("the status filter takes Needs attention, and a filter with no match says what failed", async () => {
-    await open([COUPON, ROUNDING, REFUND]);
+  test("/ focuses the search", async () => {
+    await open([COUPON]);
+    press("/");
+    await settle();
+    expect(document.activeElement?.getAttribute("type")).toBe("search");
+  });
+
+  test("the status filter lists A8's six choices, takes Needs attention, and says what matched", async () => {
+    await open([COUPON, ROUNDING, REFUND, PAUSED]);
     const filter = document.querySelector<HTMLButtonElement>(".filter-button");
     if (filter === null) throw new Error("no filter");
     expect(filter.getAttribute("aria-haspopup")).toBe("true");
     click(filter);
     await settle();
+    const labels = [...document.querySelectorAll(".filter-pop .check")].map(
+      (each) => text(each).replace(/ \d+$/, ""),
+    );
+    expect(labels).toEqual([
+      "Running",
+      "Paused",
+      "Completed · Met",
+      "Completed · Not met",
+      "Ended by operator",
+      "Needs attention",
+    ]);
     const boxes = [
       ...document.querySelectorAll<HTMLInputElement>(".filter-pop input"),
     ];
@@ -182,11 +276,12 @@ describe("the Goals list (A8)", () => {
     expect(document.querySelectorAll("tr.row").length).toBe(1);
     expect(text(filter)).toContain("Needs attention");
 
-    // Ended or Needs attention: the completed goal is not ended, so still only COUPON.
-    boxes[2]?.click();
+    // Paused or Needs attention.
+    boxes[1]?.click();
     await settle();
+    expect(document.querySelectorAll("tr.row").length).toBe(2);
     expect(text()).toContain(
-      "1 of 3 goals match with status Ended, Needs attention.",
+      "2 of 4 goals match with status Paused, Needs attention.",
     );
   });
 
@@ -194,7 +289,7 @@ describe("the Goals list (A8)", () => {
     const many = Array.from({ length: 12 }, (_, index) =>
       goalView({
         goalId: `goal_${String(index)}`,
-        description: `Order total check ${String(index)}`,
+        title: `Order total check ${String(index)}`,
         updatedAt: NOW - index * 60_000,
       }),
     );
@@ -223,7 +318,7 @@ describe("the Goals list (A8)", () => {
     const items = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ].map((each) => text(each));
-    expect(items[0]).toContain("Start from built-in defaults");
+    expect(items[1]).toContain("Start from built-in defaults");
     // Focus moved into the menu; Escape gives it back to the chevron.
     press("Escape");
     await settle();
@@ -235,13 +330,13 @@ describe("the Goals list (A8)", () => {
     await settle();
     const builtIn = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ][0];
+    ][1];
     if (builtIn === undefined) throw new Error("no item");
     click(builtIn);
     await settle();
     expect(app.goalDialogOpen).toBe(true);
     expect(text()).toContain("Starts from the built-in defaults");
-    app.goalObjective = "Check that a coupon cannot be applied twice.";
+    app.goalTitle = "Check that a coupon cannot be applied twice.";
     await app.createGoal();
     const sent = fake.calls.find((call) => call.method === "createGoal");
     expect(JSON.stringify(sent?.args[2])).toContain(
@@ -249,12 +344,18 @@ describe("the Goals list (A8)", () => {
     );
   });
 
-  test("Defaults opens the goal defaults page", async () => {
+  test("Defaults opens Target settings › Goal defaults", async () => {
     const { app } = await open([COUPON]);
     click(button("Defaults"));
     await settle();
-    expect(app.goalDefaultsOpen).toBe(true);
-    expect(text()).toContain("Goal defaults");
+    expect(app.navItem).toBe("settings");
+    expect(app.targetSettingsPage).toBe("goal-defaults");
+    expect(text(document.querySelector(".titlebar") ?? document)).toContain(
+      "Settings",
+    );
+    expect(text(document.querySelector(".titlebar") ?? document)).toContain(
+      "Goal defaults",
+    );
   });
 });
 
@@ -292,21 +393,25 @@ describe("the goal page (A9)", () => {
     );
   });
 
-  test("Overview: the full title, the intents by status, and End goal… confirms first", async () => {
+  test("Overview: the full title, the goal actions, and End goal… confirms first", async () => {
     const { fake } = await open([COUPON], { goal: "goal_coupon" });
     expect(text(document.querySelector("h1.title") ?? document)).toBe(
-      COUPON.description,
+      COUPON.title,
     );
-    const glance = [...document.querySelectorAll(".glance li")].map((each) =>
-      text(each),
-    );
-    expect(glance).toEqual([
-      "2 Proposed",
-      "1 Open",
-      "0 Running",
-      "0 Answered",
-      "0 Abandoned",
+    const actions = [
+      ...document.querySelectorAll<HTMLButtonElement>(".actions button"),
+    ].map((each) => `${text(each)}${each.disabled ? "(disabled)" : ""}`);
+    expect(actions).toEqual([
+      "Pause",
+      "Mark as complete",
+      "End goal…",
+      "Archive(disabled)",
+      "Delete(disabled)",
     ]);
+    // A running goal shows no status chip in the title bar.
+    expect(
+      text(document.querySelector(".titlebar .right") ?? document),
+    ).not.toContain("Running");
     click(button("End goal…"));
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
@@ -318,8 +423,22 @@ describe("the goal page (A9)", () => {
     await settle();
     const sent = fake.calls.find((call) => call.method === "endGoal");
     expect(JSON.stringify(sent?.args[3])).toBe(
-      JSON.stringify({ status: "abandoned", reason: "" }),
+      JSON.stringify({ status: "ended", reason: "" }),
     );
+  });
+
+  test("Pause on Overview pauses, and a paused goal offers Resume and shows its chip", async () => {
+    const { fake } = await open([COUPON, PAUSED], { goal: "goal_coupon" });
+    click(button("Pause"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "pauseGoal");
+    expect(JSON.stringify(sent?.args.slice(1))).toBe(
+      JSON.stringify(["acme-corp", "goal_coupon", { paused: true }]),
+    );
+    expect(text()).toContain("Resume");
+    expect(
+      text(document.querySelector(".titlebar .right") ?? document),
+    ).toContain("Paused");
   });
 
   test("“Mark as complete instead” ends it as met", async () => {
@@ -330,20 +449,20 @@ describe("the goal page (A9)", () => {
     await settle();
     const sent = fake.calls.find((call) => call.method === "endGoal");
     expect(JSON.stringify(sent?.args[3])).toBe(
-      JSON.stringify({ status: "met", reason: "" }),
+      JSON.stringify({ status: "completed_met", reason: "" }),
     );
   });
 
   test("a completed goal shows how it finished, and the title bar its status", async () => {
     await open([REFUND], { goal: "goal_refund" });
-    expect(text()).toContain("Completed by you");
+    expect(text()).toContain("Completed · Met · recorded by you");
     expect(text()).toContain(
       "“A refund restores the coupon on every path we tried.”",
     );
     expect(document.body.innerHTML).not.toContain("End goal…");
     expect(
       text(document.querySelector(".titlebar .right") ?? document),
-    ).toContain("Completed");
+    ).toContain("Completed · Met");
   });
 
   test("the goal crumb lists at most five goals, most recent first, with their state", async () => {
@@ -352,17 +471,18 @@ describe("the goal page (A9)", () => {
       ...Array.from({ length: 6 }, (_, index) =>
         goalView({
           goalId: `goal_${String(index)}`,
-          description: `Rounding check ${String(index)}`,
+          title: `Rounding check ${String(index)}.`,
           updatedAt: NOW - (index + 10) * 60_000,
         }),
       ),
     ];
     const { app } = await open(goals, { goal: "goal_coupon", tab: "intents" });
-    // The crumb's button is the one holding the goal's title.
+    // The crumb's button holds the goal's title cut short: its first sentence.
     const crumb = [
       ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
     ].find((each) => text(each).includes("single-use coupon"));
     if (crumb === undefined) throw new Error("no goal crumb");
+    expect(text(crumb)).not.toContain("Two checkouts");
     click(crumb);
     await settle();
     const rows = [...document.querySelectorAll(".goal-option")].map((each) =>
@@ -387,10 +507,9 @@ const withChallenger = (model: string | null): GoalSettings => ({
   ...builtInGoalSettings(),
   plannerChain: [
     {
-      agentDefinitionId: CHALLENGER_DEFINITION_ID,
-      harness: "opencode",
-      model,
-      instruction: "Look for a second checkout that reuses the coupon.",
+      definitionId: CHALLENGER_DEFINITION_ID,
+      brief: "Look for a second checkout that reuses the coupon.",
+      pill: { harness: "opencode", model, thinking: null },
     },
     ...builtInGoalSettings().plannerChain,
   ],
@@ -418,12 +537,16 @@ describe("a goal's Settings tab (H6)", () => {
       true,
     );
     const strip = text(document.querySelector(".strip") ?? document);
-    expect(strip).toContain("Started from goal defaults v7");
+    expect(strip).toContain("Started from goal defaults v7 in Target settings");
     expect(strip).toContain("changed since: planner chain");
     expect(strip).toContain("Reset to defaults");
     expect(strip).toContain("Save as defaults");
     // No goal agent section and no title field on a goal's tab.
     expect(text()).not.toContain("Goal agent");
+    // The ceiling is the server's, shown and not set.
+    expect(text()).toContain("Ceiling 320,000 characters · set by the server");
+    expect(text()).toContain("End as not met");
+    expect(text()).toContain("Default worker");
   });
 
   test("adding a challenger and saving sends the chain with the main agent last", async () => {
@@ -435,15 +558,14 @@ describe("a goal's Settings tab (H6)", () => {
     click(button("Add challenger"));
     await settle();
     expect(text()).toContain("Unsaved changes");
-    const box = document.querySelector<HTMLTextAreaElement>(
-      "#challenger-0-message",
+    const box = document.querySelector<HTMLInputElement>(
+      'input[aria-label="One-line brief for Challenger 1"]',
     );
-    if (box === null) throw new Error("no prompt box");
-    // The A6 composer as a field: no attach, no send.
-    expect(
-      document.querySelector('.chain button[aria-label="Attach files"]'),
-    ).toBeNull();
-    expect(document.querySelector(".chain button.send")).toBeNull();
+    if (box === null) throw new Error("no brief");
+    // The definition pill names the built-in challenger, and the row has one model pill.
+    expect(text(document.querySelector(".chain .definition") ?? document)).toBe(
+      "challenger",
+    );
     box.value = "Try the coupon on a split order.";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -453,9 +575,9 @@ describe("a goal's Settings tab (H6)", () => {
     const draft = sent?.args[3] as { settings: GoalSettings; version: number };
     expect(draft.version).toBe(1);
     expect(
-      draft.settings.plannerChain.map((each) => each.agentDefinitionId),
-    ).toEqual(["challenger", "planner"]);
-    expect(draft.settings.plannerChain[0]?.instruction).toBe(
+      draft.settings.plannerChain.map((each) => each.definitionId),
+    ).toEqual(["challenger", "main-agent"]);
+    expect(draft.settings.plannerChain[0]?.brief).toBe(
       "Try the coupon on a split order.",
     );
   });
@@ -472,13 +594,15 @@ describe("a goal's Settings tab (H6)", () => {
       );
     result.app.openGoal("goal_coupon", "settings");
     await settle();
-    const warnings = [...document.querySelectorAll(".chain .warning")].map(
+    const warnings = [...document.querySelectorAll(".chain p.warning")].map(
       (each) => text(each),
     );
     expect(warnings).toEqual([
-      "Same model as the main agent — a second look from the same model adds little.",
+      "Same model as Main agent — a second look from the same model adds little.",
       "Same model as Challenger 1 — a second look from the same model adds little.",
     ]);
+    // Both pills are marked too.
+    expect(document.querySelectorAll(".chain .chip.warning").length).toBe(2);
   });
 
   test("the grip reorders by keyboard and keeps focus on the moved row", async () => {
@@ -487,16 +611,14 @@ describe("a goal's Settings tab (H6)", () => {
       ...builtInGoalSettings(),
       plannerChain: [
         {
-          agentDefinitionId: CHALLENGER_DEFINITION_ID,
-          harness: null,
-          model: null,
-          instruction: "first",
+          definitionId: CHALLENGER_DEFINITION_ID,
+          brief: "first",
+          pill: { harness: null, model: null, thinking: null },
         },
         {
-          agentDefinitionId: CHALLENGER_DEFINITION_ID,
-          harness: null,
-          model: "openai/gpt-5.6-sol",
-          instruction: "second",
+          definitionId: CHALLENGER_DEFINITION_ID,
+          brief: "second",
+          pill: { harness: null, model: "openai/gpt-5.6-sol", thinking: null },
         },
         ...builtInGoalSettings().plannerChain,
       ],
@@ -511,7 +633,7 @@ describe("a goal's Settings tab (H6)", () => {
     press("ArrowDown");
     await settle();
     const boxes = [
-      ...document.querySelectorAll<HTMLTextAreaElement>(".chain textarea"),
+      ...document.querySelectorAll<HTMLInputElement>(".chain input.brief"),
     ].map((each) => each.value);
     expect(boxes).toEqual(["second", "first"]);
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
@@ -563,7 +685,7 @@ describe("a goal's Settings tab (H6)", () => {
             plannerChain: [
               {
                 ...settings.plannerChain[0]!,
-                agentDefinitionId: "reviewer-old",
+                definitionId: "reviewer-old",
               },
               ...settings.plannerChain.slice(1),
             ],
@@ -573,13 +695,13 @@ describe("a goal's Settings tab (H6)", () => {
     result.app.openGoal("goal_coupon", "settings");
     await settle();
     expect(text()).toContain(
-      "No agent definition 'reviewer-old' on this server",
+      "No challenger definition 'reviewer-old' on this server",
     );
   });
 });
 
-describe("the goal defaults page (H7)", () => {
-  test("no goal header or tabs; the version line, the Goal agent section, and a save over the version on screen", async () => {
+describe("Target settings › Goal defaults (A10 T1)", () => {
+  test("its own nav lists Goal defaults only; no goal header or tabs; the version line, the Goal agent section, and a save over the version on screen", async () => {
     const { app, fake } = await open([COUPON]);
     fake.onGoalDefaults = (_b, targetId) =>
       ok(
@@ -590,10 +712,25 @@ describe("the goal defaults page (H7)", () => {
           updatedBy: "operator",
         }),
       );
-    app.openGoalDefaults();
+    app.openTargetSettings();
     await settle();
     expect(document.querySelector('[role="tablist"]')).toBeNull();
+    const nav = [
+      ...document.querySelectorAll('nav[aria-label="Target settings"] a'),
+    ].map((each) => text(each));
+    // Agents, Briefs and Quotas are hidden until their features exist, and General is not
+    // designed: none is listed, not even disabled.
+    expect(nav).toEqual(["Goal defaults"]);
     expect(text()).toContain("v7 · edited by you");
+    // The goal agent's pill: definition, then harness › model › thinking.
+    expect(text()).toContain("goal-agent");
+    expect(
+      text(
+        document.querySelector(
+          'button[aria-label="Goal agent: harness, model and thinking"]',
+        ) ?? document,
+      ),
+    ).toBe("oc › anthropic/claude-opus-5 › default");
     expect(text()).toContain("Goal agent");
     expect(text()).toContain("Reset to built-in defaults");
     expect(text(document.querySelector(".titlebar") ?? document)).toContain(
@@ -625,14 +762,14 @@ describe("the goal defaults page (H7)", () => {
             plannerChain: [
               {
                 ...settings.plannerChain[0]!,
-                agentDefinitionId: "reviewer-old",
+                definitionId: "reviewer-old",
               },
               ...settings.plannerChain.slice(1),
             ],
           },
         }),
       );
-    app.openGoalDefaults();
+    app.openTargetSettings();
     await settle();
     expect(text()).toContain(
       "The planner chain names an agent definition this server no longer has: 'reviewer-old'",

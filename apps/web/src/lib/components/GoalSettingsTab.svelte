@@ -12,6 +12,7 @@
    * in the Chat tab's composer, and the title is the goal itself, on Overview.
    */
   import {
+    goalIsOpen,
     missingAgentDefinitions,
     sectionLabel,
     type SettingsOrigin,
@@ -31,7 +32,7 @@
     settingsState.goalId === app.openGoalId ? settingsState.goal : undefined,
   );
   let goal = $derived(app.openGoalView);
-  let editable = $derived(goal?.status === "active");
+  let editable = $derived(goal !== undefined && goalIsOpen(goal.status));
   let dirty = $state(false);
   let confirming = $state<"reset" | "save" | "">("");
 
@@ -80,13 +81,13 @@
           {origin.from}
         {:else}
           <a
-            href="#goal-defaults"
+            href={app.targetSettingsHref()}
             onclick={(event) => {
               event.preventDefault();
-              app.openGoalDefaults();
+              app.openTargetSettings();
             }}>{origin.from}</a
           >
-          {origin.version} · {origin.copied}
+          {origin.version} in Target settings · {origin.copied}
         {/if}
         {#if view.changedSince.length > 0}
           · changed since: {view.changedSince.map(sectionLabel).join(", ")}
@@ -183,7 +184,7 @@
       <GoalSettingsForm
         settings={view.settings}
         definitions={view.definitions}
-        briefingCeilingChars={view.briefingCeilingChars}
+        briefingCeilingChars={settingsState.briefingCeiling}
         instances={app.harnesses}
         {editable}
         saving={settingsState.saving}

@@ -5,14 +5,14 @@
    *
    * **New goal starts from the target's goal defaults** — the split button's main action —
    * and its menu holds "Start from built-in defaults" (the main agent alone). Beside it,
-   * Defaults opens the defaults page (H7). There is no template row: the defaults are a
-   * settings record, not a goal, so nothing that lists goals lists them (the brief's open
-   * item over the board's older template design).
+   * Defaults opens Target settings › Goal defaults (A10 T1). There is no template row: the
+   * defaults are a settings record, not a goal, so nothing that lists goals lists them.
    *
-   * Each row: the goal's title, its intents by status, its status with the one generic
-   * "Needs your attention" line under it (the server's derivation, never this page's), when
-   * it last moved, and View and Pin. Pause/Resume is a later slice and is not drawn; Archive
-   * and Delete are not designed to work yet and are left out rather than drawn disabled.
+   * Each row: the goal's title (the goal itself, up to three lines), its intents by status
+   * (only the non-zero ones), its status with the one generic "Needs your attention" line
+   * under it (the server's derivation, never this page's), when it last moved, and the fixed
+   * actions: View · Pause or Resume (one slot) · Pin · Archive · Delete. Archive and Delete
+   * are drawn disabled so the row's layout is final (A8 G3).
    *
    * Three states are kept apart on purpose, because "no goals" is a fact and "not read yet"
    * and "could not read" are not: an empty-state sentence shown while the request is in
@@ -20,12 +20,11 @@
    * in it. And a filtered list that matches nothing says so with what it filtered by, so a
    * short list never reads as an empty target.
    */
-  import type { GoalView } from "@bit/contracts";
+  import { goalIsOpen, type GoalView } from "@bit/contracts";
   import { untrack } from "svelte";
 
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
-  import Field from "../components/Field.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import PageFrame from "../components/PageFrame.svelte";
@@ -33,18 +32,22 @@
     IconAngleDown,
     IconAngleLeft,
     IconAngleRight,
+    IconArchive,
     IconCheck,
     IconClose,
     IconEye,
     IconFilter,
     IconFlag,
+    IconPause,
     IconPin,
+    IconPlay,
     IconPlus,
     IconSearch,
     IconSliders,
+    IconTrash,
     IconWarning,
   } from "../icons";
-  import { goalTitle, statusLabel } from "../goalFormat";
+  import { statusLabel } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -68,14 +71,17 @@
 
   /* ── Search, filter, pages: how this list is being looked at ─────────────── */
 
-  type StatusFilter = "running" | "completed" | "ended" | "attention";
+  type StatusFilter = GoalView["status"] | "attention";
+  /** G2's multi-select, in its order: the five statuses, then Needs attention. */
   const FILTERS: readonly { id: StatusFilter; label: string }[] = [
     { id: "running", label: "Running" },
-    { id: "completed", label: "Completed" },
-    { id: "ended", label: "Ended" },
+    { id: "paused", label: "Paused" },
+    { id: "completed_met", label: "Completed · Met" },
+    { id: "completed_not_met", label: "Completed · Not met" },
+    { id: "ended", label: "Ended by operator" },
     { id: "attention", label: "Needs attention" },
   ];
-  const PAGE_SIZES = [10, 25, 50] as const;
+  const PAGE_SIZES = [10, 25, 50, 100] as const;
 
   let query = $state("");
   let filters = $state<StatusFilter[]>([]);
@@ -86,24 +92,15 @@
   let filterButton = $state<HTMLButtonElement | undefined>(undefined);
   let filterRoot = $state<HTMLElement | undefined>(undefined);
 
-  const matchesFilter = (goal: GoalView, filter: StatusFilter): boolean => {
-    switch (filter) {
-      case "running":
-        return goal.status === "active";
-      case "completed":
-        return goal.status === "met";
-      case "ended":
-        return goal.status === "abandoned";
-      case "attention":
-        return goal.needsAttention;
-    }
-  };
+  /** Needs attention matches any goal waiting on you, whatever its status (G2). */
+  const matchesFilter = (goal: GoalView, filter: StatusFilter): boolean =>
+    filter === "attention" ? goal.attention.needed : goal.status === filter;
 
-  /** Every word of the search, in the title or the objective. */
+  /** Any word of the search in the goal's title, as you type (G2). */
   const matchesQuery = (goal: GoalView): boolean => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const text = `${goal.name} ${goal.description}`.toLowerCase();
-    return words.every((word) => text.includes(word));
+    const text = goal.title.toLowerCase();
+    return words.length === 0 || words.some((word) => text.includes(word));
   };
 
   let filtering = $derived(query.trim() !== "" || filters.length > 0);
@@ -187,6 +184,12 @@
     });
   };
 
+  /** The row's Pause/Resume slot: Pause on running, Resume on paused, disabled once over. */
+  const pauseSlot = (goal: GoalView) =>
+    goal.status === "paused"
+      ? { label: "Resume", pause: false, disabled: false }
+      : { label: "Pause", pause: true, disabled: goal.status !== "running" };
+
   const placeOf = (goal: GoalView) => ({
     kind: "goal" as const,
     targetId: goal.targetId,
@@ -231,32 +234,37 @@
 />
 
 {#snippet row(goal: GoalView)}
-  {@const title = goalTitle(goal)}
+  {@const title = goal.title}
   {@const href = pathOf(placeOf(goal))}
-  <tr class={["row", goal.status !== "active" && "ended"]}>
+  {@const slot = pauseSlot(goal)}
+  <tr class={["row", !goalIsOpen(goal.status) && "ended"]}>
     <td class="title-cell">
-      <a class="title" {href} onclick={(event) => open(goal, event)}>{title}</a>
+      <a class="title" {href} {title} onclick={(event) => open(goal, event)}
+        >{title}</a
+      >
     </td>
     <td class="intents">{intentsLine(goal)}</td>
     <td class="status">
-      <span class="state">
-        {#if goal.status === "active"}
+      <span class={["state", goal.status]}>
+        {#if goal.status === "running"}
           <span class="dot" aria-hidden="true"></span>
-        {:else if goal.status === "met"}
+        {:else if goal.status === "paused"}
+          <IconPause width="10" height="10" />
+        {:else if goal.status === "completed_met"}
           <IconCheck width="11" height="11" />
         {:else}
           <IconFlag width="11" height="11" />
         {/if}
         {statusLabel(goal.status)}
       </span>
-      {#if goal.needsAttention}
+      {#if goal.attention.needed}
         <span class="attention">
           <IconWarning width="11" height="11" />
           Needs your attention
         </span>
       {/if}
     </td>
-    <td class={["updated", goal.needsAttention && "warn"]}>
+    <td class={["updated", goal.attention.needed && "warn"]}>
       {updatedText(goal.updatedAt)}
     </td>
     <td class="row-actions">
@@ -271,6 +279,22 @@
       </a>
       <button
         type="button"
+        class="icon"
+        aria-label="{slot.label} {title}"
+        title={slot.disabled
+          ? "This goal is over: there is nothing to pause"
+          : `${slot.label} goal`}
+        disabled={slot.disabled || app.goalPausing === goal.goalId}
+        onclick={() => void app.pauseGoal(goal.goalId, slot.pause)}
+      >
+        {#if slot.pause}
+          <IconPause width="12" height="12" />
+        {:else}
+          <IconPlay width="12" height="12" />
+        {/if}
+      </button>
+      <button
+        type="button"
         class={["icon", goal.pinned && "pressed"]}
         aria-pressed={goal.pinned}
         aria-label={goal.pinned ? `Unpin ${title}` : `Pin ${title}`}
@@ -280,20 +304,39 @@
       >
         <IconPin width="13" height="13" />
       </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label="Archive {title}"
+        title="Archive goal · not available yet"
+        disabled
+      >
+        <IconArchive width="13" height="13" />
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-label="Delete {title}"
+        title="Delete goal · not available yet"
+        disabled
+      >
+        <IconTrash width="13" height="13" />
+      </button>
     </td>
   </tr>
 {/snippet}
 
 <PageFrame
   title="Goals"
-  description="What the agents are working towards on this target. A new goal starts from the goal defaults; pinned goals come first."
+  description="What the agents are working towards on this target. Pinned goals first. New goals start from this target's goal defaults."
   centered={app.drawerHidden}
 >
   {#snippet actions()}
     <Button
       size="page"
       variant="outline"
-      onclick={() => app.openGoalDefaults()}
+      title="Target settings › Goal defaults: what a new goal starts with"
+      onclick={() => app.openTargetSettings()}
     >
       <IconSliders width="14" height="14" />
       Defaults
@@ -316,19 +359,18 @@
         width={280}
         items={[
           {
-            id: "built_in",
-            label: "Start from built-in defaults",
-            hint: "Main agent only, with the server's default harness and model",
+            id: "defaults",
+            label: "New goal",
+            hint: "Starts from this target's goal defaults",
           },
           {
-            id: "defaults",
-            label: "Edit goal defaults",
-            hint: "The settings every new goal starts with",
+            id: "built_in",
+            label: "Start from built-in defaults",
+            hint: "Ignores this target's goal defaults for this goal",
           },
         ]}
         onpick={(id) => {
-          if (id === "built_in") app.openGoalDialog("built_in");
-          else app.openGoalDefaults();
+          app.openGoalDialog(id === "built_in" ? "built_in" : "defaults");
         }}
       >
         {#snippet trigger()}<IconAngleDown width="13" height="13" />{/snippet}
@@ -352,8 +394,9 @@
       <div class="empty">
         <p class="empty-lead">No goals in this target yet.</p>
         <p class="empty-more">
-          A goal is an objective — "check that a coupon can be applied only once
-          per order". Write one and it stays here, open, until you end it.
+          A goal is two or three sentences saying what to establish — "check
+          that a single-use coupon really is single-use". Write one and it stays
+          here, running, until it is completed or you end it.
         </p>
         <Button
           variant="primary"
@@ -484,7 +527,7 @@
               <tbody aria-label="Pinned">
                 <tr class="band">
                   <th colspan="5" scope="colgroup">
-                    <IconPin width="10" height="10" /> Pinned
+                    Pinned
                     <span class="n">{pinnedTotal}</span>
                   </th>
                 </tr>
@@ -588,20 +631,13 @@
           void app.createGoal();
         }}
       >
-        <Field
-          id="goal-name"
-          label="Name (optional)"
-          placeholder="Coupon reuse"
-          bind:value={app.goalName}
-          disabled={app.goalCreating}
-        />
         <div class="area">
-          <label for="goal-objective">Objective</label>
+          <label for="goal-objective">Goal</label>
           <textarea
             id="goal-objective"
             rows="5"
-            placeholder="What should this goal establish?"
-            bind:value={app.goalObjective}
+            placeholder="Two or three sentences saying what to establish. Check that a single-use coupon really is single-use: two checkouts submitted at the same moment should not both receive the discount."
+            bind:value={app.goalTitle}
             disabled={app.goalCreating}
             aria-invalid={app.goalCreateDetail !== ""}
             aria-describedby={app.goalCreateDetail !== ""
@@ -616,7 +652,7 @@
         <p class="source">
           {#if app.goalSettingsFrom === "built_in"}
             Starts from the built-in defaults: the main agent alone, on the
-            server's default harness and model.
+            server's default harness, model and thinking.
           {:else if defaults !== undefined && defaults.version > 0}
             Starts from a copy of this target's goal defaults (v{defaults.version}).
           {:else}
@@ -638,7 +674,7 @@
       <Button
         variant="primary"
         loading={app.goalCreating}
-        disabled={app.goalObjective.trim() === ""}
+        disabled={app.goalTitle.trim() === ""}
         onclick={() => void app.createGoal()}
       >
         {app.goalCreating ? "Creating…" : "Create goal"}

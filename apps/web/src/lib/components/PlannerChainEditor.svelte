@@ -1,27 +1,30 @@
 <script lang="ts">
   /**
-   * A goal's planner chain (A9 H6): challengers in order, then the main agent, always last
-   * and never removed.
+   * A goal's planner chain (A9 H6, A10 T1): challengers in order, then the main agent,
+   * always last and never removed.
    *
    * Edits are the form's draft until Save. The same-model warning is worked out over the
    * whole chain, main agent included, on the model each agent resolves to on this server —
-   * an agent on "the default" is on whatever the default is.
+   * an agent on "the default" is on whatever the default is — and marks both rows.
    *
    * **Challengers do not run yet**, and the editor says so in one muted line under the chain:
-   * the round runner is single-agent, so a chain is stored and edited and its main agent's
-   * harness and model are what a round runs on.
+   * the round runner is single-agent until goal-loop slice 4, so a chain is stored and edited
+   * and its main agent's harness and model are what a round runs on.
    */
   import {
-    CHALLENGER_DEFINITION_ID,
+    MAIN_AGENT_DEFINITION_ID,
     MAX_CHALLENGERS,
+    newChallenger,
+    sameModelIndices,
+    type AgentDefinitionView,
     type ChainAgent,
-    type ChainAgentDefinitionView,
     type HarnessInstanceView,
   } from "@bit/contracts";
   import { tick } from "svelte";
 
-  import AgentChoicePicker from "./AgentChoicePicker.svelte";
   import ChallengerRow from "./ChallengerRow.svelte";
+  import ModelPillPicker from "./ModelPillPicker.svelte";
+  import { resolvePill } from "../modelPill";
   import { IconPlus, IconWarning } from "../icons";
 
   let {
@@ -32,7 +35,7 @@
     onchange,
   }: {
     chain: readonly ChainAgent[];
-    definitions: readonly ChainAgentDefinitionView[];
+    definitions: readonly AgentDefinitionView[];
     instances: readonly HarnessInstanceView[];
     editable: boolean;
     onchange: (next: readonly ChainAgent[]) => void;
@@ -43,49 +46,23 @@
   let grips = $state<(HTMLButtonElement | null)[]>([]);
   let announcement = $state("");
 
-  /** "Challenger 2": the definition's label and the row's count among its own kind. */
-  let names = $derived(
-    chain.map((agent, index) => {
-      if (index === chain.length - 1) return "the main agent";
-      const label =
-        definitions.find((entry) => entry.id === agent.agentDefinitionId)
-          ?.label ?? agent.agentDefinitionId;
-      const nth = chain
-        .slice(0, index + 1)
-        .filter(
-          (other) => other.agentDefinitionId === agent.agentDefinitionId,
-        ).length;
-      return `${label} ${String(nth)}`;
-    }),
-  );
+  /** "Challenger 2", or "Main agent" for the last. */
+  const nameOf = (index: number): string =>
+    index === chain.length - 1
+      ? "Main agent"
+      : `Challenger ${String(index + 1)}`;
 
-  /** The model an agent runs on here: its own, or its harness's default. */
-  const resolvedModel = (agent: ChainAgent): string => {
-    const instance =
-      agent.harness === null
-        ? (instances.find((each) => each.isDefault) ?? instances[0])
-        : instances.find((each) => each.instanceId === agent.harness);
-    return agent.model ?? instance?.defaultModel ?? "";
-  };
-
-  /** For each agent, the names of the others on its model. */
-  let sameModel = $derived(
-    chain.map((agent, index) => {
-      const model = resolvedModel(agent);
-      if (model === "") return [];
-      return chain
-        .map((other, at) => ({ other, at }))
-        .filter(
-          ({ other, at }) => at !== index && resolvedModel(other) === model,
-        )
-        .map(({ at }) =>
-          at === chain.length - 1 ? "the main agent" : (names[at] ?? ""),
-        );
-    }),
-  );
-
-  const capitalised = (text: string) =>
-    text.charAt(0).toUpperCase() + text.slice(1);
+  /** For each agent, the names of the others on the model it resolves to here. */
+  let sameModel = $derived.by(() => {
+    const shared = sameModelIndices(chain, (pill) => {
+      const resolved = resolvePill(pill, instances);
+      // With no model resolvable here, only an identical record is "the same".
+      return resolved.model === ""
+        ? `unresolved:${JSON.stringify(pill)}`
+        : resolved.model;
+    });
+    return chain.map((_, index) => (shared.get(index) ?? []).map(nameOf));
+  });
 
   function replace(index: number, next: ChainAgent): void {
     onchange(chain.map((agent, at) => (at === index ? next : agent)));
@@ -105,27 +82,20 @@
   }
 
   async function add(): Promise<void> {
-    const main = chain.at(-1);
-    if (main === undefined) return;
-    onchange([
-      ...challengers,
-      {
-        agentDefinitionId: CHALLENGER_DEFINITION_ID,
-        harness: null,
-        model: null,
-        instruction: "",
-      },
-      main,
-    ]);
+    const last = chain.at(-1);
+    if (last === undefined) return;
+    onchange([...challengers, newChallenger(), last]);
     await tick();
     document
-      .getElementById(`challenger-${String(challengers.length - 1)}-message`)
+      .querySelector<HTMLInputElement>(
+        `input[aria-label="One-line brief for Challenger ${String(challengers.length)}"]`,
+      )
       ?.focus();
   }
 
   function remove(index: number): void {
     onchange(chain.filter((_, at) => at !== index));
-    announcement = `Removed ${names[index] ?? "the challenger"}.`;
+    announcement = `Removed ${nameOf(index)}.`;
   }
 </script>
 
@@ -139,7 +109,7 @@
           <ChallengerRow
             {agent}
             {index}
-            name={capitalised(names[index] ?? "")}
+            name={nameOf(index)}
             count={challengers.length}
             {definitions}
             {instances}
@@ -174,28 +144,29 @@
       <div class="main-row">
         <span class="number">{chain.length}</span>
         <span class="name">Main agent</span>
-        <span class="main-choice">
-          <AgentChoicePicker
-            value={{ harness: main.harness, model: main.model }}
+        <span class="main-pills">
+          <span
+            class="definition"
+            title="The main agent closes the round and promotes its intents."
+            >{MAIN_AGENT_DEFINITION_ID}</span
+          >
+          <ModelPillPicker
+            value={main.pill}
             {instances}
             disabled={!editable}
-            label="Main agent harness and model"
+            warning={(sameModel.at(-1) ?? []).length > 0}
+            label="Main agent: harness, model and thinking"
             subject="The main agent"
             onchange={(next) =>
-              replace(chain.length - 1, {
-                ...main,
-                harness: next.harness,
-                model: next.model,
-              })}
+              replace(chain.length - 1, { ...main, pill: next })}
           />
         </span>
         <span class="last">Always last</span>
         {#if (sameModel.at(-1) ?? []).length > 0}
           <p class="warning">
             <IconWarning width="12" height="12" />
-            Same model as {(sameModel.at(-1) ?? [])
-              .map(capitalised)
-              .join(" and ")} — a second look from the same model adds little.
+            Same model as {(sameModel.at(-1) ?? []).join(" and ")} — a second look
+            from the same model adds little.
           </p>
         {/if}
       </div>
@@ -223,7 +194,7 @@
     list-style: none;
   }
   .add-row {
-    padding: 6px 12px 6px 40px;
+    padding: 6px 12px 6px 58px;
     border-bottom: 1px solid var(--border-muted);
   }
   .add {
@@ -249,10 +220,10 @@
   }
   .main-row {
     display: grid;
-    grid-template-columns: 16px 140px minmax(0, 1fr) auto;
+    grid-template-columns: 16px 110px minmax(0, 1fr) auto;
     align-items: center;
     gap: 10px 12px;
-    padding: 12px 12px 12px 46px;
+    padding: 12px 12px 12px 40px;
   }
   .number {
     color: var(--text-faint);
@@ -262,9 +233,24 @@
     color: var(--text-base);
     font: 600 13px/18px var(--font-sans);
   }
-  .main-choice {
+  .main-pills {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
+  }
+  .definition {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 9px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font: 400 12px/1 var(--font-mono);
+    white-space: nowrap;
   }
   .last {
     padding: 2px 6px;

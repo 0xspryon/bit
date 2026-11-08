@@ -15,9 +15,13 @@
    *   the crumb bar takes on exactly that job and gives it back when the rail returns. On a
    *   list page with the rail showing, a `Goals ▾` crumb would be the third statement of
    *   one word.
-   * - **The goal crumb appears inside a goal**, and lists that target's other goals — ended
-   *   ones kept but dimmed — with "New goal" at its foot.
+   * - **The goal crumb appears inside a goal** (A9 H1d): the goal's title cut short, and a
+   *   switcher of at most five goals, most recently active first, with a search and "All
+   *   goals" at its foot. Then the tab's crumb.
+   * - **Target settings** reads `target › Settings › Goal defaults` (A10 T1).
    */
+  import { goalIsOpen } from "@bit/contracts";
+
   import Badge from "./Badge.svelte";
   import CrumbContextMeter from "./CrumbContextMeter.svelte";
   import CrumbPicker from "./CrumbPicker.svelte";
@@ -29,11 +33,12 @@
     IconGoal,
     IconGrid,
     IconPanel,
+    IconPause,
     IconPlus,
     IconTheme,
     IconWarning,
   } from "../icons";
-  import { goalTitle, statusLabel } from "../goalFormat";
+  import { goalTitle, shortGoalTitle, statusLabel } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { sessionHover, sessionLabel, sessionWhen } from "../conversationChat";
@@ -114,14 +119,19 @@
       .slice(0, 5),
   );
   /**
-   * A goal's page or the goal defaults page: the Goals crumb shows whatever the rail is
-   * doing (A9 H1, H7: target › Goals › …), as it does for the Auto-load page.
+   * A goal's page: the Goals crumb shows whatever the rail is doing (A9 H1: target › Goals ›
+   * …), as it does for the Auto-load page.
    */
   let goalPageShown = $derived(
-    app.screen === "target" &&
-      app.navItem === "goals" &&
-      (app.openGoalId !== "" || app.goalDefaultsOpen),
+    app.screen === "target" && app.navItem === "goals" && app.openGoalId !== "",
   );
+  /** Target settings: `target › Settings › Goal defaults` (A10 T1). */
+  let settingsShown = $derived(
+    app.screen === "target" && app.navItem === "settings",
+  );
+  const SETTINGS_PAGE_LABELS: Record<string, string> = {
+    "goal-defaults": "Goal defaults",
+  };
   const TAB_LABELS: Record<string, string> = {
     overview: "Overview",
     chat: "Chat",
@@ -264,7 +274,7 @@
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
-    {#if app.drawerHidden || importerShown || goalPageShown}
+    {#if app.drawerHidden || importerShown || goalPageShown || settingsShown}
       <IconAngleRight class="sep" width="12" height="12" />
       <CrumbPicker
         label="Switch section"
@@ -332,12 +342,14 @@
       >
         {#snippet trigger()}
           <IconGoal class="crumb-icon" width="13" height="13" />
-          <span class="crumb-text">{goalName}</span>
+          <span class="crumb-text" title={goalName}
+            >{shortGoalTitle(goalName)}</span
+          >
         {/snippet}
         {#snippet rows()}
           {#each goalRows as row (row.goalId)}
             {@const current = row.goalId === app.openGoalId}
-            {@const ended = row.status !== "active"}
+            {@const ended = !goalIsOpen(row.status)}
             <button
               class="option goal-option"
               aria-current={current}
@@ -349,16 +361,18 @@
               <span class={["option-name", "goal-name", ended && "dim"]}>
                 {goalTitle(row)}
               </span>
-              {#if row.needsAttention}
+              {#if row.attention.needed}
                 <span class="goal-state attention">
                   <IconWarning width="10" height="10" />
                   Needs your attention
                 </span>
               {:else}
                 <span class={["goal-state", ended && "dim"]}>
-                  {#if row.status === "active"}
+                  {#if row.status === "running"}
                     <span class="state-dot" aria-hidden="true"></span>
-                  {:else if row.status === "met"}
+                  {:else if row.status === "paused"}
+                    <IconPause width="9" height="9" />
+                  {:else if row.status === "completed_met"}
                     <IconCheck width="10" height="10" />
                   {/if}
                   {statusLabel(row.status)}
@@ -387,9 +401,11 @@
       >
     {/if}
 
-    {#if goalPageShown && app.goalDefaultsOpen}
+    {#if settingsShown}
       <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf">Goal defaults</span>
+      <span class="crumb-leaf"
+        >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
+      >
     {/if}
 
     <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
@@ -420,8 +436,8 @@
   {/if}
 
   <div class="right">
-    {#if goal !== undefined && goal.status !== "active"}
-      <!-- Only a goal that is not running shows its status here (A9 H1c). -->
+    {#if goal !== undefined && goal.status !== "running"}
+      <!-- Only a goal that is not running shows its status here (A9 H1). -->
       <GoalStatusChip status={goal.status} />
     {/if}
     {#if importerShown}

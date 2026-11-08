@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * The target's goal defaults (A9 H7): a settings record, not a goal — no status, chat,
-   * rounds or intents, and no goal header, tabs or switcher.
+   * Target settings › Goal defaults (A10 T1): a settings record, not a goal — no status,
+   * chat, rounds or intents, and no goal header, tabs or switcher. It is one page of
+   * {@link TargetSettings}, which draws the settings nav beside it.
    *
    * The same settings sections as a goal's Settings tab ({@link GoalSettingsForm}), plus the
    * Goal agent default. A new goal copies this record the moment it is created; editing it
@@ -113,7 +114,7 @@
         <GoalSettingsForm
           settings={view.settings}
           definitions={view.definitions}
-          briefingCeilingChars={view.briefingCeilingChars}
+          briefingCeilingChars={settingsState.briefingCeiling}
           instances={app.harnesses}
           editable={true}
           showGoalAgent={true}
@@ -147,8 +148,9 @@
           {#snippet body()}
             <p class="confirm">
               The goal defaults become the built-in ones: the main agent alone,
-              on the server's default harness and model. It is saved as the next
-              version; goals that already exist keep their own settings.
+              on the server's default harness, model and thinking. It is saved
+              as v{String(view.version + 1)}; goals that already exist keep
+              their own settings.
             </p>
           {/snippet}
         </ConfirmAction>

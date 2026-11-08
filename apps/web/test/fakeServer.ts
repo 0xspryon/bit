@@ -25,7 +25,10 @@
  */
 import {
   CHALLENGER_DEFINITION_ID,
+  GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+  type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
   builtInGoalSettings,
@@ -433,9 +436,8 @@ export const targetView = (
 export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   goalId: "goal_1",
   targetId: "acme-corp",
-  name: "",
-  description: "Find out whether the login limiter can be bypassed.",
-  status: "active",
+  title: "Find out whether the login limiter can be bypassed.",
+  status: "running",
   createdAt: AT,
   endedAt: null,
   endedBy: null,
@@ -443,16 +445,38 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   counts: { intents: 0, attempts: 0, observations: 0 },
   intentStatus: { proposed: 0, open: 0, claimed: 0, answered: 0, abandoned: 0 },
   pinned: false,
-  needsAttention: false,
+  attention: { needed: false, reasons: [] },
   updatedAt: AT,
   ...over,
 });
 
-/** The chain definitions the server lists: a challenger, the importer, the main agent. */
-export const chainDefinitions = () => [
-  { id: CHALLENGER_DEFINITION_ID, label: "Challenger", main: false },
-  { id: "importer", label: "Importer", main: false },
-  { id: MAIN_AGENT_DEFINITION_ID, label: "Planner", main: true },
+/** The agent definitions the server lists: its four built-ins. */
+export const chainDefinitions = (): AgentDefinitionView[] => [
+  {
+    id: CHALLENGER_DEFINITION_ID,
+    role: "challenger",
+    description:
+      "Reads every earlier stage's drafts and drafts what they missed.",
+    builtIn: true,
+  },
+  {
+    id: MAIN_AGENT_DEFINITION_ID,
+    role: "main",
+    description: "Closes the round and promotes its intents.",
+    builtIn: true,
+  },
+  {
+    id: WORKER_DEFINITION_ID,
+    role: "worker",
+    description: "Runs one intent against the target.",
+    builtIn: true,
+  },
+  {
+    id: GOAL_AGENT_DEFINITION_ID,
+    role: "goal",
+    description: "Talks with you about the goal.",
+    builtIn: true,
+  },
 ];
 
 /** A target's goal defaults as the server answers them; built-in, never saved, by default. */
@@ -466,7 +490,6 @@ export const goalDefaultsView = (
   updatedBy: null,
   builtIn: builtInGoalSettings(),
   definitions: chainDefinitions(),
-  briefingCeilingChars: 120_000,
   ...over,
 });
 
@@ -481,7 +504,6 @@ export const goalSettingsView = (
   changedSince: [],
   defaultsVersion: 0,
   definitions: chainDefinitions(),
-  briefingCeilingChars: 120_000,
   ...over,
 });
 
@@ -1160,8 +1182,7 @@ export class FakeServer implements ServerClient {
     ok(
       goalView({
         targetId,
-        name: draft.name ?? "",
-        description: draft.description,
+        title: draft.title,
       }),
     );
 
@@ -1354,6 +1375,21 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["pinGoal"]>
   ) => Answer<"pinGoal"> = (_baseUrl, targetId, goalId, draft) =>
     ok(goalView({ targetId, goalId, pinned: draft.pinned }));
+
+  onPauseGoal: (
+    ...args: Parameters<ServerClient["pauseGoal"]>
+  ) => Answer<"pauseGoal"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(
+      goalView({
+        targetId,
+        goalId,
+        status: draft.paused ? "paused" : "running",
+      }),
+    );
+
+  /** The server's briefing ceiling: the env catalogue's default. */
+  onBriefingCeiling: (baseUrl: string) => Answer<"briefingCeiling"> = () =>
+    ok({ maxChars: 320_000 });
 
   onHarnesses: (baseUrl: string) => Answer<"harnesses"> = () => ok([]);
 
@@ -1684,6 +1720,14 @@ export class FakeServer implements ServerClient {
 
   pinGoal = (...args: Parameters<ServerClient["pinGoal"]>) =>
     this.record("pinGoal", args, () => this.onPinGoal(...args));
+
+  pauseGoal = (...args: Parameters<ServerClient["pauseGoal"]>) =>
+    this.record("pauseGoal", args, () => this.onPauseGoal(...args));
+
+  briefingCeiling = (baseUrl: string) =>
+    this.record("briefingCeiling", [baseUrl], () =>
+      this.onBriefingCeiling(baseUrl),
+    );
 
   intents = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("intents", [baseUrl, targetId, goalId], () =>
