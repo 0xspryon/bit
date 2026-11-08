@@ -11,8 +11,9 @@ import { join } from "node:path";
 
 import { builtInGoalSettings } from "@bit/contracts";
 import { Effect, Layer } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 
+import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { roundChainOf, type RoundChain } from "./chainStore";
 import { multiCaseInput } from "./fixtures";
 import { sqliteLayer } from "./sql";
@@ -557,5 +558,81 @@ describe("the operator's moves on what the planner decided", () => {
       "att-a tested it",
     );
     expect(read.refused._tag).toBe("Failure");
+  });
+});
+
+describe("the briefing after a chain (A9 H5)", () => {
+  test("lists Completed · Negative and Closed by planner, with the round and the cited attempts", async () => {
+    const rendered = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        const seeded = yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Coupons are single use.",
+          intentId: "int-n",
+          question: "Does a second checkout reuse it?",
+          attemptId: "att-n",
+          workerId: "w",
+          harnessInstanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: "ses_n",
+        });
+        yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/att-n`,
+            targetId: TARGET,
+            intentId: "int-n",
+            attemptId: "att-n",
+            harnessSessionId: "ses_n",
+            workerId: "w",
+            attemptFence: seeded.writeFence,
+          },
+          multiCaseInput({ operationId: "op-negative", outcome: "negative" }),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE intents SET status = 'answered' WHERE id = 'int-n'`;
+        yield* openRound(store, "g", "r1", withChallenger());
+        yield* store.startStage("r1", 1, {
+          harnessSessionId: "ses_c",
+          instanceId: "opencode",
+          providerId: "openai",
+          modelId: "gpt",
+          thinking: null,
+          message: "m",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        const draft = yield* store.saveDraft(challengerCaller("g", "r1", 1), {
+          operationId: "op-d",
+          thesis: "The billing page reads the account from the path.",
+          conditions: "c",
+          requests: "r",
+          whyNew: "w",
+        });
+        yield* store.finishStage("r1", 1, "done", null);
+        yield* store.closeDraft(roundCaller("g", "r1"), {
+          operationId: "op-close",
+          intentId: "int-closed",
+          draftId: draft.draftId,
+          attemptIds: ["att-n"],
+          conditions: "customer accounts, lab, read-only",
+          reason: "att-n tested it",
+        });
+        const prepared = yield* buildGoalBriefing("g").pipe(
+          Effect.provideService(ObservationStore, store),
+        );
+        return prepared.rendered;
+      }),
+    );
+    expect(rendered).toContain("## Completed · Negative (1)");
+    expect(rendered).toContain("1. Does a second checkout reuse it? (int-n)");
+    expect(rendered).toContain("## Closed by planner (1)");
+    expect(rendered).toContain(
+      "Closed in round 1, citing attempts att-n: customer accounts, lab, read-only",
+    );
+    expect(rendered).toContain("[closed_by_planner] int-closed");
   });
 });
