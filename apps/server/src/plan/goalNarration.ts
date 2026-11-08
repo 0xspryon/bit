@@ -59,7 +59,12 @@ import { Effect, type Duration } from "effect";
 import type { GoalConversationView } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
-import { bitMessagePieces, isBitOnlyKind, operatorWordsOf } from "@bit/prompts";
+import {
+  answerBriefLine,
+  bitMessagePieces,
+  isBitOnlyKind,
+  operatorWordsOf,
+} from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import type { MessageEntry } from "../harness/agentHarness";
 import { projectReplay } from "../run/liveTranscript";
