@@ -41,52 +41,60 @@ export class WorkerActivity extends Context.Service<
       readonly startedAt: number;
     }) => Effect.Effect<void>;
     /** Counts one tool call and keeps it among the recent actions. */
-    readonly toolCall: (attemptId: string, action: string) => Effect.Effect<void>;
+    readonly toolCall: (
+      attemptId: string,
+      action: string,
+    ) => Effect.Effect<void>;
     /** Stops tracking an attempt: it is no longer running here. */
     readonly end: (attemptId: string) => Effect.Effect<void>;
     /** The running attempts of one goal, oldest first. */
-    readonly forGoal: (goalId: string) => Effect.Effect<readonly AttemptActivity[]>;
+    readonly forGoal: (
+      goalId: string,
+    ) => Effect.Effect<readonly AttemptActivity[]>;
     /** One running attempt, or `undefined`. */
-    readonly of: (attemptId: string) => Effect.Effect<AttemptActivity | undefined>;
+    readonly of: (
+      attemptId: string,
+    ) => Effect.Effect<AttemptActivity | undefined>;
   }
 >()("bit/run/WorkerActivity") {
   static readonly layer: Layer.Layer<WorkerActivity> = Layer.sync(
     WorkerActivity,
-    () => {
-      const held = new Map<string, AttemptActivity>();
-      return WorkerActivity.of({
-        begin: (attempt) =>
-          Effect.sync(() => {
-            held.set(attempt.attemptId, {
-              ...attempt,
-              toolCalls: 0,
-              lastActions: [],
-            });
-          }),
-        toolCall: (attemptId, action) =>
-          Effect.sync(() => {
-            const before = held.get(attemptId);
-            if (before === undefined) return;
-            held.set(attemptId, {
-              ...before,
-              toolCalls: before.toolCalls + 1,
-              lastActions: [...before.lastActions, action].slice(
-                -RECENT_ACTIONS,
-              ),
-            });
-          }),
-        end: (attemptId) =>
-          Effect.sync(() => {
-            held.delete(attemptId);
-          }),
-        forGoal: (goalId) =>
-          Effect.sync(() =>
-            [...held.values()]
-              .filter((entry) => entry.goalId === goalId)
-              .sort((a, b) => a.startedAt - b.startedAt),
-          ),
-        of: (attemptId) => Effect.sync(() => held.get(attemptId)),
-      });
-    },
+    () => makeWorkerActivity(),
   );
 }
+
+/** A registry of its own: what a supervisor uses when none is shared with it. */
+export const makeWorkerActivity = (): WorkerActivity["Service"] => {
+  const held = new Map<string, AttemptActivity>();
+  return WorkerActivity.of({
+    begin: (attempt) =>
+      Effect.sync(() => {
+        held.set(attempt.attemptId, {
+          ...attempt,
+          toolCalls: 0,
+          lastActions: [],
+        });
+      }),
+    toolCall: (attemptId, action) =>
+      Effect.sync(() => {
+        const before = held.get(attemptId);
+        if (before === undefined) return;
+        held.set(attemptId, {
+          ...before,
+          toolCalls: before.toolCalls + 1,
+          lastActions: [...before.lastActions, action].slice(-RECENT_ACTIONS),
+        });
+      }),
+    end: (attemptId) =>
+      Effect.sync(() => {
+        held.delete(attemptId);
+      }),
+    forGoal: (goalId) =>
+      Effect.sync(() =>
+        [...held.values()]
+          .filter((entry) => entry.goalId === goalId)
+          .sort((a, b) => a.startedAt - b.startedAt),
+      ),
+    of: (attemptId) => Effect.sync(() => held.get(attemptId)),
+  });
+};

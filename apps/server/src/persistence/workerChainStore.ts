@@ -433,7 +433,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   /** The steer one round already delivered into one attempt, if any. */
   const attemptSteerInRound = (attemptId: string, roundId: string) =>
     query(
-      sql<typeof SteerRow.Encoded>`SELECT message_id, attempt_id, round_id, goal_id,
+      sql<
+        typeof SteerRow.Encoded
+      >`SELECT message_id, attempt_id, round_id, goal_id,
           message, delivered_at
         FROM attempt_steers WHERE attempt_id = ${attemptId} AND round_id = ${roundId}`,
     ).pipe(
@@ -534,20 +536,18 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             ORDER BY sequence`,
       })(intentId),
     );
-    return rows.map(
-      (row): StoredIntentEvent => ({
-        kind: row.kind,
-        payload: (() => {
-          try {
-            return JSON.parse(row.payload) as unknown;
-          } catch {
-            return null;
-          }
-        })(),
-        recordedAt: row.recorded_at,
-        callerScope: row.caller_scope,
-      }),
-    );
+    return rows.map((row): StoredIntentEvent => ({
+      kind: row.kind,
+      payload: (() => {
+        try {
+          return JSON.parse(row.payload) as unknown;
+        } catch {
+          return null;
+        }
+      })(),
+      recordedAt: row.recorded_at,
+      callerScope: row.caller_scope,
+    }));
   });
 
   return {

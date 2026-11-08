@@ -146,6 +146,7 @@ import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
+import { WorkerSteering } from "./run/steering";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -815,7 +816,9 @@ const endpoint = Layer.unwrap(
         // The worker chain's tools (goal-loop slice 5a): `steer_attempt` through this
         // graph's supervisor, `read_attempt`'s transcript through this graph's resolver.
         workers: Layer.mergeAll(
-          Layer.succeed(RunSupervisor, Context.get(shared, RunSupervisor)),
+          Layer.succeed(WorkerSteering, {
+            steer: Context.get(shared, RunSupervisor).steer,
+          }),
           Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
         ),
         /**

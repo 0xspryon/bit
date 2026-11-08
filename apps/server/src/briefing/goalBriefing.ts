@@ -264,8 +264,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       toolCalls: entry.toolCalls,
       observations: observations
         .filter(
-          (observation) =>
-            observation.provenance.attemptId === entry.attemptId,
+          (observation) => observation.provenance.attemptId === entry.attemptId,
         )
         .map((observation) => ({
           observationId: observation.observationId,

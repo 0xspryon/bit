@@ -3817,33 +3817,30 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       rejectIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const rejected = yield* withTargetStore(
-          stores,
-          row.targetId,
-          (store) =>
-            Effect.gen(function* () {
-              yield* store
-                .rejectIntent(
-                  {
-                    callerScope: operatorScope(row.targetId),
-                    targetId: row.targetId,
-                  },
-                  {
-                    operationId: identifier.prefixed("op"),
-                    intentId: params.intentId,
-                    reason: payload.reason,
-                  },
-                )
-                .pipe(
-                  Effect.catchTag("MutationError", (error) =>
-                    rejectRefusal(store, row.targetId, params.intentId, error),
-                  ),
-                );
-              const intent = yield* store.intent(params.intentId);
-              return intent === undefined
-                ? undefined
-                : (yield* intentViewsOf(store, [intent]))[0];
-            }),
+        const rejected = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* store
+              .rejectIntent(
+                {
+                  callerScope: operatorScope(row.targetId),
+                  targetId: row.targetId,
+                },
+                {
+                  operationId: identifier.prefixed("op"),
+                  intentId: params.intentId,
+                  reason: payload.reason,
+                },
+              )
+              .pipe(
+                Effect.catchTag("MutationError", (error) =>
+                  rejectRefusal(store, row.targetId, params.intentId, error),
+                ),
+              );
+            const intent = yield* store.intent(params.intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
+          }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
           Effect.catchTag("DatabaseError", Effect.die),
@@ -3889,21 +3886,23 @@ const fleetHandlers = HttpApiBuilder.group(
                 .pipe(
                   Effect.catchTag(
                     "ChainStepRefused",
-                    (refusal): Effect.Effect<never, IntentNotFound | IntentRefused> =>
-                    refusal.reason === "unknown_intent"
-                      ? Effect.fail(
-                          new IntentNotFound({
-                            targetId: row.targetId,
-                            intentId: params.intentId,
-                            detail: refusal.detail,
-                          }),
-                        )
-                      : Effect.fail(
-                          new IntentRefused({
-                            reason: "not_allowed",
-                            detail: refusal.detail,
-                          }),
-                        ),
+                    (
+                      refusal,
+                    ): Effect.Effect<never, IntentNotFound | IntentRefused> =>
+                      refusal.reason === "unknown_intent"
+                        ? Effect.fail(
+                            new IntentNotFound({
+                              targetId: row.targetId,
+                              intentId: params.intentId,
+                              detail: refusal.detail,
+                            }),
+                          )
+                        : Effect.fail(
+                            new IntentRefused({
+                              reason: "not_allowed",
+                              detail: refusal.detail,
+                            }),
+                          ),
                   ),
                 );
               const intent = yield* store.intent(params.intentId);

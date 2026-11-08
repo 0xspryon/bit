@@ -71,7 +71,7 @@ import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { McpInvocation } from "./invocation";
 import { ReadAttempt, attemptReads } from "./attemptReads";
 import { derivedMessageId } from "../harness/messageId";
-import { RunSupervisor } from "../run/supervisor";
+import { WorkerSteering } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf } from "../briefing/briefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
@@ -879,7 +879,7 @@ export const ResolvePlannerNote = Tool.make("resolve_planner_note", {
 
 export const STEER_ATTEMPT_DESCRIPTION = [
   "Steer one running worker attempt of this goal: a short, concrete message it takes",
-  "into the work it has left. The briefing's \"Running now\" lists the attempts you can",
+  'into the work it has left. The briefing\'s "Running now" lists the attempts you can',
   "steer, with what each has done so far; read_attempt reads one in detail.",
   "",
   "Steer sparingly. A worker on course needs nothing from you. You cannot stop a",
@@ -921,7 +921,8 @@ export const SteerAttemptArgs = Schema.Struct({
     description: "The running attempt, as the briefing's Running now names it.",
   }),
   message: Schema.NonEmptyString.annotate({
-    description: "What the worker should take into account, in a few sentences.",
+    description:
+      "What the worker should take into account, in a few sentences.",
   }),
 });
 
@@ -1336,7 +1337,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     const harnesses = yield* PlannerHarnesses;
     // When this process runs workers (goal-loop slice 5a): the supervisor a steer goes
     // through, and the resolver read_attempt reads a transcript with.
-    const supervisor = yield* Effect.serviceOption(RunSupervisor);
+    const supervisor = yield* Effect.serviceOption(WorkerSteering);
     const resolver = yield* Effect.serviceOption(HarnessResolver);
 
     return PlannerToolkit.of(

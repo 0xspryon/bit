@@ -68,7 +68,7 @@ import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
 import type { HarnessResolver } from "../harness/resolver";
-import type { RunSupervisor } from "../run/supervisor";
+import type { WorkerSteering } from "../run/steering";
 
 /** The one path the health route answers on, under the shared API prefix. */
 export const HEALTH_PATH = apiPath("health");
@@ -242,7 +242,8 @@ export class ControlPlaneEndpoint extends Context.Service<
      */
     readonly scopeImports?: Layer.Layer<ScopeImportProgress> | undefined;
     /** The run supervisor and the resolver, for the worker chain's tools (slice 5a). */
-    readonly workers?: Layer.Layer<RunSupervisor | HarnessResolver> | undefined;
+    readonly workers?:
+      Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
     /**
      * Seconds a connection may be idle, overriding {@link CONTROL_PLANE_IDLE_TIMEOUT}.
      *

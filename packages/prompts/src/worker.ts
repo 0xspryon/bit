@@ -180,7 +180,8 @@ export const HANDOFF_BRIEF_SPEC: TemplateSpec = {
     {
       name: "attempt_last_requests",
       required: false,
-      description: "Its last 10 tool calls, as bit read them from its transcript",
+      description:
+        "Its last 10 tool calls, as bit read them from its transcript",
       mock: "- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
     },
   ],

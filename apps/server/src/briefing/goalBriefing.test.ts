@@ -25,6 +25,7 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { PREPARATION_HEADING, buildBriefing, stablePrefixOf } from "./briefing";
+import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   GoalBriefingError,
@@ -577,4 +578,56 @@ describe("the stable prefix, with no caveat", () => {
     expect(prefix).not.toContain(PREPARATION_HEADING);
     expect(prefix).not.toContain("Intents already under this goal");
   }, 60_000);
+});
+
+/* ── Running now (goal-loop slice 5a) ─────────────────────────────────────────── */
+
+describe("Running now", () => {
+  test("a running attempt is listed with its worker, tool calls, records, last actions and steers", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(
+          store,
+          "intent-run",
+          "Does the limiter reset on a new window?",
+        );
+        yield* store.recordObservation(
+          caller,
+          multiCaseInput({ operationId: "op-running", outcome: "negative" }),
+        );
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: Date.now() - 4 * 60_000,
+        });
+        yield* activity.toolCall(caller.attemptId, "http_request: GET /login");
+        yield* activity.toolCall(caller.attemptId, "http_request: POST /login");
+        return (yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        )).rendered;
+      }),
+    );
+    expect(rendered).toContain("## Running now (1)");
+    expect(rendered).toContain("attempt_id: attempt-intent-run");
+    expect(rendered).toContain("Does the limiter reset on a new window?");
+    expect(rendered).toContain("opencode › gpt-5.6-sol");
+    expect(rendered).toContain("2 tool call(s)");
+    expect(rendered).toContain("- http_request: POST /login");
+    expect(rendered).toContain("(negative)");
+    expect(rendered).toContain("Steers it already got: none");
+    expect(rendered).toContain("You cannot stop a worker");
+  });
+
+  test("with nothing running the section is left out", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seedIntent(store, "intent-x", "Anything?");
+        return (yield* buildGoalBriefing(GOAL)).rendered;
+      }),
+    );
+    expect(rendered).not.toContain("## Running now");
+  });
 });

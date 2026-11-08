@@ -49,6 +49,7 @@ import { ObservationStore } from "./store";
 import {
   BUILT_IN_GOAL_SETTINGS_0004,
   MIGRATIONS,
+  migrationLoader,
   migrate,
   runMigrations,
 } from "./migrations";
@@ -324,6 +325,7 @@ describe("a fresh database", () => {
       "asset_scope_labels",
       "assets",
       "attempt_recoveries",
+      "attempt_steers",
       "attempts",
       "brief_edits",
       "command_receipts",
@@ -509,6 +511,122 @@ describe("0007: steers queued for a round's main agent", () => {
     expect(read.queued).toMatchObject({ how: "queued", replayed: false });
     expect(read.delivered).toBe(1);
     expect(read.steers.map((steer) => steer.state)).toEqual(["delivered"]);
+  });
+});
+
+describe("0009: intent outcomes and the worker chain", () => {
+  /** The chain as it stood before `0009`: a database from slice 4b. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0009"),
+    ),
+  );
+
+  test("answered intents get their derived outcome, abandoned ones become rejected, the rest keep theirs", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        const intent = (id: string, status: string) =>
+          sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES (${id}, 'g-1', 't', ${`question ${id}`}, 5, ${status})`;
+        for (const [id, status] of [
+          ["i-pos", "answered"],
+          ["i-inc", "answered"],
+          ["i-neg", "answered"],
+          ["i-drop", "abandoned"],
+          ["i-drop-old", "abandoned"],
+          ["i-open", "open"],
+          ["i-prop", "proposed"],
+          ["i-closed", "closed_by_planner"],
+        ] as const)
+          yield* intent(id, status);
+        const attempt = (id: string, intentId: string, endedAt: number) =>
+          sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, ended_at)
+            VALUES (${id}, ${intentId}, 't', 'w', 'p', 'm', 'succeeded', 10, ${endedAt})`;
+        yield* attempt("a-pos", "i-pos", 40);
+        yield* attempt("a-inc", "i-inc", 50);
+        yield* attempt("a-neg", "i-neg", 60);
+        const observation = (
+          id: string,
+          sequence: number,
+          intentId: string,
+          attemptId: string,
+          outcome: string,
+        ) =>
+          sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, interpretation, limitations, untested_dimensions, recorded_at,
+              setup, cases)
+            VALUES (${id}, ${sequence}, 'case_based', 't', ${intentId}, ${attemptId},
+              's', 'w', 'claim', ${outcome}, 'i', '[]', '[]', 30, 'setup', '[]')`;
+        yield* observation("o-1", 1, "i-pos", "a-pos", "negative");
+        yield* observation("o-2", 2, "i-pos", "a-pos", "positive");
+        yield* observation("o-3", 3, "i-inc", "a-inc", "negative");
+        yield* observation("o-4", 4, "i-inc", "a-inc", "inconclusive");
+        yield* observation("o-5", 5, "i-neg", "a-neg", "negative");
+        yield* sql`INSERT INTO events (id, sequence, target_id, kind, payload,
+            caller_scope, operation, subject_id, recorded_at)
+          VALUES ('e-1', 1, 't', 'intent.abandoned', '{}', 't/operator',
+            'abandon_intent', 'i-drop', 77)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          status: string;
+          rejection: string | null;
+          completed_at: number | null;
+          chain_run: number;
+        }>`SELECT id, status, rejection, completed_at, chain_run FROM intents ORDER BY id`,
+    );
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    expect(byId["i-pos"]?.status).toBe("completed_positive");
+    expect(byId["i-inc"]?.status).toBe("completed_inconclusive");
+    expect(byId["i-neg"]?.status).toBe("completed_negative");
+    expect(byId["i-neg"]?.completed_at).toBe(60);
+    expect(byId["i-drop"]?.status).toBe("rejected");
+    expect(JSON.parse(byId["i-drop"]?.rejection ?? "{}")).toEqual({
+      reason: "Abandoned before outcomes existed",
+      at: 77,
+    });
+    expect(JSON.parse(byId["i-drop-old"]?.rejection ?? "{}")).toEqual({
+      reason: "Abandoned before outcomes existed",
+      at: 5,
+    });
+    expect(byId["i-open"]?.status).toBe("open");
+    expect(byId["i-prop"]?.status).toBe("proposed");
+    expect(byId["i-closed"]?.status).toBe("closed_by_planner");
+    expect(rows.every((row) => row.chain_run === 0)).toBe(true);
+
+    // And the store reads every one of them through the contract.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goal = yield* store.loadGoal("g-1");
+        return {
+          intents: yield* store.intentsForGoal("g-1"),
+          counts: goal?.intentStatus,
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.intents).toHaveLength(8);
+    expect(read.counts).toEqual({
+      proposed: 1,
+      open: 1,
+      claimed: 0,
+      completedPositive: 1,
+      completedInconclusive: 1,
+      completedNegative: 1,
+      closedByPlanner: 1,
+      rejected: 2,
+    });
   });
 });
 

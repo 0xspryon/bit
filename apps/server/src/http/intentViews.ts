@@ -71,7 +71,7 @@ export const historyLine = (
       return {
         at,
         who: "you",
-        text: `Rejected it: ${text(field(payload, "reason")) ?? "no reason recorded"}.`,
+        text: `Rejected it: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
       };
     case "intent.abandoned":
       return {
@@ -87,7 +87,7 @@ export const historyLine = (
       return {
         at,
         who: "you",
-        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${why === null ? "" : `: ${why}`}.`,
+        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${why === null ? "." : `: ${why}`}`,
       };
     }
     case "intent.closed_by_planner": {
@@ -281,13 +281,11 @@ const intentViewOf = (
         const line = historyLine(event, goal.roundNumber);
         return line === undefined ? [] : [line];
       }),
-      ...attempts.map(
-        (row, index): IntentHistoryEntry => ({
-          at: row.started_at,
-          who: "loop",
-          text: `${row.chain_index === null ? "An attempt" : `Worker ${String(row.chain_index + 1)}`} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`,
-        }),
-      ),
+      ...attempts.map((row, index): IntentHistoryEntry => ({
+        at: row.started_at,
+        who: "loop",
+        text: `${row.chain_index === null ? "An attempt" : `Worker ${String(row.chain_index + 1)}`} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`,
+      })),
     ].sort((a, b) => a.at - b.at);
 
     return {

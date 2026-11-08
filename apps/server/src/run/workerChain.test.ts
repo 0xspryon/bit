@@ -1,0 +1,864 @@
+/**
+ * The worker chain (goal-loop slice 5a), driven through the real run supervisor and a real
+ * target store, against a scripted harness.
+ *
+ * What is under test is the harness boundary: which messages each worker session is sent
+ * (the handoff summary request, the next worker's handoff brief, a steer), which sessions are
+ * ended and which grants revoked when the intent reaches its outcome, that a stop does not
+ * advance the chain, that a steer is recorded only once the harness took it, and that a
+ * chain waiting on a settled attempt is driven on after a restart.
+ */
+import { builtInGoalSettings } from "@bit/contracts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  Deferred,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Stream,
+} from "effect";
+
+import {
+  AgentHarness,
+  type MessageEntry,
+  type PromptDelivery,
+  type TerminalOutcome,
+} from "../harness/agentHarness";
+import { HarnessTransportError } from "../harness/errors";
+import { HarnessResolver } from "../harness/resolver";
+import { stubHarness } from "../harness/stubHarness";
+import { McpCredentials } from "../mcp/credentials";
+import { FleetStore } from "../persistence/fleet";
+import { multiCaseInput } from "../persistence/fixtures";
+import { roundChainOf } from "../persistence/chainStore";
+import { callerScopeOf, type ObservationStore } from "../persistence/store";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { RunNarrations } from "./narration";
+import {
+  AttemptSteerRefused,
+  RunSupervisor,
+  WorkerEndpoints,
+  summaryAfterRequest,
+  type RunInput,
+} from "./supervisor";
+import {
+  effectiveChain,
+  handoffOutcomeOf,
+  lastRequestsOf,
+} from "./workerChain";
+
+const directories: string[] = [];
+afterEach(() => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined)
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const TARGET = "shop";
+
+/* ── The scripted harness ────────────────────────────────────────────────────── */
+
+interface FakeSession {
+  readonly id: string;
+  readonly prompts: { text: string; delivery: PromptDelivery | undefined }[];
+  /** Released by the test: the attempt's own turn is over. */
+  readonly main: Deferred.Deferred<void>;
+  outcome: TerminalOutcome;
+  summary: string;
+  summaryHangs: boolean;
+  toolCalls: string[];
+}
+
+const entry = (
+  type: string,
+  text: string,
+  parts: MessageEntry["parts"] = [],
+): MessageEntry => ({
+  type,
+  text,
+  error: undefined,
+  parts,
+  model: undefined,
+  at: undefined,
+});
+
+const fakeHarness = () => {
+  const sessions = new Map<string, FakeSession>();
+  const ended: string[] = [];
+  const created: string[] = [];
+  const bearers: string[] = [];
+  let minted = 0;
+  // Unique per process, as real session ids are: a second world must not mint the first's.
+  const prefix = Math.random().toString(36).slice(2, 8);
+  let refuseSteers = false;
+  const session = (id: string): FakeSession => {
+    const held = sessions.get(id);
+    if (held !== undefined) return held;
+    const made: FakeSession = {
+      id,
+      prompts: [],
+      main: Deferred.makeUnsafe<void>(),
+      outcome: "succeeded",
+      summary: `Summary from ${id}: tried GET /a, saw 200.`,
+      summaryHangs: false,
+      toolCalls: [],
+    };
+    sessions.set(id, made);
+    return made;
+  };
+  const harness = stubHarness({
+    newSessionId: () => {
+      minted += 1;
+      return `ses_${prefix}_${String(minted)}`;
+    },
+    createSession: (input) =>
+      Effect.sync(() => {
+        const id = input.sessionId ?? "ses_unnamed";
+        session(id);
+        created.push(id);
+        return { id };
+      }),
+    registerMcpServer: (_id, _name, config) =>
+      Effect.sync(() => {
+        bearers.push(
+          Redacted.value(
+            config.headers["authorization"] ?? Redacted.make(""),
+          ).replace(/^Bearer /, ""),
+        );
+      }),
+    prompt: (id, text, delivery) =>
+      Effect.suspend(() => {
+        if (
+          refuseSteers &&
+          delivery?._tag === "steer" &&
+          delivery.urgency === "preemptive"
+        ) {
+          return Effect.fail(
+            new HarnessTransportError({
+              operation: "session.prompt",
+              status: undefined,
+              tag: "TestError",
+              detail: "the harness would not take it",
+              cause: undefined,
+            }),
+          );
+        }
+        session(id).prompts.push({ text, delivery });
+        return Effect.succeed({ delivered: true });
+      }),
+    waitForIdle: (id) =>
+      Effect.suspend(() => {
+        const held = session(id);
+        const summaryAsked = held.prompts.some((prompt) =>
+          prompt.text.includes('kind="handoff-summary-request"'),
+        );
+        if (summaryAsked && held.summaryHangs) return Effect.never;
+        return Deferred.await(held.main);
+      }),
+    sessionStatus: (id) =>
+      Effect.sync(() => ({
+        activity: "idle" as const,
+        outcome: session(id).outcome,
+      })),
+    messages: (id) =>
+      Effect.sync(() => {
+        const held = session(id);
+        const entries: MessageEntry[] = [];
+        held.prompts.forEach((prompt, index) => {
+          entries.push(entry("user", prompt.text));
+          if (index === 0) {
+            entries.push(
+              entry(
+                "assistant",
+                "",
+                held.toolCalls.map((call, n) => ({
+                  _tag: "toolCall" as const,
+                  callId: `c${String(n)}`,
+                  tool: "http_request",
+                  input: JSON.stringify({ request: call }),
+                })),
+              ),
+            );
+            entries.push(entry("assistant", "I tried what I could."));
+          }
+          if (prompt.text.includes('kind="handoff-summary-request"'))
+            entries.push(entry("assistant", held.summary));
+        });
+        return entries;
+      }),
+    // Like both harnesses: a turn it interrupted ends `interrupted`.
+    interruptSession: (id) =>
+      Effect.sync(() => {
+        session(id).outcome = "interrupted";
+        return true;
+      }),
+    endSession: (ref) =>
+      Effect.sync(() => {
+        ended.push(ref.id);
+      }),
+    sessionEvents: () => Stream.never,
+  });
+  return {
+    harness,
+    session,
+    ended,
+    created,
+    bearers,
+    refuseSteers: (value: boolean) => {
+      refuseSteers = value;
+    },
+  };
+};
+
+/* ── The world ───────────────────────────────────────────────────────────────── */
+
+const newWorld = (root?: string) => {
+  const base =
+    root ??
+    (() => {
+      const directory = mkdtempSync(join(tmpdir(), "bit-chain-"));
+      directories.push(directory);
+      return directory;
+    })();
+  const fleet = FleetStore.layer(join(base, "fleet"));
+  const stores = TargetStores.layer.pipe(Layer.provide(fleet));
+  const fake = fakeHarness();
+  const layer = Layer.mergeAll(
+    fleet,
+    stores,
+    McpCredentials.layer,
+    RunNarrations.layer,
+    RunSupervisor.layerWith({
+      askTimeout: "2 seconds",
+      summaryTimeout: "2 seconds",
+    }).pipe(
+      Layer.provide(HarnessResolver.single),
+      Layer.provide(Layer.succeed(AgentHarness, fake.harness)),
+    ),
+  ).pipe(
+    Layer.provideMerge(stores),
+    Layer.provideMerge(McpCredentials.layer),
+    Layer.provideMerge(RunNarrations.layer),
+    Layer.provideMerge(
+      Layer.succeed(
+        WorkerEndpoints,
+        WorkerEndpoints.of({
+          urls: Effect.succeed({
+            mcp: "http://127.0.0.1:9/api/v1/mcp",
+            plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+            challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+            goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
+            importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
+          }),
+        }),
+      ),
+    ),
+  );
+  const runtime = ManagedRuntime.make(layer);
+  const workspace = join(base, "work");
+  mkdirSync(workspace, { recursive: true });
+  const run = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      FleetStore | TargetStores | McpCredentials | RunSupervisor
+    >,
+  ) => runtime.runPromise(effect);
+  return { base, runtime, run, fake, workspace };
+};
+
+type World = ReturnType<typeof newWorld>;
+
+const onStore = <A, E>(
+  world: World,
+  use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+) =>
+  world.run(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, use),
+    ).pipe(Effect.orDie),
+  );
+
+/** A target, a goal and an intent whose chain is the default worker then `extra` more. */
+const seed = async (world: World, extra = 1, goalId = "goal-1") => {
+  await world.run(
+    Effect.gen(function* () {
+      const registry = yield* FleetStore;
+      yield* registry
+        .register({ targetId: TARGET, name: TARGET, scopeNote: "lab" })
+        .pipe(Effect.ignore);
+      yield* registry.migrateFleet();
+    }).pipe(Effect.orDie),
+  );
+  const intentId = `int-${goalId}`;
+  await onStore(world, (store) =>
+    Effect.gen(function* () {
+      const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
+      yield* store.openGoal(host, {
+        operationId: `op-${goalId}`,
+        goalId,
+        title: "Coupons are single use.",
+      });
+      yield* store.addIntent(host, {
+        operationId: `op-${intentId}`,
+        goalId,
+        intentId,
+        question: "Can SAVE10 be redeemed twice?",
+        anchorObservationIds: [],
+        addressesDimension: null,
+      });
+      for (let index = 0; index < extra; index += 1) {
+        yield* store.suggestWorker(host, intentId, {
+          definitionId: "worker",
+          pill: {
+            harness: null,
+            model: `model-${String(index + 2)}`,
+            thinking: null,
+          },
+          from: "operator",
+          stage: null,
+        });
+      }
+    }),
+  );
+  return intentId;
+};
+
+const input = (world: World, intentId: string): RunInput => ({
+  targetId: TARGET,
+  intentId,
+  workspace: world.workspace,
+  title: "bit: shop",
+});
+
+/** Records one observation under a running attempt, as its worker would. */
+const observe = (
+  world: World,
+  attemptId: string,
+  outcome: "positive" | "negative" | "inconclusive",
+) =>
+  onStore(world, (store) =>
+    Effect.gen(function* () {
+      const row = yield* store.loadAttempt(attemptId, TARGET);
+      if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+      return yield* store.recordObservation(
+        {
+          _tag: "attempt",
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        },
+        multiCaseInput({ operationId: `obs-${attemptId}`, outcome }),
+      );
+    }),
+  );
+
+const attemptsOf = (world: World, intentId: string) =>
+  onStore(world, (store) => store.attemptsForIntent(intentId));
+
+const intentOf = (world: World, intentId: string) =>
+  onStore(world, (store) => store.intent(intentId));
+
+/** Polls until `ready` holds, up to two seconds. */
+const until = async <A>(
+  read: () => Promise<A>,
+  ready: (value: A) => boolean,
+): Promise<A> => {
+  const deadline = Date.now() + 4_000;
+  for (;;) {
+    const value = await read();
+    if (ready(value)) return value;
+    if (Date.now() > deadline)
+      throw new Error(`timed out waiting: ${JSON.stringify(value)}`);
+    await Bun.sleep(20);
+  }
+};
+
+const release = (world: World, sessionId: string) =>
+  Effect.runPromise(
+    Deferred.succeed(world.fake.session(sessionId).main, undefined),
+  );
+
+/* ── The pure parts ──────────────────────────────────────────────────────────── */
+
+describe("the chain's pure parts", () => {
+  test("an empty worker list is the goal's default worker, then the operator's", () => {
+    const defaults = builtInGoalSettings().defaultWorker;
+    const chain = effectiveChain(
+      {
+        workers: [],
+        suggestedWorkers: [
+          {
+            definitionId: "worker",
+            pill: { harness: "oc", model: "m", thinking: null },
+            from: "operator",
+            stage: null,
+          },
+        ],
+      },
+      defaults,
+    );
+    expect(chain.map((worker) => worker.from)).toEqual(["default", "operator"]);
+  });
+
+  test("how an attempt that ended is told to the next worker", () => {
+    expect(
+      handoffOutcomeOf({ status: "succeeded", stopped_at: null }, []),
+    ).toBe("no result recorded");
+    expect(
+      handoffOutcomeOf({ status: "succeeded", stopped_at: null }, [
+        "negative",
+        "inconclusive",
+      ]),
+    ).toBe("inconclusive");
+    expect(handoffOutcomeOf({ status: "interrupted", stopped_at: 1 }, [])).toBe(
+      "stopped by the operator",
+    );
+    expect(handoffOutcomeOf({ status: "failed", stopped_at: null }, [])).toBe(
+      "error",
+    );
+  });
+
+  test("the summary is the words after the request, never an earlier turn's", () => {
+    const entries = [
+      entry("user", "go"),
+      entry("assistant", "my last words in the attempt"),
+    ];
+    expect(summaryAfterRequest(entries)).toBe("");
+    expect(
+      summaryAfterRequest([
+        ...entries,
+        entry(
+          "user",
+          '<bit_message kind="handoff-summary-request">\nx\n</bit_message>',
+        ),
+        entry("assistant", "the summary"),
+      ]),
+    ).toBe("the summary");
+  });
+
+  test("the last requests are the last tool calls, oldest first", () => {
+    const calls = Array.from({ length: 12 }, (_, n) => ({
+      _tag: "toolCall" as const,
+      callId: `c${String(n)}`,
+      tool: "http_request",
+      input: JSON.stringify({ n }),
+    }));
+    const lines = lastRequestsOf([entry("assistant", "", calls)]).split("\n");
+    expect(lines).toHaveLength(10);
+    expect(lines[0]).toContain('"n":2');
+  });
+});
+
+/* ── The chain, through the supervisor ───────────────────────────────────────── */
+
+describe("an intent's workers run one after another", () => {
+  test("worker 1 ends without a positive: its summary is taken, worker 2 starts from it, the outcome is derived and every session ends", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(
+        world.fake.session(started.harnessSessionId).prompts[0]?.text,
+      ).toContain('kind="worker-attempt"');
+      world.fake
+        .session(started.harnessSessionId)
+        .toolCalls.push("GET /coupons/SAVE10");
+      await observe(world, started.attemptId, "inconclusive");
+      await release(world, started.harnessSessionId);
+
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const [first, second] = both;
+      // Worker 1 was asked for its summary, in its own session, and it was stored.
+      const firstPrompts = world.fake.session(started.harnessSessionId).prompts;
+      expect(firstPrompts.map((p) => p.text.slice(0, 60))).toHaveLength(2);
+      expect(firstPrompts[1]?.text).toContain('kind="handoff-summary-request"');
+      const settledFirst = await until(
+        () => onStore(world, (store) => store.loadAttempt(first!.id, TARGET)),
+        (row) => row?.handoff_state === "stored",
+      );
+      expect(settledFirst?.handoff_summary).toBe(
+        `Summary from ${started.harnessSessionId}: tried GET /a, saw 200.`,
+      );
+      expect(second?.chain_index).toBe(1);
+      expect(second?.model_id).toBe("model-2");
+      // Worker 2 starts from the handoff brief, with the summary and the last requests.
+      const handoff =
+        world.fake.session(second!.harness_session_id ?? "").prompts[0]?.text ??
+        "";
+      expect(handoff).toContain('kind="worker-handoff"');
+      expect(handoff).toContain("ended inconclusive");
+      expect(handoff).toContain("tried GET /a, saw 200.");
+      expect(handoff).toContain("GET /coupons/SAVE10");
+      expect(handoff).toContain("read_attempt");
+      // Worker 1's session was ended once its summary was taken.
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+      // The intent stays claimed between the two workers, held by worker 2 now.
+      expect((await intentOf(world, intentId))?.claimedByAttemptId).toBe(
+        second!.id,
+      );
+
+      await observe(world, second!.id, "negative");
+      await release(world, second!.harness_session_id ?? "");
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      // inconclusive + negative: Completed · Inconclusive.
+      expect(done?.status).toBe("completed_inconclusive");
+      expect(done?.completedAt).not.toBeNull();
+      // Every worker session of the intent ended, and every grant is gone.
+      await until(
+        async () => [...world.fake.ended],
+        (ended) => ended.includes(second!.harness_session_id ?? ""),
+      );
+      const grants = await world.run(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          return yield* Effect.forEach(world.fake.bearers, (token) =>
+            credentials.resolve(token),
+          );
+        }),
+      );
+      expect(grants.every((grant) => grant === undefined)).toBe(true);
+      // The last worker is not asked for a summary.
+      expect(
+        world.fake
+          .session(second!.harness_session_id ?? "")
+          .prompts.some((p) => p.text.includes("handoff-summary-request")),
+      ).toBe(false);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a positive in worker 1 completes the intent and worker 2 never starts", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "positive");
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      expect(world.fake.created).toEqual([started.harnessSessionId]);
+      // No summary is asked of an attempt that completed the intent.
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        1,
+      );
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a chain that recorded nothing has no outcome: the intent is open again", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("open");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a failed worker is skipped with its reason and the chain goes on", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).outcome = "failed";
+      await release(world, started.harnessSessionId);
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      expect(both[0]?.status).toBe("failed");
+      expect(both[0]?.handoff_state).toBe("not_asked");
+      expect(both[0]?.handoff_reason).toContain("the attempt failed");
+      // Nothing was asked of the failed worker.
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        1,
+      );
+      expect(
+        world.fake.session(both[1]!.harness_session_id ?? "").prompts[0]?.text,
+      ).toContain("ended error");
+      await release(world, both[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("Stop worker… and Resume in another worker…", () => {
+  test("a stopped attempt does not advance the chain; Resume starts the chosen worker from it", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.stop(started.attemptId, "Strayed onto /legacy."),
+        ),
+      );
+      expect(stopped.status).toBe("interrupted");
+      const open = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      expect(open?.claimedByAttemptId).toBeNull();
+      const rows = await attemptsOf(world, intentId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.stop_reason).toBe("Strayed onto /legacy.");
+      expect(rows[0]?.stopped_at).not.toBeNull();
+      // No summary is asked of a stopped attempt, and its session is ended.
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        1,
+      );
+      await until(
+        async () => [...world.fake.ended],
+        (ended) => ended.includes(started.harnessSessionId),
+      );
+
+      const resumed = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.resume({
+            targetId: TARGET,
+            intentId,
+            fromAttemptId: started.attemptId,
+            workerIndex: 1,
+            workspace: world.workspace,
+            title: "bit: shop",
+          }),
+        ),
+      );
+      const after = await attemptsOf(world, intentId);
+      expect(after[1]?.resumed_from).toBe(started.attemptId);
+      expect(after[1]?.chain_index).toBe(1);
+      const brief =
+        world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "";
+      expect(brief).toContain('kind="worker-handoff"');
+      expect(brief).toContain("stopped by the operator");
+      expect(brief).toContain(`read_attempt("${started.attemptId}")`);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("the chain survives a restart", () => {
+  test("a settled attempt whose summary was in flight is driven on by the next process", async () => {
+    const first = newWorld();
+    const intentId = await seed(first, 1);
+    const started = await first.run(
+      Effect.flatMap(RunSupervisor, (s) => s.start(input(first, intentId))),
+    );
+    first.fake.session(started.harnessSessionId).summaryHangs = true;
+    await observe(first, started.attemptId, "negative");
+    await release(first, started.harnessSessionId);
+    await until(
+      () =>
+        onStore(first, (store) => store.loadAttempt(started.attemptId, TARGET)),
+      (row) => row?.handoff_state === "pending",
+    );
+    // The process goes while the summary is being written.
+    await first.runtime.dispose();
+
+    const second = newWorld(first.base);
+    try {
+      const held = await intentOf(second, intentId);
+      expect(held?.status).toBe("claimed");
+      expect(held?.claimedByAttemptId).toBe(started.attemptId);
+      const driven = await second.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.resumeChains([
+            {
+              targetId: TARGET,
+              workspace: second.workspace,
+              title: "bit: shop",
+            },
+          ]),
+        ),
+      );
+      expect(driven).toBe(1);
+      const rows = await attemptsOf(second, intentId);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.handoff_state).toBe("missing");
+      expect(rows[0]?.handoff_reason).toContain("restarted");
+      expect(rows[1]?.chain_index).toBe(1);
+      const brief =
+        second.fake.session(rows[1]!.harness_session_id ?? "").prompts[0]
+          ?.text ?? "";
+      expect(brief).toContain("No summary");
+      await release(second, rows[1]!.harness_session_id ?? "");
+      const done = await until(
+        () => intentOf(second, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_negative");
+    } finally {
+      await second.runtime.dispose();
+    }
+  });
+});
+
+describe("steer_attempt's delivery: deliver, then record", () => {
+  /** A planner round on the goal, for the steers' round. */
+  const round = (world: World, goalId: string, roundId: string) =>
+    onStore(world, (store) =>
+      store.openRound(
+        { callerScope: `${TARGET}/operator`, targetId: TARGET },
+        {
+          goalId,
+          roundId,
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          chain: roundChainOf(builtInGoalSettings()),
+        },
+      ),
+    );
+
+  const steer = (
+    world: World,
+    over: {
+      readonly attemptId: string;
+      readonly goalId?: string;
+      readonly roundId?: string;
+      readonly operationId?: string;
+    },
+  ) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        Effect.result(
+          s.steer({
+            targetId: TARGET,
+            goalId: over.goalId ?? "goal-1",
+            roundId: over.roundId ?? "round-1",
+            attemptId: over.attemptId,
+            message: "Stay on /api/v2.",
+            callerScope: `${TARGET}/round/${over.roundId ?? "round-1"}`,
+            operationId: over.operationId ?? "op-steer",
+            messageId: `m-${over.operationId ?? "op-steer"}`,
+          }),
+        ),
+      ),
+    );
+
+  test("a steer reaches the running worker, is recorded after, and only once per round", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await round(world, "goal-1", "round-1");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+
+      // The harness refuses: nothing is recorded.
+      world.fake.refuseSteers(true);
+      const refused = await steer(world, { attemptId: started.attemptId });
+      expect(refused._tag).toBe("Failure");
+      expect((refused as { failure: AttemptSteerRefused }).failure.reason).toBe(
+        "not_delivered",
+      );
+      expect(
+        await onStore(world, (store) => store.attemptSteersForGoal("goal-1")),
+      ).toEqual([]);
+
+      // The harness takes it: it is in the session, then on the record.
+      world.fake.refuseSteers(false);
+      const delivered = await steer(world, { attemptId: started.attemptId });
+      expect(delivered._tag).toBe("Success");
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      expect(prompts.at(-1)?.text).toContain('kind="attempt-steer"');
+      expect(prompts.at(-1)?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      const recorded = await onStore(world, (store) =>
+        store.attemptSteersForGoal("goal-1"),
+      );
+      expect(recorded.map((row) => row.message)).toEqual(["Stay on /api/v2."]);
+
+      // A second steer in the same round is refused and not sent.
+      const again = await steer(world, {
+        attemptId: started.attemptId,
+        operationId: "op-steer-2",
+      });
+      expect((again as { failure: AttemptSteerRefused }).failure.reason).toBe(
+        "already_steered",
+      );
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        prompts.length,
+      );
+
+      // Another goal's round may not steer it.
+      const crossed = await steer(world, {
+        attemptId: started.attemptId,
+        goalId: "goal-other",
+        operationId: "op-steer-3",
+      });
+      expect((crossed as { failure: AttemptSteerRefused }).failure.reason).toBe(
+        "other_goal",
+      );
+
+      // Once it has settled, nothing steers it.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      const late = await steer(world, {
+        attemptId: started.attemptId,
+        roundId: "round-1",
+        operationId: "op-steer-4",
+      });
+      expect((late as { failure: AttemptSteerRefused }).failure.reason).toBe(
+        "not_running",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});

@@ -980,7 +980,11 @@ export interface ClaimResult {
 export type ClaimMode =
   | { readonly _tag: "new_run"; readonly index: number }
   | { readonly _tag: "continue"; readonly index: number }
-  | { readonly _tag: "handover"; readonly from: string; readonly index: number };
+  | {
+      readonly _tag: "handover";
+      readonly from: string;
+      readonly index: number;
+    };
 
 /**
  * One claim the startup sweep gave back, and what it found when it looked.

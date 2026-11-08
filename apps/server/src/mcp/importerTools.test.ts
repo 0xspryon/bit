@@ -436,6 +436,8 @@ describe("the importer's three tools exist here and nowhere else", () => {
     // appearing on the worker's endpoint has to be a deliberate edit to this line.
     expect(offered).toEqual([
       "list_assets",
+      "list_attempts",
+      "read_attempt",
       "record_asset",
       "record_observation",
     ]);

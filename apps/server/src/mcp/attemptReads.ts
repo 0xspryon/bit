@@ -28,11 +28,7 @@ import { Tool } from "effect/ai";
 import type { HarnessResolver } from "../harness/resolver";
 import type { AttemptRow, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import {
-  attemptPill,
-  pillText,
-  renderTranscript,
-} from "../run/workerChain";
+import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
 import { McpInvocation } from "./invocation";
 
 /** A read of attempts this server declined. */
@@ -123,7 +119,7 @@ export const READ_ATTEMPT_DESCRIPTION = [
 
 export const ListAttempts = Tool.make("list_attempts", {
   description: LIST_ATTEMPTS_DESCRIPTION,
-  parameters: Schema.Struct({}),
+  parameters: Tool.EmptyParams,
   success: ListAttemptsOutcome,
   failure: AttemptReadRefused,
   failureMode: "return",
@@ -133,7 +129,8 @@ export const ReadAttempt = Tool.make("read_attempt", {
   description: READ_ATTEMPT_DESCRIPTION,
   parameters: Schema.Struct({
     attempt_id: Schema.NonEmptyString.annotate({
-      description: "The attempt's id, as list_attempts or the briefing gives it.",
+      description:
+        "The attempt's id, as list_attempts or the briefing gives it.",
     }),
   }),
   success: ReadAttemptOutcome,
@@ -329,11 +326,14 @@ export const attemptReads = (
           if (!(yield* inScope(store, scope, row))) return "not_yours" as const;
           const intent = yield* store.intent(row.intent_id);
           const all = yield* store.attemptsForIntent(row.intent_id);
-          const observations = (
-            yield* store.observationsForIntent(row.intent_id)
-          ).filter((observation) => observation.provenance.attemptId === row.id);
-          const steers = (yield* store.attemptSteersForIntent(row.intent_id))
-            .filter((steer) => steer.attemptId === row.id);
+          const observations = (yield* store.observationsForIntent(
+            row.intent_id,
+          )).filter(
+            (observation) => observation.provenance.attemptId === row.id,
+          );
+          const steers = (yield* store.attemptSteersForIntent(
+            row.intent_id,
+          )).filter((steer) => steer.attemptId === row.id);
           return {
             row,
             number: all.findIndex((candidate) => candidate.id === row.id) + 1,
@@ -343,7 +343,9 @@ export const attemptReads = (
           };
         }),
       ).pipe(
-        Effect.mapError((failure) => unavailable(failure as { message?: string })),
+        Effect.mapError((failure) =>
+          unavailable(failure as { message?: string }),
+        ),
       );
       if (found === undefined) {
         return yield* new AttemptReadRefused({

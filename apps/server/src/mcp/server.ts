@@ -114,7 +114,7 @@ import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
 import type { HarnessResolver } from "../harness/resolver";
-import type { RunSupervisor } from "../run/supervisor";
+import type { WorkerSteering } from "../run/steering";
 
 export const SERVER_NAME = "bit-control-plane";
 export const SERVER_VERSION = "0.1.0";
@@ -464,7 +464,7 @@ export const mcpApplicationLayer = (options?: {
    * reason `planning` is — a second supervisor would steer nothing. Absent in tests that do
    * not need them: the tools then say no worker runs here.
    */
-  readonly workers?: Layer.Layer<RunSupervisor | HarnessResolver> | undefined;
+  readonly workers?: Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({

@@ -329,9 +329,11 @@ describe("the list's facts", () => {
       proposed,
       open,
       claimed,
-      answered: 4,
-      abandoned: 4,
+      completedPositive: 4,
+      completedInconclusive: 0,
+      completedNegative: 0,
       closedByPlanner: 0,
+      rejected: 4,
     });
     const needed = (
       status: Parameters<typeof goalAttention>[0],
@@ -369,9 +371,11 @@ describe("the list's facts", () => {
       proposed: 2,
       open: 1,
       claimed: 0,
-      answered: 0,
-      abandoned: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
       closedByPlanner: 0,
+      rejected: 0,
     });
     expect(outcome.before?.attention.needed).toBe(true);
     expect(outcome.before?.pinned).toBe(false);

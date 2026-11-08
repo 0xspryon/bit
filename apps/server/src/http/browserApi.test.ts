@@ -57,7 +57,7 @@ import {
 } from "effect";
 
 import {
-  abandonRefusal,
+  rejectRefusal,
   addIntentRefusal,
   browserApiRoutes,
   goalRefusal,
@@ -89,7 +89,11 @@ import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
 import { PlanSupervisor } from "../plan/planSupervisor";
-import { RunSupervisor, type RunInput } from "../run/supervisor";
+import {
+  AttemptSteerRefused,
+  RunSupervisor,
+  type RunInput,
+} from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
 
 const scratch = mkdtempSync(join(tmpdir(), "bit-browser-api-"));
@@ -212,6 +216,21 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
         }),
       ),
     running: Effect.succeed([SUPERVISED]),
+    resume: (input) =>
+      Effect.fail(
+        new RunRefused({
+          reason: "no_harness",
+          detail: `intent ${input.intentId} cannot be resumed: this suite configures no harness`,
+        }),
+      ),
+    steer: (input) =>
+      Effect.fail(
+        new AttemptSteerRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this suite`,
+        }),
+      ),
+    resumeChains: () => Effect.succeed(0),
   }),
 );
 
@@ -1691,6 +1710,8 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       "challenger-stage",
       "worker-attempt",
       "answer-question",
+      "next-worker-handoff",
+      "handoff-summary-request",
     ]);
   });
 
@@ -1835,8 +1856,8 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     for (const path of [
       `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
       `/targets/${targetId}/prompts/definitions/quota-probe`,
-      `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
       `/targets/${targetId}/prompts/briefs/resume-after-pause`,
+      `/targets/${targetId}/prompts/briefs/pause-wind-down`,
     ]) {
       const brief = path.includes("/briefs/");
       const responses = [
@@ -3776,9 +3797,11 @@ describe("what a goal refusal is allowed to claim", () => {
       proposed: 0,
       open: 0,
       claimed: 0,
-      answered: 0,
-      abandoned: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
       closedByPlanner: 0,
+      rejected: 0,
     },
     pinned: false,
     attention: { needed: false, reasons: [] },
@@ -4147,35 +4170,68 @@ describe("a goal's intents", () => {
     expect(untouched.body).toEqual({ intents: [] });
   });
 
-  test("abandoning drops an open intent once, as the operator, and says why on the second try", async () => {
+  test("Reject… needs a reason, rejects an open intent once, and Reopen puts it back with its history", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const created = await read(await addIntent(targetId, goalId, draft()));
     const intentId = String(created.body["intentId"]);
 
-    const abandoned = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+    const blank = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
+        method: "POST",
+        body: { reason: "   " },
+      }),
+    );
+    expect(blank.status).toBe(400);
+
+    const rejected = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
         body: { reason: "Out of scope." },
       }),
     );
-    expect(abandoned.status).toBe(200);
-    expect(abandoned.body).toMatchObject({ intentId, status: "abandoned" });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body).toMatchObject({
+      intentId,
+      status: "rejected",
+      rejection: { reason: "Out of scope." },
+    });
 
     const again = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "" },
+        body: { reason: "Twice." },
       }),
     );
     expect(again.status).toBe(409);
     expect(again.body).toMatchObject({
       _tag: "IntentRefused",
-      reason: "not_abandonable",
+      reason: "not_rejectable",
     });
-    expect(String(again.body["detail"])).toContain("already abandoned");
+    expect(String(again.body["detail"])).toContain("already rejected");
 
-    // And the abandonment is in the target's record, attributed to the operator.
+    const reopened = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reopen`, {
+        method: "POST",
+      }),
+    );
+    expect(reopened.status).toBe(200);
+    expect(reopened.body).toMatchObject({
+      intentId,
+      status: "open",
+      rejection: null,
+    });
+    const history = reopened.body["history"] as ReadonlyArray<{
+      who: string;
+      text: string;
+    }>;
+    expect(history.map((line) => line.text)).toEqual([
+      "Added it.",
+      "Rejected it: Out of scope.",
+      "Reopened it.",
+    ]);
+
+    // And the rejection is in the target's record, attributed to the operator.
     const database = new Database(
       join(fleetRoot, "targets", targetId, HUNT_FILE),
       { readonly: true },
@@ -4183,18 +4239,74 @@ describe("a goal's intents", () => {
     try {
       const events = database
         .query<{ kind: string; caller_scope: string }, []>(
-          "SELECT kind, caller_scope FROM events WHERE kind = 'intent.abandoned'",
+          "SELECT kind, caller_scope FROM events WHERE kind = 'intent.rejected'",
         )
         .all();
       expect(events).toEqual([
-        { kind: "intent.abandoned", caller_scope: `${targetId}/operator` },
+        { kind: "intent.rejected", caller_scope: `${targetId}/operator` },
       ]);
     } finally {
       database.close();
     }
   });
 
-  test("an intent a run holds cannot be abandoned from under it, and the refusal names the attempt", async () => {
+  test("Suggest a worker… appends to the chain after the goal's default worker, as the operator's", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const created = await read(await addIntent(targetId, goalId, draft()));
+    const intentId = String(created.body["intentId"]);
+    expect(created.body["chain"]).toMatchObject([{ from: "default" }]);
+
+    const suggested = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
+        method: "POST",
+        body: {
+          definitionId: "worker",
+          pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+          why: "A second model.",
+        },
+      }),
+    );
+    expect(suggested.status).toBe(200);
+    expect(suggested.body["chain"]).toMatchObject([
+      { from: "default" },
+      {
+        from: "operator",
+        pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+        why: "A second model.",
+      },
+    ]);
+    const history = suggested.body["history"] as ReadonlyArray<{
+      who: string;
+      text: string;
+    }>;
+    expect(history.at(-1)).toMatchObject({
+      who: "you",
+      text: "Suggested opencode › zai/glm-5 › high as a worker: A second model.",
+    });
+
+    // A rejected intent takes no worker.
+    await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
+      method: "POST",
+      body: { reason: "No." },
+    });
+    const refused = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
+        method: "POST",
+        body: {
+          definitionId: "worker",
+          pill: { harness: null, model: null, thinking: null },
+        },
+      }),
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "not_allowed",
+    });
+  });
+
+  test("an intent a run holds cannot be rejected from under it, and the refusal names the attempt", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const created = await read(await addIntent(targetId, goalId, draft()));
@@ -4208,15 +4320,15 @@ describe("a goal's intents", () => {
     );
 
     const refused = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "" },
+        body: { reason: "No." },
       }),
     );
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({
       _tag: "IntentRefused",
-      reason: "not_abandonable",
+      reason: "not_rejectable",
     });
     expect(String(refused.body["detail"])).toContain("att_running");
     // The view of it says who holds it.
@@ -4239,15 +4351,15 @@ describe("a goal's intents", () => {
     );
     for (const intentId of ["int_nonesuch", othersIntent]) {
       const refused = await read(
-        await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+        await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
           method: "POST",
-          body: { reason: "" },
+          body: { reason: "No." },
         }),
       );
       expect(refused.status).toBe(404);
       expect(refused.body).toMatchObject({ _tag: "IntentNotFound", intentId });
     }
-    // Not abandoned by the attempt.
+    // Not rejected by the attempt.
     const listed = await read(
       await signedIn(`/targets/${other}/goals/${othersGoal}/intents`),
     );
@@ -4300,7 +4412,7 @@ describe("a goal's intents", () => {
       ["GET", `/targets/${targetId}/goals/g/intents`, undefined],
       ["GET", `/targets/${targetId}/goals/g/briefing`, undefined],
       ["POST", `/targets/${targetId}/goals/g/intents`, draft()],
-      ["POST", `/targets/${targetId}/intents/i/abandon`, { reason: "" }],
+      ["POST", `/targets/${targetId}/intents/i/reject`, { reason: "x" }],
     ] as const) {
       const response = await call(path, {
         method,
@@ -4315,7 +4427,7 @@ describe("a goal's intents", () => {
       ["GET", "/targets/no-such-target/goals/g/intents", undefined],
       ["GET", "/targets/no-such-target/goals/g/briefing", undefined],
       ["POST", "/targets/no-such-target/goals/g/intents", draft()],
-      ["POST", "/targets/no-such-target/intents/i/abandon", { reason: "" }],
+      ["POST", "/targets/no-such-target/intents/i/reject", { reason: "x" }],
     ] as const) {
       const response = await read(
         await signedIn(path, {
@@ -4345,6 +4457,11 @@ describe("what an intent refusal is allowed to claim", () => {
     promotion: null,
     workers: [],
     closure: null,
+    rejection: null,
+    suggestedWorkers: [],
+    chainRun: 0,
+    chainNext: null,
+    completedAt: null,
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),
@@ -4376,28 +4493,32 @@ describe("what an intent refusal is allowed to claim", () => {
     }
   });
 
-  test("a conflict about an intent that is no longer open is not_abandonable", async () => {
-    for (const status of ["claimed", "answered", "abandoned"] as const) {
+  test("a conflict about an intent that is no longer open is not_rejectable", async () => {
+    for (const status of [
+      "claimed",
+      "completed_negative",
+      "rejected",
+    ] as const) {
       const exit = await Effect.runPromiseExit(
-        abandonRefusal(storeHolding(stored(status)), "t", "int_x", conflict),
+        rejectRefusal(storeHolding(stored(status)), "t", "int_x", conflict),
       );
-      expect(JSON.stringify(exit)).toContain("not_abandonable");
+      expect(JSON.stringify(exit)).toContain("not_rejectable");
     }
   });
 
   test("a conflict about an intent that is still open is not claimed to be a status", async () => {
     // A reused operation id: the store says `conflict` and the intent is open. Calling
-    // that `not_abandonable` would tell an operator an open intent cannot be dropped.
+    // that `not_rejectable` would tell an operator an open intent cannot be rejected.
     const exit = await Effect.runPromiseExit(
-      abandonRefusal(storeHolding(stored("open")), "t", "int_x", conflict),
+      rejectRefusal(storeHolding(stored("open")), "t", "int_x", conflict),
     );
     expect(Exit.hasDies(exit)).toBe(true);
-    expect(JSON.stringify(exit)).not.toContain("not_abandonable");
+    expect(JSON.stringify(exit)).not.toContain("not_rejectable");
   });
 
   test("an invalid refusal is an IntentNotFound carrying the store's sentence", async () => {
     const exit = await Effect.runPromiseExit(
-      abandonRefusal(
+      rejectRefusal(
         storeHolding(undefined),
         "t",
         "int_x",
