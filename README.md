@@ -59,12 +59,24 @@ The simulated target under test keeps its **own** listener
 (`apps/server/src/fixture/server.ts`). It is not part of this API and must not be
 served from this origin.
 
-Set `HUNT_ROOT` to the fleet directory (default `.runtime/hunt`), `TARGET_ID` to the
-target this process serves (default `fixture-local`, registered on demand), and `PORT` to
-change the listen port — and update the Vite proxy to match in development.
-`RECONCILE_ON_START=0` skips startup reconciliation. There is no in-memory mode: the
-layout is a filesystem guarantee, and an in-memory fleet would be a different thing
-wearing the same name.
+## Configuration
+
+Every environment variable bit reads is defined once, in `@bit/env`'s catalogue
+(`packages/env/src/catalogue.ts`): its type, its default, a one-line description and why
+the default is what it is. [`.env.example`](.env.example) is generated from it
+(`bun run --cwd packages/env env:example`; a test fails when it is stale), and so is the
+list of variables a Claude Code CLI's environment is scrubbed of; `turbo.json`'s
+`dev.passThroughEnv` is tested to equal it. Nothing outside the package reads
+`process.env` for one of these names.
+
+An unset (or empty) variable takes its default. **A malformed value stops startup** with
+a sentence naming the variable, the value and what was expected. `BIT_PASSWORD` is
+deleted from the server's environment as it is read, before anything can spawn a child.
+
+The ones most often set: `HUNT_ROOT` (the fleet directory, default `.runtime/hunt`),
+`PORT` (the listen port; the Vite dev proxy follows it) and `RECONCILE_ON_START=0` (skip
+startup reconciliation). There is no in-memory mode: the layout is a filesystem
+guarantee, and an in-memory fleet would be a different thing wearing the same name.
 
 ## Persistence
 
