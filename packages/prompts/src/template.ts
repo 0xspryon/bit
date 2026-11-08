@@ -311,7 +311,9 @@ export const validate = (
  * - a block the spec no longer declares is dropped, and a repeated one keeps its first place;
  * - a declared block the template lacks is put **at bit's position**: right after the nearest
  *   block before it in bit's text that the template has, else right before the nearest one
- *   after it, else where bit's text has it — first if it is bit's first part, last otherwise.
+ *   after it, else after as many text parts as precede it in bit's text (so a block that
+ *   follows bit's first paragraph follows the edit's first paragraph), or last when the edit
+ *   has fewer.
  *
  * The operator's text is never touched, and a template already in step comes back as it is.
  * An empty-allowed template with no parts (a follow-up with no framing) stays empty.
@@ -345,14 +347,27 @@ export const withLockedBlocks = (
     const after = order.slice(at + 1).find((id) => seen.has(id));
     const indexOf = (id: PromptBlockId) =>
       out.findIndex((part) => part.kind === "block" && part.block === id);
+    // `at` indexes bit's blocks; this counts bit's text parts before the block itself.
+    const inBuiltIn = builtIn.findIndex(
+      (part) => part.kind === "block" && part.block === item.id,
+    );
+    const textsBefore = builtIn
+      .slice(0, Math.max(inBuiltIn, 0))
+      .filter((part) => part.kind === "text").length;
+    const afterTexts = (() => {
+      let seenTexts = 0;
+      for (let index = 0; index < out.length; index++) {
+        if (seenTexts === textsBefore) return index;
+        if (out[index]?.kind === "text") seenTexts += 1;
+      }
+      return out.length;
+    })();
     const position =
       before !== undefined
         ? indexOf(before) + 1
         : after !== undefined
           ? indexOf(after)
-          : builtIn[0]?.kind === "block" && builtIn[0].block === item.id
-            ? 0
-            : out.length;
+          : afterTexts;
     out.splice(position, 0, block(item.id));
     seen.add(item.id);
   }

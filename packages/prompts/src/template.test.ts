@@ -233,6 +233,14 @@ describe("bit's tag in operator text, and locked blocks kept in step (fix 1)", (
       block("continuation"),
       text("Q"),
     ]);
+    // No neighbouring block: after as many text parts as precede it in bit's text.
+    expect(
+      withLockedBlocks(
+        [text("first"), text("second")],
+        { blocks: [{ id: "data_rule" as const, label: "", why: "" }] },
+        [text("a"), block("data_rule"), text("b")],
+      ),
+    ).toEqual([text("first"), block("data_rule"), text("second")]);
     // No neighbours at all: bit's first part goes first.
     expect(
       withLockedBlocks(
