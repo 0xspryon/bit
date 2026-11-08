@@ -185,6 +185,29 @@
 
   let side: HTMLElement | undefined = $state();
   let roundHeading: HTMLElement | undefined = $state();
+  /**
+   * Plan next, then focus on the new round's entry in the list (fix 2, L-a): the button
+   * disables itself while the round opens, which drops focus to the page. A refused start
+   * leaves no new round, so focus goes back to Plan next, by its refusal.
+   */
+  const planNext = async (): Promise<void> => {
+    const before = rounds[0]?.roundId;
+    await app.plan();
+    const newest = app.planRounds[0];
+    if (newest !== undefined && newest.roundId !== before) {
+      view.pickRound(newest.roundId);
+      await tick();
+      side
+        ?.querySelector<HTMLElement>(".rounds .round[aria-current='true']")
+        ?.focus();
+      return;
+    }
+    await tick();
+    side
+      ?.querySelector<HTMLButtonElement>(".side-head button:not(:disabled)")
+      ?.focus();
+  };
+
   /** Stop round, then focus on Plan next, or the round's heading (M1). */
   const stop = async (roundId: string): Promise<void> => {
     await app.stopRound(roundId);
@@ -236,7 +259,7 @@
           title={inFlight === undefined
             ? undefined
             : "A round is planning this goal; one planner works a goal at a time."}
-          onclick={() => void app.plan()}
+          onclick={() => void planNext()}
         >
           <span class="with-icon"
             ><IconPlay

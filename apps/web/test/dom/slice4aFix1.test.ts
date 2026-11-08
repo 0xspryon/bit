@@ -28,6 +28,7 @@ import {
   goalView,
   intentView,
   ok,
+  planRoundStarted,
   planRoundView,
   promptsIndexView,
   refused,
@@ -38,6 +39,7 @@ import {
   focused,
   mountInto,
   press,
+  pressEnterIn,
   settle,
   type Mounted,
 } from "./dom";
@@ -683,5 +685,116 @@ describe("fix round 2 on the Planner tab", () => {
       "Steer not delivered “Look at the refund path first.” Not delivered: the round was stopped before its main agent ran. It was not moved to a later round; ask the goal agent to send it again if it still matters.",
       "Steer delivered “And the coupon after that.” The main agent took it.",
     ]);
+  });
+
+  test("Plan next puts focus on the new round's entry, never the page (L-a)", async () => {
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    let planned = false;
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onGoalRounds = () =>
+      ok({
+        rounds: planned
+          ? [
+              {
+                ...settled(2),
+                roundId: "rnd_new",
+                status: "running" as const,
+                endedAt: null,
+              },
+              settled(1),
+            ]
+          : [settled(1)],
+      });
+    fake.onPlan = (_b, targetId, goalId) => {
+      planned = true;
+      return ok(
+        planRoundStarted({ targetId, goalId, roundId: "rnd_new", stages: 1 }),
+      );
+    };
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "planner");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    const plan = byText("Plan next");
+    plan.focus();
+    click(plan);
+    await settle();
+    await settle();
+    expect(focused().startsWith("<button")).toBe(true);
+    expect(text(document.activeElement)).toContain("Round 2");
+    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+  });
+});
+
+describe("New agent definition submits on Enter (L-b)", () => {
+  const openNew = async (): Promise<FakeServer> => {
+    const fake = new FakeServer();
+    fake.onGoals = () => ok({ goals: [] });
+    fake.onPrompts = (_b, targetId) => ok(promptsIndexView({ targetId }));
+    fake.onAgentDefinition = (_b, targetId, id) =>
+      ok(
+        agentDefinitionDetailView("challenger", {
+          targetId,
+          id,
+          state: "edited",
+          version: 1,
+          custom: true,
+        }),
+      );
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openTargetSettings("agents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    click(byText("New agent definition"));
+    await settle();
+    return fake;
+  };
+  const field = (id: string): HTMLInputElement => {
+    const found = document.getElementById(id);
+    if (!(found instanceof HTMLInputElement)) throw new Error(`no ${id}`);
+    return found;
+  };
+
+  test("Enter with no name puts focus on the name, which says what it needs", async () => {
+    const fake = await openNew();
+    pressEnterIn(field("new-definition-description"));
+    await settle();
+    expect(document.activeElement?.id).toBe("new-definition-slug");
+    expect(text(document.getElementById("slug-hint"))).toBe(
+      "Choose a name: lowercase letters, numbers and hyphens.",
+    );
+    expect(
+      fake.calls.some((each) => each.method === "createAgentDefinition"),
+    ).toBe(false);
+  });
+
+  test("Enter in a filled form creates the definition", async () => {
+    const fake = await openNew();
+    const slug = field("new-definition-slug");
+    slug.value = "timing";
+    slug.dispatchEvent(new Event("input", { bubbles: true }));
+    const description = field("new-definition-description");
+    description.value = "Look for steps that can be raced.";
+    description.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    pressEnterIn(description);
+    await settle();
+    await settle();
+    expect(
+      fake.calls.some((each) => each.method === "createAgentDefinition"),
+    ).toBe(true);
   });
 });

@@ -77,9 +77,13 @@
         row.state !== "unreadable",
     ),
   );
+  /** A Create was pressed: an empty field now says what it needs. */
+  let tried = $state(false);
   let slugProblem = $derived(
     slug === ""
-      ? undefined
+      ? tried
+        ? "Choose a name: lowercase letters, numbers and hyphens."
+        : undefined
       : (definitionSlugProblem(slug) ??
           (every.some((row) => row.id === `${CHALLENGER_PREFIX}${slug}`)
             ? `${CHALLENGER_PREFIX}${slug} already exists. Choose another name.`
@@ -89,6 +93,7 @@
     copyFrom = "challenger";
     slug = "";
     description = "";
+    tried = false;
     prompts.createRefusal = undefined;
     creating = true;
   };
@@ -102,11 +107,12 @@
   let slugField: HTMLInputElement | undefined = $state();
   let descriptionField: HTMLInputElement | undefined = $state();
   /**
-   * Create, then the new editor's heading (M1). A slug the field already refuses — Enter
-   * submits the form even while Create is off — or one the server refuses puts focus on the
-   * slug field (L9); an empty description, on the description.
+   * Create, then the new editor's heading (M1). A slug the field refuses, or one the server
+   * refuses, puts focus on the slug field (L9); an empty description, on the description.
+   * Create is the form's submit button, so Enter in either field reaches this (fix 2, L-b).
    */
   const create = async (): Promise<void> => {
+    tried = true;
     if (slug === "" || slugProblem !== undefined) {
       slugField?.focus();
       return;
@@ -477,11 +483,16 @@
           <input
             id="new-definition-description"
             bind:this={descriptionField}
+            aria-describedby="description-hint"
+            aria-invalid={tried && description.trim() === ""}
             bind:value={description}
           />
-          <span class="quiet"
-            >One line, in plain English. Shown under the name in lists and
-            pickers.</span
+          <span
+            id="description-hint"
+            class={["quiet", tried && description.trim() === "" && "bad"]}
+            >{tried && description.trim() === ""
+              ? "Write a one-line description: it is shown under the name in lists and pickers."
+              : "One line, in plain English. Shown under the name in lists and pickers."}</span
           >
         </label>
         {#if prompts.createRefusal !== undefined}
@@ -491,13 +502,16 @@
     {/snippet}
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (creating = false)}>Cancel</Button>
+      <!--
+        The form's submit button (fix 2, L-b), so Enter in a field submits. Never disabled:
+        a press with a problem puts focus on the field that has it (L9), which a disabled
+        button would make unreachable from the keyboard.
+      -->
       <Button
         variant="primary"
-        loading={prompts.creating}
-        disabled={slug === "" ||
-          slugProblem !== undefined ||
-          description.trim() === ""}
-        onclick={() => void create()}>Create</Button
+        type="submit"
+        form="new-definition"
+        loading={prompts.creating}>Create</Button
       >
     {/snippet}
   </Modal>

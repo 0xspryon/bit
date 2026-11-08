@@ -13,6 +13,7 @@
     title,
     unavailable,
     ariaLabel,
+    form,
     children,
   }: {
     variant?: "primary" | "neutral" | "quiet" | "outline" | "danger";
@@ -38,6 +39,11 @@
      * "Archive" is "Archive challenger-boundary" to a screen reader (slice 4a fix 1, L8).
      */
     ariaLabel?: string | undefined;
+    /**
+     * The id of the form this submits, for a submit button outside it — a dialog's footer
+     * (slice 4a fix 2, L-b): Enter in the form's fields then submits through it.
+     */
+    form?: string | undefined;
     children: Snippet;
   } = $props();
   const describedBy = $props.id();
@@ -48,6 +54,7 @@
   onclick={unavailable === undefined ? onclick : undefined}
   {title}
   aria-label={ariaLabel}
+  {form}
   aria-expanded={expanded}
   aria-disabled={unavailable === undefined ? undefined : "true"}
   aria-describedby={unavailable === undefined ? undefined : describedBy}
