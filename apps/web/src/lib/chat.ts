@@ -206,6 +206,9 @@ export const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 export const outcomeTint = (
   outcome: string,
 ): "danger" | "success" | "warning" | "plain" => {
+  // A goal ending's chip reads in its status's words (`goal.ended`'s outcome). Completed ·
+  // Met is the one success; Not met and Ended by operator are plain, as the goal status
+  // chips are, since neither is a failure of anything.
   switch (outcome) {
     case "failed":
       return "danger";
@@ -214,7 +217,11 @@ export const outcomeTint = (
     case "positive":
     case "met":
     case "finished":
+    case "Completed · Met":
       return "success";
+    case "Completed · Not met":
+    case "Ended by operator":
+      return "plain";
     case "negative":
     case "inconclusive":
     case "uncertain":

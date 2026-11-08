@@ -154,10 +154,14 @@
   </button>
 
   {#if open}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <!--
+      Focusable by script only (`tabindex="-1"`), as a dialog that handles keys must be: the
+      arrow keys that walk its rows are heard here, wherever in it focus is.
+    -->
     <div
       class={["picker", align === "end" && "end"]}
       role="dialog"
+      tabindex="-1"
       aria-label={label}
       style:width="{width}px"
       onkeydown={walk}

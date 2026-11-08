@@ -112,12 +112,18 @@
    * The switcher's rows (H1d): at most five goals, most recently active first — pinning is
    * ignored here — and typing filters across every goal on the target, still capped at five.
    */
-  let goalRows = $derived(
-    goals
+  let goalRows = $derived.by(() => {
+    const matching = goals
       .filter((goal) => matches(goalTitle(goal), goalQuery))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 5),
-  );
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const top = matching.slice(0, 5);
+    // The current goal is always listed, checked, even when five others moved since it did:
+    // it leads, and the cap of five holds.
+    const current = matching.find((goal) => goal.goalId === app.openGoalId);
+    return current === undefined || top.includes(current)
+      ? top
+      : [current, ...top.slice(0, 4)];
+  });
   /**
    * A goal's page: the Goals crumb shows whatever the rail is doing (A9 H1: target › Goals ›
    * …), as it does for the Auto-load page.
@@ -332,7 +338,7 @@
       <CrumbPicker
         label="Switch goal"
         placeholder="Find goal…"
-        width={340}
+        width={560}
         bind:open={goalOpen}
         bind:query={goalQuery}
         onenter={() => {

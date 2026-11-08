@@ -255,6 +255,10 @@ describe("labels", () => {
 
   test("an outcome vocabulary that is not ours is left plain rather than guessed at", () => {
     expect(outcomeTint("failed")).toBe("danger");
+    // A goal ending's chip, in the status's words (goal.ended's outcome).
+    expect(outcomeTint("Completed · Met")).toBe("success");
+    expect(outcomeTint("Completed · Not met")).toBe("plain");
+    expect(outcomeTint("Ended by operator")).toBe("plain");
     expect(outcomeTint("uncertain")).toBe("warning");
     expect(outcomeTint("unheard-of")).toBe("plain");
   });

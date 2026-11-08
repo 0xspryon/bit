@@ -38,7 +38,7 @@
 </script>
 
 <button
-  {type}
+  type={unavailable === undefined ? type : "button"}
   onclick={unavailable === undefined ? onclick : undefined}
   {title}
   aria-expanded={expanded}

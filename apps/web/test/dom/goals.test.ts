@@ -128,7 +128,12 @@ const accessibleName = (element: HTMLElement): string => {
 /** A target with these goals open on the Goals section, list or goal. */
 const open = async (
   goals: GoalView[],
-  options: { readonly goal?: string; readonly tab?: GoalTab } = {},
+  options: {
+    readonly goal?: string;
+    readonly tab?: GoalTab;
+    /** OpenCode configured but down: not ready, its catalogue a placeholder. */
+    readonly openCodeDown?: boolean;
+  } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
   fake.onGoals = () => ok({ goals });
@@ -136,7 +141,14 @@ const open = async (
     ok(goals.find((each) => each.goalId === goalId) ?? goalView({ goalId }));
   fake.onHarnesses = () =>
     ok([
-      harness("opencode", "OpenCode", "anthropic/claude-opus-5"),
+      options.openCodeDown === true
+        ? {
+            ...harness("opencode", "OpenCode", "anthropic/claude-opus-5"),
+            ready: false,
+            catalogueKnown: false,
+            models: [{ id: "anthropic/claude-opus-5" }],
+          }
+        : harness("opencode", "OpenCode", "anthropic/claude-opus-5"),
       harness("claude-code", "Claude Code", "claude-sonnet-5"),
     ]);
   const app = new App(fake, new FakeCountdown());
@@ -969,6 +981,167 @@ describe("a goal's Settings tab (H6)", () => {
     result.app.openGoal("goal_coupon", "settings");
     await settle();
     expect(text()).toContain("Challenger 1 names no challenger definition.");
+  });
+});
+
+describe("fix round 2: the check's scope, its warnings, and focus", () => {
+  test("on a goal's tab, a goal-agent problem is neither counted nor blocking; the defaults page marks it", async () => {
+    const unlisted = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: "claude-code",
+        model: "claude-unlisted",
+        thinking: null,
+      },
+    };
+    const result = await open([COUPON]);
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(goalSettingsView({ goalId, settings: unlisted }));
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    // An edit elsewhere: the bar has nothing to fix, and Save is enabled.
+    const toggle = document.querySelector<HTMLInputElement>(
+      "#settings-plan-automatically",
+    );
+    toggle?.click();
+    await settle();
+    expect(text(document.querySelector(".bar") ?? document)).toContain(
+      "Unsaved changes",
+    );
+    expect(text()).not.toContain("to fix before saving");
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(false);
+
+    // The defaults page shows the goal agent, so it marks the same problem beside it.
+    result.fake.onGoalDefaults = (_b, targetId) =>
+      ok(goalDefaultsView({ targetId, version: 3, settings: unlisted }));
+    result.app.openTargetSettings();
+    await settle();
+    expect(text()).toContain(
+      "The goal agent names the model 'claude-unlisted', which claude-code does not list.",
+    );
+  });
+
+  test("a pill on a harness that is down shows a warning beside its row and does not hold Save", async () => {
+    const result = await open([COUPON], { openCodeDown: true });
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          settings: {
+            ...builtInGoalSettings(),
+            plannerChain: [
+              {
+                definitionId: CHALLENGER_DEFINITION_ID,
+                brief: "Race two checkouts.",
+                pill: {
+                  harness: "opencode",
+                  model: "anthropic/claude-opus-5",
+                  thinking: "high",
+                },
+              },
+              ...builtInGoalSettings().plannerChain,
+            ],
+          },
+        }),
+      );
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    expect(text(document.querySelector(".chain .row") ?? document)).toContain(
+      "OpenCode is not available right now; this choice is kept and checked again when it is.",
+    );
+    document
+      .querySelector<HTMLInputElement>("#settings-plan-automatically")
+      ?.click();
+    await settle();
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(false);
+    expect(text()).not.toContain("to fix before saving");
+  });
+
+  test("Pin keeps focus on that row's Pin as the row moves band, and a busy Pause is aria-disabled, not disabled", async () => {
+    const { fake } = await open([COUPON, ROUNDING]);
+    fake.onPinGoal = (_b, targetId, goalId, draft) =>
+      ok({ ...COUPON, targetId, goalId, pinned: draft.pinned });
+    const pin = pinOf(COUPON.title);
+    pin.focus();
+    click(pin);
+    await settle();
+    await settle();
+    // The row is in the Pinned band now, and focus followed it.
+    const moved = pinOf(COUPON.title);
+    expect(moved.closest("tbody")?.getAttribute("aria-label")).toBe("Pinned");
+    expect(document.activeElement === moved).toBe(true);
+
+    const release = fake.hold("pauseGoal");
+    const pause = button(`Pause ${COUPON.title}`);
+    pause.focus();
+    click(pause);
+    await settle();
+    expect(pause.hasAttribute("disabled")).toBe(false);
+    expect(pause.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement === pause).toBe(true);
+    release();
+    await settle();
+    await settle();
+    expect(document.activeElement?.getAttribute("data-goal-action")).toBe(
+      "pause",
+    );
+  });
+
+  test("the switcher always lists the current goal, checked, at H1d's width", async () => {
+    const goals = [
+      COUPON,
+      ...Array.from({ length: 6 }, (_, index) =>
+        goalView({
+          goalId: `goal_${String(index)}`,
+          title: `Newer goal ${String(index)}.`,
+          updatedAt: NOW - index * 1_000,
+        }),
+      ),
+    ];
+    await open(goals, { goal: "goal_coupon" });
+    const crumb = [
+      ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
+    ].find((each) => text(each).includes("single-use coupon"));
+    if (crumb === undefined) throw new Error("no goal crumb");
+    click(crumb);
+    await settle();
+    const rows = [...document.querySelectorAll(".goal-option")];
+    expect(rows.length).toBe(5);
+    expect(text(rows[0] ?? document)).toContain("single-use coupon");
+    expect(rows[0]?.getAttribute("aria-current")).toBe("true");
+    expect(
+      (document.querySelector('.picker[role="dialog"]') as HTMLElement | null)
+        ?.style.width,
+    ).toBe("560px");
+  });
+
+  test("the New goal dialog opens with focus in the Goal field", async () => {
+    await open([COUPON]);
+    click(document.querySelector(".split-main") as HTMLElement);
+    await settle();
+    expect(document.activeElement?.id).toBe("goal-objective");
+  });
+
+  test("T1 says new goals copy the chain, and puts End as not met before Intents per round", async () => {
+    const { app } = await open([COUPON]);
+    app.openTargetSettings();
+    await settle();
+    expect(text()).toContain("New goals copy this chain");
+    expect(text()).not.toContain("Applies from the next round");
+    const order = [...document.querySelectorAll(".field h3")]
+      .map((each) => text(each))
+      .filter((words) =>
+        [
+          "End as not met",
+          "Intents per round",
+          "New intents need my approval",
+        ].includes(words),
+      );
+    expect(order).toEqual([
+      "End as not met",
+      "Intents per round",
+      "New intents need my approval",
+    ]);
   });
 });
 

@@ -21,7 +21,7 @@
    * short list never reads as an empty target.
    */
   import { goalIsOpen, type GoalView } from "@bit/contracts";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
@@ -183,6 +183,38 @@
       ? { label: "Resume", pause: false, disabled: false }
       : { label: "Pause", pause: true, disabled: goal.status !== "running" };
 
+  /**
+   * Runs a row action (Pause/Resume, Pin) and keeps keyboard focus with it.
+   *
+   * While a request is out the button is `aria-disabled` and presses are ignored — a native
+   * `disabled` would drop focus to `<body>` the moment it applied. And the row may move when
+   * the answer lands (a pin moves it to the other band, a pause re-sorts it), which also
+   * takes focus with the old node; so focus goes back to that row's same action.
+   */
+  async function rowAction(
+    goal: GoalView,
+    action: "pause" | "pin",
+    busy: boolean,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    if (busy) return;
+    const before = document.activeElement;
+    const hadFocus =
+      before instanceof HTMLElement &&
+      before.dataset["goalAction"] === action &&
+      before.dataset["goalId"] === goal.goalId;
+    await run();
+    await tick();
+    const now = document.activeElement;
+    if (hadFocus || now === null || now === document.body) {
+      document
+        .querySelector<HTMLButtonElement>(
+          `button[data-goal-action="${action}"][data-goal-id="${CSS.escape(goal.goalId)}"]`,
+        )
+        ?.focus();
+    }
+  }
+
   const placeOf = (goal: GoalView) => ({
     kind: "goal" as const,
     targetId: goal.targetId,
@@ -281,8 +313,18 @@
         title={slot.disabled
           ? "This goal is over: there is nothing to pause"
           : `${slot.label} goal`}
-        disabled={slot.disabled || app.goalPausing === goal.goalId}
-        onclick={() => void app.pauseGoal(goal.goalId, slot.pause)}
+        data-goal-action="pause"
+        data-goal-id={goal.goalId}
+        aria-disabled={slot.disabled || app.goalPausing === goal.goalId
+          ? "true"
+          : undefined}
+        onclick={() =>
+          void rowAction(
+            goal,
+            "pause",
+            slot.disabled || app.goalPausing !== "",
+            () => app.pauseGoal(goal.goalId, slot.pause),
+          )}
       >
         {#if slot.pause}
           <IconPause width="12" height="12" />
@@ -297,8 +339,13 @@
         aria-label="Pin"
         aria-describedby="goal-title-{goal.goalId}"
         title={goal.pinned ? "Pinned: press to unpin" : "Pin goal"}
-        disabled={app.goalPinning === goal.goalId}
-        onclick={() => void app.pinGoal(goal.goalId, !goal.pinned)}
+        data-goal-action="pin"
+        data-goal-id={goal.goalId}
+        aria-disabled={app.goalPinning === goal.goalId ? "true" : undefined}
+        onclick={() =>
+          void rowAction(goal, "pin", app.goalPinning !== "", () =>
+            app.pinGoal(goal.goalId, !goal.pinned),
+          )}
       >
         <IconPin width="13" height="13" />
       </button>
@@ -662,7 +709,9 @@
       >
         <div class="area">
           <label for="goal-objective">Goal</label>
+          <!-- Focus starts here: the goal is the one thing the dialog asks for. -->
           <textarea
+            {@attach (node) => node.focus()}
             id="goal-objective"
             rows="5"
             placeholder="Two or three sentences saying what to establish. Check that a single-use coupon really is single-use: two checkouts submitted at the same moment should not both receive the discount."
