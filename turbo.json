@@ -7,6 +7,9 @@
     "@bit/env#build": {
       "outputs": []
     },
+    "@bit/prompts#build": {
+      "outputs": []
+    },
     "dev": {
       "cache": false,
       "persistent": true,
