@@ -411,7 +411,7 @@
           <!-- The notes this round took when it started (H3's "notes: #3"), each to Overview. -->
           <span class="round-notes"
             >notes:
-            {#each selected.notes as note (note.noteId)}
+            {#each selected.notes as note, index (note.noteId)}{#if index > 0},{/if}
               <button
                 type="button"
                 class="note-link"
