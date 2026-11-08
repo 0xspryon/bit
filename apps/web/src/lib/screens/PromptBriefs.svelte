@@ -100,8 +100,10 @@
               </span>
               <span class="route">{spec.fromTo}</span>
               <span class={["state", row.state]}>
-                <span class="state-label">{promptStateLabel(row.state)}</span>
-                {#if row.state === "changed"}
+                <span class={["state-chip", row.state]}
+                  >{promptStateLabel(row.state)}</span
+                >
+                {#if row.state === "changed" || row.state === "unreadable"}
                   <span class="state-actions">
                     <Button
                       size="sm"
@@ -109,11 +111,15 @@
                       loading={prompts.indexBusy === itemKeyOf("brief", row.id)}
                       disabled={prompts.indexBusy !== ""}
                       onclick={() =>
-                        void prompts.useNewText(
+                        void prompts.resetFromIndex(
                           app.viewTargetId,
                           "brief",
                           row.id,
-                        )}>Use bit's new text</Button
+                          row.version,
+                        )}
+                      >{row.state === "unreadable"
+                        ? "Reset to built-in"
+                        : "Use bit's new text"}</Button
                     >
                   </span>
                 {/if}
@@ -254,11 +260,27 @@
     flex-direction: column;
     gap: 6px;
   }
-  .state.edited .state-label {
+  .state-chip {
+    align-self: flex-start;
+    padding: 1px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 999px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .state-chip.edited {
     color: var(--text-base);
   }
-  .state.changed .state-label {
+  .state-chip.changed {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
     color: var(--state-fg-warning);
+    font-weight: 500;
+  }
+  .state-chip.unreadable {
+    border-color: var(--state-border-danger);
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
     font-weight: 500;
   }
   .edited {

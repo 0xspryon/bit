@@ -16,7 +16,8 @@ import type {
   AgentDefinitionDetail,
   AgentDefinitionDraft,
   BriefDetail,
-  PromptBriefId,
+  PromptPartName,
+  PromptPartState,
   PromptProblem,
   PromptTemplate,
   PromptsIndexView,
@@ -24,7 +25,23 @@ import type {
 
 import type { Call, ServerClient } from "./client";
 
-export type PromptsReadState = "idle" | "loading" | "ready" | "failed";
+/**
+ * `missing`: the server answered `PromptNotFound` — an id bit never had, or one it does not
+ * offer yet (the challenger, a brief whose moment does not exist). The editor shows that,
+ * never a form (fix 1, M3).
+ */
+export type PromptsReadState =
+  "idle" | "loading" | "ready" | "failed" | "missing";
+
+/** The parts whose text bit changed since the edit: what "Use bit's new text" resets. */
+export const changedParts = (
+  parts: readonly PromptPartState[],
+): readonly PromptPartName[] =>
+  parts.flatMap((part) => (part.state === "changed" ? [part.part] : []));
+
+/** A 409 on a row action, in the editor's words (T7). */
+const CONFLICT_WORDS =
+  "This was saved in another tab since you opened it, so nothing was changed. The list has been read again.";
 
 /** What the state needs from the app around it. */
 export interface PromptsHost {
@@ -108,6 +125,12 @@ export class PromptsState {
   compare = $state<PromptItem | undefined>(undefined);
   /** A sentence after a write that worked. */
   saved = $state("");
+  /**
+   * Set when the form is about to be re-read for the server's text (a write that worked, a
+   * Reload): the new form puts focus on its heading rather than leaving it on the page
+   * (fix 1, L7), and clears this.
+   */
+  focusHeading = $state(false);
 
   /** Forgets everything: a target change or sign-out. */
   clear(): void {
@@ -200,7 +223,8 @@ export class PromptsState {
     }
     if (call._tag === "Refused") {
       if (this.#unauthenticated(call.error)) return;
-      this.itemState = "failed";
+      this.itemState =
+        call.error._tag === "PromptNotFound" ? "missing" : "failed";
       this.itemDetail = detailOf(
         call.error,
         kind === "definition"
@@ -232,7 +256,7 @@ export class PromptsState {
     const call = await this.#host.client.brief(
       this.#host.serverUrl,
       targetId,
-      id as PromptBriefId,
+      id,
     );
     return call._tag === "Ok"
       ? { _tag: "Ok", value: { kind, detail: call.value } }
@@ -301,6 +325,7 @@ export class PromptsState {
       this.itemState = "ready";
       this.conflict = undefined;
       this.compare = undefined;
+      this.focusHeading = true;
       this.generation += 1;
       this.saved = done;
       return true;
@@ -361,7 +386,10 @@ export class PromptsState {
    * Reset to built-in, or Use bit's new text: bit's text over this target's edit, over the
    * version on screen. The draft is dropped.
    */
-  resetItem(done = "bit's text is back in use."): Promise<boolean> {
+  resetItem(
+    done = "bit's text is back in use.",
+    parts?: readonly PromptPartName[],
+  ): Promise<boolean> {
     const item = this.item;
     if (item === undefined) return Promise.resolve(false);
     const version = item.detail.version;
@@ -372,7 +400,7 @@ export class PromptsState {
             this.#host.serverUrl,
             targetId,
             item.detail.id,
-            { version },
+            parts === undefined ? { version } : { version, parts: [...parts] },
           );
           return call._tag === "Ok"
             ? { _tag: "Ok", value: { kind: "definition", detail: call.value } }
@@ -399,6 +427,7 @@ export class PromptsState {
     if (item === undefined) return;
     const id = item.detail.id;
     this.acknowledge();
+    this.focusHeading = true;
     await this.loadItem(this.itemTargetId, item.kind, id);
   }
 
@@ -425,41 +454,36 @@ export class PromptsState {
   }
 
   /**
-   * The index's "Use bit's new text" on one definition: its record read for its version,
-   * then bit's text put over the edit. The index is read again either way.
+   * A row action on the index: "Use bit's new text" (the row's changed parts) or Reset (a
+   * row that cannot be read, every part). It goes **straight to the server with the version
+   * the row showed** (fix 1, L10): if the record changed since, the server answers 409 and
+   * the row says so in the editor's words. The index is read again either way.
    */
-  async useNewText(
+  async resetFromIndex(
     targetId: string,
     kind: "definition" | "brief",
     id: string,
+    version: number,
+    parts?: readonly PromptPartName[],
   ): Promise<void> {
     if (this.indexBusy !== "") return;
     this.indexBusy = itemKeyOf(kind, id);
     this.indexActionDetail = "";
     try {
-      const read = await this.#read(targetId, kind, id);
-      if (read._tag !== "Ok") {
-        if (read._tag === "Refused" && this.#unauthenticated(read.error))
-          return;
-        this.indexActionDetail =
-          read._tag === "Unreachable"
-            ? UNREACHABLE
-            : detailOf(read.error, "bit's new text could not be put in use.");
-        return;
-      }
-      const version = read.value.detail.version;
       const call =
         kind === "definition"
           ? await this.#host.client.resetAgentDefinition(
               this.#host.serverUrl,
               targetId,
               id,
-              { version },
+              parts === undefined
+                ? { version }
+                : { version, parts: [...parts] },
             )
           : await this.#host.client.resetBrief(
               this.#host.serverUrl,
               targetId,
-              id as PromptBriefId,
+              id,
               { version },
             );
       if (call._tag !== "Ok") {
@@ -468,7 +492,9 @@ export class PromptsState {
         this.indexActionDetail =
           call._tag === "Unreachable"
             ? UNREACHABLE
-            : detailOf(call.error, "bit's new text could not be put in use.");
+            : call.error._tag === "PromptConflict"
+              ? CONFLICT_WORDS
+              : detailOf(call.error, "bit's text could not be put back.");
       }
     } finally {
       this.indexBusy = "";

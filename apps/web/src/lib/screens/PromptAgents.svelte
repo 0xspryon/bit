@@ -14,10 +14,12 @@
    */
   import { builtInDefinition, roleSpec } from "@bit/prompts";
 
+  import { definitionSearchText, matchesSearch } from "../promptEditor";
+
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
   import { dayLabel, editorName, promptStateLabel } from "../promptEditor";
-  import { itemKeyOf } from "../prompts.svelte";
+  import { changedParts, itemKeyOf } from "../prompts.svelte";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -26,10 +28,26 @@
   let view = $derived(
     prompts.indexTargetId === app.viewTargetId ? prompts.index : undefined,
   );
-  let rows = $derived(
+  let query = $state("");
+  let all = $derived(
     (view?.definitions ?? []).filter(
-      // Hidden until the slice named on its built-in (the challenger: slice 4).
+      // Hidden until the slice named on its built-in (the challenger: slice 4). The server
+      // does not list it either; this is the belt to that brace.
       (row) => builtInDefinition(row.id)?.hiddenUntil === undefined,
+    ),
+  );
+  /**
+   * The search (A10 T2) matches the name, the role, the description and bit's text for the
+   * definition (`definitionSearchText`) — bit's built-in text, which the browser holds; a
+   * target's edited text is not on the index, and reading every definition to search it
+   * would be one request per row.
+   */
+  let rows = $derived(
+    all.filter((row) =>
+      matchesSearch(
+        query,
+        definitionSearchText(row.id, row.role, row.description),
+      ),
     ),
   );
   let targetName = $derived(app.selected?.name ?? app.viewTargetId);
@@ -69,6 +87,16 @@
       {#if prompts.indexActionDetail !== ""}
         <Banner tone="danger">{prompts.indexActionDetail}</Banner>
       {/if}
+      <div class="tools-row">
+        <input
+          class="search"
+          type="search"
+          aria-label="Search agents"
+          placeholder="Search agents"
+          value={query}
+          oninput={(event) => (query = event.currentTarget.value)}
+        />
+      </div>
       <section class="table" aria-label="Agent definitions">
         <div class="row header" role="presentation">
           <span>Name</span>
@@ -93,8 +121,32 @@
               </span>
               <span class="role">{roleSpec(row.role).label}</span>
               <span class={["state", row.state]}>
-                <span class="state-label">{promptStateLabel(row.state)}</span>
-                {#if row.state === "changed"}
+                <span class={["state-chip", row.state]}
+                  >{promptStateLabel(row.state)}</span
+                >
+                {#if row.state === "unreadable"}
+                  <span class="state-note"
+                    >This target's stored text for it can't be read by this
+                    build, so its messages are refused. Reset puts bit's text
+                    back.</span
+                  >
+                  <span class="state-actions">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={prompts.indexBusy ===
+                        itemKeyOf("definition", row.id)}
+                      disabled={prompts.indexBusy !== ""}
+                      onclick={() =>
+                        void prompts.resetFromIndex(
+                          app.viewTargetId,
+                          "definition",
+                          row.id,
+                          row.version,
+                        )}>Reset to built-in</Button
+                    >
+                  </span>
+                {:else if row.state === "changed"}
                   <span class="state-note"
                     >bit updated its built-in <span class="mono">{row.id}</span
                     >; your edit stays in use until you switch.</span
@@ -108,10 +160,12 @@
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
                       onclick={() =>
-                        void prompts.useNewText(
+                        void prompts.resetFromIndex(
                           app.viewTargetId,
                           "definition",
                           row.id,
+                          row.version,
+                          changedParts(row.parts),
                         )}>Use bit's new text</Button
                     >
                   </span>
@@ -125,6 +179,9 @@
               >
             </li>
           {/each}
+          {#if rows.length === 0}
+            <li class="row none">No agent definition matches “{query}”.</li>
+          {/if}
         </ul>
       </section>
       <p class="footnote">
@@ -241,12 +298,50 @@
     flex-direction: column;
     gap: 6px;
   }
-  .state.edited .state-label {
+  .tools-row {
+    display: flex;
+    gap: 12px;
+  }
+  .search {
+    width: 280px;
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-base);
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-sans);
+  }
+  .search:focus-visible {
+    border-color: var(--border-focus);
+    outline: 1px solid var(--border-focus);
+  }
+  .state-chip {
+    align-self: flex-start;
+    padding: 1px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 999px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .state-chip.edited {
     color: var(--text-base);
   }
-  .state.changed .state-label {
+  .state-chip.changed {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
     color: var(--state-fg-warning);
     font-weight: 500;
+  }
+  .state-chip.unreadable {
+    border-color: var(--state-border-danger);
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
+    font-weight: 500;
+  }
+  .row.none {
+    display: block;
+    color: var(--text-faint);
   }
   .state-note {
     color: var(--text-faint);

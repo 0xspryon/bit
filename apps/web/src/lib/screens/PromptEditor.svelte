@@ -5,6 +5,8 @@
    * generation, so a load, a save, a reset or a Reload replaces it with the server's text,
    * and nothing else does.
    */
+  import { builtInDefinition } from "@bit/prompts";
+
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
   import PromptEditorForm from "../components/PromptEditorForm.svelte";
@@ -27,7 +29,38 @@
 
 {#if item === undefined}
   <div class="waiting">
-    {#if prompts.itemState === "failed" && prompts.itemKey === key}
+    {#if prompts.itemState === "missing" && prompts.itemKey === key}
+      <!--
+        Not found (fix 1, M3): an id bit never had, or one it does not offer yet — the
+        challenger (goal-loop slice 4) or a brief whose moment does not exist. Never a form.
+      -->
+      {@const hiddenUntil =
+        kind === "definition"
+          ? builtInDefinition(app.targetSettingsItem)?.hiddenUntil
+          : undefined}
+      <h1 class="missing-title">
+        {hiddenUntil !== undefined
+          ? "This agent isn't available yet"
+          : kind === "definition"
+            ? "No such agent definition"
+            : "No such brief"}
+      </h1>
+      <p class="quiet">
+        {hiddenUntil !== undefined
+          ? `bit doesn't run the ${app.targetSettingsItem} yet, so there is nothing to edit: it arrives with ${hiddenUntil}.`
+          : kind === "definition"
+            ? `This target has no agent definition '${app.targetSettingsItem}' to edit.`
+            : `bit sends no brief '${app.targetSettingsItem}' today, so there is nothing to edit.`}
+      </p>
+      <a
+        class="back"
+        href={app.targetSettingsHref(app.targetSettingsPage)}
+        onclick={(event) => {
+          event.preventDefault();
+          app.openTargetSettings(app.targetSettingsPage);
+        }}>Back to {kind === "definition" ? "Agents" : "Briefs"}</a
+      >
+    {:else if prompts.itemState === "failed" && prompts.itemKey === key}
       <Banner tone="danger">{prompts.itemDetail}</Banner>
       <div class="actions">
         <Button
@@ -68,6 +101,11 @@
     flex-direction: column;
     gap: 12px;
     padding: 28px 32px;
+  }
+  .missing-title {
+    margin: 0;
+    color: var(--text-base);
+    font: 600 20px/26px var(--font-sans);
   }
   .quiet {
     margin: 0;

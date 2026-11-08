@@ -10,11 +10,19 @@
 import type {
   PromptBlockId,
   PromptPart,
+  PromptRole,
   PromptState,
   PromptTemplate,
 } from "@bit/contracts";
 import {
+  builtInDefinition,
   normalise,
+  render,
+  roleSpec,
+  wrapBitMessage,
+  type BitMessageKind,
+  type PreviewScenario,
+  type RenderValues,
   placeholder,
   validate,
   type TemplateProblem,
@@ -28,7 +36,36 @@ export const promptStateLabel = (state: PromptState): string =>
     ? "Built-in"
     : state === "edited"
       ? "Built-in · edited"
-      : "bit's text changed since your edit";
+      : state === "unreadable"
+        ? "Can't be read"
+        : "bit's text changed since your edit";
+
+/**
+ * What the Agents index's search reads for one definition (A10 T2): its name, its role's
+ * name, its description, and bit's own text for it — every moment's text parts. A target's
+ * edited text is not on the index.
+ */
+export const definitionSearchText = (
+  id: string,
+  role: PromptRole,
+  description: string,
+): string => {
+  const definition = builtInDefinition(id);
+  const words = (definition?.moments ?? []).flatMap((moment) =>
+    moment.builtIn.flatMap((part) => (part.kind === "text" ? [part.text] : [])),
+  );
+  return [id, roleSpec(role).label, description, ...words].join("\n");
+};
+
+/** Whether a search query matches some text: every word of it, any case. */
+export const matchesSearch = (query: string, text: string): boolean => {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  const haystack = text.toLowerCase();
+  return words.every((word) => haystack.includes(word));
+};
 
 /** Who saved, in the editor's words: the one operator is "you". */
 export const editorName = (by: string | null): string =>
@@ -197,6 +234,8 @@ export const problemMessage = (
       return `The locked block “${blockLabel(spec, problem.name)}” is there twice.`;
     case "unknown_block":
       return `“${problem.name}” is not a block this text can carry.`;
+    case "reserved_tag":
+      return "The text spells <bit_message, bit's own tag. Only the app writes it, round every message; rephrase that part.";
   }
 };
 
@@ -254,3 +293,84 @@ export const differs = (
   spec?: Pick<TemplateSpec, "emptyAllowed">,
 ): boolean =>
   JSON.stringify(normalise(a, spec)) !== JSON.stringify(normalise(b, spec));
+
+/** One piece of a text part for the editor's highlight layer: plain text, or a variable chip. */
+export type HighlightPiece =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "variable"; readonly text: string; readonly name: string };
+
+/**
+ * A text part split for the highlight layer behind its textarea (A10 T3's inline chips):
+ * each `{{ V.name }}` naming a variable the spec declares is a chip; anything else — an
+ * unknown variable included — is plain text, exactly as `render` treats it.
+ */
+export const highlightPieces = (
+  value: string,
+  known: ReadonlySet<string>,
+): readonly HighlightPiece[] => {
+  const pieces: HighlightPiece[] = [];
+  let at = 0;
+  for (const match of value.matchAll(
+    /\{\{\s*V\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g,
+  )) {
+    const name = match[1] ?? "";
+    if (!known.has(name)) continue;
+    if (match.index > at)
+      pieces.push({ kind: "text", text: value.slice(at, match.index) });
+    pieces.push({ kind: "variable", text: match[0], name });
+    at = match.index + match[0].length;
+  }
+  if (at < value.length) pieces.push({ kind: "text", text: value.slice(at) });
+  return pieces;
+};
+
+/**
+ * A keyup that says where the operator put the cursor. Tab and the bare modifier keys do
+ * not: Tab's keyup lands in the field focus moved **to**, which must not become the place a
+ * variable chip inserts (fix 1, M5).
+ */
+export const keyMovesCursor = (key: string): boolean =>
+  !["Tab", "Shift", "Control", "Alt", "Meta", "Escape"].includes(key);
+
+/** How a round's briefing figures in a preview's count (T5). */
+export type PreviewBriefing =
+  | { readonly kind: "variable" }
+  | { readonly kind: "after"; readonly chars: number };
+
+/**
+ * What a preview sends against one scenario, and its sizes (T5): the tagged message, and —
+ * for a planner round — the briefing's share of it. One function, so the preview's count and
+ * the side panel's breakdown cannot disagree.
+ */
+export const previewSize = (input: {
+  readonly template: PromptTemplate;
+  readonly spec: TemplateSpec;
+  readonly kind: BitMessageKind;
+  readonly scenario: PreviewScenario | undefined;
+  readonly briefing: PreviewBriefing | undefined;
+}): {
+  readonly values: RenderValues;
+  readonly framing: string;
+  readonly sent: string;
+  readonly briefingChars: number;
+  readonly total: number;
+} => {
+  const values = input.scenario?.values ?? { variables: {}, blocks: {} };
+  const framing = render(input.template, input.spec, values);
+  const sent = wrapBitMessage({
+    kind: input.kind,
+    framing,
+    operatorMessage: input.scenario?.operatorMessage,
+  });
+  const briefing = input.briefing;
+  const briefingChars =
+    briefing === undefined
+      ? 0
+      : briefing.kind === "after"
+        ? briefing.chars
+        : (values.variables["briefing"] ?? "").length;
+  const total =
+    sent.length +
+    (briefing?.kind === "after" && briefing.chars > 0 ? briefing.chars + 1 : 0);
+  return { values, framing, sent, briefingChars, total };
+};

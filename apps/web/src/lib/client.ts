@@ -46,7 +46,6 @@ import {
   type AGENT_SESSION_PAGE_SIZES,
   type AgentDefinitionDraft,
   type BriefDraft,
-  type PromptBriefId,
   type PromptResetDraft,
   type AgentSessionKind,
   type AgentSessionsTab,
@@ -765,7 +764,7 @@ export const server = {
     ),
 
   /** One handoff brief, as its editor reads it (A10 T4). */
-  brief: (baseUrl: string, targetId: string, briefId: PromptBriefId) =>
+  brief: (baseUrl: string, targetId: string, briefId: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.brief({ params: { targetId, briefId } }),
@@ -776,7 +775,7 @@ export const server = {
   saveBrief: (
     baseUrl: string,
     targetId: string,
-    briefId: PromptBriefId,
+    briefId: string,
     draft: BriefDraft,
   ) =>
     run(
@@ -789,7 +788,7 @@ export const server = {
   resetBrief: (
     baseUrl: string,
     targetId: string,
-    briefId: PromptBriefId,
+    briefId: string,
     draft: PromptResetDraft,
   ) =>
     run(
