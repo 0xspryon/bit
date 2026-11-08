@@ -4281,7 +4281,8 @@ describe("whether Claude Code can carry a session on", () => {
     const answer = await withHarness(
       {
         stored: [STORED],
-        info: () => ({ firstPrompt: undefined, cwd: "/tmp/ws" }),
+        // No `firstPrompt`: what the SDK reports for such a transcript.
+        info: () => ({ cwd: "/tmp/ws" }),
         transcript: [
           user(
             '<bit_message kind="importer.opening">\nrules\n</bit_message>\n\nhello',
@@ -4297,7 +4298,7 @@ describe("whether Claude Code can carry a session on", () => {
     const answer = await withHarness(
       {
         stored: [STORED],
-        info: () => ({ firstPrompt: undefined }),
+        info: () => ({}),
         transcript: [],
       },
       (harness) => harness.sessionContinuation(STORED),
