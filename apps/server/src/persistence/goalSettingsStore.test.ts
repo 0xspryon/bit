@@ -700,6 +700,48 @@ describe("a pill's shape", () => {
     expect(fine.warnings.length).toBe(1);
   });
 
+  test("invisible characters, untrimmed values and dot-only levels are refused too (review 4)", () => {
+    const refused = [
+      pill("opencode", "claude\u202eevil", null),
+      pill("opencode", "claude\u200bopus", null),
+      pill("opencode", "\ufeffclaude", null),
+      pill("opencode", "claude\u2028opus", null),
+      pill("opencode", " anthropic/claude-opus-5", null),
+      pill("opencode", null, "high "),
+      pill("opencode", null, ".."),
+      pill("opencode", null, "."),
+    ];
+    for (const each of refused) {
+      const found = goalSettingsCheck(
+        withWorkerPill(each) as GoalSettingsType,
+        catalogue,
+      );
+      expect(found.problems.map((problem) => problem.path)).toEqual([
+        "defaultWorker.pill",
+      ]);
+      // Nothing invisible is echoed back in the refusal.
+      for (const problem of found.problems)
+        expect(/[\p{Cf}\p{Zl}\p{Zp}]/u.test(problem.message)).toBe(false);
+    }
+  });
+
+  test("a goal's own save still checks the goal agent's shape, though not its catalogue (review 4)", () => {
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: pill("nope\u0000", "m".repeat(100_000), "\u001b"),
+    } as GoalSettingsType;
+    expect(
+      goalSettingsProblems(settings, catalogue, { goalAgent: false }).map(
+        (problem) => problem.path,
+      ),
+    ).toEqual(["goalAgent", "goalAgent", "goalAgent"]);
+  });
+
+  test("a cut quote never splits an emoji", () => {
+    const cut = quoted(`${"x".repeat(59)}😀😀`);
+    expect(cut).toBe(`'${"x".repeat(59)}😀…'`);
+  });
+
   test("a quoted value is cut to 60 characters with an ellipsis, control characters shown as ?", () => {
     expect(quoted("short")).toBe("'short'");
     expect(quoted("a\u0000b")).toBe("'a?b'");

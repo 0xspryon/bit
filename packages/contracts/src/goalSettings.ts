@@ -192,27 +192,37 @@ export const QUOTED_VALUE_CHARS = 60;
 const isControl = (code: number): boolean =>
   code <= 0x1f || (code >= 0x7f && code <= 0x9f);
 
-/** Whether a value holds a control character. */
+/**
+ * Invisible format characters (bidi overrides, zero-width marks, the byte-order mark) and
+ * the Unicode line and paragraph separators. Never part of an id, and a bidi override
+ * echoed back in a refusal can visually reorder the message around it (review 4).
+ */
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** Whether a character is a control or an invisible format character. */
+const isHidden = (char: string): boolean =>
+  isControl(char.charCodeAt(0)) || INVISIBLE.test(char);
+
+/** Whether a value holds a control or invisible format character. */
 const hasControl = (value: string): boolean => {
   for (let at = 0; at < value.length; at += 1) {
     if (isControl(value.charCodeAt(at))) return true;
   }
-  return false;
+  return INVISIBLE.test(value);
 };
-/** A thinking level is a short token: `low`, `xhigh`, `max`, `default`. */
-const THINKING_TOKEN = /^[A-Za-z0-9._-]+$/;
+/** A thinking level is a short token: `low`, `xhigh`, `max`, `default`. Never `.` or `..`. */
+const THINKING_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
  * A value as a problem message quotes it: control characters shown as `?`, and cut to
  * {@link QUOTED_VALUE_CHARS} with "…", so a refusal never echoes a megabyte back.
  */
 export const quoted = (value: string): string => {
-  const visible = Array.from(value, (char) =>
-    isControl(char.charCodeAt(0)) ? "?" : char,
-  ).join("");
+  // By code point, so a cut never splits a surrogate pair (half an emoji before the "…").
+  const visible = Array.from(value, (char) => (isHidden(char) ? "?" : char));
   return visible.length <= QUOTED_VALUE_CHARS
-    ? `'${visible}'`
-    : `'${visible.slice(0, QUOTED_VALUE_CHARS)}…'`;
+    ? `'${visible.join("")}'`
+    : `'${visible.slice(0, QUOTED_VALUE_CHARS).join("")}…'`;
 };
 
 /**
@@ -240,7 +250,12 @@ const pillShapeProblems = (
     } else if (hasControl(value)) {
       found.push({
         path,
-        message: `${name}'s ${what} ${quoted(value)} holds control characters.`,
+        message: `${name}'s ${what} ${quoted(value)} holds control or invisible characters.`,
+      });
+    } else if (value !== value.trim()) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} starts or ends with a space.`,
       });
     } else if (value.length > max) {
       found.push({
@@ -480,8 +495,11 @@ export const goalSettingsCheck = (
         "The default worker",
         catalogue.instances,
       ),
+      // A goal's own save leaves the goal agent out of the catalogue check (H6 does not
+      // show it), but never out of the shape check: nothing of any shape is stored
+      // (review 4).
       ...(scope.goalAgent === false
-        ? []
+        ? pillShapeProblems(settings.goalAgent, "goalAgent", "The goal agent")
         : pillProblems(
             settings.goalAgent,
             "goalAgent",
