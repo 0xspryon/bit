@@ -8,23 +8,25 @@
  * ## The rules, each enforced here
  *
  * - **Rows store edits only.** A built-in nobody has edited on this target has no row, and
- *   its text is bit's (`@bit/prompts`). A row holds the edited text per moment, the revision
- *   of bit's text it started from, who saved it and when, an `archived` flag (for the custom
- *   definitions of a later slice) and its concurrency token.
+ *   its text is bit's (`@bit/prompts`).
+ * - **A definition's parts are stored one by one** (fix 1): the description and each moment,
+ *   `NULL` while that part follows bit's text, each with the revision of bit's text it
+ *   started from. Editing the opening leaves the follow-up and resume following bit.
  * - **`version` guards concurrent edits** (A10 T7): every save and reset names the version
  *   its editor started from and is refused over any other, with who saved last and when. The
- *   check and the write are one statement's worth of transaction.
- * - **A reset keeps the row and clears its text.** Reset and "Use bit's new text" both put
- *   bit's text back; the row stays, text `NULL`, so its version keeps counting. Deleting it
- *   would restart the count at 0, and an editor that opened the edit at version 1 could then
- *   save over a newer edit that happened to reach version 1 again. A row with no text reads
- *   exactly as no row does: bit's text.
- * - **No history.** Saving replaces the text. Every message is built from the text as last
- *   saved (the operator's decision), so there is nothing to version but the token.
- * - **A stored text is decoded through the contract's schema**, so a row this build cannot
- *   read is a {@link PromptRowError} naming the row rather than a prompt silently misread.
+ *   check reads only plain columns, so it works on a row whose text cannot be decoded.
+ * - **A reset keeps the row and clears its parts**, so its version keeps counting and an old
+ *   token can never match again.
+ * - **No history.** Saving replaces the text.
+ * - **A stored text is decoded row by row.** A row this build cannot read is reported as
+ *   `unreadable` with the reason — it does not fail the reads of every other row, and it is
+ *   never silently read as bit's text. Reset overwrites it without decoding it.
  */
-import { PromptMoments, PromptTemplate, type PromptRole } from "@bit/contracts";
+import {
+  PromptTemplate,
+  type PromptMoment,
+  type PromptRole,
+} from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
@@ -45,54 +47,87 @@ export class PromptEditConflict extends Schema.TaggedError<PromptEditConflict>()
   },
 ) {}
 
-/** A stored text that does not decode against the contract. */
+/** A stored text this build cannot read. Its message says which row and why, in words. */
 export class PromptRowError extends Schema.TaggedError<PromptRowError>()(
   "PromptRowError",
   { table: Schema.String, rowId: Schema.String, detail: Schema.String },
-) {}
+) {
+  override get message(): string {
+    return `this target's stored text for '${this.rowId}' (${this.table}) cannot be read by this build: ${this.detail}. Reset it to bit's text in Target settings to use it again`;
+  }
+}
 
-/** One target's edit of one agent definition. */
+/** One edited part: its value and the revision of bit's text it started from. */
+export interface StoredPart<A> {
+  readonly value: A;
+  /** `null` for a part with no built-in to follow (a later slice's customs). */
+  readonly basedOnRevision: string | null;
+}
+
+/** One target's edit of one agent definition. A part that is absent follows bit's text. */
 export interface StoredDefinitionEdit {
   readonly definitionId: string;
   readonly role: PromptRole;
-  /** The edited description, or `null` after a reset: bit's. */
-  readonly description: string | null;
-  /** The edited text per moment, or `null` after a reset: bit's. */
-  readonly moments: PromptMoments | null;
-  readonly basedOnRevision: string | null;
+  readonly description: StoredPart<string> | undefined;
+  readonly moments: Readonly<
+    Partial<Record<PromptMoment, StoredPart<PromptTemplate>>>
+  >;
   readonly archived: boolean;
   readonly version: number;
   readonly editedAt: number;
   readonly editedBy: string;
+  /** Why the row's text cannot be read, when it cannot. Its parts are then empty. */
+  readonly unreadable: string | undefined;
 }
 
 /** One target's edit of one handoff brief. */
 export interface StoredBriefEdit {
   readonly briefId: string;
-  /** The edited text, or `null` after a reset: bit's. */
-  readonly text: PromptTemplate | null;
-  readonly basedOnRevision: string | null;
+  /** The edited text, or `undefined` while it follows bit's. */
+  readonly text: StoredPart<PromptTemplate> | undefined;
   readonly version: number;
   readonly editedAt: number;
   readonly editedBy: string;
+  readonly unreadable: string | undefined;
 }
 
-const MomentsJson = Schema.fromJsonString(PromptMoments);
+/** What a save writes: each part's value, or `null` to follow bit's text. */
+export interface DefinitionParts {
+  readonly description: StoredPart<string> | null;
+  readonly opening: StoredPart<PromptTemplate> | null;
+  readonly followUp: StoredPart<PromptTemplate> | null;
+  readonly resume: StoredPart<PromptTemplate> | null;
+}
+
 const TemplateJson = Schema.fromJsonString(PromptTemplate);
-const encodeMoments = Schema.encodeSync(MomentsJson);
 const encodeTemplate = Schema.encodeSync(TemplateJson);
+const decodeTemplate = Schema.decodeUnknownResult(TemplateJson);
+
+const Role = Schema.Literals([
+  "importer",
+  "goal",
+  "main",
+  "worker",
+  "challenger",
+]);
 
 const DefinitionRow = Schema.Struct({
   definition_id: Schema.String,
-  role: Schema.Literals(["importer", "goal", "main", "worker", "challenger"]),
+  role: Schema.String,
   description: Schema.NullOr(Schema.String),
-  moments: Schema.NullOr(Schema.String),
-  based_on_revision: Schema.NullOr(Schema.String),
+  description_revision: Schema.NullOr(Schema.String),
+  opening: Schema.NullOr(Schema.String),
+  opening_revision: Schema.NullOr(Schema.String),
+  follow_up: Schema.NullOr(Schema.String),
+  follow_up_revision: Schema.NullOr(Schema.String),
+  resume: Schema.NullOr(Schema.String),
+  resume_revision: Schema.NullOr(Schema.String),
   archived: Schema.Int,
   version: Schema.Int,
   edited_at: Schema.Finite,
   edited_by: Schema.String,
 });
+type DefinitionRow = typeof DefinitionRow.Type;
 
 const BriefRow = Schema.Struct({
   brief_id: Schema.String,
@@ -102,17 +137,99 @@ const BriefRow = Schema.Struct({
   edited_at: Schema.Finite,
   edited_by: Schema.String,
 });
+type BriefRow = typeof BriefRow.Type;
+
+/** The plain columns a version check reads: never anything that has to decode. */
+const TokenRow = Schema.Struct({
+  version: Schema.Int,
+  edited_at: Schema.Finite,
+  edited_by: Schema.String,
+});
 
 const Key = Schema.Struct({ targetId: Schema.String, id: Schema.String });
 
-type Errors = DatabaseError | PromptRowError;
+/** The moments, by the column each is stored in. */
+const MOMENT_COLUMNS = [
+  ["opening", "opening", "opening_revision"],
+  ["followUp", "follow_up", "follow_up_revision"],
+  ["resume", "resume", "resume_revision"],
+] as const;
 
-/** How many of a target's goals, and whether its defaults, name one definition. */
+/** How many of a target's goals, and whether its saved defaults, name one definition. */
 export interface DefinitionUse {
+  /** Whether the target's **saved** goal defaults name it. */
   readonly defaults: boolean;
+  /** Whether the target has saved goal defaults at all. */
+  readonly defaultsSaved: boolean;
   /** Running and paused goals. */
   readonly goals: number;
 }
+
+/** A row read into its parts, each decoded on its own; any part that fails marks the row. */
+const definitionOf = (row: DefinitionRow): StoredDefinitionEdit => {
+  const problems: string[] = [];
+  const role = Schema.decodeUnknownResult(Role)(row.role);
+  if (role._tag === "Failure")
+    problems.push(`role '${row.role}' is not one bit has`);
+  const moments: Partial<Record<PromptMoment, StoredPart<PromptTemplate>>> = {};
+  for (const [moment, column, revision] of MOMENT_COLUMNS) {
+    const stored = row[column];
+    if (stored === null) continue;
+    const decoded = decodeTemplate(stored);
+    if (decoded._tag === "Failure") {
+      problems.push(
+        `its ${moment} text does not decode (${String(decoded.failure)})`,
+      );
+      continue;
+    }
+    moments[moment] = {
+      value: decoded.success,
+      basedOnRevision: row[revision],
+    };
+  }
+  const unreadable = problems.length === 0 ? undefined : problems.join("; ");
+  return {
+    definitionId: row.definition_id,
+    role: role._tag === "Success" ? role.success : "importer",
+    description:
+      unreadable !== undefined || row.description === null
+        ? undefined
+        : { value: row.description, basedOnRevision: row.description_revision },
+    moments: unreadable === undefined ? moments : {},
+    archived: row.archived === 1,
+    version: row.version,
+    editedAt: row.edited_at,
+    editedBy: row.edited_by,
+    unreadable,
+  };
+};
+
+const briefOf = (row: BriefRow): StoredBriefEdit => {
+  if (row.text === null)
+    return {
+      briefId: row.brief_id,
+      text: undefined,
+      version: row.version,
+      editedAt: row.edited_at,
+      editedBy: row.edited_by,
+      unreadable: undefined,
+    };
+  const decoded = decodeTemplate(row.text);
+  return {
+    briefId: row.brief_id,
+    text:
+      decoded._tag === "Success"
+        ? { value: decoded.success, basedOnRevision: row.based_on_revision }
+        : undefined,
+    version: row.version,
+    editedAt: row.edited_at,
+    editedBy: row.edited_by,
+    unreadable:
+      decoded._tag === "Success"
+        ? undefined
+        : `its text does not decode (${String(decoded.failure)})`,
+  };
+};
 
 export const makePromptOperations = Effect.fnUntraced(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -123,18 +240,6 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
         error instanceof DatabaseError
           ? error
           : asDatabaseError("query")(error as never),
-      ),
-    );
-
-  const decode = <A>(
-    schema: Schema.Codec<A, string>,
-    value: string,
-    table: string,
-    rowId: string,
-  ): Effect.Effect<A, PromptRowError> =>
-    Schema.decodeEffect(schema)(value).pipe(
-      Effect.mapError(
-        (issue) => new PromptRowError({ table, rowId, detail: String(issue) }),
       ),
     );
 
@@ -153,8 +258,9 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: DefinitionRow,
     execute: (targetId) =>
-      sql`SELECT definition_id, role, description, moments, based_on_revision,
-                 archived, version, edited_at, edited_by
+      sql`SELECT definition_id, role, description, description_revision, opening,
+                 opening_revision, follow_up, follow_up_revision, resume,
+                 resume_revision, archived, version, edited_at, edited_by
             FROM agent_definition_edits WHERE target_id = ${targetId}
             ORDER BY definition_id`,
   });
@@ -163,9 +269,18 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
     Request: Key,
     Result: DefinitionRow,
     execute: (key) =>
-      sql`SELECT definition_id, role, description, moments, based_on_revision,
-                 archived, version, edited_at, edited_by
+      sql`SELECT definition_id, role, description, description_revision, opening,
+                 opening_revision, follow_up, follow_up_revision, resume,
+                 resume_revision, archived, version, edited_at, edited_by
             FROM agent_definition_edits
+            WHERE target_id = ${key.targetId} AND definition_id = ${key.id}`,
+  });
+
+  const definitionToken = SqlSchema.findOneOption({
+    Request: Key,
+    Result: TokenRow,
+    execute: (key) =>
+      sql`SELECT version, edited_at, edited_by FROM agent_definition_edits
             WHERE target_id = ${key.targetId} AND definition_id = ${key.id}`,
   });
 
@@ -186,149 +301,113 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
             WHERE target_id = ${key.targetId} AND brief_id = ${key.id}`,
   });
 
-  const definitionOf = (
-    row: typeof DefinitionRow.Type,
-  ): Effect.Effect<StoredDefinitionEdit, PromptRowError> =>
-    Effect.gen(function* () {
-      const moments =
-        row.moments === null
-          ? null
-          : yield* decode(
-              MomentsJson,
-              row.moments,
-              "agent_definition_edits",
-              row.definition_id,
-            );
-      return {
-        definitionId: row.definition_id,
-        role: row.role,
-        description: row.description,
-        moments,
-        basedOnRevision: row.based_on_revision,
-        archived: row.archived === 1,
-        version: row.version,
-        editedAt: row.edited_at,
-        editedBy: row.edited_by,
-      };
-    });
+  const briefToken = SqlSchema.findOneOption({
+    Request: Key,
+    Result: TokenRow,
+    execute: (key) =>
+      sql`SELECT version, edited_at, edited_by FROM brief_edits
+            WHERE target_id = ${key.targetId} AND brief_id = ${key.id}`,
+  });
 
-  const briefOf = (
-    row: typeof BriefRow.Type,
-  ): Effect.Effect<StoredBriefEdit, PromptRowError> =>
-    Effect.gen(function* () {
-      const text =
-        row.text === null
-          ? null
-          : yield* decode(TemplateJson, row.text, "brief_edits", row.brief_id);
-      return {
-        briefId: row.brief_id,
-        text,
-        basedOnRevision: row.based_on_revision,
-        version: row.version,
-        editedAt: row.edited_at,
-        editedBy: row.edited_by,
-      };
-    });
-
-  /** Every definition this target has a row for. */
+  /** Every definition this target has a row for, each decoded on its own. */
   const definitionEdits = (
     targetId: string,
-  ): Effect.Effect<readonly StoredDefinitionEdit[], Errors> =>
-    Effect.flatMap(query(selectDefinitions(targetId)), (rows) =>
-      Effect.forEach(rows, definitionOf),
+  ): Effect.Effect<readonly StoredDefinitionEdit[], DatabaseError> =>
+    Effect.map(query(selectDefinitions(targetId)), (rows) =>
+      rows.map(definitionOf),
     );
 
   /** One definition's row, or `undefined` while this target has never edited it. */
   const definitionEdit = (
     targetId: string,
     definitionId: string,
-  ): Effect.Effect<StoredDefinitionEdit | undefined, Errors> =>
-    Effect.gen(function* () {
-      const row = yield* query(
-        selectDefinition({ targetId, id: definitionId }),
-      );
-      return Option.isNone(row) ? undefined : yield* definitionOf(row.value);
-    });
+  ): Effect.Effect<StoredDefinitionEdit | undefined, DatabaseError> =>
+    Effect.map(
+      query(selectDefinition({ targetId, id: definitionId })),
+      (row) => (Option.isNone(row) ? undefined : definitionOf(row.value)),
+    );
 
-  /** Every brief this target has a row for. */
+  /** Every brief this target has a row for, each decoded on its own. */
   const briefEdits = (
     targetId: string,
-  ): Effect.Effect<readonly StoredBriefEdit[], Errors> =>
-    Effect.flatMap(query(selectBriefs(targetId)), (rows) =>
-      Effect.forEach(rows, briefOf),
-    );
+  ): Effect.Effect<readonly StoredBriefEdit[], DatabaseError> =>
+    Effect.map(query(selectBriefs(targetId)), (rows) => rows.map(briefOf));
 
   /** One brief's row, or `undefined` while this target has never edited it. */
   const briefEdit = (
     targetId: string,
     briefId: string,
-  ): Effect.Effect<StoredBriefEdit | undefined, Errors> =>
-    Effect.gen(function* () {
-      const row = yield* query(selectBrief({ targetId, id: briefId }));
-      return Option.isNone(row) ? undefined : yield* briefOf(row.value);
-    });
+  ): Effect.Effect<StoredBriefEdit | undefined, DatabaseError> =>
+    Effect.map(query(selectBrief({ targetId, id: briefId })), (row) =>
+      Option.isNone(row) ? undefined : briefOf(row.value),
+    );
 
   const stale = (
     record: string,
     expected: number,
-    current:
-      | {
-          readonly version: number;
-          readonly editedAt: number;
-          readonly editedBy: string;
-        }
-      | undefined,
+    current: Option.Option<typeof TokenRow.Type>,
   ) =>
     new PromptEditConflict({
       record,
       expected,
-      current: current?.version ?? 0,
-      savedAt: current?.editedAt ?? null,
-      savedBy: current?.editedBy ?? null,
+      current: Option.isSome(current) ? current.value.version : 0,
+      savedAt: Option.isSome(current) ? current.value.edited_at : null,
+      savedBy: Option.isSome(current) ? current.value.edited_by : null,
     });
 
+  const encodePart = (part: StoredPart<PromptTemplate> | null) =>
+    part === null ? null : encodeTemplate(part.value);
+
   /**
-   * Writes a definition's row at `expected + 1`: an edit, or — `edit` undefined — a reset
-   * to bit's text. One transaction with its version check.
+   * Writes a definition's parts at `expected + 1`, in one transaction with its version
+   * check. A reset is every part `null`; "Use bit's new text" is the changed parts `null`.
    */
   const writeDefinition = (
     targetId: string,
     definitionId: string,
-    expected: number,
-    edit:
-      | {
-          readonly role: PromptRole;
-          readonly description: string;
-          readonly moments: PromptMoments;
-          readonly basedOnRevision: string;
-        }
-      | undefined,
     role: PromptRole,
-  ): Effect.Effect<StoredDefinitionEdit, Errors | PromptEditConflict> =>
+    parts: DefinitionParts,
+    expected: number,
+  ): Effect.Effect<StoredDefinitionEdit, DatabaseError | PromptEditConflict> =>
     transaction(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const current = yield* definitionEdit(targetId, definitionId);
-        if ((current?.version ?? 0) !== expected) {
-          return yield* stale(definitionId, expected, current);
+        const token = yield* query(
+          definitionToken({ targetId, id: definitionId }),
+        );
+        const current = Option.isSome(token) ? token.value.version : 0;
+        if (current !== expected) {
+          return yield* stale(definitionId, expected, token);
         }
         const version = expected + 1;
-        const description = edit?.description ?? null;
-        const moments = edit === undefined ? null : encodeMoments(edit.moments);
-        const basedOn = edit?.basedOnRevision ?? null;
-        if (current === undefined) {
+        const description = parts.description?.value ?? null;
+        const descriptionRevision = parts.description?.basedOnRevision ?? null;
+        const opening = encodePart(parts.opening);
+        const openingRevision = parts.opening?.basedOnRevision ?? null;
+        const followUp = encodePart(parts.followUp);
+        const followUpRevision = parts.followUp?.basedOnRevision ?? null;
+        const resume = encodePart(parts.resume);
+        const resumeRevision = parts.resume?.basedOnRevision ?? null;
+        if (Option.isNone(token)) {
           yield* query(sql`INSERT INTO agent_definition_edits (
-              target_id, definition_id, role, description, moments, based_on_revision,
-              archived, version, edited_at, edited_by
+              target_id, definition_id, role, description, description_revision,
+              opening, opening_revision, follow_up, follow_up_revision, resume,
+              resume_revision, archived, version, edited_at, edited_by
             ) VALUES (
-              ${targetId}, ${definitionId}, ${edit?.role ?? role}, ${description},
-              ${moments}, ${basedOn}, 0, ${version}, ${now}, ${OPERATOR_EDITOR}
+              ${targetId}, ${definitionId}, ${role}, ${description},
+              ${descriptionRevision}, ${opening}, ${openingRevision}, ${followUp},
+              ${followUpRevision}, ${resume}, ${resumeRevision}, 0, ${version}, ${now},
+              ${OPERATOR_EDITOR}
             )`);
         } else {
           yield* query(sql`UPDATE agent_definition_edits
-              SET description = ${description}, moments = ${moments},
-                  based_on_revision = ${basedOn}, version = ${version},
-                  edited_at = ${now}, edited_by = ${OPERATOR_EDITOR}
+              SET role = ${role}, description = ${description},
+                  description_revision = ${descriptionRevision},
+                  opening = ${opening}, opening_revision = ${openingRevision},
+                  follow_up = ${followUp}, follow_up_revision = ${followUpRevision},
+                  resume = ${resume}, resume_revision = ${resumeRevision},
+                  version = ${version}, edited_at = ${now},
+                  edited_by = ${OPERATOR_EDITOR}
               WHERE target_id = ${targetId} AND definition_id = ${definitionId}
                 AND version = ${expected}`);
         }
@@ -344,47 +423,49 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
       }),
     );
 
-  /** Saves this target's text for one definition over `expected`. */
+  /** Saves this target's parts for one definition over `expected`. */
   const saveDefinitionEdit = (
     targetId: string,
     definitionId: string,
-    edit: {
-      readonly role: PromptRole;
-      readonly description: string;
-      readonly moments: PromptMoments;
-      readonly basedOnRevision: string;
-    },
+    role: PromptRole,
+    parts: DefinitionParts,
     expected: number,
-  ) => writeDefinition(targetId, definitionId, expected, edit, edit.role);
+  ) => writeDefinition(targetId, definitionId, role, parts, expected);
 
-  /** Puts bit's text back for one definition, over `expected`. */
+  /** Puts bit's text back for every part of one definition, over `expected`. */
   const resetDefinitionEdit = (
     targetId: string,
     definitionId: string,
     role: PromptRole,
     expected: number,
-  ) => writeDefinition(targetId, definitionId, expected, undefined, role);
+  ) =>
+    writeDefinition(
+      targetId,
+      definitionId,
+      role,
+      { description: null, opening: null, followUp: null, resume: null },
+      expected,
+    );
 
   /** Writes a brief's row at `expected + 1`, or resets it. One transaction. */
   const writeBrief = (
     targetId: string,
     briefId: string,
     expected: number,
-    edit:
-      | { readonly text: PromptTemplate; readonly basedOnRevision: string }
-      | undefined,
-  ): Effect.Effect<StoredBriefEdit, Errors | PromptEditConflict> =>
+    edit: StoredPart<PromptTemplate> | undefined,
+  ): Effect.Effect<StoredBriefEdit, DatabaseError | PromptEditConflict> =>
     transaction(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const current = yield* briefEdit(targetId, briefId);
-        if ((current?.version ?? 0) !== expected) {
-          return yield* stale(briefId, expected, current);
+        const token = yield* query(briefToken({ targetId, id: briefId }));
+        const current = Option.isSome(token) ? token.value.version : 0;
+        if (current !== expected) {
+          return yield* stale(briefId, expected, token);
         }
         const version = expected + 1;
-        const text = edit === undefined ? null : encodeTemplate(edit.text);
+        const text = edit === undefined ? null : encodeTemplate(edit.value);
         const basedOn = edit?.basedOnRevision ?? null;
-        if (current === undefined) {
+        if (Option.isNone(token)) {
           yield* query(sql`INSERT INTO brief_edits (
               target_id, brief_id, text, based_on_revision, version, edited_at,
               edited_by
@@ -416,7 +497,7 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
   const saveBriefEdit = (
     targetId: string,
     briefId: string,
-    edit: { readonly text: PromptTemplate; readonly basedOnRevision: string },
+    edit: StoredPart<PromptTemplate>,
     expected: number,
   ) => writeBrief(targetId, briefId, expected, edit);
 
@@ -428,8 +509,8 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
   ) => writeBrief(targetId, briefId, expected, undefined);
 
   /**
-   * Whether this target's goal defaults, and how many of its running or paused goals, name
-   * one definition in their planner chain or as their default worker. For the index's
+   * Whether this target's saved goal defaults, and how many of its running or paused goals,
+   * name one definition in their planner chain or as their default worker. For the index's
    * "Used by" column (A10 T2), which counts only this target.
    */
   const definitionUse = (
@@ -447,14 +528,17 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
                            WHERE json_extract(link.value, '$.definitionId') = ${definitionId}))`,
       );
       const defaults = yield* query(
-        sql<{ count: number }>`SELECT count(*) AS count FROM goal_defaults
-            WHERE target_id = ${targetId}
-              AND (json_extract(settings, '$.defaultWorker.definitionId') = ${definitionId}
+        sql<{ saved: number; names: number }>`SELECT count(*) AS saved,
+              coalesce(sum(
+                json_extract(settings, '$.defaultWorker.definitionId') = ${definitionId}
                 OR EXISTS (SELECT 1 FROM json_each(settings, '$.plannerChain') AS link
-                           WHERE json_extract(link.value, '$.definitionId') = ${definitionId}))`,
+                           WHERE json_extract(link.value, '$.definitionId') = ${definitionId})
+              ), 0) AS names
+            FROM goal_defaults WHERE target_id = ${targetId}`,
       );
       return {
-        defaults: (defaults[0]?.count ?? 0) > 0,
+        defaults: (defaults[0]?.names ?? 0) > 0,
+        defaultsSaved: (defaults[0]?.saved ?? 0) > 0,
         goals: goals[0]?.count ?? 0,
       };
     });

@@ -1242,21 +1242,22 @@ const goalLoopGoals = statements(
  * `0005` — a target's edits of bit's agent definitions and handoff briefs (goal-loop slice 3).
  *
  * **Rows store edits only.** A built-in nobody has edited on a target has no row, and every
- * message is built from bit's own text (`@bit/prompts`). Both tables are keyed by the target
- * and the definition's or brief's id, and both hold:
+ * message is built from bit's own text (`@bit/prompts`).
  *
- * - the edited text — `moments`, a definition's text per moment as JSON, or `text`, a
- *   brief's — **`NULL` after a reset**: Reset and "Use bit's new text" put bit's text back
- *   and keep the row, so `version` keeps counting rather than starting again at 1, which
- *   would let an editor holding an old token save over a newer edit;
- * - `based_on_revision`, the hash of bit's text the edit started from — when bit ships new
- *   text its revision moves, and the row reads "bit's text changed since your edit";
- * - `version`, the concurrency token every save and reset is checked against;
- * - who saved it and when.
+ * **A definition's parts are stored one by one** (fix 1): its description and each moment's
+ * text (`opening`, `follow_up`, `resume`) each have a column, `NULL` while that part follows
+ * bit's text — so editing only the opening leaves the follow-up and the resume following bit,
+ * bit's later changes included. Each part carries the revision of bit's text it started from
+ * (`<part>_revision`), so "bit's text changed since your edit" is tracked for the parts the
+ * operator actually edited. A row also holds the definition's `role` and an `archived` flag,
+ * both there for the custom challengers and workers of a later slice.
  *
- * A definition's row also holds its `role`, its edited `description` (NULL: bit's) and an
- * `archived` flag. Both are there for the custom challengers and workers of a later slice,
- * which have no built-in to fall back to; a built-in's edit is never archived.
+ * A brief has one part: `text` and `based_on_revision`.
+ *
+ * Both tables hold `version`, the concurrency token every save and reset is checked against,
+ * and who saved last and when. **Reset keeps the row** with every part `NULL`, so `version`
+ * keeps counting rather than starting again at 1, which would let an editor holding an old
+ * token save over a newer edit.
  */
 const promptEdits = statements(
   `CREATE TABLE agent_definition_edits (
@@ -1265,8 +1266,13 @@ const promptEdits = statements(
      role TEXT NOT NULL
        CHECK (role IN ('importer', 'goal', 'main', 'worker', 'challenger')),
      description TEXT,
-     moments TEXT,
-     based_on_revision TEXT,
+     description_revision TEXT,
+     opening TEXT,
+     opening_revision TEXT,
+     follow_up TEXT,
+     follow_up_revision TEXT,
+     resume TEXT,
+     resume_revision TEXT,
      archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
      version INTEGER NOT NULL CHECK (version >= 1),
      edited_at INTEGER NOT NULL,
