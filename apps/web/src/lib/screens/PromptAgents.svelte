@@ -403,6 +403,7 @@
           <span class="slug">
             <span class="prefix mono">{CHALLENGER_PREFIX}</span>
             <input
+              id="new-definition-slug"
               class="mono"
               aria-describedby="slug-hint"
               aria-invalid={slugProblem !== undefined}
@@ -418,7 +419,7 @@
         </label>
         <label class="field">
           <span class="label">Description</span>
-          <input bind:value={description} />
+          <input id="new-definition-description" bind:value={description} />
           <span class="quiet"
             >One line, in plain English. Shown under the name in lists and
             pickers.</span

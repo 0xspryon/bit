@@ -2705,7 +2705,13 @@ const outcomeOf = (
 ): TerminalOutcome | undefined => {
   if (message.type !== "result") return undefined;
   if (interrupted || cut) return "interrupted";
-  return message.subtype === "success" ? "succeeded" : "failed";
+  // `is_error` too (goal-loop slice 4a, measured live): for a model the account cannot use
+  // the CLI answers `subtype: "success"` with `is_error: true` and an assistant message
+  // naming the problem, so the subtype alone recorded a refused model as a success.
+  return message.subtype === "success" &&
+    (message as { readonly is_error?: unknown }).is_error !== true
+    ? "succeeded"
+    : "failed";
 };
 
 /**

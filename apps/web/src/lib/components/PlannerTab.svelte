@@ -16,6 +16,7 @@
    * Worker stops are not stage output and have no row here yet: nothing stops a worker on
    * the planner's behalf until a later slice gives it that tool.
    */
+  import { bareToolName, bitMcpServerName } from "@bit/contracts";
   import { untrack } from "svelte";
 
   import Button from "./Button.svelte";
@@ -124,7 +125,15 @@
     }
   };
 
-  const itemLabel = (kind: string, toolName: string | null): string => {
+  /** A stage's tool, without bit's MCP namespacing (`bit-<round>-s<n>`). */
+  let serverName = $derived(
+    selected === undefined || stage === undefined
+      ? ""
+      : bitMcpServerName(`${selected.roundId}-s${String(stage.stage)}`),
+  );
+  const itemLabel = (kind: string, raw: string | null): string => {
+    const toolName =
+      raw === null ? null : (bareToolName(raw, serverName) ?? raw);
     switch (kind) {
       case "turn.reply":
         return "Reply";
@@ -453,8 +462,10 @@
                                   ? "Wrote it itself."
                                   : "Promoted it.")}
                               {#if intent.status === "proposed" && intent.promotion?.approvalReason != null}
-                                Needs your approval: {intent.promotion
-                                  .approvalReason}.
+                                Needs your approval: {intent.promotion.approvalReason.replace(
+                                  /[.\s]+$/,
+                                  "",
+                                )}.
                               {/if}
                               {#if intent.workers.length > 0}
                                 Worker: {workersText(intent.workers)}.

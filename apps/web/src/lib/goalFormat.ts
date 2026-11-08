@@ -181,7 +181,8 @@ export const notRunnableBecause = (
   if (intent.status === "abandoned") return "It was abandoned.";
   if (intent.status === "closed_by_planner")
     return "The planner closed it, citing attempts that answer it; reopen it to run it.";
-  if (intent.status === "proposed") return "It is only proposed.";
+  if (intent.status === "proposed")
+    return "It waits for your approval before it can run.";
   if (goalStatus === "paused") {
     return "This goal is paused, and nothing new runs under it until it is resumed.";
   }

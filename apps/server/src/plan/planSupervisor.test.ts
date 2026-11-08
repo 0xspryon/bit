@@ -2657,6 +2657,124 @@ describe("a round runs its chain", () => {
     await runtime.dispose();
   });
 
+  test("a stage whose session failed (a model that refused) is skipped, and the chain carries on", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: "succeeded" });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_refused");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_refused"), (stored) =>
+              store.saveGoalSettings(
+                "goal_refused",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "On a model that refuses.",
+                      pill: { harness: null, model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The first stage's session ends `failed`, as Claude Code's does for an unknown model.
+        const first = scriptFor(started.harnessSessionId ?? "");
+        (first as { status: string | undefined }).status = "failed";
+        yield* Deferred.succeed(first.settle, undefined);
+        const second = yield* waitFor(
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.roundStages(started.roundId),
+            ),
+          ).pipe(Effect.orDie),
+          (stages) => stages[1]?.status === "running",
+        );
+        yield* Deferred.succeed(
+          scriptFor(second[1]?.harnessSessionId ?? "").settle,
+          undefined,
+        );
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "skipped"],
+      ["main", "done"],
+    ]);
+    expect(outcome[0]?.failure ?? "").toContain("its session failed");
+    await runtime.dispose();
+  });
+
+  test("a stage's thinking level is sent as the model's option and recorded on the stage", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const stages = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_thinking");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_thinking"), (stored) =>
+              store.saveGoalSettings(
+                "goal_thinking",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "main-agent",
+                      brief: "",
+                      pill: {
+                        harness: null,
+                        model: "scripted/model",
+                        thinking: "high",
+                      },
+                    },
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* releaseAll();
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.options).toEqual([[{ id: "effort", value: "high" }]]);
+    expect(stages[0]?.ran?.thinking).toBe("high");
+    await runtime.dispose();
+  });
+
   test("a goal's settings change does not reach a round already running", async () => {
     const recorder = emptyRecorder();
     const { scriptFor, releaseAll } = scripts({

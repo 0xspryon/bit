@@ -137,7 +137,7 @@ import { roleDirectory, type RoleDirectory } from "../harness/roleDirectory";
 import {
   SETTLEMENT_ASK_TIMEOUT,
   renderEnd,
-  roundSettlementFor,
+  settlementFor,
   type SupervisionEnd,
 } from "../run/settlement";
 import { narratesOnSharedBus, RunNarrations } from "../run/narration";
@@ -1117,14 +1117,19 @@ const make = Effect.fnUntraced(function* (options?: {
       const asked = yield* Effect.result(
         Effect.timeout(harness.sessionStatus(session.id), askTimeout),
       );
-      const verdict = roundSettlementFor({
+      // An attempt's table, not a round's: for a round "failed" still means it ran and
+      // settled, but a stage whose session failed (a model that refused, a provider error)
+      // produced nothing to carry on from, so it is skipped. Only `succeeded` is done.
+      const verdict = settlementFor({
         end,
         narrated: report.narrated,
         harness: asked._tag === "Success" ? asked.success.outcome : undefined,
       });
-      if (verdict !== "settled")
+      if (verdict !== "succeeded")
         return yield* skip(
-          `its session ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
+          verdict === "failed"
+            ? "its session failed — the harness reported an error; its transcript says which"
+            : `its session ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
         );
       yield* store.finishStage(roundId, plan.stage, "done", null).pipe(
         Effect.catch((failure) =>
