@@ -189,7 +189,16 @@ export const MAX_PILL_THINKING_CHARS = 32;
 export const QUOTED_VALUE_CHARS = 60;
 
 /** C0 controls, DEL and C1 controls: never part of an id an operator typed or picked. */
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const isControl = (code: number): boolean =>
+  code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+
+/** Whether a value holds a control character. */
+const hasControl = (value: string): boolean => {
+  for (let at = 0; at < value.length; at += 1) {
+    if (isControl(value.charCodeAt(at))) return true;
+  }
+  return false;
+};
 /** A thinking level is a short token: `low`, `xhigh`, `max`, `default`. */
 const THINKING_TOKEN = /^[A-Za-z0-9._-]+$/;
 
@@ -198,7 +207,9 @@ const THINKING_TOKEN = /^[A-Za-z0-9._-]+$/;
  * {@link QUOTED_VALUE_CHARS} with "…", so a refusal never echoes a megabyte back.
  */
 export const quoted = (value: string): string => {
-  const visible = value.replace(new RegExp(CONTROL.source, "g"), "?");
+  const visible = Array.from(value, (char) =>
+    isControl(char.charCodeAt(0)) ? "?" : char,
+  ).join("");
   return visible.length <= QUOTED_VALUE_CHARS
     ? `'${visible}'`
     : `'${visible.slice(0, QUOTED_VALUE_CHARS)}…'`;
@@ -226,7 +237,7 @@ const pillShapeProblems = (
     if (value === null) return;
     if (value.trim() === "") {
       found.push({ path, message: `${name}'s ${what} is empty.` });
-    } else if (CONTROL.test(value)) {
+    } else if (hasControl(value)) {
       found.push({
         path,
         message: `${name}'s ${what} ${quoted(value)} holds control characters.`,

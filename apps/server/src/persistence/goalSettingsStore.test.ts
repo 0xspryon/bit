@@ -681,7 +681,12 @@ describe("a pill's shape", () => {
       expect(found.warnings).toEqual([]);
       for (const problem of found.problems) {
         expect(problem.message.length).toBeLessThan(220);
-        expect(problem.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+        expect(
+          [...problem.message].some((char) => {
+            const code = char.charCodeAt(0);
+            return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+          }),
+        ).toBe(false);
       }
     }
     // A sound shape on a harness that is down is still only a warning.
