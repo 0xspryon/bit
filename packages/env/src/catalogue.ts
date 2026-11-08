@@ -122,6 +122,16 @@ export type ContinuationSetting = "unset" | "on" | "off";
  * every `bitOnly` name here (`harness/agentEnvironment.ts`), this one among them — but the
  * deletion is what covers whichever spawn site is added next.
  *
+ * **With one Bun-shaped exception, measured on Bun 1.4.3 (goal-loop slice 1's live
+ * check):** `Bun.spawn` and `Bun.spawnSync` *without* an `env` option hand the child the
+ * environment this process was **started** with, so a deleted variable is still there —
+ * a child spawned that way from the running server had `BIT_PASSWORD` in its
+ * `/proc/<pid>/environ`. `node:child_process` and `Bun.spawn({ env: process.env })` see
+ * the deletion. So the deletion covers the next spawn site only if it passes an `env`;
+ * `apps/server/src/mainEnvironment.test.ts` refuses a `Bun.spawn` in the server's own code
+ * that does not, and `load.test.ts` pins the Bun behaviour so a release that changes it is
+ * noticed.
+ *
  * **An empty value is not a password**: it would be one that opens everything, so it
  * reads as unset, and is deleted all the same. Unset means one is generated on the first
  * boot against a fleet root, stored in `control.sqlite` as an argon2id hash, and printed

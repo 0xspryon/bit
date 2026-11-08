@@ -146,6 +146,33 @@ const indirectReads = (text: string): readonly string[] =>
   );
 
 /**
+ * The argument text of every call to `callee` (and `calleeSync`) in `text`, up to its
+ * matching parenthesis. Good enough for source this repository formats with Prettier; a
+ * string holding an unbalanced parenthesis would cut an argument list short, which makes
+ * the check below stricter, not looser.
+ */
+const callArguments = (text: string, callee: string): readonly string[] => {
+  const found: string[] = [];
+  const pattern = new RegExp(
+    `${callee.replace(".", "\\.")}(?:Sync)?\\s*\\(`,
+    "g",
+  );
+  for (const match of text.matchAll(pattern)) {
+    let depth = 1;
+    let index = match.index + match[0].length;
+    const start = index;
+    while (index < text.length && depth > 0) {
+      const character = text[index];
+      if (character === "(") depth += 1;
+      else if (character === ")") depth -= 1;
+      index += 1;
+    }
+    found.push(text.slice(start, index - 1));
+  }
+  return found;
+};
+
+/**
  * Named reads outside the catalogue that stay where they are, with the reason.
  *
  * Written down by name so an exception is a decision rather than something left out of a
@@ -244,6 +271,32 @@ describe("the catalogue is the only list of bit's variables", () => {
         ),
       );
     expect(indirect).toEqual([]);
+  });
+
+  test("every Bun.spawn in the server's own code passes an explicit env", () => {
+    /*
+     * Measured on Bun 1.4.3: `Bun.spawn`/`Bun.spawnSync` without `env` hand the child the
+     * environment this process *started* with, so `@bit/env`'s deletion of `BIT_PASSWORD`
+     * does not reach it (a child spawned that way from the running server had the
+     * password in `/proc/<pid>/environ`). With `env` — `process.env`, or a scrubbed or
+     * allowlisted record — it does. `node:child_process` honours the deletion either way.
+     */
+    const spawnCall = ["Bun", "spawn"].join(".");
+    const calls = sources()
+      .filter((source) => !source.isTest && !source.isSpike)
+      .flatMap((source) =>
+        callArguments(source.text, spawnCall).map((args) => ({
+          where: source.path,
+          args,
+        })),
+      );
+    // Not vacuous: `openCodeServer.ts` and `ownedProcesses.ts` both spawn this way.
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(
+      calls
+        .filter((call) => !/\benv\s*[:,}]/.test(call.args))
+        .map((call) => call.where),
+    ).toEqual([]);
   });
 
   test("HARNESS accepts exactly the drivers this build has, and 0", () => {

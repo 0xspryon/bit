@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
 
 import {
@@ -279,5 +282,39 @@ describe("a secret is read once and deleted", () => {
     };
     loadSettingsSync(["port"], { environment });
     expect(environment["BIT_PASSWORD"]).toBe("kept");
+  });
+});
+
+describe("what the deletion does and does not reach (Bun 1.4.3, measured)", () => {
+  test("a child spawned with an explicit env, or by node:child_process, does not see it; Bun's default spawn does", () => {
+    // The script runs in a Bun of its own, started with the variable in its *initial*
+    // environment the way the server is started with `BIT_PASSWORD`, then deletes it and
+    // spawns three ways. If a Bun release makes the default spawn honour the deletion, the
+    // last expectation fails and the caveat on the catalogue's `BIT_PASSWORD` entry (and the
+    // explicit-env rule `mainEnvironment.test.ts` enforces) can be revisited.
+    const directory = mkdtempSync(join(tmpdir(), "bit-env-spawn-"));
+    const script = join(directory, "probe.ts");
+    writeFileSync(
+      script,
+      [
+        'import { spawnSync } from "node:child_process";',
+        'delete process.env["BIT_ENV_PROBE"];',
+        'const show = ["sh", "-c", "echo [$BIT_ENV_PROBE]"] as const;',
+        "const out = (bytes: { toString(): string }) => bytes.toString().trim();",
+        "console.log(JSON.stringify({",
+        "  explicit: out(Bun.spawnSync([...show], { env: process.env }).stdout),",
+        "  node: out(spawnSync(show[0], show.slice(1)).stdout),",
+        "  bunDefault: out(Bun.spawnSync([...show]).stdout),",
+        "}));",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([process.execPath, script], {
+      env: { ...process.env, BIT_ENV_PROBE: "planted" },
+    });
+    rmSync(directory, { recursive: true, force: true });
+    const seen = JSON.parse(run.stdout.toString()) as Record<string, string>;
+    expect(seen["explicit"]).toBe("[]");
+    expect(seen["node"]).toBe("[]");
+    expect(seen["bunDefault"]).toBe("[planted]");
   });
 });
