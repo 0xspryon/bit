@@ -3364,3 +3364,86 @@ describe("a round runs its chain", () => {
     await runtime.dispose();
   });
 });
+
+/* ── Planner notes (goal-loop slice 4b) ─────────────────────────────────────── */
+
+describe("a round's planner notes", () => {
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+  });
+  const sendNote = (goalId: string, operationId: string, text: string) =>
+    onStore((store) =>
+      store.sendNote(goalAgent(goalId), { operationId, text, intentIds: [] }),
+    );
+
+  test("a note sent while a round runs is in none of its stages' messages, and it and an unresolved one wait for the next round", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_notes");
+        yield* withOneChallenger("goal_notes");
+        yield* sendNote("goal_notes", "op-n1", "BEFORE: try the export route.");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The challenger runs: this note waits for the next round.
+        yield* sendNote("goal_notes", "op-n2", "DURING: try the admin page.");
+        yield* release(started.harnessSessionId);
+        const stages = yield* waitFor(
+          onStore((store) => store.roundStages(started.roundId)),
+          (rows) => rows[1]?.harnessSessionId != null,
+        );
+        const messages = yield* onStore((store) =>
+          Effect.all([
+            store.stageMessage(started.roundId, 1),
+            store.stageMessage(started.roundId, 2),
+          ]),
+        );
+        // The main agent ends without resolving its note: the stub calls no tool.
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const taken = yield* onStore((store) =>
+          store.roundNotes(started.roundId),
+        );
+        const notes = yield* onStore((store) =>
+          store.plannerNotes("goal_notes"),
+        );
+        // The next round takes both: the one the first left unresolved, and the late one.
+        const next = yield* planner.start(input);
+        const nextTaken = yield* onStore((store) =>
+          store.roundNotes(next.roundId),
+        );
+        const nextMessage = yield* onStore((store) =>
+          store.stageMessage(next.roundId, 1),
+        );
+        yield* planner.stop(next.roundId);
+        return { messages, taken, notes, nextTaken, nextMessage };
+      }).pipe(Effect.orDie),
+    );
+    for (const message of outcome.messages) {
+      expect(message).toContain("## Notes from the operator (1)");
+      expect(message).toContain("BEFORE: try the export route.");
+      expect(message).not.toContain("DURING: try the admin page.");
+    }
+    expect(outcome.taken.map((note) => [note.number, note.state])).toEqual([
+      [1, "waiting"],
+    ]);
+    expect(outcome.notes.map((note) => note.state)).toEqual([
+      "waiting",
+      "waiting",
+    ]);
+    expect(outcome.nextTaken.map((note) => note.number)).toEqual([1, 2]);
+    expect(outcome.nextMessage).toContain("DURING: try the admin page.");
+    await runtime.dispose();
+  });
+});
