@@ -78,7 +78,10 @@ import {
   makeLiveAgentSessions,
   type LiveAgentSession,
 } from "../harness/liveAgentSessions";
-import { resolveSessionModelOptions } from "../harness/modelOptions";
+import {
+  resolveSessionModelOptions,
+  thinkingOptions,
+} from "../harness/modelOptions";
 import {
   checkModelSwitch,
   modelSwitched,
@@ -813,6 +816,22 @@ const make = Effect.fnUntraced(function* () {
           ),
         );
         if (texts._tag === "Failure") return yield* refuse(texts.failure);
+        /*
+         * The goal agent's pill from the goal's settings (`harness › model › thinking`), for
+         * an open that is not a resume (fix 1, L14): before this a fresh conversation always
+         * took the server's default instance and model, whatever the goal's settings named.
+         * A goal whose settings cannot be read opens on the defaults, as before.
+         */
+        const settings = yield* Effect.result(
+          stores.open(input.targetId).pipe(
+            Effect.flatMap((store) => store.goalSettings(input.goalId)),
+            Effect.scoped,
+          ),
+        );
+        const pill =
+          settings._tag === "Success"
+            ? settings.success.settings.goalAgent
+            : undefined;
         const recorded = current.success ?? priorSession;
         const reopen =
           recorded === undefined
@@ -829,7 +848,7 @@ const make = Effect.fnUntraced(function* () {
                 _tag: "Success",
                 success: { harness: reopen.harness },
               } as const)
-            : yield* Effect.result(resolver.resolve(undefined));
+            : yield* Effect.result(resolver.resolve(pill?.harness ?? undefined));
         if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
         const harness = chosen.success.harness;
         /*
@@ -860,10 +879,18 @@ const make = Effect.fnUntraced(function* () {
           recorded.harnessInstanceId === harness.instance.instanceId
             ? recorded
             : undefined;
-        const model = pinned?.model ?? harness.instance.defaultModel;
+        // The pill speaks for its own instance only (or the default, when it names none).
+        const pillHere =
+          pill !== undefined &&
+          (pill.harness === null ||
+            pill.harness === harness.instance.instanceId)
+            ? pill
+            : undefined;
+        const model =
+          pinned?.model ?? pillHere?.model ?? harness.instance.defaultModel;
         const options =
           pinned === undefined
-            ? undefined
+            ? thinkingOptions(harness, model, pillHere?.thinking ?? null).options
             : yield* resolveSessionModelOptions(
                 harness,
                 model,
@@ -1071,7 +1098,7 @@ const make = Effect.fnUntraced(function* () {
               reason: "no_session",
               detail:
                 session === undefined
-                  ? `nobody has talked to goal ${input.goalId} yet, so its conversation has no harness to switch within. The first message opens it on the default harness and its default model.`
+                  ? `nobody has talked to goal ${input.goalId} yet, so its conversation has no harness to switch within. The first message opens it on the goal agent's pill from the goal's settings (else the default harness and model).`
                   : `${what} was recorded before its harness instance was, so there is no pinned harness to switch within.`,
             });
           }

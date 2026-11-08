@@ -517,6 +517,39 @@ describe("the first message on a goal", () => {
     await first.runtime.dispose();
   });
 
+  test("opens on the goal agent's pill from the goal's settings, thinking level included (fix 1, L14)", async () => {
+    const { first, ready } = world();
+    await ready;
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.flatMap(store.goalSettings(GOAL), (stored) =>
+            store.saveGoalSettings(
+              GOAL,
+              {
+                ...stored.settings,
+                goalAgent: {
+                  harness: null,
+                  model: "scripted/model",
+                  thinking: "high",
+                },
+              },
+              stored.version,
+            ),
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+    await sending(first.runtime, "hello");
+
+    expect(first.recorder.created[0]?.model).toBe("scripted/model");
+    expect(first.recorder.created[0]?.options).toEqual([
+      { id: "effort", value: "high" },
+    ]);
+    await first.runtime.dispose();
+  });
+
   test("the session id is recorded, so a reload can ask the harness for the words", async () => {
     const { first, ready } = world();
     await ready;
