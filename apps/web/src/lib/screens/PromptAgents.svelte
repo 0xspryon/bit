@@ -163,7 +163,9 @@
     const next = listed[Math.min(at, listed.length - 1)];
     if (next !== undefined) next.focus();
     else
-      filterGroup?.querySelector<HTMLElement>('button[aria-pressed="true"]')?.focus();
+      filterGroup
+        ?.querySelector<HTMLElement>('button[aria-pressed="true"]')
+        ?.focus();
   };
   /** The dialog archived its definition: close it, then focus where the row was (M1). */
   const archived = (): void => {
@@ -588,10 +590,9 @@
    */
   @container agents (max-width: 640px) {
     .row {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(
-          0,
-          0.9fr
-        );
+      grid-template-columns:
+        minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr)
+        minmax(0, 0.9fr);
       gap: 6px 12px;
     }
     .row > .name,

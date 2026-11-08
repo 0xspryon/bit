@@ -741,9 +741,7 @@ const make = Effect.fnUntraced(function* (options?: {
     if (live === undefined || live.roundId !== roundId)
       return Effect.succeed([]);
     return Semaphore.withPermit(live.lock)(
-      Effect.sync(() =>
-        live.queue.splice(0).map((steer) => steer.directive),
-      ),
+      Effect.sync(() => live.queue.splice(0).map((steer) => steer.directive)),
     );
   };
 
@@ -895,7 +893,9 @@ const make = Effect.fnUntraced(function* (options?: {
       // The steers queued while the challengers ran, taken under the lock for the main
       // agent's opening. One that lands after this is delivered once it is prompted.
       const queuedSteers =
-        plan.kind === "main" ? yield* takeQueuedSteers(input.goalId, roundId) : [];
+        plan.kind === "main"
+          ? yield* takeQueuedSteers(input.goalId, roundId)
+          : [];
       const message = stageMessage(
         {
           opening: opening.success,
@@ -1105,7 +1105,11 @@ const make = Effect.fnUntraced(function* (options?: {
         );
 
       const live = steerable.get(input.goalId);
-      if (plan.kind === "main" && live !== undefined && live.roundId === roundId) {
+      if (
+        plan.kind === "main" &&
+        live !== undefined &&
+        live.roundId === roundId
+      ) {
         // The main agent is prompted: from now on a steer reaches its session. Steers that
         // landed while its message was being built are delivered now, in order.
         yield* Semaphore.withPermit(live.lock)(
@@ -1122,7 +1126,11 @@ const make = Effect.fnUntraced(function* (options?: {
               if (sent._tag === "Failure")
                 yield* Effect.logWarning(
                   "a steer queued for the main agent could not be delivered",
-                  { roundId, messageId: late.messageId, detail: sent.failure.message },
+                  {
+                    roundId,
+                    messageId: late.messageId,
+                    detail: sent.failure.message,
+                  },
                 );
             }
           }),

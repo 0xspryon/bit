@@ -184,7 +184,9 @@ describe("the Planner tab after fix 1", () => {
 
   test("the stepper is a tablist: arrows, Home and End move the stage and focus together (L7)", async () => {
     await openPlanner(goalView({ goalId: "goal_1", status: "running" }));
-    const stepper = document.querySelector('[aria-label="The round\'s stages"]');
+    const stepper = document.querySelector(
+      '[aria-label="The round\'s stages"]',
+    );
     expect(stepper?.getAttribute("role")).toBe("tablist");
     // The running stage is the one shown, and the only tab stop.
     const stops = () =>
@@ -253,7 +255,8 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
     fake.onIntents = () => ok({ intents: [intent] });
     // The server answers the moved intent, open and otherwise as it was.
     fake.onApproveIntent = () => ok({ ...intent, status: "open" });
-    fake.onReopenIntent = () => ok({ ...intent, status: "open", closure: null });
+    fake.onReopenIntent = () =>
+      ok({ ...intent, status: "open", closure: null });
     const app = new App(fake, new FakeCountdown());
     app.password = "correct-horse";
     await app.connect();

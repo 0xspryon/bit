@@ -972,7 +972,6 @@
   {/if}
 </div>
 
-
 {#if archiving && item.kind === "definition"}
   <ArchiveDefinitionDialog
     {app}
@@ -982,6 +981,7 @@
     ondone={() => (archiving = false)}
   />
 {/if}
+
 <style>
   .page {
     --edge: 32px;

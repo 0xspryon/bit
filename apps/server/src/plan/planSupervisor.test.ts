@@ -2857,10 +2857,12 @@ describe("a round runs its chain", () => {
             store.stageMessage(started.roundId, 2),
           ),
         ).pipe(Effect.orDie);
-        const challengerMessage = yield* Effect.flatMap(TargetStores, (stores) =>
-          withTargetStore(stores, TARGET, (store) =>
-            store.stageMessage(started.roundId, 1),
-          ),
+        const challengerMessage = yield* Effect.flatMap(
+          TargetStores,
+          (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.stageMessage(started.roundId, 1),
+            ),
         ).pipe(Effect.orDie);
         yield* release(stages[1]?.harnessSessionId ?? null);
         yield* awaitSettled(started.roundId);
@@ -2884,7 +2886,9 @@ describe("a round runs its chain", () => {
     expect(outcome.queued._tag).toBe("queued");
     expect(outcome.again).toMatchObject({ _tag: "queued", delivered: false });
     expect(outcome.mainMessage).toContain("Look at the refund path first.");
-    expect(outcome.mainMessage?.split("Look at the refund path first.").length).toBe(2);
+    expect(
+      outcome.mainMessage?.split("Look at the refund path first.").length,
+    ).toBe(2);
     expect(outcome.challengerMessage).not.toContain("refund path");
     expect(outcome.steered).toMatchObject({
       _tag: "steered",

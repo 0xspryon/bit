@@ -361,12 +361,7 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
 const stageWithoutSession = (
   label: string,
   status:
-    | "waiting"
-    | "running"
-    | "done"
-    | "skipped"
-    | "interrupted"
-    | "not_run",
+    "waiting" | "running" | "done" | "skipped" | "interrupted" | "not_run",
   failure: string | null,
 ): string => {
   switch (status) {

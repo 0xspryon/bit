@@ -373,7 +373,8 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     } satisfies RoundReconciliation;
   }
 
-  const stages = round.chain === null ? [] : yield* store.roundStages(round.roundId);
+  const stages =
+    round.chain === null ? [] : yield* store.roundStages(round.roundId);
   const status = sweptRoundStatus({
     proposed,
     sessionId: round.harnessSessionId,

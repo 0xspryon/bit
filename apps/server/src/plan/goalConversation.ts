@@ -848,7 +848,9 @@ const make = Effect.fnUntraced(function* () {
                 _tag: "Success",
                 success: { harness: reopen.harness },
               } as const)
-            : yield* Effect.result(resolver.resolve(pill?.harness ?? undefined));
+            : yield* Effect.result(
+                resolver.resolve(pill?.harness ?? undefined),
+              );
         if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
         const harness = chosen.success.harness;
         /*
@@ -890,7 +892,8 @@ const make = Effect.fnUntraced(function* () {
           pinned?.model ?? pillHere?.model ?? harness.instance.defaultModel;
         const options =
           pinned === undefined
-            ? thinkingOptions(harness, model, pillHere?.thinking ?? null).options
+            ? thinkingOptions(harness, model, pillHere?.thinking ?? null)
+                .options
             : yield* resolveSessionModelOptions(
                 harness,
                 model,

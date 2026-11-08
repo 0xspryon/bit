@@ -235,9 +235,11 @@
           onclick={() => void app.plan()}
         >
           <span class="with-icon"
-            ><IconPlay width="10" height="10" aria-hidden="true" />{app.planStarting
-              ? "Opening a round…"
-              : "Plan next"}</span
+            ><IconPlay
+              width="10"
+              height="10"
+              aria-hidden="true"
+            />{app.planStarting ? "Opening a round…" : "Plan next"}</span
           >
         </Button>
         <span class="hint">uses the planner chain in Settings</span>
@@ -276,49 +278,49 @@
           : "No round has been opened on this goal yet."}
       </p>
     {:else}
-    <ol class="rounds" aria-label="Rounds">
-      {#each rounds as round (round.roundId)}
-        {@const chosen = round.roundId === selected?.roundId}
-        <li>
-          <button
-            type="button"
-            class={["round", chosen && "chosen"]}
-            aria-current={chosen ? "true" : undefined}
-            onclick={() => {
-              view.pickRound(round.roundId);
-            }}
-          >
-            <span class="round-head">
-              <span class="round-name">Round {round.number}</span>
-              <span class={["round-status", round.status]}
-                >{round.status === "settled"
-                  ? "settled"
-                  : round.status === "running"
-                    ? "running"
-                    : round.status === "interrupted"
-                      ? "stopped"
-                      : "uncertain"}</span
-              >
-              <span class="when">{whenText(round.startedAt)}</span>
-            </span>
-            <span class="strip" aria-hidden="true">
-              {#if round.stages.length === 0}
-                <span class="segment done"></span>
-              {:else}
-                {#each round.stages as each (each.stage)}
-                  <span class={["segment", each.status]}></span>
-                {/each}
-              {/if}
-            </span>
-            <span class="round-shape">{roundShape(round)}</span>
-            <span
-              class={["round-progress", round.nothingNew === true && "quiet"]}
-              >{roundProgress(round)}</span
+      <ol class="rounds" aria-label="Rounds">
+        {#each rounds as round (round.roundId)}
+          {@const chosen = round.roundId === selected?.roundId}
+          <li>
+            <button
+              type="button"
+              class={["round", chosen && "chosen"]}
+              aria-current={chosen ? "true" : undefined}
+              onclick={() => {
+                view.pickRound(round.roundId);
+              }}
             >
-          </button>
-        </li>
-      {/each}
-    </ol>
+              <span class="round-head">
+                <span class="round-name">Round {round.number}</span>
+                <span class={["round-status", round.status]}
+                  >{round.status === "settled"
+                    ? "settled"
+                    : round.status === "running"
+                      ? "running"
+                      : round.status === "interrupted"
+                        ? "stopped"
+                        : "uncertain"}</span
+                >
+                <span class="when">{whenText(round.startedAt)}</span>
+              </span>
+              <span class="strip" aria-hidden="true">
+                {#if round.stages.length === 0}
+                  <span class="segment done"></span>
+                {:else}
+                  {#each round.stages as each (each.stage)}
+                    <span class={["segment", each.status]}></span>
+                  {/each}
+                {/if}
+              </span>
+              <span class="round-shape">{roundShape(round)}</span>
+              <span
+                class={["round-progress", round.nothingNew === true && "quiet"]}
+                >{roundProgress(round)}</span
+              >
+            </button>
+          </li>
+        {/each}
+      </ol>
     {/if}
   </aside>
 
@@ -528,10 +530,10 @@
               {/if}
             {:else if panel === "promoted"}
               <p class="hint">
-                What the main agent did with every stage's drafts: it
-                promotes the round, decides for each intent whether it needs
-                your approval and which worker runs it, and closes a draft
-                that attempts already in the graph answer.
+                What the main agent did with every stage's drafts: it promotes
+                the round, decides for each intent whether it needs your
+                approval and which worker runs it, and closes a draft that
+                attempts already in the graph answer.
               </p>
               {#if roundDrafts === undefined}
                 <p class="hint" role="status">
@@ -554,8 +556,7 @@
                           class={[
                             "chip",
                             intent.status === "proposed" && "approval",
-                            intent.status === "closed_by_planner" &&
-                              "closed",
+                            intent.status === "closed_by_planner" && "closed",
                           ]}>{promotedChip(intent)}</span
                         >
                       </div>
@@ -585,9 +586,9 @@
                           <dd>
                             {intent.closure.attemptIds
                               .map((id) => `Attempt ${id}`)
-                              .join(", ")} · under: {intent.closure
-                              .conditions}. My call, not a test result — you
-                            can reopen it on the Intents tab.
+                              .join(", ")} · under: {intent.closure.conditions}.
+                            My call, not a test result — you can reopen it on
+                            the Intents tab.
                           </dd>
                         {/if}
                       </dl>
@@ -604,8 +605,7 @@
                 {:else}
                   <div class="briefing-bar">
                     <span class="hint"
-                      >Exactly what this stage was sent, stored when it ran
-                      ·
+                      >Exactly what this stage was sent, stored when it ran ·
                       {number.format(view.briefing.value.chars)} characters</span
                     >
                     <CopyButton
@@ -627,8 +627,8 @@
     {/if}
     <p class="footer">
       <IconLock width="11" height="11" aria-hidden="true" />
-      The planner can't be prompted. To steer a running round, tell the goal
-      agent in Chat.
+      The planner can't be prompted. To steer a running round, tell the goal agent
+      in Chat.
     </p>
   </div>
 </section>

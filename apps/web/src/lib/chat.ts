@@ -232,7 +232,6 @@ export const outcomeTint = (
   }
 };
 
-
 /**
  * The tools whose call is a *write*, and the record kind each one produces.
  *
