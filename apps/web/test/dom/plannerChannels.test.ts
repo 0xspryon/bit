@@ -381,6 +381,15 @@ describe("the Planner tab's notes (H3)", () => {
     expect(text(document.querySelector(".footer"))).toBe(
       "The planner can't be prompted. To give it an idea, send a note from Chat.",
     );
+    // Each link is named by its note (fix 1), not just "#3".
+    expect(
+      [...(notes?.querySelectorAll("button") ?? [])].map((each) =>
+        each.getAttribute("aria-label"),
+      ),
+    ).toEqual([
+      "Note #2: Try the admin page with the account in the body.",
+      "Note #3: Test whether the export route takes the account from the header.",
+    ]);
     click(button("#3", notes ?? document));
     await settle();
     await settle();
@@ -451,6 +460,18 @@ describe("the goal chat (H2e)", () => {
     });
     expect(cards()[0]).toContain("Note #3 · Being resolved in round 2");
     expect(cards()[0]).not.toContain("Plan next");
+  });
+
+  test("on an ended goal Overview counts the note as never resolved, not waiting", async () => {
+    await openGoal("overview", {
+      goal: goalView({ goalId: "goal_1", status: "ended", endedAt: AT + 1 }),
+    });
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-notes"]',
+    );
+    expect(text(section)).toContain("1 never resolved");
+    expect(text(section)).not.toContain("1 waiting");
+    expect(text(section)).not.toContain("Plan next");
   });
 
   test("on an ended goal a waiting note was never resolved, and nothing promises a round", async () => {

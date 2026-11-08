@@ -783,7 +783,9 @@ export const AskOperatorArgs = Schema.Struct({
   ).annotate({
     description: "Short answers the operator can pick, in order. May be empty.",
   }),
-  intent_ids: Schema.optional(Schema.Array(Schema.NonEmptyString)).annotate({
+  intent_ids: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
     description: "Intents of this goal the question concerns. May be empty.",
   }),
   why: Schema.NonEmptyString.annotate({
@@ -843,7 +845,9 @@ export const ResolveNoteArgs = Schema.Struct({
     description:
       "Why. Required for declined; for adopted, how the note was taken up.",
   }),
-  intent_ids: Schema.optional(Schema.Array(Schema.NonEmptyString)).annotate({
+  intent_ids: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
     description:
       "For adopted: the intents of this goal the note became, at least one.",
   }),

@@ -657,6 +657,16 @@ describe("a note sent while a round runs", () => {
     expect(await read((store) => store.roundNotes(ROUND))).toHaveLength(1);
   });
 
+  test("intent_ids may be null, as a model often sends it (fix 1, seen live on haiku)", async () => {
+    const sent = await goalAgent("send_planner_note", {
+      operation_id: "op-note-null",
+      text: "One more idea, with no intents named.",
+      intent_ids: null,
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.data).toMatchObject({ number: 4, state: "waiting" });
+  });
+
   test("with every note it took resolved, the round's disposition is recorded", async () => {
     const answer = await main("record_round_disposition", {
       disposition: "waiting",

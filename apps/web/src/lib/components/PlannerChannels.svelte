@@ -238,7 +238,15 @@
     <header class="head">
       <h2 id="planner-notes">Notes to the planner</h2>
       {#if notes.waiting.length > 0}
-        <span class="chip">{notes.waiting.length} waiting</span>
+        <!-- On a goal that is over, nothing waits any more: they were never resolved. -->
+        <span class="chip"
+          >{notes.waiting.length}
+          {app.openGoalView === undefined ||
+          app.openGoalView.status === "running" ||
+          app.openGoalView.status === "paused"
+            ? "waiting"
+            : "never resolved"}</span
+        >
       {/if}
       <span class="spacer"></span>
       <span class="sub">Sent from Chat · the planner resolves each one</span>
@@ -306,7 +314,7 @@
         {#if state.tone === "adopted"}
           <ul class="intents">
             {#each found.intents as intent, index (index)}
-              <li class="mono">{intent}</li>
+              <li class="mono" title={intent}>{intent}</li>
             {/each}
           </ul>
         {/if}
@@ -432,7 +440,8 @@
     flex-shrink: 0;
   }
   .state-side {
-    max-width: 42%;
+    flex: 0 1 42%;
+    min-width: 0;
     text-align: right;
   }
   .number {
@@ -504,6 +513,9 @@
     border: 0;
   }
   .intents {
+    /* A flex item's min-width is its content's by default: the nowrap lines would set it. */
+    min-width: 0;
+    max-width: 100%;
     margin: 0;
     padding: 0;
     list-style: none;
