@@ -33,6 +33,28 @@
   let showAnswered = $state(false);
   let showResolved = $state(false);
 
+  /**
+   * Reopen, then focus on the reopened question's Answer: its Reopen button went with the
+   * fold's entry, which would drop focus to the page.
+   */
+  async function reopen(questionId: string, number: number): Promise<void> {
+    await app.reopenPlannerQuestion(questionId);
+    await tick();
+    document
+      .querySelector<HTMLElement>(
+        `[aria-label="Answer question ${String(number)}"]`,
+      )
+      ?.focus();
+  }
+
+  /** Answer, then focus on the goal chat's box, where the answer is worked out. */
+  async function answer(questionId: string): Promise<void> {
+    await app.answerPlannerQuestion(questionId);
+    await tick();
+    if (app.openGoalTab === "chat")
+      document.getElementById("goal-message")?.focus();
+  }
+
   /** An intent's question, for an adopted note's "→", or its id when it is not loaded. */
   function intentText(intentId: string): string {
     return (
@@ -98,6 +120,12 @@
         {#if question.why !== ""}
           <p class="why">Why it asks: {question.why}</p>
         {/if}
+        {#if question.earlierAnswers.length > 0}
+          <p class="meta">
+            Reopened · answered before: “{question.earlierAnswers.at(-1)
+              ?.answer}”
+          </p>
+        {/if}
         <div class="row">
           {#each question.suggestedAnswers as answer, index (index)}
             <span class="suggested">{answer}</span>
@@ -109,7 +137,7 @@
             loading={busy}
             ariaLabel={`Answer question ${String(question.number)}`}
             title="Opens the goal chat, where the goal agent works the answer out with you and records the one you confirm"
-            onclick={() => void app.answerPlannerQuestion(question.questionId)}
+            onclick={() => void answer(question.questionId)}
           >
             Answer
           </Button>
@@ -120,7 +148,7 @@
       </article>
     {/each}
 
-    {#if showAnswered}
+    {#if showAnswered && questions.answered.length > 0}
       <p class="fold-head">Answered</p>
       {#each questions.answered as question (question.questionId)}
         {@const busy = app.plannerQuestionBusy.includes(question.questionId)}
@@ -162,8 +190,7 @@
               loading={busy}
               ariaLabel={`Reopen question ${String(question.number)}`}
               title="Open the question again; its answer is kept as an earlier one"
-              onclick={() =>
-                void app.reopenPlannerQuestion(question.questionId)}
+              onclick={() => void reopen(question.questionId, question.number)}
             >
               Reopen
             </Button>

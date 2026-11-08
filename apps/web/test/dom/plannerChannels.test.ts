@@ -275,8 +275,23 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     ]);
   });
 
-  test("Reopen asks the server for the answered question", async () => {
+  test("Reopen asks the server for the answered question, then focuses its Answer; the empty fold goes", async () => {
     const { fake } = await openGoal("overview");
+    fake.onReopenPlannerQuestion = () =>
+      ok({
+        ...CHANNELS,
+        questions: CHANNELS.questions.map((question) =>
+          question.questionId === "pq_1"
+            ? {
+                ...question,
+                state: "open" as const,
+                answer: null,
+                earlierAnswers:
+                  question.answer === null ? [] : [question.answer],
+              }
+            : question,
+        ),
+      });
     click(button("1 answered"));
     await settle();
     click(byLabel("Reopen question 1"));
@@ -286,6 +301,15 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
         .filter((each) => each.method === "reopenPlannerQuestion")
         .map((each) => String(each.args[3])),
     ).toEqual(["pq_1"]);
+    await settle();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Answer question 1",
+    );
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-questions"]',
+    );
+    expect(text(section)).not.toContain("Answered ");
+    expect(text(section)).toContain("Reopened · answered before: “Only v2.”");
   });
 
   test("with none open, the card is one line", async () => {
