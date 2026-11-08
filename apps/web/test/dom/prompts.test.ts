@@ -662,10 +662,21 @@ describe("fix round 1: what the review asked for", () => {
     const tabs = () => [
       ...document.querySelectorAll<HTMLElement>('[role="tab"]'),
     ];
-    const panel = document.querySelector('[role="tabpanel"]');
+    const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
     expect(panel?.getAttribute("id")).toBe(
       tabs()[0]?.getAttribute("aria-controls") ?? "x",
     );
+    // Every tab's aria-controls names a tabpanel that is there, hidden unless selected.
+    expect(
+      tabs()
+        .map((tab) => {
+          const controlled = document.getElementById(
+            tab.getAttribute("aria-controls") ?? "",
+          );
+          return `${controlled?.getAttribute("role") ?? "none"}:${String(controlled?.hidden)}`;
+        })
+        .join(","),
+    ).toBe("tabpanel:false,tabpanel:true,tabpanel:true");
     expect(panel?.getAttribute("aria-labelledby")).toBe(tabs()[0]?.id ?? "x");
     expect(
       tabs()

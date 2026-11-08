@@ -572,6 +572,18 @@
           {/each}
         </div>
         <p class="tabs-note">{tabsNote}</p>
+        <!-- Every tab's aria-controls resolves: the unselected tabs' panels are present
+             and hidden; the selected one is the panel below. -->
+        {#each tabs as each (each.key)}
+          {#if tab?.key !== each.key}
+            <div
+              role="tabpanel"
+              id={`moment-panel-${each.key}`}
+              aria-labelledby={`moment-tab-${each.key}`}
+              hidden
+            ></div>
+          {/if}
+        {/each}
       {/if}
 
       <div
