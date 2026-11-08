@@ -2067,6 +2067,72 @@ describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
       }),
     );
     expect(resaved.status).toBe(200);
+    // A goal created from those defaults keeps it, and saving that goal is fine (L3).
+    const kept = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Coupons apply once." },
+      }),
+    );
+    const keptId = kept.body["goalId"] as string;
+    const keptSettings = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`),
+    );
+    expect(
+      (
+        keptSettings.body["settings"] as {
+          plannerChain: { definitionId: string }[];
+        }
+      ).plannerChain[0]?.definitionId,
+    ).toBe("challenger-boundary");
+    const keptSaved = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: keptSettings.body["settings"],
+          version: keptSettings.body["version"],
+        },
+      }),
+    );
+    expect(keptSaved.status).toBe(200);
+    // A goal on bit's built-in settings may not ADD it: refused, in words.
+    const fresh = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Refunds restore once.", settingsFrom: "built_in" },
+      }),
+    );
+    const freshId = fresh.body["goalId"] as string;
+    const freshSettings = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`),
+    );
+    const freshChain = (
+      freshSettings.body["settings"] as { plannerChain: unknown[] }
+    ).plannerChain;
+    const added = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...(freshSettings.body["settings"] as object),
+            plannerChain: [
+              {
+                definitionId: "challenger-boundary",
+                brief: "Test each draft at its limits.",
+                pill: { harness: null, model: null, thinking: null },
+              },
+              ...freshChain,
+            ],
+          },
+          version: freshSettings.body["version"],
+        },
+      }),
+    );
+    expect(added.status).toBe(400);
+    expect(added.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(String(added.body["detail"])).toContain(
+      "'challenger-boundary', which is archived",
+    );
     // A built-in cannot be archived.
     const builtIn = await read(
       await signedIn(

@@ -106,7 +106,11 @@
    * goal's settings leaves it out too. `warnings` (a harness that is down) never block Save.
    */
   let check = $derived(
-    goalSettingsCheck(draft, catalogue, { goalAgent: showGoalAgent }),
+    goalSettingsCheck(draft, catalogue, {
+      goalAgent: showGoalAgent,
+      // The chain as saved: an archived challenger may stay, never be added (fix 1, L3).
+      storedChain: settings.plannerChain.map((agent) => agent.definitionId),
+    }),
   );
   let problems = $derived(check.problems);
   /**

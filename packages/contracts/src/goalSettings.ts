@@ -384,6 +384,12 @@ export const goalSettingsProblems = (
  */
 export interface SettingsCheckScope {
   readonly goalAgent?: boolean;
+  /**
+   * The definition ids in this record's chain as last stored (goal-loop slice 4a, fix 1):
+   * an archived challenger may stay where it already is, but a save that would ADD one is
+   * refused. Absent: no such check (a view of what is stored, a copy from defaults).
+   */
+  readonly storedChain?: readonly string[] | undefined;
 }
 
 /** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
@@ -438,6 +444,18 @@ export const goalSettingsCheck = (
       add(
         `${at}.definitionId`,
         `${name} names the challenger definition ${quoted(agent.definitionId)}, which this target does not have.`,
+      );
+    } else if (
+      scope.storedChain !== undefined &&
+      !scope.storedChain.includes(agent.definitionId) &&
+      catalogue?.definitions.some(
+        (definition) =>
+          definition.id === agent.definitionId && definition.archived,
+      ) === true
+    ) {
+      add(
+        `${at}.definitionId`,
+        `${name} names ${quoted(agent.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be added to a chain. Restore it in Target settings › Agents first.`,
       );
     }
     if (agent.brief.trim() === "") {

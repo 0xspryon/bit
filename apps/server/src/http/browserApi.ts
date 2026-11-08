@@ -845,6 +845,10 @@ const checkSettings = (
       );
 };
 
+/** A record's chain as definition ids: what an archived challenger may stay in. */
+const chainIds = (settings: GoalSettings): readonly string[] =>
+  settings.plannerChain.map((agent) => agent.definitionId);
+
 /** The store's settings refusals, as the contract's. */
 const settingsRefusal = (targetId: string) =>
   Effect.catchTags({
@@ -3222,10 +3226,22 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       saveGoalDefaults: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        // The chain as stored, so an archived challenger already in it may stay and one
+        // being added is refused (fix 1, L3).
+        const storedDefaults = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) => store.goalDefaults(row.targetId),
+        ).pipe(Effect.orDie);
         yield* checkSettings(
           "defaults",
           payload.settings,
           yield* settingsCatalogue(row.targetId),
+          {
+            storedChain: chainIds(
+              storedDefaults?.settings ?? builtInGoalSettings(),
+            ),
+          },
         );
         const saved = yield* keepConflict(
           withTargetStore(stores, row.targetId, (store) =>
@@ -3270,11 +3286,12 @@ const fleetHandlers = HttpApiBuilder.group(
               yield* settingsGoal(store, row.targetId, params.goalId);
               // H6 does not show the goal agent (it is picked in the Chat tab's composer
               // and checked there), so a goal's own save does not check it either.
+              const stored = yield* store.goalSettings(params.goalId);
               yield* checkSettings(
                 params.goalId,
                 payload.settings,
                 yield* settingsCatalogue(row.targetId),
-                { goalAgent: false },
+                { goalAgent: false, storedChain: chainIds(stored.settings) },
               );
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
@@ -3336,11 +3353,17 @@ const fleetHandlers = HttpApiBuilder.group(
               // defaults save is since every new goal will copy it — except the goal agent,
               // which H6 does not show and the store does not copy (the defaults keep theirs).
               const current = yield* store.goalSettings(params.goalId);
+              const storedDefaults = yield* store.goalDefaults(row.targetId);
               yield* checkSettings(
                 "defaults",
                 current.settings,
                 yield* settingsCatalogue(row.targetId),
-                { goalAgent: false },
+                {
+                  goalAgent: false,
+                  storedChain: chainIds(
+                    storedDefaults?.settings ?? builtInGoalSettings(),
+                  ),
+                },
               );
               return yield* store.saveGoalSettingsAsDefaults(
                 row.targetId,
