@@ -59,6 +59,7 @@ import {
 import {
   mapObserved,
   mapObservedRound,
+  sweptRoundStatus,
   reconcileRunningRounds,
   reconcileUnsettledAttempts,
   releaseOrphanedClaims,
@@ -2093,5 +2094,65 @@ describe("a restart leaves nothing reading as running", () => {
       outcome[0]?.outcome.fenceBefore,
     );
     expect(outcome[0]?.revokedGrants).toBe(0);
+  });
+});
+
+describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
+  const challenger = (
+    status: "done" | "running",
+    harnessSessionId: string | null,
+  ) => ({ kind: "challenger" as const, status, harnessSessionId });
+  const main = (
+    status: "waiting" | "running" | "done",
+    harnessSessionId: string | null,
+  ) => ({ kind: "main" as const, status, harnessSessionId });
+
+  test("a challenger's session that ended cleanly is not the round's answer: uncertain", () => {
+    // The process died between stages: the row names challenger 1's finished session.
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_c1",
+        stages: [challenger("done", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("uncertain");
+    // Died while challenger 1 ran, and its session finished since.
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_c1",
+        stages: [challenger("running", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("uncertain");
+  });
+
+  test("settled only when the main agent's stage finished", () => {
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_m",
+        stages: [challenger("done", "ses_c1"), main("running", "ses_m")],
+      }),
+    ).toBe("settled");
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_m",
+        stages: [main("done", "ses_m")],
+      }),
+    ).toBe("settled");
+  });
+
+  test("other answers, and rounds from before the chain, keep the plain mapping", () => {
+    expect(
+      sweptRoundStatus({
+        proposed: "interrupted",
+        sessionId: "ses_c1",
+        stages: [challenger("running", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("interrupted");
+    expect(
+      sweptRoundStatus({ proposed: "settled", sessionId: "ses", stages: [] }),
+    ).toBe("settled");
   });
 });

@@ -1254,6 +1254,9 @@ const program = Effect.gen(function* () {
   console.log(
     `  mcp, planner tools (bearer required): ${control.plannerMcpUrl}`,
   );
+  console.log(
+    `  mcp, challenger tools (bearer required): ${control.challengerMcpUrl}`,
+  );
   // V2(chat): the pre-execution policy gate and its unauthenticated decide route were
   // removed on 2026-11-06 at the operator's request; the harnesses run on the operator's
   // own settings (`claudeCodeClient.ts`'s header says what bit pre-approves).
