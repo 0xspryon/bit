@@ -4031,6 +4031,13 @@ export class App {
       startedAtSequence: started.startedAtSequence,
       startedAt: started.startedAt,
       endedAt: null,
+      // Its number and stages arrive with the re-read that follows.
+      number: (this.planRounds[0]?.number ?? 0) + 1,
+      stages: [],
+      closed: 0,
+      nothingNew: null,
+      nothingNewStreak: 0,
+      notMetAfter: null,
     };
     this.planRoundsGoalId = started.goalId;
     this.planRounds = [
@@ -4044,6 +4051,7 @@ export class App {
         targetId: started.targetId,
         goalId: started.goalId,
         harnessSessionId: started.harnessSessionId,
+        stage: started.harnessSessionId === null ? null : 1,
         startedAt: started.startedAt,
       },
       ...this.runningRounds.filter(
@@ -4682,6 +4690,58 @@ export class App {
       void this.refreshTarget(targetId);
     } finally {
       this.intentAbandoningId = "";
+    }
+  }
+
+  /** Which intent an approve or reopen is out for, and what the last one was refused with. */
+  intentMovingId = $state("");
+  intentMoveDetail = $state("");
+  intentMoveDetailId = $state("");
+
+  /**
+   * Approves a proposed intent, or reopens one the planner closed (goal-loop slice 4a):
+   * either way it becomes open and may run. A refusal is shown against its row, and the
+   * list is re-read.
+   */
+  async moveIntent(intentId: string, move: "approve" | "reopen") {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "" || this.intentMovingId !== "") return;
+    this.intentMovingId = intentId;
+    this.intentMoveDetail = "";
+    this.intentMoveDetailId = "";
+    try {
+      const call =
+        move === "approve"
+          ? await this.client.approveIntent(this.serverUrl, targetId, intentId)
+          : await this.client.reopenIntent(this.serverUrl, targetId, intentId);
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+      if (call._tag === "Unreachable") {
+        this.intentMoveDetail = "No server answered at this address.";
+        this.intentMoveDetailId = intentId;
+        return;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.intentMoveDetail = this.#refusalText(
+          call.error,
+          move === "approve"
+            ? "That intent could not be approved."
+            : "That intent could not be reopened.",
+        );
+        this.intentMoveDetailId = intentId;
+        await this.loadIntents(goalId);
+        return;
+      }
+      this.intents = this.intents.map((intent) =>
+        intent.intentId === intentId ? { ...call.value } : intent,
+      );
+      void this.refreshTarget(targetId);
+    } finally {
+      this.intentMovingId = "";
     }
   }
 
@@ -6586,6 +6646,9 @@ export const scenarios: Scenario[] = [
           claimedByAttemptId: null,
           suggestion: { instanceId: null, model: null, modelOptions: null },
           attempts: 0,
+          promotion: null,
+          workers: [],
+          closure: null,
         },
       ];
       a.intentsGoalId = "goal_preview_open";

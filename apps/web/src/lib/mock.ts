@@ -53,6 +53,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     endedAt: null,
     endedBy: null,
     endReason: null,
+    endedInRound: null,
     counts: { intents: 4, attempts: 5, observations: 90 },
     intentStatus: {
       proposed: 0,
@@ -60,6 +61,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
       claimed: 1,
       answered: 1,
       abandoned: 0,
+      closedByPlanner: 0,
     },
     pinned: false,
     attention: { needed: false, reasons: [] },
@@ -74,6 +76,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     endedAt: 1_699_500_000_000,
     endedBy: "operator",
     endReason: "Every route is listed.",
+    endedInRound: null,
     counts: { intents: 2, attempts: 3, observations: 58 },
     intentStatus: {
       proposed: 0,
@@ -81,6 +84,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
       claimed: 0,
       answered: 2,
       abandoned: 0,
+      closedByPlanner: 0,
     },
     pinned: false,
     attention: { needed: false, reasons: [] },

@@ -82,6 +82,12 @@ const row = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   startedAtSequence: 4,
   startedAt: AT,
   endedAt: AT + 1_000,
+  number: 1,
+  stages: [],
+  closed: 0,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  notMetAfter: null,
   ...over,
 });
 

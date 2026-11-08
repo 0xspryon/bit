@@ -34,7 +34,9 @@
   import Button from "./Button.svelte";
   import {
     attemptsText,
+    closureText,
     intentStatusLabel,
+    workersText,
     notRunnableBecause,
     suggestionText,
   } from "../goalFormat";
@@ -216,6 +218,31 @@
             {/if}
             <dt>Attempts</dt>
             <dd>{attemptsText(intent.attempts)}</dd>
+            {#if intent.promotion !== null && intent.status !== "closed_by_planner"}
+              <dt>Promoted</dt>
+              <dd>
+                by the planner's main agent{intent.promotion.note === null
+                  ? ""
+                  : `: ${intent.promotion.note}`}
+              </dd>
+            {/if}
+            {#if intent.promotion?.approvalReason != null && intent.status === "proposed"}
+              <dt>Needs approval</dt>
+              <dd>{intent.promotion.approvalReason}</dd>
+            {/if}
+            {#if intent.workers.length > 0}
+              <dt>Workers</dt>
+              <dd>{workersText(intent.workers)}</dd>
+            {/if}
+            {#if intent.status === "closed_by_planner" && intent.closure !== null}
+              <dt>Closed</dt>
+              <dd>
+                {closureText(intent.closure)}
+                <span class="aside"
+                  >(the main agent's call, not a test result: you can reopen it)</span
+                >
+              </dd>
+            {/if}
           </dl>
 
           <div class="controls">
@@ -248,6 +275,28 @@
               -->
               <p class="why" role="status">
                 {blocked}
+                {#if intent.status === "proposed" && goal?.status === "running"}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={app.intentMovingId === intent.intentId}
+                    disabled={app.intentMovingId !== ""}
+                    onclick={() => void app.moveIntent(intent.intentId, "approve")}
+                  >
+                    Approve
+                  </Button>
+                {/if}
+                {#if intent.status === "closed_by_planner" && goal !== undefined && (goal.status === "running" || goal.status === "paused")}
+                  <Button
+                    size="sm"
+                    variant="neutral"
+                    loading={app.intentMovingId === intent.intentId}
+                    disabled={app.intentMovingId !== ""}
+                    onclick={() => void app.moveIntent(intent.intentId, "reopen")}
+                  >
+                    Reopen
+                  </Button>
+                {/if}
                 {#if intent.status === "open"}
                   <Button
                     size="sm"
@@ -311,6 +360,10 @@
                 </Button>
               </div>
             </form>
+          {/if}
+
+          {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
+            <p class="error" role="alert">{app.intentMoveDetail}</p>
           {/if}
 
           {#if app.intentAbandonDetailId === intent.intentId && app.intentAbandonDetail !== ""}
@@ -554,6 +607,7 @@
     color: var(--state-fg-success);
   }
   .abandoned,
+  .closed_by_planner,
   .proposed {
     background: var(--bg-layer-02);
     color: var(--text-muted);

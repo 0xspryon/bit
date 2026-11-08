@@ -45,6 +45,8 @@ import {
   SessionGuard,
   type AGENT_SESSION_PAGE_SIZES,
   type AgentDefinitionDraft,
+  type DefinitionArchiveDraft,
+  type NewDefinitionDraft,
   type BriefDraft,
   type PromptResetDraft,
   type AgentSessionKind,
@@ -747,6 +749,49 @@ export const server = {
       ),
     ),
 
+  /** New agent definition: duplicates a challenger into `challenger-<slug>` (A10 T9). */
+  createAgentDefinition: (
+    baseUrl: string,
+    targetId: string,
+    draft: NewDefinitionDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.createAgentDefinition({
+          params: { targetId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Archive or restore a custom definition (A10 T8). */
+  archiveAgentDefinition: (
+    baseUrl: string,
+    targetId: string,
+    definitionId: string,
+    draft: DefinitionArchiveDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.archiveAgentDefinition({
+          params: { targetId, definitionId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Where a definition is used, for the archive dialog. */
+  agentDefinitionUsage: (
+    baseUrl: string,
+    targetId: string,
+    definitionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agentDefinitionUsage({ params: { targetId, definitionId } }),
+      ),
+    ),
+
   /** Reset to built-in, or Use bit's new text: bit's text over this target's edit. */
   resetAgentDefinition: (
     baseUrl: string,
@@ -951,6 +996,67 @@ export const server = {
         api.fleet.createIntent({
           params: { targetId, goalId },
           payload: draft,
+        }),
+      ),
+    ),
+
+  /** Approves a proposed intent: it becomes open and may run (goal-loop slice 4a). */
+  approveIntent: (baseUrl: string, targetId: string, intentId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.approveIntent({ params: { targetId, intentId } }),
+      ),
+    ),
+
+  /** Reopens an intent the planner closed: it becomes open (goal-loop slice 4a). */
+  reopenIntent: (baseUrl: string, targetId: string, intentId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reopenIntent({ params: { targetId, intentId } }),
+      ),
+    ),
+
+  /** One round's drafts, and the intents its main agent promoted or closed (H3, H3b). */
+  roundDrafts: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.roundDrafts({ params: { targetId, goalId, roundId } }),
+      ),
+    ),
+
+  /** One stage's exact message, stored when it was sent. */
+  stageBriefing: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+    stage: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.stageBriefing({
+          params: { targetId, goalId, roundId, stage },
+        }),
+      ),
+    ),
+
+  /** One stage's transcript, replayed from its harness session. */
+  stageNarration: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+    stage: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.stageNarration({
+          params: { targetId, goalId, roundId, stage },
         }),
       ),
     ),

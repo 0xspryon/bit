@@ -170,7 +170,7 @@ const COUPON = goalView({
   title:
     "Check that a single-use coupon can only be applied once per order. Two checkouts at the same moment should not both get the discount.",
   updatedAt: NOW - 3 * 60_000,
-  intentStatus: { proposed: 2, open: 1, claimed: 0, answered: 0, abandoned: 0 },
+  intentStatus: { proposed: 2, open: 1, claimed: 0, answered: 0, abandoned: 0, closedByPlanner: 0 },
   attention: { needed: true, reasons: ["approvals"] },
   counts: { intents: 3, attempts: 1, observations: 2 },
 });
