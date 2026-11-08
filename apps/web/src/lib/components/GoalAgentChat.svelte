@@ -3,10 +3,9 @@
    * The goal conversation: tell the agent what you want, watch it work, steer the planner.
    *
    * **The surface an operator actually opens**, and the only one on this page with a box to
-   * type in. {@link PlannerChat} above it is read-only because a planner round's prompt is
-   * not the operator's to write; this one is writeable because the goal agent is *who the
-   * operator is talking to*. Both are {@link Chat}, with their own separator, count,
-   * footnote and — here — composer. Nothing in `Chat.svelte` knows which is which.
+   * type in: a planner round's prompt is not the operator's to write (the Planner tab shows
+   * each stage's message read-only), but the goal agent is *who the operator is talking
+   * to*. It is a {@link Chat} with its own separator, count, footnote and composer.
    *
    * ## What it is honest about, because nothing here is stored
    *

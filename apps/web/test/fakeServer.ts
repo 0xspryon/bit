@@ -69,7 +69,6 @@ import type {
   LiveItem,
   LiveOpened,
   GoalConversationView,
-  GoalNarrationView,
   GoalTurnAccepted,
   PlanRoundStarted,
   PlanRoundView,
@@ -716,23 +715,11 @@ export const roundNarration = (
   ...over,
 });
 
-/** One goal's replayed narration. No rounds by default, like `onGoalRounds`. */
-export const goalNarrationView = (
-  over: Partial<GoalNarrationView> = {},
-): GoalNarrationView => ({
-  goalId: "goal_1",
-  targetId: "acme-corp",
-  rounds: [],
-  skipped: 0,
-  at: AT,
-  ...over,
-});
-
 /**
  * One goal's replayed conversation. `absent` by default: nobody has talked to it.
  *
- * The default is the state a fresh goal is really in, for `goalNarrationView`'s reason —
- * a suite that wanted the ordinary empty case should not have to construct it.
+ * The default is the state a fresh goal is really in, for the reason a fresh goal has no
+ * rounds — a suite that wanted the ordinary empty case should not have to construct it.
  */
 export const goalConversationView = (
   over: Partial<GoalConversationView> = {},
@@ -1370,19 +1357,6 @@ export class FakeServer implements ServerClient {
 
   /** Nothing in flight by default, for the reason `onRuns` answers with nothing. */
   onRounds: (baseUrl: string) => Answer<"rounds"> = () => ok([]);
-
-  /**
-   * No replayed narration by default, matching `onGoalRounds`'s empty goal.
-   *
-   * A goal with no rounds has no narration, so the pair is consistent without a test
-   * having to override both to get the ordinary empty state.
-   */
-  onGoalNarration: (
-    baseUrl: string,
-    targetId: string,
-    goalId: string,
-  ) => Answer<"goalNarration"> = (_baseUrl, targetId, goalId) =>
-    ok(goalNarrationView({ targetId, goalId }));
 
   onGoalConversation: (
     baseUrl: string,
@@ -2049,11 +2023,6 @@ export class FakeServer implements ServerClient {
 
   rounds = (baseUrl: string) =>
     this.record("rounds", [baseUrl], () => this.onRounds(baseUrl));
-
-  goalNarration = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalNarration", [baseUrl, targetId, goalId], () =>
-      this.onGoalNarration(baseUrl, targetId, goalId),
-    );
 
   goalConversation = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("goalConversation", [baseUrl, targetId, goalId], () =>

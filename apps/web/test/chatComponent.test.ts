@@ -29,24 +29,19 @@ import {
 import Chat from "../src/lib/components/Chat.svelte";
 import ContextMeter from "../src/lib/components/ContextMeter.svelte";
 import GoalAgentChat from "../src/lib/components/GoalAgentChat.svelte";
-import PlannerChat from "../src/lib/components/PlannerChat.svelte";
 import { App } from "../src/lib/app.svelte";
 import {
   AT,
   FakeServer,
   goalConversationView,
-  goalNarrationView,
   goalTurnAccepted,
   goalView,
   liveGoalAgentCall,
   liveItem,
   liveOpened,
   ok,
-  planRoundView,
   refused,
   replayItem,
-  roundNarration,
-  runningRound,
   targetSummary,
 } from "./fakeServer";
 import { FakeCountdown } from "./fakeCountdown";
@@ -103,8 +98,7 @@ const chatRound = (over: Partial<ChatRound> = {}): ChatRound => ({
  * The separator every case here renders, standing in for a caller's own.
  *
  * `Chat.svelte` knows nothing about what a group *is*, so a test of the component has to
- * supply this exactly as {@link PlannerChat} does. What a planner's separator actually says
- * is asserted further down, by rendering `PlannerChat` itself.
+ * supply this exactly as a real caller does.
  */
 const separator = createRawSnippet<[ChatRound]>((group) => ({
   render: () => `<span data-probe="sep">${group().key}</span>`,
@@ -806,186 +800,6 @@ describe("the separator, which the caller owns", () => {
     });
     expect(html).toContain("3 older rounds are not here.");
     expect(html).not.toContain(`role="alert"`);
-  });
-});
-
-describe("the planner's own half of the chat", () => {
-  /**
-   * The real component, with a real {@link App} the fake server has answered into.
-   *
-   * Rendered rather than stubbed, because the point of these cases is the content the
-   * separator carries — which moved out of `Chat.svelte` into `PlannerChat.svelte` when the
-   * component was parameterised on its subject, and would otherwise be untested markup.
-   */
-  const plannerApp = async (
-    arrange: (fake: FakeServer) => void = () => {},
-  ): Promise<{ app: App; fake: FakeServer }> => {
-    const fake = new FakeServer();
-    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
-    fake.onGoals = (_baseUrl, targetId) =>
-      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
-    arrange(fake);
-    const app = new App(fake, new FakeCountdown());
-    app.password = "correct-horse";
-    await app.connect();
-    app.openTarget("acme-corp");
-    await settle();
-    app.openGoal("goal_1");
-    await settle();
-    return { app, fake };
-  };
-
-  const plannerBody = async (
-    arrange: (fake: FakeServer) => void = () => {},
-  ): Promise<string> => {
-    const { app } = await plannerApp(arrange);
-    return render(PlannerChat, { props: { app } }).body;
-  };
-
-  test("the context meter sits in the pane's head, naming the round's own model", async () => {
-    /*
-     * The whole of the slice's second half, end to end through the real component: a usage
-     * frame arrives on the target's feed, the app files it under the round it names, and
-     * this pane draws it beside its heading with the round's own harness and model — which
-     * come from the round's **row**, because a running round's in-flight record carries
-     * neither.
-     */
-    const { app, fake } = await plannerApp((server) => {
-      server.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({ rounds: [planRoundView({ targetId, goalId })] });
-    });
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    fake.watch.send({
-      _tag: "usage",
-      callId: "msg_1",
-      promptTokens: 13_750,
-      outputTokens: 3,
-      contextLimit: 200_000,
-      compactionAt: 170_000,
-      model: null,
-      attemptId: null,
-      roundId: "rnd_1",
-      goalId: null,
-      importId: null,
-      at: AT,
-    });
-    await settle();
-
-    const html = render(PlannerChat, { props: { app } }).body;
-    expect(html).toContain("13,753 / 200,000");
-    expect(html).toContain("Planner round context");
-    expect(html).toContain("openai/gpt-5.6-sol");
-    expect(html).toContain("ses_1");
-    /*
-     * The brief's "message counts", and the value says what it counts.
-     *
-     * It is the harness's **replayed** copy, which is the only count this application has:
-     * narration is not persisted, so nothing here knows how many messages a round really
-     * had. A bare number would read as the second thing — and on a round whose replay was
-     * never asked for it would read as zero messages rather than as no answer, which is
-     * what "not read" says instead.
-     */
-    expect(html).toContain("Replayed");
-    expect(html).toContain("not read");
-  });
-
-  test("the panel counts the messages the harness actually answered with", async () => {
-    const { app, fake } = await plannerApp((server) => {
-      server.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({ rounds: [planRoundView({ targetId, goalId })] });
-      server.onGoalNarration = (_baseUrl, targetId, goalId) =>
-        ok(
-          goalNarrationView({
-            targetId,
-            goalId,
-            rounds: [roundNarration({ roundId: "rnd_1" })],
-          }),
-        );
-    });
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    fake.watch.send({
-      _tag: "usage",
-      callId: "msg_1",
-      promptTokens: 13_750,
-      outputTokens: 3,
-      contextLimit: 200_000,
-      compactionAt: 170_000,
-      model: null,
-      attemptId: null,
-      roundId: "rnd_1",
-      goalId: null,
-      importId: null,
-      at: AT,
-    });
-    await settle();
-
-    const html = render(PlannerChat, { props: { app } }).body;
-    // `roundNarration`'s own two messages, and the value names whose count it is.
-    expect(html).toContain("2 items held by the harness");
-  });
-
-  test("a settled round's separator carries its status, its id and what it concluded", async () => {
-    const html = await plannerBody((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({ rounds: [planRoundView({ targetId, goalId })] });
-    });
-    expect(html).toContain("Finished");
-    expect(html).toContain("rnd_1");
-    expect(html).toContain("Added work worth running");
-    expect(html).toContain("1 round");
-  });
-
-  test("a round this process is driving says so, and offers a stop", async () => {
-    const html = await plannerBody((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              status: "running",
-              disposition: null,
-              dispositionRationale: null,
-              endedAt: null,
-            }),
-          ],
-        });
-      fake.onRounds = () => ok([runningRound({ roundId: "rnd_1" })]);
-    });
-    expect(html).toContain("Running");
-    expect(html).toContain("in flight here");
-    expect(html).toContain("Stop");
-    expect(html).toContain("Planning for");
-    // A running round has nothing to conclude, so no conclusion is claimed for it.
-    expect(html).not.toContain("It recorded no conclusion");
-  });
-
-  test("the planner chat has no composer, in any state", async () => {
-    const html = await plannerBody((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({ rounds: [planRoundView({ targetId, goalId })] });
-    });
-    expect(html).not.toContain("<form");
-    expect(html).not.toContain("<textarea");
-    expect(html).not.toContain("<input");
-  });
-
-  test("older rounds left out of the chat are counted in the planner's own sentence", async () => {
-    const html = await plannerBody((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: Array.from({ length: 11 }, (_, index) =>
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: `rnd_${String(index)}`,
-              startedAt: AT - index,
-            }),
-          ),
-        });
-    });
-    expect(html).toContain("3 older rounds are not here");
-    expect(html).toContain("still listed above");
   });
 });
 

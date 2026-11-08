@@ -113,9 +113,8 @@ export interface ChatWords {
   /** The title on the count of characters, once a message nears its limit. */
   readonly countTitle: string;
   /**
-   * The words before the elapsed clock beside Stop, for a chat with one (`turn.since`): the
-   * planner's "Planning for", a worker's "Running for" (`PlannerChat`, `ComposeBox`), the
-   * figure then set in bold after them. Absent: the figure alone.
+   * The words before the elapsed clock beside Stop, for a chat with one (`turn.since`): a
+   * worker's "Running for" (`ComposeBox`), the figure then set in bold after them. Absent: the figure alone.
    */
   readonly elapsedLead?: string | undefined;
   /**
@@ -141,7 +140,7 @@ export interface ChatTurnState {
   readonly stopping: boolean;
   /**
    * When the running work started, in epoch milliseconds, for an elapsed clock beside Stop —
-   * the planner's and a worker's strip (`PlannerChat`, `ComposeBox`). Absent draws none:
+   * a worker's strip (`ComposeBox`). Absent draws none:
    * the importer's D3 has no clock.
    */
   readonly since?: number | undefined;

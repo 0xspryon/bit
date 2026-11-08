@@ -22,9 +22,9 @@
  *    items are committed and ordered and `activity` items are in-process, lossy and
  *    unordered; `live.ts` is where that distinction is written down and this module never
  *    collapses it.
- * 3. **The replay** (`GoalNarrationView`), which is the harness's own copy of the prose,
+ * 3. **The replay** (`GoalConversationView`), which is the harness's own copy of the prose,
  *    asked for on open. Narration is never stored (decision 14), so this is the only thing
- *    a reloaded tab can show for a round it did not watch — and the harness may have
+ *    a reloaded tab can show for words it did not watch — and the harness may have
  *    deleted it, which is a state and not an error.
  *
  * The merge rule is the spec's: **a write arrives twice and must be shown once.** The
@@ -38,7 +38,6 @@
  */
 import type {
   GoalConversationView,
-  GoalNarrationView,
   LiveConnection,
   LiveItem,
   LiveUsage,
@@ -233,20 +232,6 @@ export const outcomeTint = (
   }
 };
 
-/**
- * How many of a goal's rounds the chat shows.
- *
- * **It mirrors the server's `GOAL_NARRATION_ROUND_LIMIT`, and the mirroring is the point.**
- * The server replays the newest eight rounds' prose because each one costs a request into
- * the harness; a chat that rendered more would have rounds it could never show prose for,
- * and the honest rendering of that is not a fifth state — it is not putting them in the
- * chat. Every round, including the ones past this, is listed with its status and its
- * disposition in the planner panel above, which reads from the rows and is cheap.
- *
- * Should the two numbers ever drift, a shown round with no replay entry reads as
- * {@link RoundProse} `unasked`, which says exactly that. It is not reachable today.
- */
-export const CHAT_ROUNDS_SHOWN = 8;
 
 /**
  * The tools whose call is a *write*, and the record kind each one produces.
@@ -1486,136 +1471,6 @@ export const rowsFor = (
     });
   }
   return rows;
-};
-
-/**
- * What to say about a round's prose, from the replay and from what this tab holds.
- *
- * **A replay with messages in it is shown even when live rows arrive after it**, and that
- * is the join the spec asks for rather than a choice between the two halves. The replay is
- * the harness's copy of what was said *before this page connected*; the live rows are what
- * arrived after. Hiding the replay the moment one live entry landed would make a refresh
- * mid-round lose everything the round had already said — the opposite of degrading
- * honestly.
- *
- * What makes showing both safe is the floor in {@link buildChat}, and it is worth being
- * precise about what that is: nothing can dedupe the two *by content*. The replay is the
- * reduced `{ type, text, error }` shape with no call ids, and a `LiveItem` carries this
- * process's publish counter rather than the harness's cursor — Claude Code has no cursor at
- * all — so "the harness's own message index" the spec names is not on both sides. The
- * dedupe is by *our* arrival order instead, and the replayed block says it is a replay
- * rather than claiming completeness, which is why a residual overlap is tolerable where a
- * silent guess by tool name would not be.
- *
- * `live` is therefore the narrower case it should always have been: a round this tab is
- * watching whose replay holds nothing — either because the harness had not flushed it yet,
- * or because the round started after the replay was read.
- */
-const proseFor = (
-  replayed: GoalNarrationView["rounds"][number] | undefined,
-  hasLive: boolean,
-): RoundProse => {
-  if (replayed !== undefined && replayed.items.length > 0) {
-    return {
-      _tag: "replayed",
-      note: replayed.note,
-      ephemeral: replayed.ephemeral,
-      truncated: replayed.truncated,
-    };
-  }
-  if (hasLive) return { _tag: "live" };
-  if (replayed === undefined) return { _tag: "loading" };
-  switch (replayed.source) {
-    case "harness":
-      // The server does not produce this: `harness` means it had messages, and the branch
-      // above has already taken that case. Treated as the absence it would be rather than
-      // as an empty success.
-      return { _tag: "none", note: replayed.note };
-    case "pending":
-      return { _tag: "pending", note: replayed.note };
-    case "forgotten":
-      return { _tag: "forgotten", note: replayed.note };
-    case "none":
-      return { _tag: "none", note: replayed.note };
-  }
-};
-
-/**
- * Builds the chat from the rows, the live feed and the replay.
- *
- * `narrationFloor` is the activity publish order at the moment the replay answered — see
- * {@link activityOrder}. Narration at or below it is already in the replayed block, so it
- * is dropped from the live rows; above it is this tab's own tail. `undefined` means no
- * replay has landed, in which case every live item this tab holds is its own.
- *
- * Records are **never** filtered by that floor. They are durable, ordered and deduplicated
- * by stable id, so a reconnect that re-reads a range shows nothing twice — and a record is
- * the only evidence a write took, which is the one thing a chat must not drop to tidy up an
- * overlap.
- */
-export const buildChat = (input: {
-  /** Newest first, as the server orders them. */
-  readonly rounds: readonly PlanRoundView[];
-  readonly items: readonly LiveItem[];
-  readonly narration: GoalNarrationView | undefined;
-  readonly narrationFloor: number | undefined;
-  /** Round ids this process is driving right now. */
-  readonly inFlight: ReadonlySet<string>;
-}): ChatView => {
-  const shown = input.rounds.slice(0, CHAT_ROUNDS_SHOWN);
-  const replays = new Map(
-    (input.narration?.rounds ?? []).map((round) => [round.roundId, round]),
-  );
-  const narration = input.narration;
-  const groups = [...shown].reverse().map((round): ChatRound => {
-    // A take (A6 U4) only tells the importer's chat a queued message was read; not a row.
-    // Nor is a carry (U6 review 2).
-    const mine = input.items.filter(
-      (item) => item.roundId === round.roundId && drawnAsRow(item),
-    );
-    const live = mine.filter((item) => {
-      const order = activityOrder(item);
-      if (order === undefined) return true;
-      return input.narrationFloor === undefined || order > input.narrationFloor;
-    });
-    const hasLive = live.some((item) => item.origin === "activity");
-    const replayed = replays.get(round.roundId);
-    /**
-     * A round the replay has no entry for is one of two different things, and the
-     * replay's own timestamp is what tells them apart.
-     *
-     * A round that **started after** the replay answered is simply newer than it — the
-     * ordinary case for the round an operator has just opened from this page — and the
-     * read that will cover it is already on its way, so it reads as `loading` rather
-     * than as something that was never asked for. A round older than the replay and
-     * absent from it is past the budget: the chat says so, and the planner panel above
-     * still has its status and its disposition.
-     */
-    const prose =
-      replayed === undefined && narration !== undefined && !hasLive
-        ? round.startedAt > narration.at
-          ? ({ _tag: "loading" } satisfies RoundProse)
-          : ({
-              _tag: "unasked",
-              note: "This round's narration was not read: only the most recent rounds are replayed from the harness. Its status and what it concluded are above.",
-            } satisfies RoundProse)
-        : proseFor(replayed, hasLive);
-    return {
-      key: round.roundId,
-      subject: { round, inFlight: input.inFlight.has(round.roundId) },
-      prose,
-      // The replay's items first, then the live tail: one list, so a write call the replay
-      // holds pairs with the record the live feed brought (`rowsFor`).
-      rows: rowsFor(
-        [
-          ...(prose._tag === "replayed" ? (replayed?.items ?? []) : []),
-          ...live,
-        ],
-        round.status === "running",
-      ),
-    };
-  });
-  return { groups, older: input.rounds.length - shown.length };
 };
 
 /* ── The goal conversation ───────────────────────────────────────────────────── */

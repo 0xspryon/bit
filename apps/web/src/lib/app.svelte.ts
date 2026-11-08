@@ -39,7 +39,6 @@ import {
   type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
-  type GoalNarrationView,
   type GoalObservationView,
   type GoalView,
   type ImporterTurnAccepted,
@@ -80,11 +79,9 @@ import {
 } from "./mock";
 import {
   activityOrder,
-  buildChat,
   buildGoalConversation,
   contextMeter,
   goalUsageScope,
-  roundUsageScope,
   usageScope,
   withBlock,
   withoutPartials,
@@ -992,53 +989,12 @@ export class App {
     this.planRoundsGoalId === this.openGoalId ? this.planRounds[0] : undefined,
   );
 
-  /* ── A round's narration ──────────────────────────────────────────────────── */
-  /**
-   * The open goal's planner narration, as the harness last had it.
-   *
-   * **The one read in this application whose answer is somebody else's retention policy.**
-   * A round's prose is never stored (the spec's decision 14), so after a reload this is the
-   * only place it can come from — and the harness may have deleted it, which arrives as a
-   * success saying so rather than as a failure. Each round in it carries its own `source`,
-   * and `chat.ts` turns that into the sentence the chat prints.
-   *
-   * `undefined` means the read has not answered yet, which the chat shows as `loading`
-   * rather than as an absence: "we have not asked" and "there is nothing" are different.
-   */
-  goalNarration = $state<GoalNarrationView | undefined>(undefined);
-  goalNarrationGoalId = $state("");
-  goalNarrationState = $state<GoalsState>("idle");
-  /** The server's own words when the narration could not be read at all. */
-  goalNarrationDetail = $state("");
-
-  /**
-   * The activity publish order at the moment the narration answered.
-   *
-   * **This is the dedupe between the replay and the live tail, and it is the honest version
-   * of the one the spec asks for.** The spec's join is "by the harness's own message
-   * index", and neither side has one to join on: `AgentHarness.messages` is the reduced
-   * `{ type, text, error }` shape, and a `LiveItem` carries the server's publish counter
-   * rather than the harness's cursor — Claude Code has no cursor at all. So what is used
-   * instead is *our* arrival order: narration published at or below this number is already
-   * inside the replayed block, and narration above it is this tab's own tail.
-   *
-   * It is an in-process counter, which is exactly the right scope for the question: both
-   * the replay and the live feed came from this server process, and a restart invalidates
-   * the replay and the floor together.
-   *
-   * The remaining overlap is small and real: an entry the harness had already recorded when
-   * it answered, but which this process published between then and the answer landing, is
-   * in both. The replayed block says it is a replay rather than claiming completeness,
-   * which is why that is tolerable and a silent dedupe by tool name would not be.
-   */
-  goalNarrationFloor = $state<number | undefined>(undefined);
-
   /* ── The goal conversation ────────────────────────────────────────────────── */
   /**
    * The open goal's conversation, as the harness last had it.
    *
-   * {@link goalNarration}'s sibling for the other agent, with one state a round cannot be
-   * in: `absent`, for a goal nobody has said anything to. `undefined` means the read has
+   * The planner's stages are replayed per stage on the Planner tab; this is the goal
+   * agent's, with one state a stage cannot be in: `absent`, for a goal nobody has said anything to. `undefined` means the read has
    * not answered, which the chat shows as `loading` — "we have not asked" and "there is
    * nothing" are different things to tell an operator.
    */
@@ -1047,7 +1003,11 @@ export class App {
   goalConversationState = $state<GoalsState>("idle");
   /** The server's own words when the conversation could not be read at all. */
   goalConversationDetail = $state("");
-  /** The replay's join floor, for {@link goalNarrationFloor}'s reason exactly. */
+  /**
+   * The activity publish order when the replay answered: live narration at or below it is
+   * already in the replay, and above it is this tab's own tail. An in-process counter, so a
+   * server restart invalidates the replay and the floor together.
+   */
   goalConversationFloor = $state<number | undefined>(undefined);
   /**
    * How many of {@link goalTurns} had been sent when the replay was asked for.
@@ -1608,38 +1568,10 @@ export class App {
   #goalRereadAtTurnEnd: string | undefined = undefined;
 
   /**
-   * The open goal's chat: its rounds, their replayed prose and their live rows.
-   *
-   * Declared here, among the live transcript's state, rather than up with the planner
-   * rounds it is mostly about: a `$derived` is initialised in field order, so one that read
-   * {@link liveItems} before that field existed would be reading an uninitialised class
-   * field. It is the live feed that decides where it goes.
-   *
-   * Derived rather than stored, so one arriving item moves the chat without anything having
-   * to remember to rebuild it. The rules it applies — grouping by round, folding a tool
-   * result into its call, and collapsing a write into the record it produced — are all in
-   * `chat.ts`, which is a plain module so they can be tested without a browser.
-   */
-  goalChat = $derived(
-    buildChat({
-      rounds: this.planRoundsGoalId === this.openGoalId ? this.planRounds : [],
-      items: this.liveTargetId === this.viewTargetId ? this.liveItems : [],
-      narration:
-        this.goalNarrationGoalId === this.openGoalId
-          ? this.goalNarration
-          : undefined,
-      narrationFloor: this.goalNarrationFloor,
-      inFlight: new Set(this.runningRounds.map((round) => round.roundId)),
-    }),
-  );
-
-  /**
    * The open goal's **conversation**: the agent's narration, the record of what it did, and
    * what this tab has said to it.
    *
-   * Beside {@link goalChat} rather than part of it, because they are two conversations with
-   * two different agents on one page: the planner's is grouped by round and read-only, and
-   * this one is one stretch with a composer. The rules for both are in `chat.ts`.
+   * One stretch with a composer; the rules are in `chat.ts`.
    */
   /**
    * Whether the agent still owes an answer to the last thing this tab said.
@@ -1681,26 +1613,6 @@ export class App {
       conversationLive: goalIsOpen(this.openGoalView?.status ?? "running"),
     }),
   );
-
-  /**
-   * The context meter for the planner pane: the round it is about, and that round only.
-   *
-   * **The round in flight if there is one, else the newest** — which is the same subject the
-   * strip under that chat already reports on, so the figure and the sentence beside it are
-   * about one round. A meter over "the newest call on this target" would jump between two
-   * concurrent rounds and between a round and a worker, and a number that changes subject
-   * without saying so is worse than no number.
-   *
-   * `undefined` before the round's first model call, and for a reloaded round whose session
-   * this process is not watching: narration is not replayed (decision 14), so there is
-   * nothing to measure a finished round with and the pane shows no meter rather than the
-   * last one it happened to see.
-   */
-  plannerContextMeter: ContextMeter | undefined = $derived.by(() => {
-    const round = this.openGoalRunningRound ?? this.latestPlanRound;
-    if (round === undefined) return undefined;
-    return contextMeter(this.liveUsage[roundUsageScope(round.roundId)]);
-  });
 
   /** The context meter for the goal conversation: its own agent's session. */
   goalContextMeter: ContextMeter | undefined = $derived.by(() =>
@@ -2635,11 +2547,6 @@ export class App {
     this.planDetail = "";
     this.planRefusalSize = undefined;
     this.planRefusalCeiling = undefined;
-    this.goalNarration = undefined;
-    this.goalNarrationGoalId = "";
-    this.goalNarrationState = "idle";
-    this.goalNarrationDetail = "";
-    this.goalNarrationFloor = undefined;
     this.roundStopping = "";
     this.roundStopDetail = "";
   }
@@ -3237,10 +3144,6 @@ export class App {
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
-    // The prose, from the harness's own retention. Read on opening a goal because that is
-    // the moment a reloaded tab has no narration of its own: everything on the activity
-    // channel before this page connected is unrecoverable from the stream.
-    void this.loadGoalNarration(goalId);
     // And the other agent's half of the page, for the same reason: a reloaded tab has no
     // conversation of its own, and the harness is the only other place it exists.
     void this.loadGoalConversation(goalId);
@@ -4002,11 +3905,6 @@ export class App {
       this.#placePlanRound(call.value);
       void this.loadRunningRounds();
       void this.loadPlanRounds(goalId);
-      // And the narration, so the new round has something to say about itself at once.
-      // The live stream's own `plan.round.started` triggers this too, which is belt and
-      // braces on purpose: a tab whose stream is still catching up — or reconnecting —
-      // would otherwise leave the round it just opened reading as "still being read".
-      void this.loadGoalNarration(goalId);
     } finally {
       this.planStarting = false;
     }
@@ -4075,67 +3973,9 @@ export class App {
   }
 
   /**
-   * Reads the open goal's planner narration into {@link goalNarration}.
-   *
-   * **A read whose empty answers are the interesting ones.** A round the harness has
-   * deleted, a round that has only just been prompted and a round that genuinely said
-   * nothing all come back as successes with no messages and different `source` values, and
-   * {@link goalNarrationDetail} is reserved for the one case where no server answered at
-   * all. Treating a forgotten round as an error is the mistake this route's shape exists to
-   * make impossible.
-   *
-   * {@link goalNarrationFloor} is taken **before** the request goes out, not after it
-   * returns. The floor's job is to say which narration the replay already contains, and the
-   * answer describes the harness's log as of when the harness read it — which is at or
-   * before the moment the request left here. Reading the counter afterwards would exclude
-   * entries that arrived during the round trip and are *not* in the replay, which is the
-   * one direction this dedupe must not err in: a dropped live entry is invisible, where a
-   * duplicated one is merely untidy and the replayed block is labelled as a replay anyway.
-   */
-  async loadGoalNarration(goalId: string) {
-    const targetId = this.viewTargetId;
-    if (targetId === "" || this.openGoalId !== goalId) return;
-    if (this.goalNarrationGoalId !== goalId) {
-      this.goalNarration = undefined;
-      this.goalNarrationGoalId = goalId;
-    }
-    this.goalNarrationState = "loading";
-    this.goalNarrationDetail = "";
-    const floor = this.#activityHighWater();
-
-    const call = await this.client.goalNarration(
-      this.serverUrl,
-      targetId,
-      goalId,
-    );
-    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
-
-    if (call._tag === "Unreachable") {
-      this.goalNarrationState = "failed";
-      this.goalNarrationDetail = "No server answered at this address.";
-      return;
-    }
-    if (call._tag === "Refused") {
-      if (call.error._tag === "Unauthenticated") {
-        this.signOut("expired");
-        return;
-      }
-      this.goalNarrationState = "failed";
-      this.goalNarrationDetail = this.#refusalText(
-        call.error,
-        "This goal's planner narration could not be read.",
-      );
-      return;
-    }
-    this.goalNarration = call.value;
-    this.goalNarrationFloor = floor;
-    this.goalNarrationState = "ready";
-  }
-
-  /**
    * Reads the open goal's conversation into {@link goalConversation}.
    *
-   * {@link loadGoalNarration}'s shape and its reasoning, including the floor being taken
+   * The floor is taken
    * **before** the request leaves. The difference is what the empty answers mean: a goal
    * nobody has talked to answers `absent`, which is not an absence of prose but an absence
    * of a conversation, and the chat renders it by showing no group rather than an empty one.
@@ -4342,7 +4182,7 @@ export class App {
    *
    * Read across every live item rather than only this round's, because the counter is one
    * per process: an entry numbered below the high-water mark cannot be one that arrives
-   * later, whichever round or attempt it belongs to. See {@link goalNarrationFloor}.
+   * later, whichever round or attempt it belongs to. See {@link goalConversationFloor}.
    */
   #activityHighWater(): number | undefined {
     let highest: number | undefined;
@@ -6330,16 +6170,6 @@ export class App {
     }
     void this.loadPlanRounds(this.openGoalId);
     void this.loadRunningRounds();
-    /*
-     * And the prose, which is a different read with a different source.
-     *
-     * On a **start** because a round newer than the last replay has no entry in it, and
-     * the chat would have nothing to say about it until the first narration arrived. On a
-     * **settle** because a round this tab did not watch — opened in another tab, or
-     * started before this page connected — has no live narration of its own, and the
-     * harness's copy is the only thing that will ever show what it said.
-     */
-    void this.loadGoalNarration(this.openGoalId);
   }
 
   #refreshGoalBriefingFor(targetId: string, frame: LiveItem) {

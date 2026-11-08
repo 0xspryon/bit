@@ -15,8 +15,8 @@
    * round that does not exist.
    *
    * So the group's subject is a type parameter this component never looks inside, and the
-   * caller renders its own heading through the `separator` snippet. {@link PlannerChat} is
-   * the planner's; slice 9 writes its own and changes nothing here.
+   * caller renders its own heading through the `separator` snippet; each caller writes its
+   * own and changes nothing here.
    *
    * **A third axis, and a small one: `layout`.** The planner's and the goal agent's chats are
    * panels on a page; the scope importer's (A6) is the page. `layout="thread"` arranges the

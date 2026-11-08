@@ -1121,27 +1121,9 @@ export const server = {
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.rounds())),
 
   /**
-   * One goal's planner narration, replayed from the harness.
-   *
-   * The companion of {@link goalRounds} and the half that cannot be promised: a round's
-   * prose is never stored, so this is the harness's own copy and each round says whether it
-   * still had one. Every answer is a success, including a goal whose rounds the harness has
-   * deleted — `source` is what distinguishes "nothing yet" from "forgotten" from "this
-   * round said nothing", and a client that treated an empty list as an error would report
-   * three different facts as one fault.
-   */
-  goalNarration: (baseUrl: string, targetId: string, goalId: string) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalNarration({ params: { targetId, goalId } }),
-      ),
-    ),
-
-  /**
    * One goal's conversation, replayed from the harness.
    *
-   * {@link goalNarration}'s sibling for the other agent, and the same promise: every answer
-   * is a success. `source` is what distinguishes a goal nobody has talked to (`absent`)
+   * Every answer is a success. `source` is what distinguishes a goal nobody has talked to (`absent`)
    * from one whose words the harness has deleted (`forgotten`) from a live conversation
    * that has not said anything yet (`pending`), and a client that treated an empty list as
    * a fault would report four different facts as one.
