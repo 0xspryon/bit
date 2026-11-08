@@ -253,14 +253,12 @@ class Seeded extends Context.Service<
       yield* store.openGoal(HOST, {
         operationId: "op-open-endable",
         goalId: GOAL_TO_END,
-        name: "Endable",
-        description: "A goal the agent will end.",
+        title: "A goal the agent will end.",
       });
       yield* store.openGoal(HOST, {
         operationId: "op-open-oversized",
         goalId: GOAL_TOO_BIG,
-        name: "Oversized",
-        description: OVERSIZED_OBJECTIVE,
+        title: OVERSIZED_OBJECTIVE,
       });
       /*
        * The round the `opened` branch's stub answers with, as a real row.
@@ -953,7 +951,7 @@ describe("ending the goal", () => {
     ).toBe(true);
 
     const goal = await readStore((store) => store.loadGoal(GOAL_TO_END));
-    expect(goal?.status).toBe("active");
+    expect(goal?.status).toBe("running");
     expect(goal?.endedBy).toBeNull();
   });
 });

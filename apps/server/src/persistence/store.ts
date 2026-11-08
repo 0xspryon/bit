@@ -47,6 +47,8 @@ import {
   EndGoalResult,
   GoalEndedBy,
   GoalStatus,
+  goalIsOpen,
+  type GoalAttention,
   type IntentStatusCounts,
   IntentStatus,
   ModelOptionSelection,
@@ -761,13 +763,13 @@ export interface IntentRow {
  *
  * `status` is decoded through the contract's vocabulary, so a row holding anything else
  * is a {@link StoredRowError} naming it rather than a string the rest of the program has
- * to distrust. The three ending fields are null together, while the goal is `active`.
+ * to distrust. The three ending fields are null together, while the goal is open.
  */
 export interface StoredGoal {
   readonly goalId: string;
   readonly targetId: string;
-  readonly name: string;
-  readonly description: string;
+  /** The goal itself: two or three sentences. */
+  readonly title: string;
   readonly status: GoalStatus;
   readonly createdAt: number;
   readonly endedAt: number | null;
@@ -779,27 +781,34 @@ export interface StoredGoal {
   /** The goal's intents by status. */
   readonly intentStatus: IntentStatusCounts;
   readonly pinned: boolean;
-  /** See {@link goalNeedsAttention}: derived here, read everywhere else. */
-  readonly needsAttention: boolean;
+  /** See {@link goalAttention}: derived here, read everywhere else. */
+  readonly attention: GoalAttention;
   /** The latest moment the goal, an intent, an attempt or a round under it moved. */
   readonly updatedAt: number;
 }
 
 /**
- * Whether a goal waits on the operator. **The one derivation**: the list, the goal header
- * and (later) the Chat tab's dot all read {@link StoredGoal.needsAttention}, which is this.
+ * Whether a goal waits on the operator, and why. **The one derivation**: the Goals list, the
+ * goal header, the Chat tab's dot and Agent sessions' Needs you all read
+ * {@link StoredGoal.attention}, which is this, and nothing derives it again.
  *
- * True when more than half of the goal's open intents — `proposed`, `open` or `claimed`, the
- * ones not yet settled — are `proposed` and so await the operator's approval. A goal that has
- * ended needs nothing: whatever it proposed will not run.
+ * Today it is on when more than half of the goal's open intents — `proposed`, `open` or
+ * `claimed`, the ones not yet settled — are `proposed` and so await the operator's approval.
+ * Only a **running** goal needs attention (A8: "a running goal can also be waiting on
+ * you"): a paused goal starts nothing, and an ended one never will.
+ *
+ * Later slices add their reasons here, and only here: an open planner question (slice 4) and
+ * a goal-agent critical-action question (slice 6).
  */
-export const goalNeedsAttention = (
+export const goalAttention = (
   status: GoalStatus,
   counts: IntentStatusCounts,
-): boolean => {
-  if (status !== "active") return false;
+): GoalAttention => {
+  if (status !== "running") return { needed: false, reasons: [] };
+  const reasons: GoalAttention["reasons"][number][] = [];
   const open = counts.proposed + counts.open + counts.claimed;
-  return open > 0 && counts.proposed * 2 > open;
+  if (open > 0 && counts.proposed * 2 > open) reasons.push("approvals");
+  return { needed: reasons.length > 0, reasons };
 };
 
 /**
@@ -1268,14 +1277,13 @@ const IntentJoinRow = Schema.Struct({
  * `status` and `ended_by` are decoded through the contract's literals rather than left as
  * strings. That is the opposite choice to `AttemptRow.status`, and deliberately: an
  * attempt's status has a recovery vocabulary that an adopted database might extend, while
- * a goal's has exactly three values and nothing else writes the column — a fourth is
+ * a goal's has exactly five values, a `CHECK` holds it to them, and nothing else writes it — a sixth is
  * corruption, and corruption belongs in a typed error naming the row.
  */
 const GoalRow = Schema.Struct({
   id: Schema.String,
   target_id: Schema.String,
-  name: Schema.String,
-  description: Schema.String,
+  title: Schema.String,
   status: GoalStatus,
   created_at: Schema.Finite,
   ended_at: Schema.NullOr(Schema.Finite),
@@ -1302,8 +1310,8 @@ const GoalRow = Schema.Struct({
  * right until the day it is not. Each subquery counts one table once. Observations and
  * attempts both hang off an intent, so both are reached through `intents.goal_id`.
  */
-const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id, goals.name AS name,
-    goals.description AS description, goals.status AS status,
+const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
+    goals.title AS title, goals.status AS status,
     goals.created_at AS created_at, goals.ended_at AS ended_at,
     goals.ended_by AS ended_by, goals.end_reason AS end_reason,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id) AS intent_count,
@@ -1326,6 +1334,7 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id, goals.n
     MAX(
       goals.created_at,
       COALESCE(goals.ended_at, 0),
+      COALESCE(goals.status_changed_at, 0),
       COALESCE((SELECT MAX(intents.created_at) FROM intents
                  WHERE intents.goal_id = goals.id), 0),
       COALESCE((SELECT MAX(MAX(attempts.started_at, COALESCE(attempts.ended_at, 0)))
@@ -1340,8 +1349,7 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id, goals.n
 const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   goalId: row.id,
   targetId: row.target_id,
-  name: row.name,
-  description: row.description,
+  title: row.title,
   status: row.status,
   createdAt: row.created_at,
   endedAt: row.ended_at,
@@ -1364,7 +1372,7 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
   return {
     intentStatus,
     pinned: row.pinned === 1,
-    needsAttention: goalNeedsAttention(row.status, intentStatus),
+    attention: goalAttention(row.status, intentStatus),
     updatedAt: row.updated_at,
   };
 };
@@ -1975,7 +1983,7 @@ const makeStore = Effect.fnUntraced(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const before = yield* attemptOrFail(input.attemptId);
-          yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+          yield* sql`INSERT INTO goals (id, target_id, title, created_at)
             VALUES (${input.goalId}, ${input.targetId}, ${input.goal}, ${now})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
@@ -2712,7 +2720,7 @@ const makeStore = Effect.fnUntraced(function* () {
         detail: `goal ${caller.goalId} is not registered for target ${caller.targetId}`,
       });
     }
-    if (goal.value.status !== "active") {
+    if (!goalIsOpen(goal.value.status)) {
       return yield* new MutationError({
         reason: "stale",
         detail: `goal ${caller.goalId} is ${goal.value.status}; its authority ended when the goal ended, so nothing was recorded`,
@@ -4170,7 +4178,7 @@ const makeStore = Effect.fnUntraced(function* () {
           const goal = yield* goalAuthorityRow(planner.goalId).pipe(
             Effect.mapError(lift("goals", planner.goalId)),
           );
-          if (Option.isSome(goal) && goal.value.status !== "active") {
+          if (Option.isSome(goal) && !goalIsOpen(goal.value.status)) {
             return yield* new RoundIntentRefused({
               reason: "goal_ended",
               roundId: planner.roundId,
@@ -4297,7 +4305,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * is no outbox request: opening a goal obliges nothing outside this database, and a
    * mutation that wrote one anyway would make the outbox look more exercised than it is.
    *
-   * It is `active` from the first instant. There is no draft state to leave, and no
+   * It is `running` from the first instant. There is no draft state to leave, and no
    * second call that makes it real.
    */
   const openGoal = Effect.fn("ObservationStore.openGoal")(function* (
@@ -4364,11 +4372,11 @@ const makeStore = Effect.fnUntraced(function* () {
             );
 
           yield* sql`INSERT INTO goals (
-              id, target_id, name, description, status, created_at,
+              id, target_id, title, status, created_at,
               settings, settings_origin, settings_baseline, settings_version
             ) VALUES (
-              ${input.goalId}, ${host.targetId}, ${input.name},
-              ${input.description}, 'active', ${createdAt},
+              ${input.goalId}, ${host.targetId}, ${input.title},
+              'running', ${createdAt},
               ${copied.settings}, ${copied.origin}, ${copied.settings}, 1
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
@@ -4398,8 +4406,8 @@ const makeStore = Effect.fnUntraced(function* () {
             subjectId: input.goalId,
             payload: {
               goalId: input.goalId,
-              name: input.name,
-              description: input.description,
+              title: input.title,
+              settingsFrom: input.settingsFrom ?? "defaults",
             },
             recordedAt: createdAt,
           });
@@ -4441,8 +4449,8 @@ const makeStore = Effect.fnUntraced(function* () {
    * not a goal changing state under it. There is nothing here to cancel, and no code in
    * this function reaches for the supervisor.
    *
-   * The `UPDATE` carries `AND status = 'active'` and is checked through `RETURNING`.
-   * Inside this transaction the read above already established the goal is active, so
+   * The `UPDATE` carries `AND status IN ('running', 'paused')` and is checked through
+   * `RETURNING`. Inside this transaction the read above already established the goal is open, so
    * the guard cannot normally fail; it is there so that if a second writer ever existed,
    * the loser would refuse by name instead of overwriting the winner's ending and then
    * appending an event describing a change that did not happen.
@@ -4507,7 +4515,7 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `goal ${input.goalId} belongs to target ${goal.target_id}, not ${host.targetId}`,
         });
       }
-      if (goal.status !== "active") {
+      if (!goalIsOpen(goal.status)) {
         return yield* new MutationError({
           reason: "conflict",
           detail: `goal ${input.goalId} is already ${goal.status}, ended by ${goal.ended_by ?? "an unrecorded party"}; an ended goal is not ended again, and a different conclusion is a new goal`,
@@ -4517,7 +4525,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const updated = yield* sql<{ id: string }>`UPDATE goals
             SET status = ${input.status}, ended_at = ${endedAt},
                 ended_by = ${input.endedBy}, end_reason = ${input.reason}
-            WHERE id = ${input.goalId} AND status = 'active'
+            WHERE id = ${input.goalId} AND status IN ('running', 'paused')
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       if (updated.length === 0) {
         return yield* new MutationError({
@@ -4572,6 +4580,84 @@ const makeStore = Effect.fnUntraced(function* () {
     const endedAt = yield* Clock.currentTimeMillis;
     return yield* sql
       .withTransaction(endGoalWithin(host, input, endedAt))
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /**
+   * Pauses a running goal, or resumes a paused one, and logs it on the target.
+   *
+   * **What paused means this slice:** no new planner round opens under the goal
+   * ({@link openRound} refuses one) and no new attempt claims one of its intents
+   * ({@link claimIntent} refuses it). Nothing running is stopped.
+   *
+   * TODO(goal-loop slice 6): Pause's wind-down plugs in here — running agents are asked to
+   * wrap up within 5 minutes, then every session is ended properly, and Resume starts new
+   * attempts with read-only access to the earlier ones. This function stays the one place
+   * the status changes; the wind-down is driven from its `goal.paused` event.
+   *
+   * Idempotent: pausing a paused goal, or resuming a running one, writes nothing and answers
+   * `changed: false`. An ended goal is refused `conflict`, naming its status.
+   */
+  const setGoalPaused = Effect.fn("ObservationStore.setGoalPaused")(function* (
+    host: HostContext,
+    goalId: string,
+    paused: boolean,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const goal = yield* goalAuthorityRow(goalId).pipe(
+            Effect.mapError(lift("goals", goalId)),
+          );
+          if (Option.isNone(goal) || goal.value.target_id !== host.targetId) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `no goal ${goalId} exists in target ${host.targetId}`,
+            });
+          }
+          const status = goal.value.status;
+          if (!goalIsOpen(status)) {
+            return yield* new MutationError({
+              reason: "conflict",
+              detail: `goal ${goalId} has ended (${status}), so it can be neither paused nor resumed`,
+            });
+          }
+          const next = paused ? "paused" : "running";
+          if (status === next) return { changed: false };
+          const updated = yield* sql<{ id: string }>`UPDATE goals
+              SET status = ${next}, status_changed_at = ${now}
+              WHERE id = ${goalId} AND status = ${status}
+              RETURNING id`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          if (updated.length === 0) {
+            return yield* new MutationError({
+              reason: "conflict",
+              detail: `goal ${goalId} changed while it was being ${paused ? "paused" : "resumed"}; nothing was changed`,
+            });
+          }
+          yield* appendEvent({
+            kind: paused ? "goal.paused" : "goal.resumed",
+            targetId: host.targetId,
+            callerScope: host.callerScope,
+            intentId: null,
+            attemptId: null,
+            operation: paused ? "pause_goal" : "resume_goal",
+            operationId: null,
+            subjectId: goalId,
+            payload: { goalId, from: status, to: next },
+            recordedAt: now,
+          });
+          return { changed: true };
+        }),
+      )
       .pipe(
         Effect.mapError((error) =>
           error._tag === "SqlError"
@@ -4704,7 +4790,7 @@ const makeStore = Effect.fnUntraced(function* () {
       goal_description: Schema.String,
     }),
     execute: (goalId) =>
-      sql`SELECT description AS goal_description FROM goals WHERE id = ${goalId}`,
+      sql`SELECT title AS goal_description FROM goals WHERE id = ${goalId}`,
   });
 
   /**
@@ -4747,7 +4833,7 @@ const makeStore = Effect.fnUntraced(function* () {
     const taken = yield* sql<{ goal_id: string }>`UPDATE intents
       SET status = 'claimed', claimed_by_attempt_id = ${attemptId}
       WHERE id = ${intentId} AND status = 'open' AND target_id = ${host.targetId}
-        AND goal_id IN (SELECT id FROM goals WHERE status = 'active')
+        AND goal_id IN (SELECT id FROM goals WHERE status = 'running')
       RETURNING goal_id`.pipe(Effect.mapError(asDatabaseError("query")));
 
     if (taken.length === 0) {
@@ -4791,12 +4877,15 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `intent ${intentId} cannot be claimed: ${why}`,
         });
       }
-      if (found.goal_status !== "active") {
+      if (found.goal_status !== "running") {
         return yield* new ClaimRefused({
           reason: "goal_not_active",
           intentId,
           heldBy: null,
-          detail: `intent ${intentId} is open but its goal ${found.goal_id} is ${found.goal_status}; ending a goal blocks new dispatch under it, and a different conclusion is a new goal`,
+          detail:
+            found.goal_status === "paused"
+              ? `intent ${intentId} is open but its goal ${found.goal_id} is paused; a paused goal starts no new attempts until it is resumed`
+              : `intent ${intentId} is open but its goal ${found.goal_id} is ${found.goal_status}; ending a goal blocks new dispatch under it, and a different conclusion is a new goal`,
         });
       }
       // Open, ours and under an active goal, yet the statement matched nothing: the row
@@ -5839,7 +5928,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: IntentJoinRow,
     execute: (intentId) =>
       sql`SELECT intents.id AS intent_id, intents.question AS question,
-            intents.target_id AS target_id, goals.description AS goal
+            intents.target_id AS target_id, goals.title AS goal
           FROM intents
           INNER JOIN goals ON intents.goal_id = goals.id
           WHERE intents.id = ${intentId}`,
@@ -6107,10 +6196,13 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `goal ${input.goalId} does not belong to target ${host.targetId}, so no planner round can be opened under it`,
             });
           }
-          if (goal.value.status !== "active") {
+          if (goal.value.status !== "running") {
             return yield* new MutationError({
               reason: "invalid",
-              detail: `goal ${input.goalId} is ${goal.value.status}; ending a goal blocks new planner rounds under it, so none was opened`,
+              detail:
+                goal.value.status === "paused"
+                  ? `goal ${input.goalId} is paused; a paused goal starts no new planner rounds until it is resumed, so none was opened`
+                  : `goal ${input.goalId} is ${goal.value.status}; ending a goal blocks new planner rounds under it, so none was opened`,
             });
           }
           const clash = yield* roundOrFail(input.roundId);
@@ -6460,7 +6552,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 {
                   operationId: `round:${planner.roundId}:objective_met`,
                   goalId: planner.goalId,
-                  status: "met",
+                  status: "completed_met",
                   endedBy: "planner",
                   reason: rationale,
                 },
@@ -6682,8 +6774,10 @@ const makeStore = Effect.fnUntraced(function* () {
 
   const GoalSessionListRow = Schema.Struct({
     goal_id: Schema.String,
-    name: Schema.String,
-    description: Schema.String,
+    title: Schema.String,
+    proposed_count: Schema.Int,
+    open_count: Schema.Int,
+    claimed_count: Schema.Int,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
     /** `provider/model`, or `NULL` on a row written before `0030`. */
@@ -6694,7 +6788,7 @@ const makeStore = Effect.fnUntraced(function* () {
      *
      * The session list does not show it — a goal conversation is live or dormant and never
      * ended (`http/agentSessions.ts`) — but the restart sweep needs it: a conversation on a
-     * goal that is `met` or `abandoned` must not be continued, because its agent's every
+     * goal that has ended must not be continued, because its agent's every
      * write would be refused and the turn could only disappoint. Read here rather than in a
      * second query, because the join to `goals` is already paid for.
      */
@@ -6705,7 +6799,13 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: GoalSessionListRow,
     execute: (targetId) =>
-      sql`SELECT s.goal_id AS goal_id, g.name AS name, g.description AS description,
+      sql`SELECT s.goal_id AS goal_id, g.title AS title,
+                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
+                    AND intents.status = 'proposed') AS proposed_count,
+                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
+                    AND intents.status = 'open') AS open_count,
+                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
+                    AND intents.status = 'claimed') AS claimed_count,
                  s.harness_session_id AS harness_session_id,
                  s.harness_instance_id AS harness_instance_id,
                  s.model AS model,
@@ -6732,13 +6832,23 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     return rows.map((row) => ({
       goalId: row.goal_id,
-      // A goal minted before `0013` is unnamed, and its objective is what it is called.
-      goalName: row.name === "" ? row.description : row.name,
+      goalName: row.title,
       harnessSessionId: row.harness_session_id,
       harnessInstanceId: row.harness_instance_id,
       model: row.model,
       openedAt: row.opened_at,
       goalStatus: row.status,
+      // The one derivation ({@link goalAttention}), so Agent sessions' Needs you agrees
+      // with the Goals list and the goal header. An unknown status needs nothing.
+      attention: Schema.is(GoalStatus)(row.status)
+        ? goalAttention(row.status, {
+            proposed: row.proposed_count,
+            open: row.open_count,
+            claimed: row.claimed_count,
+            answered: 0,
+            abandoned: 0,
+          })
+        : { needed: false, reasons: [] },
     }));
   });
 
@@ -6817,8 +6927,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   const PlannerSessionListRow = Schema.Struct({
     goal_id: Schema.String,
-    name: Schema.String,
-    description: Schema.String,
+    title: Schema.String,
     harness_session_id: Schema.String,
     created_at: Schema.Finite,
     round_id: Schema.NullOr(Schema.String),
@@ -6835,7 +6944,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: PlannerSessionListRow,
     execute: (targetId) =>
-      sql`SELECT l.goal_id AS goal_id, g.name AS name, g.description AS description,
+      sql`SELECT l.goal_id AS goal_id, g.title AS title,
                  l.harness_session_id AS harness_session_id, l.created_at AS created_at,
                  r.id AS round_id, r.status AS status,
                  r.harness_instance_id AS harness_instance_id,
@@ -6870,7 +6979,7 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     return rows.map((row) => ({
       goalId: row.goal_id,
-      goalName: row.name === "" ? row.description : row.name,
+      goalName: row.title,
       harnessSessionId: row.harness_session_id,
       createdAt: row.created_at,
       round:
@@ -8818,6 +8927,7 @@ const makeStore = Effect.fnUntraced(function* () {
     addRoundIntent,
     openGoal,
     endGoal,
+    setGoalPaused,
     goals,
     loadGoal,
     claimIntent,
@@ -9027,6 +9137,18 @@ export class ObservationStore extends Context.Service<
       input: EndGoalInput,
     ) => Effect.Effect<
       EndGoalResult,
+      MutationError | DatabaseError | StoredRowError
+    >;
+    /**
+     * Pauses a running goal or resumes a paused one. Paused: no new planner rounds, no new
+     * attempts. Idempotent; an ended goal is refused. See the implementation.
+     */
+    readonly setGoalPaused: (
+      host: HostContext,
+      goalId: string,
+      paused: boolean,
+    ) => Effect.Effect<
+      { readonly changed: boolean },
       MutationError | DatabaseError | StoredRowError
     >;
     /** Every goal in this file with its counts, newest first. Read-only. */
@@ -9570,6 +9692,8 @@ export class ObservationStore extends Context.Service<
         readonly openedAt: number;
         /** The goal's status, for the restart sweep. See {@link GoalSessionListRow}. */
         readonly goalStatus: string;
+        /** Whether the goal needs the operator: {@link goalAttention}, for Needs you. */
+        readonly attention: GoalAttention;
       }[],
       DatabaseError | StoredRowError
     >;

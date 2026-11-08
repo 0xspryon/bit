@@ -86,7 +86,7 @@ beforeAll(async () => {
   const alpha = new Database(join(fleetRoot, "targets", "alpha", HUNT_FILE));
   try {
     alpha.run(
-      "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
       ["goal_a", "alpha", "alpha's goal", 1],
     );
     alpha.run(

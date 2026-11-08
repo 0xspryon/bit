@@ -108,6 +108,10 @@ const GoalSettingsRow = Schema.Struct({
 
 type Errors = DatabaseError | SettingsRowError;
 
+/** A goal that is running or paused takes settings changes; an ended one keeps its own. */
+const openStatus = (status: string): boolean =>
+  status === "running" || status === "paused";
+
 export const makeGoalSettingsOperations = Effect.fnUntraced(function* (deps: {
   /** The store's own event append, in the caller's transaction. */
   readonly appendEvent: (input: {
@@ -370,7 +374,7 @@ export const makeGoalSettingsOperations = Effect.fnUntraced(function* (deps: {
   ) =>
     Effect.gen(function* () {
       const current = yield* readGoal(goalId);
-      if (current.status !== "active") {
+      if (!openStatus(current.status)) {
         return yield* ended(goalId, current.version);
       }
       if (current.version !== expected) {
@@ -466,17 +470,16 @@ export const makeGoalSettingsOperations = Effect.fnUntraced(function* (deps: {
           defaultsVersion,
           `goal:${goalId}`,
         );
-        const goal =
-          current.status === "active"
-            ? yield* writeGoal(goalId, goalVersion, {
-                settings: current.settings,
-                origin: {
-                  defaultsVersion: defaults.version,
-                  copiedAt: defaults.updatedAt,
-                },
-                baseline: current.settings,
-              })
-            : current;
+        const goal = openStatus(current.status)
+          ? yield* writeGoal(goalId, goalVersion, {
+              settings: current.settings,
+              origin: {
+                defaultsVersion: defaults.version,
+                copiedAt: defaults.updatedAt,
+              },
+              baseline: current.settings,
+            })
+          : current;
         return { goal, defaults };
       }),
     );

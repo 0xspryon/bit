@@ -207,10 +207,8 @@ export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 export const GoalBriefing = Schema.Struct({
   targetId: Schema.String,
   goalId: Schema.String,
-  /** The goal's short label, or `""` when the operator gave none. */
-  name: Schema.String,
-  /** The objective, in the operator's words. Not settled by any observation below. */
-  description: Schema.String,
+  /** The goal, in the operator's words. Not settled by any observation below. */
+  title: Schema.String,
   /** The graph sequence this briefing was prepared at. Provenance, not a snapshot. */
   preparedAtSequence: Schema.Number,
   /** Every intent under the goal, oldest first, including settled and abandoned ones. */

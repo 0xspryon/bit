@@ -480,8 +480,7 @@ describe("one endpoint, two targets", () => {
             yield* store.openGoal(host, {
               operationId: "op-goal-supervised",
               goalId: "goal-supervised",
-              name: "",
-              description: "Work out what alpha does under load.",
+              title: "Work out what alpha does under load.",
             });
             yield* store.addIntent(host, {
               operationId: "op-intent-supervised",

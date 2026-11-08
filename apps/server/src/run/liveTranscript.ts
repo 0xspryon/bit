@@ -451,10 +451,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         ...base,
         kind: "goal.added",
         headline: "Goal added",
-        // The objective rather than the label: the label is a handle for a list row, and
-        // a transcript is read for what was being attempted. An unnamed goal is the
-        // ordinary case, so the name is not worth a sentence of its own here.
-        body: text(event.payload, "description"),
+        // The goal's title, which is the goal. Events written before `0004` carry the
+        // objective as `description`, so that is read when there is no title.
+        body:
+          text(event.payload, "title") || text(event.payload, "description"),
         outcome: null,
       };
     case "goal.ended": {

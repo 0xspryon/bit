@@ -1059,7 +1059,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
         );
         return {
           goal_id: prepared.briefing.goalId,
-          objective: prepared.briefing.description,
+          objective: prepared.briefing.title,
           rendered: prepared.rendered,
           size_chars: prepared.briefing.sizeChars,
           prepared_at_sequence: prepared.briefing.preparedAtSequence,

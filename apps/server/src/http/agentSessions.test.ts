@@ -69,32 +69,55 @@ describe("a goal conversation", () => {
     });
   });
 
-  test("how a conversation not held ended is its goal's: met completed it, abandoned stopped it, an active goal's did not end (A7 U8b review)", () => {
+  test("how a conversation not held ended is its goal's: completed completed it, ended stopped it, an open goal's did not end (A7 U8b review)", () => {
     const rows = unionAgentSessions(
       sources({
-        goals: (["met", "abandoned", "active", undefined] as const).map(
-          (goalStatus, index) => ({
-            ...GOAL,
-            goalId: `g${String(index)}`,
-            ...(goalStatus === undefined ? {} : { goalStatus }),
-          }),
-        ),
+        goals: (
+          [
+            "completed_met",
+            "completed_not_met",
+            "ended",
+            "running",
+            "paused",
+            undefined,
+          ] as const
+        ).map((goalStatus, index) => ({
+          ...GOAL,
+          goalId: `g${String(index)}`,
+          ...(goalStatus === undefined ? {} : { goalStatus }),
+        })),
       }),
     ).rows;
     expect(rows.map((r) => [r.state, r.outcome, r.resumable])).toEqual([
-      // A message to a met or abandoned goal is refused (`goal_not_active`).
+      // A message to an ended goal is refused (`goal_not_active`).
+      ["dormant", "completed", false],
       ["dormant", "completed", false],
       ["dormant", "stopped", false],
       // Not held — a restart, or a turn it cut short — and a message carries it on.
       ["dormant", null, true],
       ["dormant", null, true],
+      ["dormant", null, true],
     ]);
+  });
+
+  test("a goal that needs the operator puts its conversation under Needs you, live or not", () => {
+    const rows = unionAgentSessions(
+      sources({
+        goals: [
+          { ...GOAL, goalId: "g-quiet", attention: { needed: false } },
+          { ...GOAL, goalId: "g-needs", attention: { needed: true } },
+        ],
+      }),
+    ).rows;
+    const byId = Object.fromEntries(rows.map((row) => [row.subjectId, row]));
+    expect(byId["g-quiet"]?.waiting).toBeNull();
+    expect(byId["g-needs"]?.waiting).toBe("Needs your attention");
   });
 
   test("a live goal conversation has no outcome and nothing to carry on", () => {
     const [row] = unionAgentSessions(
       sources({
-        goals: [{ ...GOAL, goalStatus: "active" }],
+        goals: [{ ...GOAL, goalStatus: "running" }],
         goalLive: () => ({ sessionId: "ses_goal_1", model: "x/y" }),
       }),
     ).rows;

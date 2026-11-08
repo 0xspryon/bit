@@ -250,7 +250,7 @@ export const writeSummaryFormatDatabase = (filename: string): Promise<void> =>
       Effect.gen(function* () {
         yield* migrate;
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
           VALUES ('goal-ratelimit', 'fixture-local',
                   'Can auth rate limits be bypassed?', 1)`;
         yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)

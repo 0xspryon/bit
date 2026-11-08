@@ -74,6 +74,7 @@ import {
   type GoalBriefingView,
   type GoalObservationView,
   type GoalView,
+  goalIsOpen,
   type HarnessInstanceView,
   type IntentView,
   type HostScopeLabel,
@@ -146,7 +147,7 @@ import {
   DEFAULT_AGENT_ID,
   agentById,
   agentView,
-  chainAgentDefinitionViews,
+  BUILT_IN_GOAL_AGENT_DEFINITIONS,
   unknownAgentDetail,
 } from "../agent/registry";
 import { chooseImporterModel } from "../import/importerModel";
@@ -630,8 +631,7 @@ const openableTarget = Effect.fnUntraced(function* (
 const goalView = (goal: StoredGoal): GoalView => ({
   goalId: goal.goalId,
   targetId: goal.targetId,
-  name: goal.name,
-  description: goal.description,
+  title: goal.title,
   status: goal.status,
   createdAt: goal.createdAt,
   endedAt: goal.endedAt,
@@ -644,7 +644,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
   },
   intentStatus: goal.intentStatus,
   pinned: goal.pinned,
-  needsAttention: goal.needsAttention,
+  attention: goal.attention,
   updatedAt: goal.updatedAt,
 });
 
@@ -652,7 +652,6 @@ const goalView = (goal: StoredGoal): GoalView => ({
 const goalDefaultsView = (
   targetId: string,
   saved: StoredGoalDefaults | undefined,
-  briefingCeilingChars: number,
 ): GoalDefaultsView => ({
   targetId,
   settings: saved?.settings ?? builtInGoalSettings(),
@@ -660,15 +659,13 @@ const goalDefaultsView = (
   updatedAt: saved?.updatedAt ?? null,
   updatedBy: saved?.updatedBy ?? null,
   builtIn: builtInGoalSettings(),
-  definitions: chainAgentDefinitionViews(),
-  briefingCeilingChars,
+  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
 });
 
 /** One goal's settings as its Settings tab reads them. */
 const goalSettingsView = (
   stored: StoredGoalSettings,
   defaultsVersion: number,
-  briefingCeilingChars: number,
 ): GoalSettingsView => ({
   goalId: stored.goalId,
   settings: stored.settings,
@@ -676,8 +673,7 @@ const goalSettingsView = (
   origin: stored.origin,
   changedSince: stored.changedSince,
   defaultsVersion,
-  definitions: chainAgentDefinitionViews(),
-  briefingCeilingChars,
+  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
 });
 
 /**
@@ -907,7 +903,7 @@ export const goalRefusal = (
     }
     if (error.reason === "conflict") {
       const goal = yield* store.loadGoal(goalId);
-      if (goal !== undefined && goal.status !== "active") {
+      if (goal !== undefined && !goalIsOpen(goal.status)) {
         return yield* new GoalRefused({
           reason: "already_ended",
           goalId,
@@ -2037,6 +2033,13 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
+      /** The server's briefing ceiling, for the settings pages to show read-only. */
+      briefingCeiling: () =>
+        Effect.succeed({
+          maxChars:
+            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        }),
+
       harnesses: () =>
         Effect.succeed(
           harnesses.instances.map((listing): HarnessInstanceView => ({
@@ -2479,8 +2482,7 @@ const fleetHandlers = HttpApiBuilder.group(
               {
                 operationId: identifier.prefixed("op"),
                 goalId,
-                name: payload.name ?? "",
-                description: payload.description,
+                title: payload.title,
                 settingsFrom: payload.settingsFrom ?? "defaults",
               },
             );
@@ -2520,11 +2522,7 @@ const fleetHandlers = HttpApiBuilder.group(
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
           store.goalDefaults(row.targetId),
         ).pipe(Effect.orDie);
-        return goalDefaultsView(
-          row.targetId,
-          saved,
-          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        );
+        return goalDefaultsView(row.targetId, saved);
       }),
 
       /**
@@ -2545,11 +2543,7 @@ const fleetHandlers = HttpApiBuilder.group(
               .pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalDefaultsView(
-          row.targetId,
-          saved,
-          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        );
+        return goalDefaultsView(row.targetId, saved);
       }),
 
       /** One goal's settings, where they came from and what changed since. */
@@ -2565,11 +2559,7 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(
-          read.goal,
-          read.defaultsVersion,
-          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        );
+        return goalSettingsView(read.goal, read.defaultsVersion);
       }),
 
       /** Saves one goal's settings over the version the edit started from. */
@@ -2589,11 +2579,7 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(
-          read.goal,
-          read.defaultsVersion,
-          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        );
+        return goalSettingsView(read.goal, read.defaultsVersion);
       }),
 
       /** Copies the target's current defaults over one goal's settings. */
@@ -2613,11 +2599,7 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
-        return goalSettingsView(
-          read.goal,
-          read.defaultsVersion,
-          config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        );
+        return goalSettingsView(read.goal, read.defaultsVersion);
       }),
 
       /** One goal's saved settings become the target's goal defaults. */
@@ -2637,16 +2619,8 @@ const fleetHandlers = HttpApiBuilder.group(
           ),
         );
         return {
-          goal: goalSettingsView(
-            saved.goal,
-            saved.defaults.version,
-            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-          ),
-          defaults: goalDefaultsView(
-            row.targetId,
-            saved.defaults,
-            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-          ),
+          goal: goalSettingsView(saved.goal, saved.defaults.version),
+          defaults: goalDefaultsView(row.targetId, saved.defaults),
         };
       }),
 
@@ -2734,6 +2708,46 @@ const fleetHandlers = HttpApiBuilder.group(
         // Idempotent, never fails, and a goal with no session held here closes nothing.
         yield* conversations.close(params.goalId);
         return goalView(ended);
+      }),
+
+      /**
+       * Pauses a running goal or resumes a paused one, as the operator. Paused: no new
+       * planner rounds and no new attempts start (the store's `openRound` and `claimIntent`
+       * refuse them). Nothing running is stopped this slice; the wind-down is slice 6's.
+       */
+      pauseGoal: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* store
+              .setGoalPaused(
+                {
+                  callerScope: operatorScope(row.targetId),
+                  targetId: row.targetId,
+                },
+                params.goalId,
+                payload.paused,
+              )
+              .pipe(
+                Effect.catchTag("MutationError", (error) =>
+                  goalRefusal(store, row.targetId, params.goalId, error),
+                ),
+              );
+            return yield* store.loadGoal(params.goalId);
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (goal === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `goal ${params.goalId} was paused and could not be read back`,
+            ),
+          );
+        }
+        return goalView(goal);
       }),
 
       /** The intents under one goal. A goal another target holds is not found here. */

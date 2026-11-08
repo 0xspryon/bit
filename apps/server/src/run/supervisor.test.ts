@@ -456,8 +456,7 @@ const draft = (
         yield* store.openGoal(host, {
           operationId: `op_${goalId}`,
           goalId,
-          name: "",
-          description: `Work out what ${targetId} does under load.`,
+          title: `Work out what ${targetId} does under load.`,
         });
         yield* store.addIntent(host, {
           operationId: `op_${intentId}`,
@@ -3548,7 +3547,7 @@ describe("running an existing intent", () => {
             {
               operationId: "op-end",
               goalId: before?.goalId ?? "",
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "out of scope",
             },
@@ -3567,7 +3566,7 @@ describe("running an existing intent", () => {
     if (observed.refused._tag === "Failure") {
       expect(observed.refused.failure.reason).toBe("goal_not_active");
       // Names the status, so the operator reads why.
-      expect(observed.refused.failure.detail).toContain("abandoned");
+      expect(observed.refused.failure.detail).toContain("is ended");
     }
     expect(observed.intent?.status).toBe("open");
     expect(observed.counts.attempts).toBe(0);

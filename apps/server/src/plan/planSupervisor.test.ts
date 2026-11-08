@@ -550,8 +550,7 @@ const goal = (
         {
           operationId: `op_${goalId}`,
           goalId,
-          name: "",
-          description: objective,
+          title: objective,
         },
       ),
     ).pipe(Effect.orDie);
@@ -1267,10 +1266,9 @@ describe("the goal's settings", () => {
               ...current.settings,
               plannerChain: [
                 {
-                  agentDefinitionId: MAIN_AGENT_DEFINITION_ID,
-                  harness,
-                  model,
-                  instruction: "",
+                  definitionId: MAIN_AGENT_DEFINITION_ID,
+                  brief: "",
+                  pill: { harness, model, thinking: null },
                 },
               ],
             },
@@ -1381,7 +1379,7 @@ describe("a refused round", () => {
             {
               operationId: "op_end",
               goalId: "goal_one",
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "not worth pursuing",
             },
@@ -1398,7 +1396,7 @@ describe("a refused round", () => {
 
     if (outcome.refused._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.refused.failure).reason).toBe("goal_not_active");
-    expect(planRefused(outcome.refused.failure).detail).toContain("abandoned");
+    expect(planRefused(outcome.refused.failure).detail).toContain("is ended");
     if (outcome.again._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.again.failure).reason).toBe("goal_not_active");
 

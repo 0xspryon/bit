@@ -1287,7 +1287,7 @@ describe("opening a target", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_seed", "acme-corp", "seeded for the counts test", 1],
       );
       database.run(
@@ -2423,17 +2423,15 @@ describe("a target's goals", () => {
 
     const created = await read(
       await create(first, {
-        name: "Auth bypass",
-        description: "  Can the login limiter be bypassed?  ",
+        title: "  Can the login limiter be bypassed?  ",
       }),
     );
     // A resource exists that did not, and the objective was trimmed on the way in.
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
       targetId: first,
-      name: "Auth bypass",
-      description: "Can the login limiter be bypassed?",
-      status: "active",
+      title: "Can the login limiter be bypassed?",
+      status: "running",
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -2454,18 +2452,21 @@ describe("a target's goals", () => {
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(opened.status).toBe(200);
-    expect(opened.body).toMatchObject({ goalId, status: "active" });
+    expect(opened.body).toMatchObject({ goalId, status: "running" });
 
     const ended = await read(
       await signedIn(`/targets/${first}/goals/${goalId}/end`, {
         method: "POST",
-        body: { status: "met", reason: "Shown with 40 rapid requests." },
+        body: {
+          status: "completed_met",
+          reason: "Shown with 40 rapid requests.",
+        },
       }),
     );
     expect(ended.status).toBe(200);
     expect(ended.body).toMatchObject({
       goalId,
-      status: "met",
+      status: "completed_met",
       // The route is the operator's, and the payload had no say in it.
       endedBy: "operator",
       endReason: "Shown with 40 rapid requests.",
@@ -2483,21 +2484,29 @@ describe("a target's goals", () => {
     ]);
   });
 
-  test("a name is optional", async () => {
+  test("a new goal is running, unpinned and needs nothing, and can start from the built-in defaults", async () => {
     const created = await read(
-      await create(first, { description: "Map the unauthenticated surface." }),
+      await create(first, {
+        title: "Map the unauthenticated surface.",
+        settingsFrom: "built_in",
+      }),
     );
     expect(created.status).toBe(201);
-    expect(created.body["name"]).toBe("");
+    expect(created.body).toMatchObject({
+      status: "running",
+      pinned: false,
+      attention: { needed: false, reasons: [] },
+    });
+    expect(created.body["name"]).toBeUndefined();
   });
 
   test("an empty or blank objective is refused before anything is written", async () => {
     const before = await read(await signedIn(`/targets/${second}/goals`));
-    for (const description of ["", "   \n\t "]) {
-      const refused = await create(second, { description });
+    for (const title of ["", "   \n\t "]) {
+      const refused = await create(second, { title });
       expect(refused.status).toBe(400);
     }
-    const missing = await create(second, { name: "no objective" });
+    const missing = await create(second, { description: "no title" });
     expect(missing.status).toBe(400);
 
     const after = await read(await signedIn(`/targets/${second}/goals`));
@@ -2518,7 +2527,7 @@ describe("a target's goals", () => {
 
   test("ending is refused by name the second time, and the first ending stands", async () => {
     const created = await read(
-      await create(first, { description: "Enumerate tenant ids." }),
+      await create(first, { title: "Enumerate tenant ids." }),
     );
     const goalId = String(created.body["goalId"]);
     const end = (status: string, reason: string) =>
@@ -2527,9 +2536,9 @@ describe("a target's goals", () => {
         body: { status, reason },
       });
 
-    expect((await end("abandoned", "out of scope")).status).toBe(200);
+    expect((await end("ended", "out of scope")).status).toBe(200);
     const closedAfterFirst = conversationsClosed.length;
-    const again = await read(await end("met", "never mind"));
+    const again = await read(await end("completed_met", "never mind"));
     expect(again.status).toBe(409);
     // A refused end closes nothing more: only a recorded end does.
     expect(conversationsClosed.length).toBe(closedAfterFirst);
@@ -2538,32 +2547,79 @@ describe("a target's goals", () => {
       reason: "already_ended",
       goalId,
     });
-    expect(String(again.body["detail"])).toContain("already abandoned");
+    expect(String(again.body["detail"])).toContain("already ended");
     expect(String(again.body["detail"])).toContain("operator");
 
     const after = await read(
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(after.body).toMatchObject({
-      status: "abandoned",
+      status: "ended",
       endReason: "out of scope",
     });
   });
 
   test("an end status other than met or abandoned is not accepted", async () => {
     const created = await read(
-      await create(first, { description: "A goal that stays open." }),
+      await create(first, { title: "A goal that stays open." }),
     );
-    const refused = await signedIn(
-      `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
-      { method: "POST", body: { status: "active", reason: "" } },
+    for (const status of ["running", "paused", "completed_not_met"]) {
+      // Open statuses are not endings, and "not met" is the planner's finding.
+      const refused = await signedIn(
+        `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
+        { method: "POST", body: { status, reason: "" } },
+      );
+      expect(refused.status).toBe(400);
+    }
+  });
+
+  test("pause and resume flip a goal between running and paused, and an ended goal refuses both", async () => {
+    const created = await read(
+      await create(first, { title: "Pause me, then carry on." }),
     );
-    expect(refused.status).toBe(400);
+    const goalId = String(created.body["goalId"]);
+    const pause = (paused: boolean) =>
+      signedIn(`/targets/${first}/goals/${goalId}/pause`, {
+        method: "POST",
+        body: { paused },
+      });
+
+    const paused = await read(await pause(true));
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({ goalId, status: "paused" });
+    // Pausing twice is no error: it answers the goal as it is.
+    expect((await read(await pause(true))).body).toMatchObject({
+      status: "paused",
+    });
+    const resumed = await read(await pause(false));
+    expect(resumed.body).toMatchObject({ goalId, status: "running" });
+
+    await signedIn(`/targets/${first}/goals/${goalId}/end`, {
+      method: "POST",
+      body: { status: "ended", reason: "" },
+    });
+    const refused = await read(await pause(true));
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "GoalRefused",
+      reason: "already_ended",
+    });
+    const missing = await signedIn(
+      `/targets/${first}/goals/goal_nobody/pause`,
+      { method: "POST", body: { paused: true } },
+    );
+    expect(missing.status).toBe(404);
+  });
+
+  test("the briefing ceiling is readable, and is the server's configured one", async () => {
+    const ceiling = await read(await signedIn(`/briefing-ceiling`));
+    expect(ceiling.status).toBe(200);
+    expect(ceiling.body).toEqual({ maxChars: SUITE_BRIEFING_CEILING });
   });
 
   test("two targets keep their own goals", async () => {
     const mine = await read(
-      await create(second, { description: "Only the second target has this." }),
+      await create(second, { title: "Only the second target has this." }),
     );
     const secondGoals = await read(await signedIn(`/targets/${second}/goals`));
     const firstGoals = await read(await signedIn(`/targets/${first}/goals`));
@@ -2590,14 +2646,14 @@ describe("a target's goals", () => {
     const crossEnd = await read(
       await signedIn(
         `/targets/${first}/goals/${String(mine.body["goalId"])}/end`,
-        { method: "POST", body: { status: "met", reason: "" } },
+        { method: "POST", body: { status: "completed_met", reason: "" } },
       ),
     );
     expect(crossEnd.status).toBe(404);
     const untouched = await read(
       await signedIn(`/targets/${second}/goals/${String(mine.body["goalId"])}`),
     );
-    expect(untouched.body["status"]).toBe("active");
+    expect(untouched.body["status"]).toBe("running");
   });
 
   test("a goal nobody created is a 404 that names it", async () => {
@@ -2612,7 +2668,7 @@ describe("a target's goals", () => {
     const end = await read(
       await signedIn(`/targets/${first}/goals/goal_nowhere/end`, {
         method: "POST",
-        body: { status: "met", reason: "" },
+        body: { status: "completed_met", reason: "" },
       }),
     );
     expect(end.status).toBe(404);
@@ -2624,12 +2680,12 @@ describe("a target's goals", () => {
       readonly [method: string, path: string, body?: unknown]
     > = [
       ["GET", `/targets/${unknown}/goals`],
-      ["POST", `/targets/${unknown}/goals`, { description: "x" }],
+      ["POST", `/targets/${unknown}/goals`, { title: "x" }],
       ["GET", `/targets/${unknown}/goals/goal_1`],
       [
         "POST",
         `/targets/${unknown}/goals/goal_1/end`,
-        { status: "met", reason: "" },
+        { status: "completed_met", reason: "" },
       ],
     ];
     for (const [method, path, body] of paths) {
@@ -2655,7 +2711,7 @@ describe("a target's goals", () => {
       _tag: "TargetUnavailable",
       reason: "folder_missing",
     });
-    const refusedWrite = await create(gone, { description: "x" });
+    const refusedWrite = await create(gone, { title: "x" });
     expect(refusedWrite.status).toBe(409);
   });
 
@@ -2664,7 +2720,7 @@ describe("a target's goals", () => {
     expect(response.status).toBe(401);
     const write = await call(`/targets/${first}/goals`, {
       method: "POST",
-      body: { description: "x" },
+      body: { title: "x" },
     });
     expect(write.status).toBe(401);
   });
@@ -2683,6 +2739,8 @@ describe("a target's goals", () => {
         .map((row) => row.kind);
       expect(kinds).toContain("goal.added");
       expect(kinds).toContain("goal.ended");
+      expect(kinds).toContain("goal.paused");
+      expect(kinds).toContain("goal.resumed");
     } finally {
       database.close();
     }
@@ -2693,13 +2751,12 @@ describe("what a goal refusal is allowed to claim", () => {
   const stored = (status: StoredGoal["status"]): StoredGoal => ({
     goalId: "goal_x",
     targetId: "t",
-    name: "",
-    description: "d",
+    title: "d",
     status,
     createdAt: 1,
-    endedAt: status === "active" ? null : 2,
-    endedBy: status === "active" ? null : "operator",
-    endReason: status === "active" ? null : "",
+    endedAt: status === "running" ? null : 2,
+    endedBy: status === "running" ? null : "operator",
+    endReason: status === "running" ? null : "",
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
@@ -2711,7 +2768,7 @@ describe("what a goal refusal is allowed to claim", () => {
       abandoned: 0,
     },
     pinned: false,
-    needsAttention: false,
+    attention: { needed: false, reasons: [] },
     updatedAt: 1,
   });
   const storeHolding = (goal: StoredGoal | undefined) => ({
@@ -2724,7 +2781,12 @@ describe("what a goal refusal is allowed to claim", () => {
 
   test("a conflict about a goal that is ended is already_ended", async () => {
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("met")), "t", "goal_x", conflict),
+      goalRefusal(
+        storeHolding(stored("completed_met")),
+        "t",
+        "goal_x",
+        conflict,
+      ),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(JSON.stringify(exit)).toContain("already_ended");
@@ -2734,7 +2796,7 @@ describe("what a goal refusal is allowed to claim", () => {
     // A reused operation id with different input: the store says `conflict`, and the goal
     // is open. Naming that `already_ended` would be a 409 that misdescribes what happened.
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("active")), "t", "goal_x", conflict),
+      goalRefusal(storeHolding(stored("running")), "t", "goal_x", conflict),
     );
     expect(Exit.hasDies(exit)).toBe(true);
     expect(JSON.stringify(exit)).not.toContain("already_ended");
@@ -2791,7 +2853,7 @@ describe("a goal's intents", () => {
     const created = await read(
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
-        body: { description: "Can the login limiter be bypassed?" },
+        body: { title: "Can the login limiter be bypassed?" },
       }),
     );
     return String(created.body["goalId"]);
@@ -3357,8 +3419,7 @@ describe("a goal's planner briefing", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3558,8 +3619,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3739,7 +3799,7 @@ describe("the goal attach route is retired (U13)", () => {
     const goal = await read(
       await signedIn("/targets/attach-gone/goals", {
         method: "POST",
-        body: { name: "Uploads", description: "Read what I send." },
+        body: { title: "Uploads: read what I send." },
       }),
     );
     const form = new FormData();
@@ -4814,7 +4874,7 @@ describe("a target's assets", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_assets", targetId, "seeded for the assets route", 1],
       );
       database.run(
@@ -5520,9 +5580,9 @@ describe("a target's agent sessions", () => {
             ],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Find auth bypasses in the billing API', ?, ?, 'active')`,
-        [`goal_${tag}`, targetId, base, `Billing auth ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}`, targetId, `Billing auth ${tag}`, base],
       );
       database.run(
         `INSERT INTO goal_sessions (
@@ -5574,9 +5634,9 @@ describe("a target's agent sessions", () => {
         [`round_${tag}`, `goal_${tag}`, targetId, `pses_${tag}`, base + 3],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Quiet', ?, ?, 'active')`,
-        [`goal_${tag}_quiet`, targetId, base, `Quiet ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}_quiet`, targetId, `Quiet ${tag}`, base],
       );
       database.run(
         `INSERT INTO planner_lineages (goal_id, harness_session_id, created_at)
@@ -6189,7 +6249,7 @@ describe("a message's files, on the wire (A6 F9)", () => {
     const created = await read(
       await signedIn(`/targets/${TARGET}/goals`, {
         method: "POST",
-        body: { name: "Files", description: "Read what I send." },
+        body: { title: "Files: read what I send." },
       }),
     );
     const goalId = String(created.body["goalId"]);

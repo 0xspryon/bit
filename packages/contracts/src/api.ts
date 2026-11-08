@@ -52,8 +52,9 @@ import {
 import { ConversationContext } from "./conversationContext";
 import { AssetView } from "./asset";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
-import { GoalDraft, GoalEndDraft, GoalView } from "./goal";
+import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
 import {
+  BriefingCeilingView,
   GoalDefaultsView,
   GoalPinDraft,
   GoalSettingsDraft,
@@ -974,9 +975,10 @@ export class GoalNotFound extends Schema.TaggedError<GoalNotFound>()(
 /**
  * A goal change the server will not make.
  *
- * - `already_ended` — the goal is `met` or `abandoned` already. Ending is one-way, so this
- *   is a refusal and never an overwrite; `detail` names the status it holds and who ended
- *   it, which is the sentence a second tab's operator needs to see.
+ * - `already_ended` — the goal has ended already (completed or ended by the operator).
+ *   Ending is one-way, so this is a refusal and never an overwrite; `detail` names the
+ *   status it holds and who ended it, which is the sentence a second tab's operator needs
+ *   to see. Pausing or resuming an ended goal is refused the same way.
  *
  * `409`, like {@link RunRefused}: the request is well formed and the state of the world is
  * what stops it.
@@ -1967,6 +1969,14 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: Schema.Array(HarnessInstanceView),
     }),
     /**
+     * The server's ceiling on a rendered goal briefing, in characters: a fact about the
+     * process, like `harnesses`, read from `@bit/env`. Goal settings show it read-only (A9
+     * H6, A10 T1). Before this route the number appeared only inside a refusal.
+     */
+    HttpApiEndpoint.get("briefingCeiling", "/briefing-ceiling", {
+      success: BriefingCeilingView,
+    }),
+    /**
      * One past attempt's transcript: ours if we kept one, the harness's if we did not.
      *
      * The attempt is under its target in the path because that is where it is recorded —
@@ -2210,6 +2220,22 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: GoalView,
       error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * Pauses a running goal or resumes a paused one: the row's Pause/Resume slot and the
+     * goal page's Pause. Paused means no new planner rounds and no new attempts start;
+     * Resume clears that. Idempotent: pausing a paused goal answers it as it is. An ended
+     * goal is refused as {@link GoalRefused}.
+     */
+    HttpApiEndpoint.post(
+      "pauseGoal",
+      "/targets/:targetId/goals/:goalId/pause",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalPauseDraft,
+        success: GoalView,
+        error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The intents under one goal, oldest first, each with its anchors, status and attempt
      * count.

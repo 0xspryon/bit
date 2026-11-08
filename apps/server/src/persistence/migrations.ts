@@ -1156,30 +1156,67 @@ const goalSessionModelOptions = statements(
  * checks the two agree today, which is the only day they have to.
  */
 export const BUILT_IN_GOAL_SETTINGS_0004 =
-  '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}';
+  '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}';
 
 /**
- * `0004` — goal settings and the target's goal defaults (Goals slice 1).
+ * `0004` — the goal loop's goal record: statuses, a title, settings, and the target's goal
+ * defaults (goal-loop slice 2).
  *
+ * **Statuses.** `goals.status` held `active | met | abandoned`, with `DEFAULT 'active'` and
+ * no check. It now holds A8's five: `running`, `paused`, `completed_met`,
+ * `completed_not_met` and `ended`, with a `CHECK` and `DEFAULT 'running'`. SQLite cannot
+ * change a column's default or add a check to it in place, and rebuilding `goals` is not on
+ * offer either: four tables reference it and `foreign_keys` is on inside the migrator's
+ * transaction, where it cannot be turned off, so a `DROP TABLE goals` would fail on its
+ * implicit delete. So the column is replaced instead: a new `state` column with the check
+ * and default, the old values mapped into it, `status` dropped (its index first) and `state`
+ * renamed to `status`. Mapping: `active` → `running`, `met` → `completed_met`, `abandoned`
+ * → `ended` ("Ended by operator"). An unknown old value maps to `NULL`, which the `NOT NULL`
+ * refuses: the migration fails and rolls back rather than inventing a status. `ended_by` and
+ * `end_reason` are kept as they are — who recorded an ending and why is history, and rows
+ * whose `ended_by` is the retired `goal_agent` keep saying so.
+ *
+ * **A title, and no name or description.** A goal is two or three sentences that are the
+ * goal (A8). The description was the objective, so its words are kept: the title is the
+ * description, with the old short name in front only where the description does not already
+ * contain it (`"<name> — <description>"`), so no words an operator typed are lost. Then
+ * `name` is dropped and `description` renamed to `title`.
+ *
+ * **Settings and pinning.**
  * - **`goal_defaults`**, one row per target and never a goal row, so nothing that reads
  *   goals — counts, the switcher, Agent sessions, the event log — can mistake the defaults
- *   for a goal. `version` starts at 1 on the first save and every save adds one; a save
- *   over a version that is no longer current is refused, which is what keeps two tabs from
- *   overwriting each other. No row means the target has saved none and new goals copy the
- *   built-in record.
+ *   for a goal. `version` starts at 1 on the first save and every save adds one; a save over
+ *   a version that is no longer current is refused. No row means the target has saved none
+ *   and new goals copy the built-in record.
  * - **`goals.settings`**, the goal's own copy, `NOT NULL` with the built-in snapshot as its
- *   default. The default is what every goal that existed before this migration reads as —
- *   a fact about those goals, which were planned on the server's default harness and model
- *   with no approval step — and every insert after it writes the column explicitly.
+ *   default: what every goal that existed before this migration reads as.
  * - **`goals.settings_origin`**, JSON: `"built_in"`, or `{defaultsVersion, copiedAt}` for a
  *   goal that copied a target's defaults. Existing goals are `"built_in"`.
  * - **`goals.settings_baseline`**, the record as it was copied, so the Settings tab can say
  *   which sections changed since without keeping every defaults version forever.
- * - **`goals.settings_version`**, the goal's own edit guard, as `goal_defaults.version` is
- *   the defaults'.
+ * - **`goals.settings_version`**, the goal's own edit guard.
  * - **`goals.pinned`**, the list's pin, per goal.
+ * - **`goals.status_changed_at`**, when the goal was last paused or resumed: a change to the
+ *   goal the list's "Updated" column and its most-recently-updated order must see. Null until
+ *   the first pause.
  */
-const goalSettings = statements(
+const goalLoopGoals = statements(
+  `DROP INDEX goals_target_status_idx`,
+  `ALTER TABLE goals ADD COLUMN state TEXT NOT NULL DEFAULT 'running'
+     CHECK (state IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended'))`,
+  `UPDATE goals SET state = CASE status
+       WHEN 'active' THEN 'running'
+       WHEN 'met' THEN 'completed_met'
+       WHEN 'abandoned' THEN 'ended'
+       ELSE NULL
+     END`,
+  `ALTER TABLE goals DROP COLUMN status`,
+  `ALTER TABLE goals RENAME COLUMN state TO status`,
+  `CREATE INDEX goals_target_status_idx ON goals(target_id, status)`,
+  `UPDATE goals SET description = name || ' — ' || description
+     WHERE trim(name) <> '' AND instr(lower(description), lower(trim(name))) = 0`,
+  `ALTER TABLE goals DROP COLUMN name`,
+  `ALTER TABLE goals RENAME COLUMN description TO title`,
   `CREATE TABLE goal_defaults (
      target_id TEXT PRIMARY KEY,
      settings TEXT NOT NULL,
@@ -1198,6 +1235,7 @@ const goalSettings = statements(
        CHECK (settings_version >= 1)`,
   `ALTER TABLE goals
      ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))`,
+  `ALTER TABLE goals ADD COLUMN status_changed_at INTEGER`,
 );
 
 /**
@@ -1222,7 +1260,7 @@ export const MIGRATIONS: Record<
   "0001_baseline": baseline,
   "0002_import_session_agent": importSessionAgent,
   "0003_goal_session_model_options": goalSessionModelOptions,
-  "0004_goal_settings": goalSettings,
+  "0004_goal_loop_goals": goalLoopGoals,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

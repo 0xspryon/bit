@@ -69,7 +69,7 @@ CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL,
 ## table goal_sessions (on goal_sessions)
 CREATE TABLE goal_sessions ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, opened_at INTEGER NOT NULL, model TEXT , model_options TEXT)
 ## table goals (on goals)
-CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, description TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', ended_at INTEGER, ended_by TEXT, end_reason TEXT , settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)))
+CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER)
 ## table host_scope_labels (on host_scope_labels)
 CREATE TABLE host_scope_labels ( target_id TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (target_id, host), CHECK (state IN ('in', 'out')), CHECK (length(host) > 0) )
 ## table import_sessions (on import_sessions)
@@ -204,19 +204,19 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   target_id TEXT notnull=1 default=- pk=0
 ## columns goals
   created_at INTEGER notnull=1 default=- pk=0
-  description TEXT notnull=1 default=- pk=0
   end_reason TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   ended_by TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
-  name TEXT notnull=1 default='' pk=0
   pinned INTEGER notnull=1 default=0 pk=0
-  settings TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
-  settings_baseline TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null},"plannerChain":[{"agentDefinitionId":"planner","harness":null,"model":null,"instruction":""}],"intentsPerRound":5,"requireApproval":false,"workerDefault":{"harness":null,"model":null},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
+  settings TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
+  settings_baseline TEXT notnull=1 default='{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}' pk=0
   settings_origin TEXT notnull=1 default='"built_in"' pk=0
   settings_version INTEGER notnull=1 default=1 pk=0
-  status TEXT notnull=1 default='active' pk=0
+  status TEXT notnull=1 default='running' pk=0
+  status_changed_at INTEGER notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+  title TEXT notnull=1 default=- pk=0
 ## columns host_scope_labels
   host TEXT notnull=1 default=- pk=2
   reason TEXT notnull=0 default=- pk=0

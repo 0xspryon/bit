@@ -1694,7 +1694,8 @@ const make = Effect.fnUntraced(function* (options?: {
    * operator did not choose.
    *
    * **Single-agent.** Challengers before the main agent are stored and edited, and not run:
-   * running a chain is a later slice.
+   * running a chain is slice 4, which also applies the pill's thinking level — a round has
+   * no model options today, so `main.pill.thinking` is stored and not yet sent.
    */
   const withMainAgent = (
     input: PlanInput,
@@ -1711,8 +1712,10 @@ const make = Effect.fnUntraced(function* (options?: {
         const main = mainAgentOf(stored.settings);
         return {
           ...input,
-          ...(main?.harness == null ? {} : { instanceId: main.harness }),
-          ...(main?.model == null ? {} : { model: main.model }),
+          ...(main?.pill.harness == null
+            ? {}
+            : { instanceId: main.pill.harness }),
+          ...(main?.pill.model == null ? {} : { model: main.pill.model }),
         };
       }),
       Effect.catch((error) =>

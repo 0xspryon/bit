@@ -266,7 +266,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
         kind: "goal",
         goalId: session.goalId,
       };
-      if (session.goalStatus !== "active") {
+      if (session.goalStatus !== "running" && session.goalStatus !== "paused") {
         decided.push({
           subject,
           harnessSessionId: session.harnessSessionId,

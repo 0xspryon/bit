@@ -69,6 +69,7 @@ import {
   type GoalConversationView,
   type GoalTurnAccepted,
   type SteerUrgency,
+  goalIsOpen,
 } from "@bit/contracts";
 import { Context, Effect, Layer, type Duration } from "effect";
 
@@ -678,7 +679,7 @@ const make = Effect.fnUntraced(function* () {
         detail: `no goal ${input.goalId} is recorded in target ${input.targetId}, so there is nothing to talk about`,
       });
     }
-    if (goal.status !== "active") {
+    if (!goalIsOpen(goal.status)) {
       return yield* new GoalConversationRefused({
         reason: "goal_not_active",
         detail: `goal ${input.goalId} is ${goal.status}, so its agent's authority has ended: every write it made would be refused and no planner round can be opened on it. An ended goal is not reopened, and a different conclusion is a new goal.`,
@@ -900,8 +901,7 @@ const make = Effect.fnUntraced(function* () {
               ? assembleGoalOpeningPrompt({
                   goalId: input.goalId,
                   targetName,
-                  name: goal.name,
-                  objective: goal.description,
+                  objective: goal.title,
                   message: input.text,
                 })
               : assembleGoalResumePrompt({ message: input.text }),
@@ -1031,7 +1031,7 @@ const make = Effect.fnUntraced(function* () {
             });
           }
           // `send`'s rule: an ended goal takes no further turn, so nothing would run on it.
-          if (goal.status !== "active") {
+          if (!goalIsOpen(goal.status)) {
             return yield* new ConversationModelRefused({
               reason: "conversation_ended",
               detail: `goal ${input.goalId} is ${goal.status}, so its conversation takes no further turn and there is no model to switch.`,

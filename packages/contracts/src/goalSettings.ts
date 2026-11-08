@@ -1,31 +1,26 @@
 /**
- * A goal's settings, and the target's goal defaults they are copied from.
+ * A goal's settings, and the target's goal defaults they are copied from (A9 H6, A10 T1).
  *
- * **One schema, one validator, one UI component.** {@link GoalSettings} is what a goal
- * holds (`goals.settings`), what a target's defaults hold (`goal_defaults.settings`) and
- * what the settings form edits, and {@link goalSettingsProblems} is the one validator: the
- * schema runs it as its check, so the server refuses what the form would refuse and the
- * form says why in the same words.
+ * **One schema, one validator, one form.** {@link GoalSettings} is what a goal holds
+ * (`goals.settings`), what a target's defaults hold (`goal_defaults.settings`) and what the
+ * settings form edits, and {@link goalSettingsProblems} is the one validator: the schema runs
+ * it as its check, so the server refuses what the form would refuse and the form says why in
+ * the same words.
  *
  * ## Copied on create, never linked
  *
  * A new goal copies the target's defaults (or the built-in ones, {@link builtInGoalSettings})
  * into its own row and stamps where they came from ({@link SettingsOrigin}). Editing the
- * defaults later never changes a goal that already exists, and resolution — built-in, then
- * target defaults, then the goal — happens only at creation.
+ * defaults later never changes a goal that already exists. A goal's own edits apply from its
+ * next planner round: a round that is running keeps the chain it started with.
  *
- * ## Agents are references
+ * ## Agents are references, and where they run is a pill
  *
- * A chain entry names its agent definition by id ({@link ChainAgent.agentDefinitionId}).
- * The definitions are the server's; a settings record naming one the server no longer
- * defines is kept as it is and flagged ({@link missingAgentDefinitions}), never dropped and
- * never a failure to create a goal.
- *
- * ## The harness and the model
- *
- * {@link AgentChoice} names a harness *instance* id and a model id, each `null` for "the
- * server's default": a target's defaults outlive any one harness configuration, so the
- * built-in record names no harness at all rather than one this server happens to have.
+ * A chain entry names its agent definition by id ({@link ChainAgent.definitionId}) — the
+ * words it is given — and carries one {@link ModelPill}: the harness, the model and the
+ * thinking level it runs on, the `oc › openai/gpt-5.6-sol › high` chip. Each part is `null`
+ * for "the server's default": a target's defaults outlive any one harness configuration, so
+ * the built-in record names no harness at all rather than one this server happens to have.
  *
  * Browser-safe: Effect Schema only. No server, Bun, Node or persistence imports.
  */
@@ -36,66 +31,116 @@ const EpochMillis = Schema.Finite.annotate({
   description: "Epoch milliseconds.",
 });
 
-/** The main agent's definition id: the planner, always last in a chain. */
-export const MAIN_AGENT_DEFINITION_ID = "planner";
-/** The definition a challenger added from the form starts as. */
+/** The main agent's definition id: the planner's last stage, which promotes the round. */
+export const MAIN_AGENT_DEFINITION_ID = "main-agent";
+/** The built-in challenger definition. Custom ones (a later slice) are `challenger-…`. */
 export const CHALLENGER_DEFINITION_ID = "challenger";
+/** The built-in worker definition. Custom ones (a later slice) are `worker-…`. */
+export const WORKER_DEFINITION_ID = "worker";
+/** The goal agent's definition: the goal chat's agent. */
+export const GOAL_AGENT_DEFINITION_ID = "goal-agent";
 
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
-/** The longest instruction a challenger takes, in characters: one line to a paragraph. */
-export const MAX_INSTRUCTION_CHARS = 2000;
+/** The longest one-line brief a challenger takes, in characters. */
+export const MAX_BRIEF_CHARS = 300;
 export const MIN_INTENTS_PER_ROUND = 1;
 export const MAX_INTENTS_PER_ROUND = 50;
 export const MIN_CONCURRENT = 1;
 export const MAX_CONCURRENT = 20;
+/** "End as not met after N rounds": at least one. */
+export const MIN_NOT_MET_ROUNDS = 1;
+export const MAX_NOT_MET_ROUNDS = 20;
+/** The built-in "End as not met after" value. */
+export const DEFAULT_NOT_MET_ROUNDS = 2;
 
-/** A harness instance and a model in it; `null` is "the server's default" for either. */
-export const AgentChoice = Schema.Struct({
+/**
+ * Where an agent runs: a harness instance, a model in it and a thinking level, each `null`
+ * for "the server's default". The `harness › model › thinking` pill (A6, A9, A10).
+ *
+ * `thinking` is the value of the model's one reasoning option (`effort` on Claude Code,
+ * `variant` on OpenCode): `low`, `medium`, `high`, `max`, or whatever levels that harness
+ * offers. Stored as the harness's own id, never a display label.
+ */
+export const ModelPill = Schema.Struct({
   harness: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  thinking: Schema.NullOr(Schema.String),
 });
-export type AgentChoice = typeof AgentChoice.Type;
+export type ModelPill = typeof ModelPill.Type;
+
+/** The server's default harness, model and thinking level. */
+export const defaultModelPill = (): ModelPill => ({
+  harness: null,
+  model: null,
+  thinking: null,
+});
 
 /** One agent in a planner chain: a challenger, or the main agent last. */
 export const ChainAgent = Schema.Struct({
   /** The agent definition, by id. The main agent's is {@link MAIN_AGENT_DEFINITION_ID}. */
-  agentDefinitionId: Schema.String,
-  harness: Schema.NullOr(Schema.String),
-  model: Schema.NullOr(Schema.String),
-  /** What this agent is asked to do. The main agent's is empty: its prompt is the round's. */
-  instruction: Schema.String,
+  definitionId: Schema.String,
+  /** A challenger's one-line brief, on top of its definition. The main agent's is empty. */
+  brief: Schema.String,
+  pill: ModelPill,
 });
 export type ChainAgent = typeof ChainAgent.Type;
 
-/** What the first agent of each planner round is given. */
+/** The worker an intent runs when the main agent chose none for it. */
+export const WorkerChoice = Schema.Struct({
+  definitionId: Schema.String,
+  pill: ModelPill,
+});
+export type WorkerChoice = typeof WorkerChoice.Type;
+
+/** What every stage of each planner round is given. */
 export const BriefingSettings = Schema.Struct({
+  /** Observations recorded under the goal. */
   observations: Schema.Boolean,
+  /** Completed and rejected intents, with their conditions. */
   closedIntents: Schema.Boolean,
+  /** Summaries of every worker attempt. */
   attemptSummaries: Schema.Boolean,
 });
 export type BriefingSettings = typeof BriefingSettings.Type;
 
 const GoalSettingsFields = Schema.Struct({
-  /** Preselects the harness and model of a goal chat's first message. */
-  goalAgent: AgentChoice,
+  /** Preselected in a new goal's chat; each goal changes it there (T1, not on H6). */
+  goalAgent: ModelPill,
   /** Challengers in order, then the main agent, always last. */
   plannerChain: Schema.Array(ChainAgent),
+  /** How many intents the main agent may promote from one round. */
   intentsPerRound: Schema.Finite,
+  /** On: every promoted intent arrives as Proposed and waits for Approve. */
   requireApproval: Schema.Boolean,
-  /** The worker a run uses when nothing chose one for its intent. */
-  workerDefault: AgentChoice,
+  /**
+   * End as not met after this many rounds in a row where the whole chain finds nothing new.
+   * Stored now; the planner chain that counts those rounds is a later slice.
+   */
+  endAsNotMetAfter: Schema.Finite,
+  defaultWorker: WorkerChoice,
   briefing: BriefingSettings,
+  /** Start the next planner round when running intents settle. */
   planAutomatically: Schema.Boolean,
+  /** Run at most this many intents at once. */
   maxConcurrent: Schema.Finite,
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
 
+/** Whether a definition id names a challenger: the built-in, or a custom `challenger-…`. */
+export const isChallengerDefinition = (id: string): boolean =>
+  id === CHALLENGER_DEFINITION_ID ||
+  id.startsWith(`${CHALLENGER_DEFINITION_ID}-`);
+
+/** Whether a definition id names a worker: the built-in, or a custom `worker-…`. */
+export const isWorkerDefinition = (id: string): boolean =>
+  id === WORKER_DEFINITION_ID || id.startsWith(`${WORKER_DEFINITION_ID}-`);
+
 /**
  * Everything wrong with a settings record, as sentences. Empty means valid.
  *
- * **The one validator.** {@link GoalSettings} runs it as its check, the server's decode of
- * a save is therefore this function, and the form calls it to say the same sentences before
+ * **The one validator.** {@link GoalSettings} runs it as its check, the server's decode of a
+ * save is therefore this function, and the form calls it to say the same sentences before
  * anything is sent.
  */
 export const goalSettingsProblems = (
@@ -106,15 +151,15 @@ export const goalSettingsProblems = (
   const last = chain.at(-1);
   if (last === undefined) {
     problems.push("The planner chain needs its main agent.");
-  } else if (last.agentDefinitionId !== MAIN_AGENT_DEFINITION_ID) {
+  } else if (last.definitionId !== MAIN_AGENT_DEFINITION_ID) {
     problems.push(
       "The main agent must be the last agent in the planner chain.",
     );
   }
-  const mains = chain.filter(
-    (agent) => agent.agentDefinitionId === MAIN_AGENT_DEFINITION_ID,
-  ).length;
-  if (mains > 1) {
+  if (
+    chain.filter((agent) => agent.definitionId === MAIN_AGENT_DEFINITION_ID)
+      .length > 1
+  ) {
     problems.push("A planner chain has exactly one main agent.");
   }
   if (chain.length - 1 > MAX_CHALLENGERS) {
@@ -122,16 +167,27 @@ export const goalSettingsProblems = (
       `A planner chain holds at most ${String(MAX_CHALLENGERS)} challengers.`,
     );
   }
-  chain.forEach((agent, index) => {
-    if (agent.agentDefinitionId.trim() === "") {
-      problems.push(`Agent ${String(index + 1)} names no agent definition.`);
+  chain.slice(0, -1).forEach((agent, index) => {
+    const name = `Challenger ${String(index + 1)}`;
+    if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
+    if (!isChallengerDefinition(agent.definitionId)) {
+      problems.push(`${name} names no challenger definition.`);
     }
-    if (agent.instruction.length > MAX_INSTRUCTION_CHARS) {
+    if (/[\r\n]/.test(agent.brief)) {
+      problems.push(`${name}'s brief is one line.`);
+    }
+    if (agent.brief.length > MAX_BRIEF_CHARS) {
       problems.push(
-        `Agent ${String(index + 1)}'s instruction is over ${String(MAX_INSTRUCTION_CHARS)} characters.`,
+        `${name}'s brief is over ${String(MAX_BRIEF_CHARS)} characters.`,
       );
     }
   });
+  if (last?.definitionId === MAIN_AGENT_DEFINITION_ID && last.brief !== "") {
+    problems.push("The main agent takes no brief: its brief is the round's.");
+  }
+  if (!isWorkerDefinition(settings.defaultWorker.definitionId)) {
+    problems.push("The default worker names no worker definition.");
+  }
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
@@ -143,6 +199,13 @@ export const goalSettingsProblems = (
   ) {
     problems.push(
       `Intents per round is a whole number from ${String(MIN_INTENTS_PER_ROUND)} to ${String(MAX_INTENTS_PER_ROUND)}.`,
+    );
+  }
+  if (
+    !whole(settings.endAsNotMetAfter, MIN_NOT_MET_ROUNDS, MAX_NOT_MET_ROUNDS)
+  ) {
+    problems.push(
+      `End as not met after is a whole number of rounds from ${String(MIN_NOT_MET_ROUNDS)} to ${String(MAX_NOT_MET_ROUNDS)}.`,
     );
   }
   if (!whole(settings.maxConcurrent, MIN_CONCURRENT, MAX_CONCURRENT)) {
@@ -162,7 +225,7 @@ export const GoalSettings = GoalSettingsFields.check(
 );
 export type GoalSettings = typeof GoalSettings.Type;
 
-/** The main agent of a chain: the last entry, which validation guarantees is the planner. */
+/** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
 export const mainAgentOf = (settings: GoalSettings): ChainAgent | undefined =>
   settings.plannerChain.at(-1);
 
@@ -170,13 +233,29 @@ export const mainAgentOf = (settings: GoalSettings): ChainAgent | undefined =>
 export const challengersOf = (settings: GoalSettings): readonly ChainAgent[] =>
   settings.plannerChain.slice(0, -1);
 
+/** The main agent's chain entry on the server's defaults. */
+export const builtInMainAgent = (): ChainAgent => ({
+  definitionId: MAIN_AGENT_DEFINITION_ID,
+  brief: "",
+  pill: defaultModelPill(),
+});
+
+/** A challenger as "Add challenger" makes it: the built-in definition, no brief yet. */
+export const newChallenger = (
+  pill: ModelPill = defaultModelPill(),
+): ChainAgent => ({
+  definitionId: CHALLENGER_DEFINITION_ID,
+  brief: "",
+  pill,
+});
+
 /**
  * The built-in defaults: the main agent alone on the server's default harness and model.
  *
- * Every value describes what this build does when nothing is configured, rather than what a
- * later build will: intents arrive `open` (no approval step), nothing plans on its own, and
- * one run goes at a time per target. Five intents per round is the planner's own default
- * budget (`DEFAULT_ROUND_BUDGET`).
+ * Every value describes what this build does when nothing is configured: intents arrive
+ * `open` (no approval step), nothing plans on its own, and one run goes at a time. Five
+ * intents per round is the planner's own default budget (`DEFAULT_ROUND_BUDGET`); two
+ * empty rounds in a row is the operator's default for "End as not met".
  *
  * What a target with no defaults of its own copies, what "Start from built-in defaults"
  * copies, and what "Reset to built-in defaults" puts back. Migration `0004` writes a literal
@@ -184,18 +263,15 @@ export const challengersOf = (settings: GoalSettings): readonly ChainAgent[] =>
  * frozen there, so changing this function changes new goals only.
  */
 export const builtInGoalSettings = (): GoalSettings => ({
-  goalAgent: { harness: null, model: null },
-  plannerChain: [
-    {
-      agentDefinitionId: MAIN_AGENT_DEFINITION_ID,
-      harness: null,
-      model: null,
-      instruction: "",
-    },
-  ],
+  goalAgent: defaultModelPill(),
+  plannerChain: [builtInMainAgent()],
   intentsPerRound: 5,
   requireApproval: false,
-  workerDefault: { harness: null, model: null },
+  endAsNotMetAfter: DEFAULT_NOT_MET_ROUNDS,
+  defaultWorker: {
+    definitionId: WORKER_DEFINITION_ID,
+    pill: defaultModelPill(),
+  },
   briefing: {
     observations: true,
     closedIntents: true,
@@ -204,6 +280,29 @@ export const builtInGoalSettings = (): GoalSettings => ({
   planAutomatically: false,
   maxConcurrent: 1,
 });
+
+/**
+ * The chain entries that share a model with another entry, by index. "Same model as the
+ * main agent — a second look from the same model adds little" (H6): both rows are marked.
+ *
+ * `resolve` turns a pill into the model it will actually run on, so a pill on the server's
+ * default compares as that default. Without it, an unset model compares by its harness.
+ */
+export const sameModelIndices = (
+  chain: readonly ChainAgent[],
+  resolve: (pill: ModelPill) => string = (pill) =>
+    pill.model ?? `default:${pill.harness ?? ""}`,
+): ReadonlyMap<number, readonly number[]> => {
+  const keys = chain.map((agent) => resolve(agent.pill));
+  const shared = new Map<number, readonly number[]>();
+  keys.forEach((key, index) => {
+    const others = keys.flatMap((other, at) =>
+      at !== index && other === key ? [at] : [],
+    );
+    if (others.length > 0) shared.set(index, others);
+  });
+  return shared;
+};
 
 /** Where a goal's settings came from. Stamped at creation, and again by a reset. */
 export const SettingsOrigin = Schema.Union([
@@ -218,8 +317,8 @@ export const SettingsOrigin = Schema.Union([
 export type SettingsOrigin = typeof SettingsOrigin.Type;
 
 /**
- * The parts of a settings record, as the form groups them and the defaults strip names
- * what changed ("changed since: planner chain").
+ * The parts of a settings record, as the form groups them and the defaults strip names what
+ * changed ("changed since: planner chain").
  */
 export const GoalSettingsSection = Schema.Literals([
   "goal_agent",
@@ -241,9 +340,13 @@ const sectionValue = (
     case "planner_chain":
       return settings.plannerChain;
     case "planner":
-      return [settings.intentsPerRound, settings.requireApproval];
+      return [
+        settings.intentsPerRound,
+        settings.requireApproval,
+        settings.endAsNotMetAfter,
+      ];
     case "workers":
-      return settings.workerDefault;
+      return settings.defaultWorker;
     case "briefing":
       return settings.briefing;
     case "running":
@@ -280,37 +383,45 @@ export const sectionLabel = (section: GoalSettingsSection): string => {
   }
 };
 
-/** An agent definition a chain may name, as the browser sees it. */
-export const ChainAgentDefinitionView = Schema.Struct({
+/** What kind of agent a definition is for. */
+export const AgentDefinitionRole = Schema.Literals([
+  "challenger",
+  "main",
+  "worker",
+  "goal",
+]);
+export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
+
+/** An agent definition a settings record may name, as the browser sees it. */
+export const AgentDefinitionView = Schema.Struct({
   id: Schema.String,
-  /** Its name on the pill: "Challenger". */
-  label: Schema.String,
-  /** True for the main agent's definition, which only the last chain entry uses. */
-  main: Schema.Boolean,
+  role: AgentDefinitionRole,
+  /** What the definition does, for the challenger menu: the only place it shows. */
+  description: Schema.String,
+  /** Built into bit, as opposed to a target's own (a later slice). */
+  builtIn: Schema.Boolean,
 });
-export type ChainAgentDefinitionView = typeof ChainAgentDefinitionView.Type;
+export type AgentDefinitionView = typeof AgentDefinitionView.Type;
 
 /**
- * The definition ids a settings record names that the server does not define, once each,
- * in chain order. Empty when every reference resolves.
+ * The definition ids a settings record names that the server does not define, once each, in
+ * chain order and then the worker. Empty when every reference resolves.
  */
 export const missingAgentDefinitions = (
   settings: GoalSettings,
-  definitions: readonly ChainAgentDefinitionView[],
+  definitions: readonly AgentDefinitionView[],
 ): readonly string[] => {
   const known = new Set(definitions.map((definition) => definition.id));
-  const missing: string[] = [];
-  for (const agent of settings.plannerChain) {
-    if (!known.has(agent.agentDefinitionId)) {
-      if (!missing.includes(agent.agentDefinitionId)) {
-        missing.push(agent.agentDefinitionId);
-      }
-    }
-  }
-  return missing;
+  const named = [
+    ...settings.plannerChain.map((agent) => agent.definitionId),
+    settings.defaultWorker.definitionId,
+  ];
+  return named.filter(
+    (id, index) => !known.has(id) && named.indexOf(id) === index,
+  );
 };
 
-/** A target's goal defaults, as the defaults page reads them. */
+/** A target's goal defaults, as Target settings › Goal defaults reads them. */
 export const GoalDefaultsView = Schema.Struct({
   targetId: Schema.String,
   /** What a new goal copies: the target's saved defaults, or the built-in ones. */
@@ -323,13 +434,8 @@ export const GoalDefaultsView = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
   /** The built-in record, for "Reset to built-in defaults". */
   builtIn: GoalSettings,
-  /** The definitions a chain can name, in the pill's order. */
-  definitions: Schema.Array(ChainAgentDefinitionView),
-  /**
-   * The app-wide ceiling on a rendered goal briefing, in characters: the server's configured
-   * `GOAL_BRIEFING_MAX_CHARS`. Shown by the Briefing section, never set there.
-   */
-  briefingCeilingChars: Schema.Int,
+  /** The definitions a record can name. */
+  definitions: Schema.Array(AgentDefinitionView),
 });
 export type GoalDefaultsView = typeof GoalDefaultsView.Type;
 
@@ -344,9 +450,7 @@ export const GoalSettingsView = Schema.Struct({
   changedSince: Schema.Array(GoalSettingsSection),
   /** The target's defaults version now, so the strip can say the goal is behind them. */
   defaultsVersion: Schema.Int,
-  definitions: Schema.Array(ChainAgentDefinitionView),
-  /** See {@link GoalDefaultsView.briefingCeilingChars}. */
-  briefingCeilingChars: Schema.Int,
+  definitions: Schema.Array(AgentDefinitionView),
 });
 export type GoalSettingsView = typeof GoalSettingsView.Type;
 
@@ -387,3 +491,12 @@ export type GoalSettingsSource = typeof GoalSettingsSource.Type;
 /** Pins a goal to the top of the list, or unpins it. */
 export const GoalPinDraft = Schema.Struct({ pinned: Schema.Boolean });
 export type GoalPinDraft = typeof GoalPinDraft.Type;
+
+/**
+ * The server's ceiling on a rendered goal briefing, in characters (`GOAL_BRIEFING_MAX_CHARS`
+ * in `@bit/env`). Shown read-only by H6 and T1: a briefing over it is refused, never cut.
+ */
+export const BriefingCeilingView = Schema.Struct({
+  maxChars: Schema.Int,
+});
+export type BriefingCeilingView = typeof BriefingCeilingView.Type;

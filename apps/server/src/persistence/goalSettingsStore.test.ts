@@ -28,7 +28,7 @@ import { SqlClient } from "effect/sql";
 
 import { SettingsConflict } from "./goalSettingsStore";
 import { sqliteLayer } from "./sql";
-import { ObservationStore, goalNeedsAttention } from "./store";
+import { ObservationStore, goalAttention } from "./store";
 
 type Store = ObservationStore["Service"];
 
@@ -75,22 +75,24 @@ const open = (
   store.openGoal(HOST, {
     operationId: `op-${goalId}`,
     goalId,
-    name: "",
-    description: "Check that a coupon can be applied only once per order",
+    title: "Check that a coupon can be applied only once per order",
     ...(settingsFrom === undefined ? {} : { settingsFrom }),
   });
 
 /** The built-in record with one challenger before the main agent, on a named model. */
-const withChallenger = (instruction: string): GoalSettingsType => {
+const withChallenger = (brief: string): GoalSettingsType => {
   const base = builtInGoalSettings();
   return {
     ...base,
     plannerChain: [
       {
-        agentDefinitionId: CHALLENGER_DEFINITION_ID,
-        harness: "opencode",
-        model: "openai/gpt-5.6-sol",
-        instruction,
+        definitionId: CHALLENGER_DEFINITION_ID,
+        brief,
+        pill: {
+          harness: "opencode",
+          model: "openai/gpt-5.6-sol",
+          thinking: "high",
+        },
       },
       ...base.plannerChain,
     ],
@@ -136,7 +138,7 @@ describe("a new goal's settings", () => {
       }),
     );
     expect(outcome.saved.version).toBe(1);
-    expect(outcome.copied.settings.plannerChain[0]?.instruction).toBe(
+    expect(outcome.copied.settings.plannerChain[0]?.brief).toBe(
       "Look for a second way to reach the discount.",
     );
     expect(outcome.copied.origin).toMatchObject({ defaultsVersion: 1 });
@@ -177,9 +179,7 @@ describe("the version guard", () => {
       current: 1,
     });
     expect(outcome.current?.version).toBe(1);
-    expect(outcome.current?.settings.plannerChain[0]?.instruction).toBe(
-      "first tab",
-    );
+    expect(outcome.current?.settings.plannerChain[0]?.brief).toBe("first tab");
   });
 
   test("a goal's save bumps its version, reports what changed, and a stale one is refused", async () => {
@@ -214,7 +214,7 @@ describe("the version guard", () => {
         yield* store.endGoal(HOST, {
           operationId: "op-end",
           goalId: "g1",
-          status: "abandoned",
+          status: "ended",
           endedBy: "operator",
           reason: "",
         });
@@ -248,7 +248,7 @@ describe("reset and save as defaults", () => {
       }),
     );
     expect(read.version).toBe(3);
-    expect(read.settings.plannerChain[0]?.instruction).toBe("the team's");
+    expect(read.settings.plannerChain[0]?.brief).toBe("the team's");
     expect(read.origin).toMatchObject({ defaultsVersion: 1 });
     expect(read.changedSince).toEqual([]);
   });
@@ -276,7 +276,7 @@ describe("reset and save as defaults", () => {
     expect(outcome.both.defaults.version).toBe(1);
     expect(outcome.both.goal.origin).toMatchObject({ defaultsVersion: 1 });
     expect(outcome.both.goal.changedSince).toEqual([]);
-    expect(outcome.second.settings.plannerChain[0]?.instruction).toBe(
+    expect(outcome.second.settings.plannerChain[0]?.brief).toBe(
       "worth sharing",
     );
     expect(outcome.stale).toMatchObject({
@@ -318,7 +318,7 @@ describe("the target's event log", () => {
 });
 
 describe("the list's facts", () => {
-  test("needs attention is more than half of the open intents proposed, and never for an ended goal", () => {
+  test("needs attention is more than half of the open intents proposed, and only on a running goal", () => {
     const counts = (proposed: number, open: number, claimed: number) => ({
       proposed,
       open,
@@ -326,11 +326,20 @@ describe("the list's facts", () => {
       answered: 4,
       abandoned: 4,
     });
-    expect(goalNeedsAttention("active", counts(0, 0, 0))).toBe(false);
-    expect(goalNeedsAttention("active", counts(1, 1, 0))).toBe(false);
-    expect(goalNeedsAttention("active", counts(2, 1, 0))).toBe(true);
-    expect(goalNeedsAttention("active", counts(2, 1, 1))).toBe(false);
-    expect(goalNeedsAttention("met", counts(3, 0, 0))).toBe(false);
+    const needed = (
+      status: Parameters<typeof goalAttention>[0],
+      c: ReturnType<typeof counts>,
+    ) => goalAttention(status, c).needed;
+    expect(needed("running", counts(0, 0, 0))).toBe(false);
+    expect(needed("running", counts(1, 1, 0))).toBe(false);
+    expect(needed("running", counts(2, 1, 0))).toBe(true);
+    expect(goalAttention("running", counts(2, 1, 0)).reasons).toEqual([
+      "approvals",
+    ]);
+    expect(needed("running", counts(2, 1, 1))).toBe(false);
+    expect(needed("paused", counts(3, 0, 0))).toBe(false);
+    expect(needed("completed_met", counts(3, 0, 0))).toBe(false);
+    expect(needed("ended", counts(3, 0, 0))).toBe(false);
   });
 
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
@@ -356,7 +365,7 @@ describe("the list's facts", () => {
       answered: 0,
       abandoned: 0,
     });
-    expect(outcome.before?.needsAttention).toBe(true);
+    expect(outcome.before?.attention.needed).toBe(true);
     expect(outcome.before?.pinned).toBe(false);
     expect(outcome.before?.updatedAt).toBe(9000000000000);
     expect(outcome.pinned).toBe(true);
@@ -376,10 +385,9 @@ describe("the one validator", () => {
       plannerChain: [
         ...base.plannerChain,
         {
-          agentDefinitionId: CHALLENGER_DEFINITION_ID,
-          harness: null,
-          model: null,
-          instruction: "after the main agent",
+          definitionId: CHALLENGER_DEFINITION_ID,
+          brief: "after the main agent",
+          pill: { harness: null, model: null, thinking: null },
         },
       ],
     };
@@ -387,5 +395,112 @@ describe("the one validator", () => {
     expect(decode({ ...base, plannerChain: [] })._tag).toBe("Failure");
     expect(decode({ ...base, intentsPerRound: 0 })._tag).toBe("Failure");
     expect(decode({ ...base, maxConcurrent: 2.5 })._tag).toBe("Failure");
+    expect(decode({ ...base, endAsNotMetAfter: 0 })._tag).toBe("Failure");
+    expect(decode({ ...base, endAsNotMetAfter: 1 })._tag).toBe("Success");
+  });
+
+  test("a challenger's brief is one line, and its definition is a challenger's", () => {
+    const chain = (brief: string, definitionId = CHALLENGER_DEFINITION_ID) => {
+      const base = builtInGoalSettings();
+      return {
+        ...base,
+        plannerChain: [
+          {
+            definitionId,
+            brief,
+            pill: { harness: null, model: null, thinking: null },
+          },
+          ...base.plannerChain,
+        ],
+      };
+    };
+    expect(decode(chain("One line."))._tag).toBe("Success");
+    expect(decode(chain("Two\nlines."))._tag).toBe("Failure");
+    expect(decode(chain("x", "challenger-boundary"))._tag).toBe("Success");
+    expect(decode(chain("x", "worker"))._tag).toBe("Failure");
+    const base = builtInGoalSettings();
+    expect(
+      decode({
+        ...base,
+        defaultWorker: { ...base.defaultWorker, definitionId: "challenger" },
+      })._tag,
+    ).toBe("Failure");
+  });
+});
+
+describe("pause and resume", () => {
+  test("a running goal pauses and resumes, each change logged once, and an ended goal refuses both", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        const paused = yield* store.setGoalPaused(HOST, "g1", true);
+        const again = yield* store.setGoalPaused(HOST, "g1", true);
+        const whilePaused = yield* store.loadGoal("g1");
+        const resumed = yield* store.setGoalPaused(HOST, "g1", false);
+        const afterResume = yield* store.loadGoal("g1");
+        yield* store.endGoal(HOST, {
+          operationId: "op-end",
+          goalId: "g1",
+          status: "ended",
+          endedBy: "operator",
+          reason: "",
+        });
+        const refused = yield* failureOf(store.setGoalPaused(HOST, "g1", true));
+        const missing = yield* failureOf(
+          store.setGoalPaused(HOST, "nope", true),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        const kinds = yield* sql<{
+          kind: string;
+        }>`SELECT kind FROM events ORDER BY sequence`;
+        return {
+          paused,
+          again,
+          whilePaused,
+          resumed,
+          afterResume,
+          refused,
+          missing,
+          kinds: kinds.map((row) => row.kind),
+        };
+      }),
+    );
+    expect(outcome.paused).toEqual({ changed: true });
+    expect(outcome.again).toEqual({ changed: false });
+    expect(outcome.whilePaused?.status).toBe("paused");
+    expect(outcome.resumed).toEqual({ changed: true });
+    expect(outcome.afterResume?.status).toBe("running");
+    expect(outcome.refused).toMatchObject({ reason: "conflict" });
+    expect(outcome.missing).toMatchObject({ reason: "invalid" });
+    expect(outcome.kinds).toEqual([
+      "goal.added",
+      "goal.paused",
+      "goal.resumed",
+      "goal.ended",
+    ]);
+  });
+
+  test("a paused goal takes settings changes, and its intents are not claimed", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+          VALUES ('i1', 'g1', ${TARGET}, 'Does a second checkout reuse the coupon?', 1, 'open')`;
+        yield* store.setGoalPaused(HOST, "g1", true);
+        const saved = yield* store.saveGoalSettings(
+          "g1",
+          withChallenger("x"),
+          1,
+        );
+        const claim = yield* failureOf(store.claimIntent(HOST, "i1", "att-1"));
+        return { saved, claim };
+      }),
+    );
+    expect(outcome.saved.version).toBe(2);
+    expect(outcome.claim).toMatchObject({ reason: "goal_not_active" });
+    expect(String((outcome.claim as { detail: string }).detail)).toContain(
+      "paused",
+    );
   });
 });

@@ -119,25 +119,20 @@ export const GOAL_ATTACHMENT_RULE: readonly string[] = [
 /**
  * The opening framing, above the operator's first message.
  *
- * `objective` is the goal's own `description` — the operator's words for what they are
- * trying to establish — and `name` is the short label, which is often empty. Both are
- * included rather than one, because the label is what the operator calls the goal in
- * conversation and the objective is what the goal *is*.
+ * `objective` is the goal's title — the operator's two or three sentences saying what they
+ * are trying to establish. A goal has no separate name: the title is the goal.
 
  */
 export const goalAgentPreamble = (input: {
   readonly goalId: string;
   readonly targetName: string;
-  readonly name: string;
   readonly objective: string;
 }): readonly string[] => [
   `You are the goal agent in bit, a security-testing tool. You are talking to the`,
   `operator — a person — about one goal, and this conversation is the surface they`,
   `opened to work it.`,
   ``,
-  `THE TARGET is '${input.targetName}'. THE GOAL is ${input.goalId}${
-    input.name === "" ? "" : `, which they call "${input.name}"`
-  }.`,
+  `THE TARGET is '${input.targetName}'. THE GOAL is ${input.goalId}.`,
   `Its objective, in their words:`,
   ``,
   input.objective,
@@ -212,7 +207,6 @@ export const goalAgentPreamble = (input: {
 export const assembleGoalOpeningPrompt = (input: {
   readonly goalId: string;
   readonly targetName: string;
-  readonly name: string;
   readonly objective: string;
   readonly message: string;
 }): string => [...goalAgentPreamble(input), input.message].join("\n");
