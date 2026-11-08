@@ -597,7 +597,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         ...base,
         kind: "plan.round.steered",
         headline: "Planner round steered",
-        body: `The goal agent steered ${round}. ${timing} The directive itself is not recorded; what the round does next is below.`,
+        body:
+          queued === true
+            ? `The goal agent steered ${round}. ${timing} Its words are kept with the round's steers; what the round does next is below.`
+            : `The goal agent steered ${round}. ${timing} A directive steered straight into a working main agent is not stored; what the round does next is below.`,
         outcome: null,
       };
     }
@@ -626,6 +629,63 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         headline: "Steer not delivered",
         body: `The goal agent's steer for ${round} was not delivered: ${why}. It said: “${directive}” It was not moved to a later round; send it again if it still matters.`,
         outcome: null,
+      };
+    }
+    case "plan.question.asked": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.asked",
+        headline: "Question for you",
+        body: `The planner asked you question #${String(number)}: “${text(event.payload, "question")}” It holds nothing back; answer it from the goal's Overview.`,
+        outcome: null,
+      };
+    }
+    case "plan.question.answered": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.answered",
+        headline: "Answer recorded",
+        body: `The answer to the planner's question #${String(number)} was recorded: “${text(event.payload, "answer")}” Later rounds read it as settled; you can Reopen it on Overview.`,
+        outcome: null,
+      };
+    }
+    case "plan.question.reopened": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.reopened",
+        headline: "Question reopened",
+        body: `The planner's question #${String(number)} was reopened; its earlier answer is kept.`,
+        outcome: null,
+      };
+    }
+    case "plan.note.sent": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.note.sent",
+        // The card's title (A9 H2e). Nothing starts a round by itself yet, so the body never
+        // promises one: it waits for the next round, which Plan next starts.
+        headline: `Note #${String(number)} · waiting for the next round`,
+        body: text(event.payload, "text"),
+        outcome: "waiting",
+      };
+    }
+    case "plan.note.resolved": {
+      const number = count(event.payload, "number");
+      const outcome = text(event.payload, "outcome");
+      const reason = text(event.payload, "reason");
+      return {
+        ...base,
+        kind: "plan.note.resolved",
+        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : "declined"}`,
+        body:
+          outcome === "adopted"
+            ? `The main agent adopted note #${String(number)} as ${((event.payload as { intentIds?: unknown } | null)?.intentIds as string[] | undefined)?.join(", ") ?? "intents"}.${reason === "" ? "" : ` ${reason}`}`
+            : `The main agent declined note #${String(number)}: ${reason}`,
+        outcome: outcome === "" ? null : outcome,
       };
     }
     case "intent.released": {

@@ -459,6 +459,7 @@ describe("the tool surface matches the authority", () => {
     const names = await toolNames(plannerUrl, roundToken);
     expect(names).toEqual([
       "add_intent",
+      "ask_operator",
       "close_draft",
       "list_harnesses",
       "list_intents",
@@ -466,7 +467,11 @@ describe("the tool surface matches the authority", () => {
       "list_open_questions",
       "read_drafts",
       "record_round_disposition",
+      "resolve_planner_note",
     ]);
+    // The goal agent's channel writes are not the main agent's (slice 4b).
+    expect(names).not.toContain("send_planner_note");
+    expect(names).not.toContain("answer_planner_question");
     // The assertion slice 5 could not make. Not "the store refuses it" — that was always
     // true — but that it is not on the list at all.
     expect(names).not.toContain("record_observation");

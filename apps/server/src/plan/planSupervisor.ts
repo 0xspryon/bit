@@ -780,6 +780,12 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly stages: readonly StagePlan[];
     readonly mainHarness: ResolvedHarness;
     readonly briefing: string;
+    /**
+     * The planner notes the briefing listed (goal-loop slice 4b): `openRound` makes those
+     * still waiting the round's set, so a note sent after this briefing was built waits for
+     * the next round.
+     */
+    readonly notes: readonly string[];
     readonly scopeBlock: string | undefined;
     readonly briefs: {
       readonly first: PromptTemplate;
@@ -1178,17 +1184,35 @@ const make = Effect.fnUntraced(function* (options?: {
                     detail: sent.failure.message,
                   },
                 );
-                yield* Effect.ignore(
+                const marked = yield* Effect.result(
                   store.markSteersNotDelivered({
                     roundId,
                     reason: "harness_refused",
                     messageIds: [late.messageId],
                   }),
                 );
+                if (marked._tag === "Failure")
+                  yield* Effect.logError(
+                    "a steer the harness refused could not be marked not delivered; the startup sweep will mark it",
+                    {
+                      roundId,
+                      messageId: late.messageId,
+                      detail: marked.failure.message,
+                    },
+                  );
               } else {
-                yield* Effect.ignore(
+                const marked = yield* Effect.result(
                   store.markSteersDelivered(roundId, [late.messageId], "late"),
                 );
+                if (marked._tag === "Failure")
+                  yield* Effect.logError(
+                    "a late steer reached the main agent but could not be marked delivered; the startup sweep will call it not delivered although the agent has it",
+                    {
+                      roundId,
+                      messageId: late.messageId,
+                      detail: marked.failure.message,
+                    },
+                  );
               }
             }
           }),
@@ -1419,6 +1443,7 @@ const make = Effect.fnUntraced(function* (options?: {
               modelId: null,
               harnessSessionId: null,
               chain: ctx.chain,
+              notes: ctx.notes,
             },
           ),
         );
@@ -1731,6 +1756,9 @@ const make = Effect.fnUntraced(function* (options?: {
       stages,
       mainHarness,
       briefing: prepared.success.rendered,
+      notes: (prepared.success.briefing.operatorNotes ?? []).map(
+        (note) => note.noteId,
+      ),
       scopeBlock,
       briefs: briefs.success,
       revoked: { count: 0 },

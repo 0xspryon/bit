@@ -342,8 +342,12 @@ describe("a fresh database", () => {
       "observations",
       "outbox",
       "planner_lineages",
+      "planner_notes",
+      "planner_question_answers",
+      "planner_questions",
       "planner_rounds",
       "round_drafts",
+      "round_notes",
       "round_stages",
       "round_steers",
       "scope_entries",
@@ -505,6 +509,81 @@ describe("0007: steers queued for a round's main agent", () => {
     expect(read.queued).toMatchObject({ how: "queued", replayed: false });
     expect(read.delivered).toBe(1);
     expect(read.steers.map((steer) => steer.state)).toEqual(["delivered"]);
+  });
+});
+
+describe("0008: the planner channels", () => {
+  /** The chain as it stood before `0008`: a database from slice 4a. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0008"),
+    ),
+  );
+
+  test("a database with a running round migrates; its goals read no questions, and notes and questions work after", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO planner_rounds (
+            id, goal_id, target_id, status, started_at_sequence, budget, started_at
+          ) VALUES ('rnd-1', 'g-1', 't', 'running', 0, 5, 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goalAgent = {
+          _tag: "goal" as const,
+          callerScope: "t/goal/g-1",
+          targetId: "t",
+          goalId: "g-1",
+        };
+        const goalBefore = yield* store.loadGoal("g-1");
+        const sent = yield* store.sendNote(goalAgent, {
+          operationId: "op-note",
+          text: "Try the refund path.",
+          intentIds: [],
+        });
+        const asked = yield* store.askOperator(
+          {
+            callerScope: "t/round/rnd-1",
+            targetId: "t",
+            goalId: "g-1",
+            roundId: "rnd-1",
+            roundFence: 0,
+          },
+          {
+            operationId: "op-q",
+            question: "Is the refund path in scope?",
+            suggestedAnswers: [],
+            why: "One draft needs it.",
+            intentIds: [],
+          },
+        );
+        return {
+          goalBefore,
+          sent,
+          asked,
+          goalAfter: yield* store.loadGoal("g-1"),
+          notes: yield* store.plannerNotes("g-1"),
+          roundNotes: yield* store.roundNotes("rnd-1"),
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.goalBefore?.openPlannerQuestions).toBe(0);
+    expect(read.sent).toMatchObject({
+      number: 1,
+      state: "waiting",
+      runningRound: { roundId: "rnd-1", number: 1 },
+    });
+    // A round from before `0008` took no notes, and one sent now is not its.
+    expect(read.roundNotes).toEqual([]);
+    expect(read.asked).toMatchObject({ number: 1, askedThisRound: 1 });
+    expect(read.goalAfter?.openPlannerQuestions).toBe(1);
+    expect(read.notes.map((note) => note.state)).toEqual(["waiting"]);
   });
 });
 

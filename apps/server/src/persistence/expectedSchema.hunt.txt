@@ -44,10 +44,20 @@ CREATE INDEX outbox_event_idx ON outbox(caused_by_event_id)
 CREATE INDEX outbox_pending_idx ON outbox(status, sequence) WHERE status = 'pending'
 ## index outbox_sequence_idx (on outbox)
 CREATE UNIQUE INDEX outbox_sequence_idx ON outbox(sequence)
+## index planner_notes_goal_idx (on planner_notes)
+CREATE INDEX planner_notes_goal_idx ON planner_notes(goal_id, state)
+## index planner_question_answers_question_idx (on planner_question_answers)
+CREATE INDEX planner_question_answers_question_idx ON planner_question_answers(question_id, answered_at)
+## index planner_questions_goal_idx (on planner_questions)
+CREATE INDEX planner_questions_goal_idx ON planner_questions(goal_id, state)
+## index planner_questions_round_idx (on planner_questions)
+CREATE INDEX planner_questions_round_idx ON planner_questions(round_id)
 ## index planner_rounds_goal_idx (on planner_rounds)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
 ## index round_drafts_round_idx (on round_drafts)
 CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)
+## index round_notes_note_idx (on round_notes)
+CREATE INDEX round_notes_note_idx ON round_notes(note_id)
 ## index round_steers_goal_idx (on round_steers)
 CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)
 ## index round_steers_round_idx (on round_steers)
@@ -102,10 +112,18 @@ CREATE TABLE observations ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, reco
 CREATE TABLE outbox ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, request_type TEXT NOT NULL, payload TEXT NOT NULL, recovery_policy TEXT NOT NULL, caused_by_event_id TEXT NOT NULL REFERENCES events(id), status TEXT NOT NULL, attempts INTEGER NOT NULL, lease_owner TEXT, lease_expires_at INTEGER, next_attempt_at INTEGER, last_error TEXT, enqueued_at INTEGER NOT NULL, completed_at INTEGER, CHECK (status IN ('pending', 'in_flight', 'succeeded', 'failed', 'cancelled')), CHECK (recovery_policy IN ('safe_to_retry', 'idempotency_key', 'reconcile_first', 'do_not_repeat')), CHECK (attempts >= 0) )
 ## table planner_lineages (on planner_lineages)
 CREATE TABLE planner_lineages ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), harness_session_id TEXT NOT NULL, created_at INTEGER NOT NULL )
+## table planner_notes (on planner_notes)
+CREATE TABLE planner_notes ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), text TEXT NOT NULL CHECK (length(text) > 0), intent_ids TEXT NOT NULL DEFAULT '[]', harness_session_id TEXT, sent_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'adopted', 'declined')), outcome_reason TEXT, resolved_intent_ids TEXT, resolved_round_id TEXT REFERENCES planner_rounds(id), resolved_at INTEGER, CHECK ((state = 'waiting') = (resolved_round_id IS NULL)), CHECK ((state = 'waiting') = (resolved_at IS NULL)), CHECK (state <> 'declined' OR length(trim(coalesce(outcome_reason, ''))) > 0), UNIQUE (goal_id, number) )
+## table planner_question_answers (on planner_question_answers)
+CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES planner_questions(id), answer TEXT NOT NULL CHECK (length(answer) > 0), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), harness_session_id TEXT, answered_at INTEGER NOT NULL, reopened_at INTEGER )
+## table planner_questions (on planner_questions)
+CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
 CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER)
 ## table round_drafts (on round_drafts)
 CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage >= 1), thesis TEXT NOT NULL, conditions TEXT NOT NULL, requests TEXT NOT NULL, why_new TEXT NOT NULL, created_at INTEGER NOT NULL, intent_id TEXT REFERENCES intents(id) )
+## table round_notes (on round_notes)
+CREATE TABLE round_notes ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), note_id TEXT NOT NULL REFERENCES planner_notes(id), PRIMARY KEY (round_id, note_id) )
 ## table round_stages (on round_stages)
 CREATE TABLE round_stages ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), kind TEXT NOT NULL CHECK (kind IN ('challenger', 'main')), definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), brief TEXT NOT NULL, pill_harness TEXT, pill_model TEXT, pill_thinking TEXT, status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')), failure TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, thinking TEXT, message TEXT, given_drafts INTEGER NOT NULL DEFAULT 0, given_suggestions INTEGER NOT NULL DEFAULT 0, started_at INTEGER, ended_at INTEGER, PRIMARY KEY (round_id, stage) )
 ## table round_steers (on round_steers)
@@ -361,6 +379,46 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   created_at INTEGER notnull=1 default=- pk=0
   goal_id TEXT notnull=0 default=- pk=1
   harness_session_id TEXT notnull=1 default=- pk=0
+## columns planner_notes
+  caller_scope TEXT notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  harness_session_id TEXT notnull=0 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  intent_ids TEXT notnull=1 default='[]' pk=0
+  number INTEGER notnull=1 default=- pk=0
+  operation_id TEXT notnull=1 default=- pk=0
+  outcome_reason TEXT notnull=0 default=- pk=0
+  resolved_at INTEGER notnull=0 default=- pk=0
+  resolved_intent_ids TEXT notnull=0 default=- pk=0
+  resolved_round_id TEXT notnull=0 default=- pk=0
+  sent_at INTEGER notnull=1 default=- pk=0
+  state TEXT notnull=1 default='waiting' pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  text TEXT notnull=1 default=- pk=0
+## columns planner_question_answers
+  answer TEXT notnull=1 default=- pk=0
+  answered_at INTEGER notnull=1 default=- pk=0
+  caller_scope TEXT notnull=1 default=- pk=0
+  harness_session_id TEXT notnull=0 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  operation_id TEXT notnull=1 default=- pk=0
+  question_id TEXT notnull=1 default=- pk=0
+  reopened_at INTEGER notnull=0 default=- pk=0
+## columns planner_questions
+  asked_at INTEGER notnull=1 default=- pk=0
+  caller_scope TEXT notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  intent_ids TEXT notnull=1 default='[]' pk=0
+  number INTEGER notnull=1 default=- pk=0
+  operation_id TEXT notnull=1 default=- pk=0
+  question TEXT notnull=1 default=- pk=0
+  round_id TEXT notnull=1 default=- pk=0
+  stage INTEGER notnull=1 default=- pk=0
+  state TEXT notnull=1 default='open' pk=0
+  suggested_answers TEXT notnull=1 default='[]' pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  why TEXT notnull=1 default=- pk=0
 ## columns planner_rounds
   budget INTEGER notnull=1 default=- pk=0
   chain TEXT notnull=0 default=- pk=0
@@ -393,6 +451,9 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   target_id TEXT notnull=1 default=- pk=0
   thesis TEXT notnull=1 default=- pk=0
   why_new TEXT notnull=1 default=- pk=0
+## columns round_notes
+  note_id TEXT notnull=1 default=- pk=2
+  round_id TEXT notnull=1 default=- pk=1
 ## columns round_stages
   brief TEXT notnull=1 default=- pk=0
   definition_id TEXT notnull=1 default=- pk=0
@@ -534,6 +595,23 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## structure planner_lineages
   index sqlite_autoindex_planner_lineages_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+## structure planner_notes
+  index planner_notes_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|state/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_planner_notes_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_planner_notes_2 unique=1 origin=u partial=0 cols=goal_id/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk resolved_round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+## structure planner_question_answers
+  index planner_question_answers_question_idx unique=0 origin=c partial=0 cols=question_id/asc/BINARY/key|answered_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_planner_question_answers_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk question_id -> planner_questions.id update=NO ACTION delete=NO ACTION match=NONE
+## structure planner_questions
+  index planner_questions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|state/asc/BINARY/key|rowid/asc/BINARY/incl
+  index planner_questions_round_idx unique=0 origin=c partial=0 cols=round_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_planner_questions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_planner_questions_2 unique=1 origin=u partial=0 cols=goal_id/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure planner_rounds
   index planner_rounds_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_planner_rounds_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -543,6 +621,11 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_round_drafts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+## structure round_notes
+  index round_notes_note_idx unique=0 origin=c partial=0 cols=note_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_round_notes_1 unique=1 origin=pk partial=0 cols=round_id/asc/BINARY/key|note_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk note_id -> planner_notes.id update=NO ACTION delete=NO ACTION match=NONE
   fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure round_stages
   index sqlite_autoindex_round_stages_1 unique=1 origin=pk partial=0 cols=round_id/asc/BINARY/key|stage/asc/BINARY/key|rowid/asc/BINARY/incl

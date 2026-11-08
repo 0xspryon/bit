@@ -378,7 +378,7 @@ describe("a row this build cannot read (L2, L3)", () => {
 });
 
 describe("where a text comes from (A10 T2)", () => {
-  test("the index lists what can be edited: the challenger since slice 4a, not the quota probe (M3)", async () => {
+  test("the index lists what can be edited: the challenger since slice 4a, the channel briefs since 4b, not the quota probe (M3)", async () => {
     await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const index = yield* promptsIndex(store, TARGET, "");
@@ -391,12 +391,16 @@ describe("where a text comes from (A10 T2)", () => {
         ]);
         expect(index.briefs.map((row) => row.id)).toEqual([
           "planner-round",
+          "planner-notes",
           "challenger-stage",
           "worker-attempt",
+          "answer-question",
         ]);
         expect(knownDefinition("challenger")).toBeDefined();
         expect(knownDefinition("quota-probe")).toBeUndefined();
-        expect(knownBrief("planner-notes")).toBeUndefined();
+        expect(knownBrief("planner-notes")).toBeDefined();
+        expect(knownBrief("answer-question")).toBeDefined();
+        expect(knownBrief("next-worker-handoff")).toBeUndefined();
         // The settings check still knows the challenger: a goal's chain may name it.
         expect(
           (yield* agentDefinitionsFor(store, TARGET)).map((each) => each.id),

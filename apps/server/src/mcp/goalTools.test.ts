@@ -505,17 +505,23 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered its seven tools and neither write the other roles have", async () => {
+  test("it is offered its nine tools and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
+      "answer_planner_question",
       "get_goal_briefing",
       "list_attempts",
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "send_planner_note",
       "steer_planner",
       "wake_planner",
     ]);
+    // The planner channels (slice 4b): a note is the goal agent's; resolving one and asking
+    // the operator are the main agent's.
+    expect(names).not.toContain("resolve_planner_note");
+    expect(names).not.toContain("ask_operator");
     /*
      * The slice's first ruling, asserted the way the brief requires: on the toolkit
      * **served**, not on the store's refusal.

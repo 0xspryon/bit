@@ -1,0 +1,621 @@
+/**
+ * The planner channels at the harness boundary (goal-loop slice 4b): planner questions and
+ * planner notes, called over MCP with each role's own credential at its own endpoint.
+ *
+ * What is asserted is the authority, on the toolkit **served**: each new tool is listed for
+ * its role only, a call naming another role's tool reaches nothing, and the store's refusals
+ * reach the agent as results it can act on — a note this round did not take, another goal's
+ * note, a note already resolved, a disposition while notes wait, the question limit and a
+ * duplicate question.
+ *
+ * The tests run in order and share one file: the round's set and the counts build up.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+
+import { buildGoalBriefing } from "../briefing/goalBriefing";
+import { ObservationStore, operatorScope } from "../persistence/store";
+import { TargetStores } from "../persistence/targetStores";
+import { McpCredentials } from "./credentials";
+import { McpCallCounter } from "./server";
+import { ControlPlaneEndpoint } from "../http/controlPlane";
+
+const directory = mkdtempSync(join(tmpdir(), "bit-planner-channels-"));
+const databaseFile = join(directory, "hunt.sqlite");
+
+const TARGET = "target-1";
+const GOAL = "goal-a";
+const OTHER_GOAL = "goal-b";
+const ROUND = "rnd-a1";
+const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET } as const;
+const goalWriter = (goalId: string) => ({
+  _tag: "goal" as const,
+  callerScope: `${TARGET}/goal/${goalId}`,
+  targetId: TARGET,
+  goalId,
+});
+
+class Seeded extends Context.Service<
+  Seeded,
+  {
+    readonly roundToken: string;
+    readonly challengerToken: string;
+    readonly goalToken: string;
+    readonly beforeNote: string;
+    readonly midRoundNote: string;
+    readonly otherGoalNote: string;
+    readonly intentId: string;
+    readonly otherIntentId: string;
+  }
+>()("test/ChannelsSeeded") {
+  static readonly layer = Layer.effect(
+    Seeded,
+    Effect.gen(function* () {
+      const store = yield* ObservationStore;
+      const credentials = yield* McpCredentials;
+      for (const goalId of [GOAL, OTHER_GOAL]) {
+        yield* store.openGoal(HOST, {
+          operationId: `op-open-${goalId}`,
+          goalId,
+          title: `The goal ${goalId}.`,
+        });
+      }
+      const intent = yield* store.addIntent(HOST, {
+        operationId: "op-intent-a",
+        goalId: GOAL,
+        intentId: "int-a",
+        question: "Does the export route trust the account header?",
+        anchorObservationIds: [],
+        addressesDimension: null,
+      });
+      const otherIntent = yield* store.addIntent(HOST, {
+        operationId: "op-intent-b",
+        goalId: OTHER_GOAL,
+        intentId: "int-b",
+        question: "Something else entirely?",
+        anchorObservationIds: [],
+        addressesDimension: null,
+      });
+      // Note #1 is waiting when the round opens, so the round takes it.
+      const before = yield* store.sendNote(goalWriter(GOAL), {
+        operationId: "op-note-1",
+        text: "Test whether the export route takes the account from the header.",
+        intentIds: [],
+      });
+      const other = yield* store.sendNote(goalWriter(OTHER_GOAL), {
+        operationId: "op-note-b1",
+        text: "Another goal's idea.",
+        intentIds: [],
+      });
+      const opened = yield* store.openRound(HOST, {
+        goalId: GOAL,
+        roundId: ROUND,
+        budget: 3,
+        harnessInstanceId: null,
+        providerId: null,
+        modelId: null,
+        harnessSessionId: null,
+        notes: [before.noteId],
+        chain: {
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Narrow it.",
+              pill: { harness: "opencode", model: "m", thinking: null },
+            },
+            {
+              definitionId: "main-agent",
+              brief: "",
+              pill: { harness: null, model: null, thinking: null },
+            },
+          ],
+          intentsPerRound: 3,
+          requireApproval: false,
+          endAsNotMetAfter: 2,
+          defaultWorker: {
+            definitionId: "worker",
+            pill: { harness: "opencode", model: "m", thinking: null },
+          },
+        },
+      });
+      // Note #2 is sent while the round runs: it waits for the next round.
+      const mid = yield* store.sendNote(goalWriter(GOAL), {
+        operationId: "op-note-2",
+        text: "Also try the admin page with the account in the body.",
+        intentIds: [],
+      });
+      yield* store.startStage(ROUND, 1, {
+        harnessSessionId: "ses_challenger",
+        instanceId: "opencode",
+        providerId: "p",
+        modelId: "m",
+        thinking: null,
+        message: "the stage's message",
+        givenDrafts: 0,
+        givenSuggestions: 0,
+      });
+      const challenger = yield* credentials.issue({
+        _tag: "challenger",
+        targetId: TARGET,
+        goalId: GOAL,
+        roundId: ROUND,
+        stage: 1,
+        roundFence: opened.writeFence,
+      });
+      const round = yield* credentials.issue({
+        _tag: "round",
+        targetId: TARGET,
+        goalId: GOAL,
+        roundId: ROUND,
+        roundFence: opened.writeFence,
+      });
+      const goal = yield* credentials.issueWithoutExpiry({
+        _tag: "goal",
+        targetId: TARGET,
+        goalId: GOAL,
+      });
+      return Seeded.of({
+        roundToken: Redacted.value(round.token),
+        challengerToken: Redacted.value(challenger.token),
+        goalToken: Redacted.value(goal.token),
+        beforeNote: before.noteId,
+        midRoundNote: mid.noteId,
+        otherGoalNote: other.noteId,
+        intentId: intent.intentId,
+        otherIntentId: otherIntent.intentId,
+      });
+    }),
+  );
+}
+
+const testLayer = Layer.mergeAll(
+  ControlPlaneEndpoint.layer({}),
+  Seeded.layer,
+  McpCredentials.layer,
+  McpCallCounter.layer,
+  ObservationStore.layer(databaseFile),
+).pipe(
+  Layer.provideMerge(McpCredentials.layer),
+  Layer.provideMerge(McpCallCounter.layer),
+  Layer.provideMerge(ObservationStore.layer(databaseFile)),
+  Layer.provideMerge(
+    TargetStores.ofStore(TARGET).pipe(
+      Layer.provide(ObservationStore.layer(databaseFile)),
+    ),
+  ),
+);
+
+const runtime = ManagedRuntime.make(testLayer);
+
+let urls = { planner: "", challenger: "", goal: "" };
+let seeded: Seeded["Service"];
+
+beforeAll(async () => {
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const endpoint = yield* ControlPlaneEndpoint;
+      urls = {
+        planner: endpoint.plannerMcpUrl,
+        challenger: endpoint.challengerMcpUrl,
+        goal: endpoint.goalMcpUrl,
+      };
+      seeded = yield* Seeded;
+    }),
+  );
+});
+
+afterAll(async () => {
+  await runtime.dispose();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+let nextId = 1;
+const PROTOCOL_VERSION = "2026-07-28";
+
+const rpc = async (
+  url: string,
+  method: string,
+  params: Record<string, unknown>,
+  bearer: string,
+) => {
+  const name = method === "tools/call" ? params["name"] : undefined;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL_VERSION,
+      "mcp-method": method,
+      ...(typeof name === "string" ? { "mcp-name": name } : {}),
+      authorization: `Bearer ${bearer}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: nextId++,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+  const text = await response.text();
+  return {
+    status: response.status,
+    body: text.startsWith("{")
+      ? (JSON.parse(text) as Record<string, unknown>)
+      : null,
+  };
+};
+
+/** One tool call's answer: whether it was refused, its data, and its text. */
+const call = async (
+  url: string,
+  bearer: string,
+  name: string,
+  args: Record<string, unknown>,
+) => {
+  const response = await rpc(
+    url,
+    "tools/call",
+    { name, arguments: args },
+    bearer,
+  );
+  const result = response.body?.["result"] as
+    | {
+        content?: Array<{ text?: string }>;
+        structuredContent?: Record<string, unknown>;
+        isError?: boolean;
+      }
+    | undefined;
+  const text = result?.content?.[0]?.text ?? "";
+  return {
+    reached: response.body?.["error"] === undefined && result !== undefined,
+    isError: result?.isError === true,
+    data:
+      result?.structuredContent ??
+      (text.startsWith("{")
+        ? (JSON.parse(text) as Record<string, unknown>)
+        : {}),
+    text,
+  };
+};
+
+const toolNames = async (url: string, bearer: string) => {
+  const response = await rpc(url, "tools/list", {}, bearer);
+  const tools = (
+    response.body?.["result"] as { tools?: Array<{ name: string }> } | undefined
+  )?.tools;
+  return (tools ?? []).map((tool) => tool.name);
+};
+
+const main = (name: string, args: Record<string, unknown>) =>
+  call(urls.planner, seeded.roundToken, name, args);
+const goalAgent = (name: string, args: Record<string, unknown>) =>
+  call(urls.goal, seeded.goalToken, name, args);
+
+const read = <A>(
+  body: (store: ObservationStore["Service"]) => Effect.Effect<A, unknown>,
+): Promise<A> =>
+  runtime.runPromise(
+    Effect.flatMap(ObservationStore, body).pipe(Effect.orDie) as Effect.Effect<
+      A,
+      never,
+      ObservationStore
+    >,
+  );
+
+describe("each channel tool is granted to its role only", () => {
+  test("a challenger is offered neither ask_operator nor resolve_planner_note, and cannot reach them", async () => {
+    const names = await toolNames(urls.challenger, seeded.challengerToken);
+    expect(names).not.toContain("ask_operator");
+    expect(names).not.toContain("resolve_planner_note");
+    expect(names).not.toContain("send_planner_note");
+    for (const [name, args] of [
+      [
+        "ask_operator",
+        { operation_id: "op-c1", question: "Sneaky?", why: "To test." },
+      ],
+      [
+        "resolve_planner_note",
+        {
+          operation_id: "op-c2",
+          note_id: seeded.beforeNote,
+          outcome: "declined",
+          reason: "A challenger may not.",
+        },
+      ],
+    ] as const) {
+      const answer = await call(
+        urls.challenger,
+        seeded.challengerToken,
+        name,
+        args,
+      );
+      expect(answer.reached && !answer.isError).toBe(false);
+    }
+    const notes = await read((store) => store.plannerNotes(GOAL));
+    expect(notes.map((note) => note.state)).toEqual(["waiting", "waiting"]);
+    expect(await read((store) => store.plannerQuestions(GOAL))).toEqual([]);
+  });
+
+  test("the main agent is not offered send_planner_note and cannot reach it; the goal agent is not offered the main agent's two", async () => {
+    expect(await toolNames(urls.planner, seeded.roundToken)).not.toContain(
+      "send_planner_note",
+    );
+    const sneak = await main("send_planner_note", {
+      operation_id: "op-m1",
+      text: "A planner writing its own note.",
+    });
+    expect(sneak.reached && !sneak.isError).toBe(false);
+    expect(await read((store) => store.plannerNotes(GOAL))).toHaveLength(2);
+    const goalNames = await toolNames(urls.goal, seeded.goalToken);
+    expect(goalNames).toContain("send_planner_note");
+    expect(goalNames).toContain("answer_planner_question");
+    expect(goalNames).not.toContain("resolve_planner_note");
+    expect(goalNames).not.toContain("ask_operator");
+    // Each credential is refused at another role's endpoint before any tool.
+    expect(
+      (await rpc(urls.goal, "tools/list", {}, seeded.roundToken)).status,
+    ).toBe(401);
+    expect(
+      (await rpc(urls.planner, "tools/list", {}, seeded.goalToken)).status,
+    ).toBe(401);
+  });
+});
+
+describe("a round's notes are the set it took when it started", () => {
+  test("the round took note #1 and not note #2, which was sent while it ran", async () => {
+    const notes = await read((store) => store.roundNotes(ROUND));
+    expect(notes.map((note) => [note.number, note.state])).toEqual([
+      [1, "waiting"],
+    ]);
+  });
+
+  test("resolve_planner_note refuses a note sent after the round started", async () => {
+    const answer = await main("resolve_planner_note", {
+      operation_id: "op-r-mid",
+      note_id: seeded.midRoundNote,
+      outcome: "declined",
+      reason: "Not this round's.",
+    });
+    expect(answer.isError).toBe(true);
+    expect(answer.data["reason"]).toBe("note_not_in_round");
+    expect(String(answer.data["detail"])).toContain("waits for the next round");
+  });
+
+  test("resolve_planner_note refuses another goal's note", async () => {
+    const answer = await main("resolve_planner_note", {
+      operation_id: "op-r-other",
+      note_id: seeded.otherGoalNote,
+      outcome: "declined",
+      reason: "Not ours.",
+    });
+    expect(answer.isError).toBe(true);
+    expect(answer.data["reason"]).toBe("unknown_note");
+  });
+
+  test("record_round_disposition is refused while a note the round took is unresolved, naming it", async () => {
+    const answer = await main("record_round_disposition", {
+      disposition: "waiting",
+      rationale: "Nothing to add yet.",
+    });
+    expect(answer.isError).toBe(true);
+    expect(answer.data["reason"]).toBe("notes_unresolved");
+    expect(String(answer.data["detail"])).toContain("note #1");
+    expect(String(answer.data["detail"])).toContain(seeded.beforeNote);
+    const round = await read((store) => store.loadRound(ROUND));
+    expect(round?.disposition).toBeNull();
+  });
+
+  test("adopting names at least one intent of this goal; declining needs a reason", async () => {
+    const none = await main("resolve_planner_note", {
+      operation_id: "op-r-none",
+      note_id: seeded.beforeNote,
+      outcome: "adopted",
+      reason: "",
+    });
+    expect(none.data["reason"]).toBe("invalid");
+    const foreign = await main("resolve_planner_note", {
+      operation_id: "op-r-foreign",
+      note_id: seeded.beforeNote,
+      outcome: "adopted",
+      reason: "",
+      intent_ids: [seeded.otherIntentId],
+    });
+    expect(foreign.data["reason"]).toBe("invalid");
+    const blank = await main("resolve_planner_note", {
+      operation_id: "op-r-blank",
+      note_id: seeded.beforeNote,
+      outcome: "declined",
+      reason: "   ",
+    });
+    expect(blank.data["reason"]).toBe("invalid");
+    const notes = await read((store) => store.roundNotes(ROUND));
+    expect(notes[0]?.state).toBe("waiting");
+  });
+
+  test("an adoption naming this goal's intent resolves it, and a second resolve is refused", async () => {
+    const adopted = await main("resolve_planner_note", {
+      operation_id: "op-r-ok",
+      note_id: seeded.beforeNote,
+      outcome: "adopted",
+      reason: "Became the export-route intent.",
+      intent_ids: [seeded.intentId],
+    });
+    expect(adopted.isError).toBe(false);
+    expect(adopted.data).toMatchObject({
+      number: 1,
+      outcome: "adopted",
+      unresolved_notes: [],
+    });
+    const again = await main("resolve_planner_note", {
+      operation_id: "op-r-again",
+      note_id: seeded.beforeNote,
+      outcome: "declined",
+      reason: "Changed my mind.",
+    });
+    expect(again.data["reason"]).toBe("note_resolved");
+    const notes = await read((store) => store.plannerNotes(GOAL));
+    const first = notes.find((note) => note.number === 1);
+    expect(first?.state).toBe("adopted");
+    expect(first?.resolution).toMatchObject({
+      outcome: "adopted",
+      intentIds: [seeded.intentId],
+      roundId: ROUND,
+      roundNumber: 1,
+    });
+    // Note #2 still waits: the next round takes it.
+    expect(notes.find((note) => note.number === 2)?.state).toBe("waiting");
+  });
+});
+
+describe("planner questions", () => {
+  test("ask_operator records a question that holds nothing back", async () => {
+    const asked = await main("ask_operator", {
+      operation_id: "op-q1",
+      question: "Is account B a test account that workers may change?",
+      suggested_answers: ["Test account", "Real customer"],
+      why: "Two drafts would change its invoices.",
+      intent_ids: [seeded.intentId],
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data).toMatchObject({
+      number: 1,
+      asked_this_round: 1,
+      questions_remaining: 1,
+    });
+    const goal = await read((store) => store.loadGoal(GOAL));
+    expect(goal?.openPlannerQuestions).toBe(1);
+    expect(goal?.attention.reasons).toContain("planner_questions");
+  });
+
+  test("a duplicate of an open question is refused, naming it", async () => {
+    const answer = await main("ask_operator", {
+      operation_id: "op-q-dup",
+      question: "  is ACCOUNT b a test account, that workers may change ",
+      why: "Again.",
+    });
+    expect(answer.data["reason"]).toBe("duplicate_question");
+    expect(String(answer.data["detail"])).toContain("#1");
+  });
+
+  test("a third question in one round is refused", async () => {
+    const second = await main("ask_operator", {
+      operation_id: "op-q2",
+      question: "Are the v1 routes in scope?",
+      why: "One draft targets v1.",
+    });
+    expect(second.data["asked_this_round"]).toBe(2);
+    const third = await main("ask_operator", {
+      operation_id: "op-q3",
+      question: "And the admin console?",
+      why: "Curiosity.",
+    });
+    expect(third.data["reason"]).toBe("question_limit");
+    expect(await read((store) => store.plannerQuestions(GOAL))).toHaveLength(2);
+  });
+
+  test("the goal agent records an answer once; the briefing lists it as settled and the other as open", async () => {
+    const questions = await read((store) => store.plannerQuestions(GOAL));
+    const first = questions.find((question) => question.number === 1);
+    const unknown = await goalAgent("answer_planner_question", {
+      operation_id: "op-a0",
+      question_id: "pq_nope",
+      answer: "Whatever.",
+    });
+    expect(unknown.data["reason"]).toBe("unknown_question");
+    const answered = await goalAgent("answer_planner_question", {
+      operation_id: "op-a1",
+      question_id: first?.questionId,
+      answer: "Test account: workers may change it.",
+    });
+    expect(answered.isError).toBe(false);
+    const twice = await goalAgent("answer_planner_question", {
+      operation_id: "op-a2",
+      question_id: first?.questionId,
+      answer: "Changed.",
+    });
+    expect(twice.data["reason"]).toBe("question_not_open");
+    const briefing = await read((store) =>
+      buildGoalBriefing(GOAL).pipe(
+        Effect.provideService(ObservationStore, store),
+      ),
+    );
+    expect(briefing.rendered).toContain("## Questions to the operator (2)");
+    expect(briefing.rendered).toContain(
+      "1. Answered — Is account B a test account that workers may change? → Test account: workers may change it.",
+    );
+    expect(briefing.rendered).toContain(
+      "2. Open, do not ask again — Are the v1 routes in scope?",
+    );
+    // Note #1 is adopted, so only #2 is listed, with its id and the resolve rule.
+    expect(briefing.rendered).toContain("## Notes from the operator (1)");
+    expect(briefing.rendered).toContain(
+      `Note #2 (note_id: ${seeded.midRoundNote}) · waiting`,
+    );
+    expect(briefing.rendered).not.toContain(seeded.beforeNote);
+    expect(briefing.rendered).toContain(
+      "Resolve every note with resolve_planner_note",
+    );
+  });
+
+  test("Reopen keeps the earlier answer and opens the question again", async () => {
+    const questions = await read((store) => store.plannerQuestions(GOAL));
+    const first = questions.find((question) => question.number === 1);
+    await read((store) =>
+      store.reopenQuestion({
+        targetId: TARGET,
+        goalId: GOAL,
+        questionId: first?.questionId ?? "",
+        callerScope: operatorScope(TARGET),
+      }),
+    );
+    const after = (await read((store) => store.plannerQuestions(GOAL))).find(
+      (question) => question.number === 1,
+    );
+    expect(after?.state).toBe("open");
+    expect(after?.answer).toBeNull();
+    expect(after?.earlierAnswers.map((answer) => answer.answer)).toEqual([
+      "Test account: workers may change it.",
+    ]);
+  });
+});
+
+describe("a note sent while a round runs", () => {
+  test("send_planner_note answers waiting, its number, and the running round it will not reach", async () => {
+    const sent = await goalAgent("send_planner_note", {
+      operation_id: "op-note-3",
+      text: "Check whether a deleted account can still export.",
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.data).toMatchObject({
+      number: 3,
+      state: "waiting",
+      running_round_number: 1,
+      replayed: false,
+    });
+    const replay = await goalAgent("send_planner_note", {
+      operation_id: "op-note-3",
+      text: "Check whether a deleted account can still export.",
+    });
+    expect(replay.data).toMatchObject({ number: 3, replayed: true });
+    expect(await read((store) => store.roundNotes(ROUND))).toHaveLength(1);
+  });
+
+  test("with every note it took resolved, the round's disposition is recorded", async () => {
+    const answer = await main("record_round_disposition", {
+      disposition: "waiting",
+      rationale: "Waiting for the export intent to run.",
+    });
+    expect(answer.isError).toBe(false);
+    expect(answer.data["disposition"]).toBe("waiting");
+  });
+});

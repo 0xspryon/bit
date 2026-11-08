@@ -111,6 +111,11 @@ import {
   type ChainOperations,
   type RoundChain,
 } from "./chainStore";
+import {
+  ChannelWriteRefused,
+  makePlannerChannelOperations,
+  type PlannerChannelOperations,
+} from "./plannerChannelsStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -833,6 +838,8 @@ export interface StoredGoal {
   readonly pinned: boolean;
   /** See {@link goalAttention}: derived here, read everywhere else. */
   readonly attention: GoalAttention;
+  /** Planner questions waiting on the operator (goal-loop slice 4b). */
+  readonly openPlannerQuestions: number;
   /** The latest moment the goal, an intent, an attempt or a round under it moved. */
   readonly updatedAt: number;
   /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
@@ -853,17 +860,23 @@ export interface StoredGoal {
  * Only a **running** goal needs attention (A8: "a running goal can also be waiting on
  * you"): a paused goal starts nothing, and an ended one never will.
  *
- * Later slices add their reasons here, and only here: an open planner question (slice 4) and
- * a goal-agent critical-action question (slice 6).
+ * It is also on while a **planner question** waits on the operator (goal-loop slice 4b): a
+ * round's main agent asked with `ask_operator` and nobody has answered yet. A question holds
+ * nothing back, but it is the operator's to answer, so it asks for attention.
+ *
+ * Later slices add their reasons here, and only here: a goal-agent critical-action question
+ * (slice 6).
  */
 export const goalAttention = (
   status: GoalStatus,
   counts: IntentStatusCounts,
+  openPlannerQuestions = 0,
 ): GoalAttention => {
   if (status !== "running") return { needed: false, reasons: [] };
   const reasons: GoalAttention["reasons"][number][] = [];
   const open = counts.proposed + counts.open + counts.claimed;
   if (open > 0 && counts.proposed * 2 > open) reasons.push("approvals");
+  if (openPlannerQuestions > 0) reasons.push("planner_questions");
   return { needed: reasons.length > 0, reasons };
 };
 
@@ -1015,6 +1028,11 @@ export interface OpenRoundInput {
    * opens a round with no stages, as every round did before the chain.
    */
   readonly chain?: RoundChain | null | undefined;
+  /**
+   * The planner notes this round's briefing listed (goal-loop slice 4b): those still
+   * waiting become the round's set, in this transaction. Absent takes every note waiting.
+   */
+  readonly notes?: readonly string[] | undefined;
 }
 
 /**
@@ -1425,6 +1443,7 @@ const GoalRow = Schema.Struct({
   answered_count: Schema.Int,
   abandoned_count: Schema.Int,
   closed_count: Schema.Int,
+  open_questions_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
 });
@@ -1468,6 +1487,8 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND intents.status = 'abandoned') AS abandoned_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'closed_by_planner') AS closed_count,
+    (SELECT COUNT(*) FROM planner_questions WHERE planner_questions.goal_id = goals.id
+       AND planner_questions.state = 'open') AS open_questions_count,
     goals.pinned AS pinned,
     MAX(
       goals.created_at,
@@ -1514,7 +1535,12 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
   return {
     intentStatus,
     pinned: row.pinned === 1,
-    attention: goalAttention(row.status, intentStatus),
+    attention: goalAttention(
+      row.status,
+      intentStatus,
+      row.open_questions_count,
+    ),
+    openPlannerQuestions: row.open_questions_count,
     updatedAt: row.updated_at,
   };
 };
@@ -2402,6 +2428,10 @@ const makeStore = Effect.fnUntraced(function* () {
   const promptOperations = yield* makePromptOperations();
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
+  /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
+  const channelOperations = yield* makePlannerChannelOperations({
+    appendEvent,
+  });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -6760,6 +6790,14 @@ const makeStore = Effect.fnUntraced(function* () {
           // round (goal-loop slice 4a).
           if (chain !== null)
             yield* chainOperations.insertStages(input.roundId, chain);
+          // The notes the round's briefing listed, still waiting, become its set — fixed
+          // here like its chain: a note sent from now on waits for the next round
+          // (goal-loop slice 4b).
+          yield* channelOperations.takeNotes(
+            input.roundId,
+            input.goalId,
+            input.notes,
+          );
           yield* appendRoundEvent({
             kind: "plan.round.started",
             targetId: host.targetId,
@@ -7193,6 +7231,17 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `round ${planner.roundId} already recorded the disposition '${round.disposition}'; a round concludes once, so '${disposition}' was NOT recorded`,
             });
           }
+          // Every note this round took is resolved first (goal-loop slice 4b): the round's
+          // answer to the operator's notes is part of its answer.
+          const unresolved = yield* channelOperations.unresolvedRoundNotes(
+            planner.roundId,
+          );
+          if (unresolved.length > 0) {
+            return yield* new ChannelWriteRefused({
+              reason: "notes_unresolved",
+              detail: `the disposition was NOT recorded: this round took ${String(unresolved.length)} note(s) from the operator that you have not resolved — ${unresolved.map((note) => `note #${String(note.number)} (note_id ${note.noteId}): "${note.text}"`).join("; ")}. Resolve each with resolve_planner_note — adopted, naming the intents it became, or declined, saying why — then record the disposition again. A note is the operator's idea; declining one with a real reason is a legitimate answer.`,
+            });
+          }
           yield* sql`UPDATE planner_rounds
               SET disposition = ${disposition},
                   disposition_rationale = ${rationale}
@@ -7437,6 +7486,7 @@ const makeStore = Effect.fnUntraced(function* () {
     proposed_count: Schema.Int,
     open_count: Schema.Int,
     claimed_count: Schema.Int,
+    open_questions_count: Schema.Int,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
     /** `provider/model`, or `NULL` on a row written before `0030`. */
@@ -7465,6 +7515,9 @@ const makeStore = Effect.fnUntraced(function* () {
                     AND intents.status = 'open') AS open_count,
                  (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
                     AND intents.status = 'claimed') AS claimed_count,
+                 (SELECT COUNT(*) FROM planner_questions
+                   WHERE planner_questions.goal_id = g.id
+                     AND planner_questions.state = 'open') AS open_questions_count,
                  s.harness_session_id AS harness_session_id,
                  s.harness_instance_id AS harness_instance_id,
                  s.model AS model,
@@ -7500,14 +7553,18 @@ const makeStore = Effect.fnUntraced(function* () {
       // The one derivation ({@link goalAttention}), so Agent sessions' Needs you agrees
       // with the Goals list and the goal header. An unknown status needs nothing.
       attention: Schema.is(GoalStatus)(row.status)
-        ? goalAttention(row.status, {
-            proposed: row.proposed_count,
-            open: row.open_count,
-            claimed: row.claimed_count,
-            answered: 0,
-            abandoned: 0,
-            closedByPlanner: 0,
-          })
+        ? goalAttention(
+            row.status,
+            {
+              proposed: row.proposed_count,
+              open: row.open_count,
+              claimed: row.claimed_count,
+              answered: 0,
+              abandoned: 0,
+              closedByPlanner: 0,
+            },
+            row.open_questions_count,
+          )
         : { needed: false, reasons: [] },
     }));
   });
@@ -8607,6 +8664,12 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly roundId: string | undefined;
     readonly reason: typeof SteerNotDeliveredReason.Type;
     readonly messageIds?: readonly string[] | undefined;
+    /**
+     * Only steers queued before this moment (slice 4a review 3's carry-over, 4a): the
+     * startup sweep passes when this process started, so a steer queued into a round this
+     * process opened while the sweep ran is not marked `server_stopped` for no reason.
+     */
+    readonly queuedBefore?: number | undefined;
   }) {
     const at = yield* Clock.currentTimeMillis;
     return yield* sql
@@ -8627,7 +8690,9 @@ const makeStore = Effect.fnUntraced(function* () {
           const moving = rows.filter(
             (row) =>
               row.state === "queued" &&
-              (only === undefined || only.has(row.message_id)),
+              (only === undefined || only.has(row.message_id)) &&
+              (input.queuedBefore === undefined ||
+                row.queued_at < input.queuedBefore),
           );
           const numbers = new Map<string, number>();
           for (const row of moving) {
@@ -9983,6 +10048,16 @@ const makeStore = Effect.fnUntraced(function* () {
     roundDrafts: chainOperations.roundDrafts,
     saveDraft: chainOperations.saveDraft,
     appendSuggestion: chainOperations.appendSuggestion,
+    plannerQuestions: channelOperations.plannerQuestions,
+    briefingQuestions: channelOperations.briefingQuestions,
+    askOperator: channelOperations.askOperator,
+    answerQuestion: channelOperations.answerQuestion,
+    reopenQuestion: channelOperations.reopenQuestion,
+    plannerNotes: channelOperations.plannerNotes,
+    waitingNotes: channelOperations.waitingNotes,
+    sendNote: channelOperations.sendNote,
+    roundNotes: channelOperations.roundNotes,
+    resolveNote: channelOperations.resolveNote,
     closeDraft,
     reopenIntent,
     approveIntent,
@@ -10140,7 +10215,8 @@ export class ObservationStore extends Context.Service<
   ObservationStore,
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
     PromptOperations &
-    Omit<ChainOperations, "insertStages" | "closeOpenStages"> & {
+    Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
+    Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice
        * 4a): records an intent `closed_by_planner` from the draft's thesis, citing attempts
@@ -10703,7 +10779,7 @@ export class ObservationStore extends Context.Service<
           readonly budget: number;
           readonly intentsAdded: number;
         },
-        MutationError | DatabaseError | StoredRowError
+        MutationError | ChannelWriteRefused | DatabaseError | StoredRowError
       >;
       /**
        * Records that the goal agent steered one of its goal's rounds, carrying no directive.
@@ -10835,6 +10911,7 @@ export class ObservationStore extends Context.Service<
         readonly roundId: string | undefined;
         readonly reason: typeof SteerNotDeliveredReason.Type;
         readonly messageIds?: readonly string[] | undefined;
+        readonly queuedBefore?: number | undefined;
       }) => Effect.Effect<
         readonly StoredSteer[],
         DatabaseError | StoredRowError
