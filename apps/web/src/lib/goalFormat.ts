@@ -256,3 +256,14 @@ export const budgetLine = (
   `${String(round.intentsAdded)} of ${String(round.budget)} ${
     round.budget === 1 ? "intent" : "intents"
   } added`;
+
+/**
+ * "Needs your attention", with the number of open planner questions when there are any
+ * (A9 H1d; goal-loop slice 4b): "Needs your attention · 2 questions".
+ */
+export const attentionLine = (
+  goal: Pick<GoalView, "openPlannerQuestions">,
+): string =>
+  goal.openPlannerQuestions > 0
+    ? `Needs your attention · ${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`
+    : "Needs your attention";

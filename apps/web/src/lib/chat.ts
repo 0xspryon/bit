@@ -78,6 +78,12 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "plan.round.steer.queued": "Steer queued",
   /** A queued steer the round never delivered: its body says why and what it said. */
   "plan.round.steer.not_delivered": "Steer not delivered",
+  /** The planner channels (goal-loop slice 4b). */
+  "plan.question.asked": "Question for you",
+  "plan.question.answered": "Answer recorded",
+  "plan.question.reopened": "Question reopened",
+  "plan.note.sent": "Note to the planner",
+  "plan.note.resolved": "Note resolved",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**
@@ -290,6 +296,15 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * `true`.
    */
   steer_planner: "plan.round.steered",
+  /**
+   * The planner channels (goal-loop slice 4b): each write is one record, under the writer's
+   * own scope — a note sent and an answer recorded are the goal agent's (its chat), a
+   * question asked and a note resolved a round's main agent's.
+   */
+  send_planner_note: "plan.note.sent",
+  answer_planner_question: "plan.question.answered",
+  ask_operator: "plan.question.asked",
+  resolve_planner_note: "plan.note.resolved",
   /**
    * The agent ending its own goal, one `goal.ended`. **Retired** (2026-11-07: ending a goal
    * is the operator's), and kept so a replay of a conversation from before still collapses

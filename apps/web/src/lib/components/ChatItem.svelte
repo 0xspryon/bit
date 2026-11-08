@@ -60,6 +60,12 @@
   import Markdown from "./Markdown.svelte";
   import MarkedText from "./MarkedText.svelte";
   import StreamCursor from "./StreamCursor.svelte";
+  import {
+    NOTE_SENT_KIND,
+    WAITING_WORDS,
+    noteNumberOf,
+    noteOpener,
+  } from "../plannerChannels";
 
   let {
     item,
@@ -97,6 +103,9 @@
      */
     stream?: StreamState | undefined;
   } = $props();
+
+  /** Shows a note on Overview, when the chat above can (the goal chat, slice 4b). */
+  const openNote = noteOpener();
 
   /** {@link stream}, or what the item alone says; `null` on a finished block. */
   let streamState = $derived<StreamState | null>(
@@ -205,7 +214,37 @@
   zero-width and tag characters).
 -->
 
-{#if narrated}
+{#if item.kind === NOTE_SENT_KIND}
+  <!--
+    A note sent to the planner (goal-loop slice 4b, A9 H2e): a small card, "Note #3 · waiting
+    for the next round", linking to the note on Overview, with the note's text. Nothing
+    starts a round by itself yet, so it says how one starts. The call that sent it is one
+    disclosure away.
+  -->
+  {@const number = noteNumberOf(item.headline)}
+  <li class="note-card" data-origin={item.origin}>
+    <span class="visually-hidden">{item.origin}</span>
+    <div class="note-head">
+      <span class="note-title"><MarkedText text={item.headline} /></span>
+      {#if openNote !== undefined && number !== undefined}
+        <button
+          type="button"
+          class="note-open"
+          aria-label="Note #{number} on Overview"
+          onclick={() => openNote(number)}>Overview</button
+        >
+      {/if}
+    </div>
+    <p class="note-text"><MarkedText text={item.body} /></p>
+    <p class="note-hint">{WAITING_WORDS}.</p>
+    {#if proposedBy?.input != null}
+      <details class="raw">
+        <summary>Full call</summary>
+        <pre class="mono"><MarkedText text={proposedBy.input} code /></pre>
+      </details>
+    {/if}
+  </li>
+{:else if narrated}
   <!--
     The transcript reading of a row, for a chat that is a page (A6 D3/D4): the agent's own
     prose as prose, and a tool call as the mono block it would be if the agent had said it —
@@ -1014,5 +1053,52 @@
   }
   .attached {
     margin: 6px 0 0;
+  }
+  /* A note sent to the planner (slice 4b, H2e). */
+  .note-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 4px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    background: var(--bg-layer-01);
+    list-style: none;
+  }
+  .note-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .note-title {
+    flex: 1;
+    color: var(--text-base);
+    font: 600 12px/var(--lh-compact) var(--font-sans);
+  }
+  .note-open {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-base);
+    font: 400 12px/var(--lh-compact) var(--font-sans);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .note-open:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .note-text {
+    margin: 0;
+    color: var(--text-base);
+    font: 400 13px/19px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .note-hint {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
   }
 </style>

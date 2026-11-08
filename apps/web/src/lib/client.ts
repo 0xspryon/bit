@@ -272,10 +272,12 @@ export const REFUSAL_TAGS = new Set([
   // `PlanRefused`'s `unknown_round` on purpose — one says the row is not here, the other
   // says this process is not driving it, which is the ordinary state of every settled
   // round — and both are sentences the round's own controls print rather than transport
-  // trouble. A goal's narration replay declares no error at all: a round the harness has
-  // forgotten is a `200` that says so, because for an older round that is the expected
-  // answer and not a fault.
+  // trouble.
   "RoundNotFound",
+  // Answer or Reopen on a planner question (goal-loop slice 4b): an unknown question, one
+  // already answered, one with no answer to reopen, an ended goal. Each is a sentence
+  // Overview prints beside the question.
+  "PlannerQuestionRefused",
   // Saying something to a goal's agent. **Every reason is a sentence the composer prints
   // beside itself**: no harness configured, a harness that would not take a session, a goal
   // that has ended, a goal directory that could not be made. Classifying any of
@@ -1437,6 +1439,79 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.stopImporterAll({ params: { targetId, importId } }),
+      ),
+    ),
+
+  /** One goal's planner questions and notes, newest first (goal-loop slice 4b). */
+  plannerChannels: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.plannerChannels({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /**
+   * Answer on a planner question: the goal agent is sent the question in the goal chat
+   * (opened if none is), and records the answer the operator confirms. Answers with the turn.
+   */
+  answerPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.answerPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
+  /** Reopen on an answered planner question: open again, its answer kept. */
+  reopenPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reopenPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
+  /** Answers the goal agent's question in the goal chat's dock (slice 4b). */
+  answerGoalQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+    answers: QuestionAnswers,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.answerGoalQuestion({
+          params: { targetId, goalId, questionId },
+          payload: { answers },
+        }),
+      ),
+    ),
+
+  /** Dismisses the goal agent's question: it is told the operator declined. */
+  dismissGoalQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.dismissGoalQuestion({
+          params: { targetId, goalId, questionId },
+        }),
       ),
     ),
 

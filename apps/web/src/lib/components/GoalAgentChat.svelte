@@ -36,6 +36,11 @@
   import ComposerTray from "./ComposerTray.svelte";
   import ContextMeter from "./ContextMeter.svelte";
   import ErrorDialog from "./ErrorDialog.svelte";
+  import QuestionDock from "./QuestionDock.svelte";
+  import { tick } from "svelte";
+  import { composing } from "../composing";
+  import { setNoteOpener } from "../plannerChannels";
+  import type { ChatQuestion } from "../chatShell";
   import { IconArrowUp, IconPlus } from "../icons";
   import { setAttachmentLoader } from "../attachmentFiles";
   import { panelFileDrop, filesOfPaste } from "../composerFiles.svelte";
@@ -68,6 +73,62 @@
 
   // Attachment chips in this chat's turns ask this target's server for their files.
   setAttachmentLoader((path) => app.loadUploadedFile(path));
+  // A note card's "Overview" shows that note on Overview (goal-loop slice 4b).
+  setNoteOpener((number) => app.showPlannerNote(number));
+
+  /**
+   * The question the goal agent waits on, in A7-Q's dock (goal-loop slice 4b): drawn in the
+   * composer's slot while it waits — "Send this note to the planner?", an answer's
+   * confirmation. Esc dismisses it (the agent is told the operator declined) and gives the
+   * box back. Edit first on a note puts the note in the box (`App.answerGoalQuestion`).
+   * V2(slice 6): the goal chat moves onto the shared shell, which brings the importer's
+   * re-check of a dismissal the harness did not answer.
+   */
+  let question = $derived<ChatQuestion | undefined>(
+    app.goalQuestion === undefined || !active
+      ? undefined
+      : {
+          pending: app.goalQuestion,
+          asker: "The goal agent",
+          busy: app.goalQuestionBusy,
+          answer: (answers) => void app.answerGoalQuestion(answers),
+          dismiss: () => void app.dismissGoalQuestion(),
+          refusal: app.goalQuestionRefusal,
+          dismissRefusal: () => app.dismissGoalQuestionRefusal(),
+        },
+  );
+  let dock = $state<ReturnType<typeof QuestionDock> | undefined>(undefined);
+  let dockArea = $state<HTMLElement | undefined>(undefined);
+  /** Whether focus was in the dock, so the box takes it back when the dock goes. */
+  let dockHadFocus = false;
+  let questionId = $derived(question?.pending.questionId);
+  $effect(() => {
+    const id = questionId;
+    if (id === undefined) {
+      if (dockHadFocus) {
+        dockHadFocus = false;
+        void tick().then(() =>
+          document.getElementById("goal-message")?.focus(),
+        );
+      }
+      return;
+    }
+    // A question arriving takes focus only from the box or from nowhere, never from
+    // elsewhere on the page the operator is using.
+    const active = document.activeElement;
+    if (
+      active === null ||
+      active === document.body ||
+      active.id === "goal-message"
+    )
+      void tick().then(() => dock?.focus());
+  });
+  function onDockKey(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || event.defaultPrevented || composing(event))
+      return;
+    event.preventDefault();
+    question?.dismiss?.();
+  }
 
   /** True while files are dragged over the composer, which says it will take them. */
   let dropping = $state(false);
@@ -265,71 +326,93 @@
     {/snippet}
 
     {#snippet composer()}
-      <!--
+      {#if question !== undefined}
+        <!-- A7-Q's dock in the box's slot, while the goal agent waits on the operator. -->
+        <div
+          class="dock"
+          bind:this={dockArea}
+          role="presentation"
+          onkeydown={onDockKey}
+          onfocusin={() => (dockHadFocus = true)}
+          onfocusout={(event) => {
+            if (
+              event.relatedTarget instanceof Node &&
+              !dockArea?.contains(event.relatedTarget)
+            )
+              dockHadFocus = false;
+          }}
+        >
+          {#key question.pending.questionId}
+            <QuestionDock bind:this={dock} {question} />
+          {/key}
+        </div>
+      {:else}
+        <!--
       Files come in three ways (A6 U13): dropped on the box, pasted into it, or picked with
       the `+`. The box says it will take a drop while one is over it.
     -->
-      <form class={["box", dropping && "dropping"]} onsubmit={submit}>
-        <label class="visually-hidden" for="goal-message"
-          >Say something to this goal's agent</label
-        >
-        <!-- The files this message will carry, above the words and inside the border. -->
-        {#if app.goalFiles.items.length > 0}
-          <div class="tray-slot">
-            <ComposerTray files={app.goalFiles} disabled={app.goalSending} />
+        <form class={["box", dropping && "dropping"]} onsubmit={submit}>
+          <label class="visually-hidden" for="goal-message"
+            >Say something to this goal's agent</label
+          >
+          <!-- The files this message will carry, above the words and inside the border. -->
+          {#if app.goalFiles.items.length > 0}
+            <div class="tray-slot">
+              <ComposerTray files={app.goalFiles} disabled={app.goalSending} />
+            </div>
+          {/if}
+          <textarea
+            id="goal-message"
+            rows="3"
+            placeholder="What should be investigated next?"
+            bind:value={app.goalMessage}
+            disabled={app.goalSending}
+            {onkeydown}
+            {onpaste}></textarea>
+          <div class="strip">
+            <span class="hint">
+              It steers the planner; it cannot create intents itself. Enter
+              sends, Shift+Enter for a new line.
+            </span>
+            <label class="visually-hidden" for="goal-attach"
+              >Attach files to this message</label
+            >
+            <input
+              bind:this={picker}
+              id="goal-attach"
+              class="visually-hidden"
+              type="file"
+              multiple
+              disabled={app.goalSending}
+              onchange={chosen}
+            />
+            <button
+              bind:this={attachButton}
+              class="square attach"
+              type="button"
+              disabled={app.goalSending}
+              aria-label="Attach files to this message"
+              title="Attach files to this message: drop or paste them here, or pick them"
+              onclick={() => picker?.click()}
+            >
+              <IconPlus width="14" height="14" />
+            </button>
+            <button
+              class="square submit"
+              type="submit"
+              disabled={!canSend}
+              aria-label="Send to the goal agent"
+              title="Send to the goal agent"
+            >
+              {#if app.goalSending}
+                <span class="spinner" aria-hidden="true"></span>
+              {:else}
+                <IconArrowUp width="14" height="14" />
+              {/if}
+            </button>
           </div>
-        {/if}
-        <textarea
-          id="goal-message"
-          rows="3"
-          placeholder="What should be investigated next?"
-          bind:value={app.goalMessage}
-          disabled={app.goalSending}
-          {onkeydown}
-          {onpaste}></textarea>
-        <div class="strip">
-          <span class="hint">
-            It steers the planner; it cannot create intents itself. Enter sends,
-            Shift+Enter for a new line.
-          </span>
-          <label class="visually-hidden" for="goal-attach"
-            >Attach files to this message</label
-          >
-          <input
-            bind:this={picker}
-            id="goal-attach"
-            class="visually-hidden"
-            type="file"
-            multiple
-            disabled={app.goalSending}
-            onchange={chosen}
-          />
-          <button
-            bind:this={attachButton}
-            class="square attach"
-            type="button"
-            disabled={app.goalSending}
-            aria-label="Attach files to this message"
-            title="Attach files to this message: drop or paste them here, or pick them"
-            onclick={() => picker?.click()}
-          >
-            <IconPlus width="14" height="14" />
-          </button>
-          <button
-            class="square submit"
-            type="submit"
-            disabled={!canSend}
-            aria-label="Send to the goal agent"
-            title="Send to the goal agent"
-          >
-            {#if app.goalSending}
-              <span class="spinner" aria-hidden="true"></span>
-            {:else}
-              <IconArrowUp width="14" height="14" />
-            {/if}
-          </button>
-        </div>
-      </form>
+        </form>
+      {/if}
       {#if app.goalSendDetail !== ""}
         <p class="error" role="alert">{app.goalSendDetail}</p>
       {/if}
@@ -372,6 +455,15 @@
   </Chat>
 </div>
 
+{#if question?.refusal !== undefined}
+  <!-- An answer or a dismissal the server refused (A7-Q, in the goal chat). -->
+  <ErrorDialog
+    {...question.refusal}
+    opener={dockArea?.isConnected === true ? dockArea : null}
+    ondismiss={() => question?.dismissRefusal?.()}
+  />
+{/if}
+
 {#if app.goalFiles.refusal !== undefined}
   <!-- A file the composer would not take, or a message refused for its files (A6 U13). -->
   <ErrorDialog
@@ -384,6 +476,10 @@
 <style>
   .drop-area {
     display: contents;
+  }
+  .dock {
+    flex: 1;
+    min-width: 0;
   }
   /* The separator's own type. Its layout — the rule above it — belongs to {@link Chat}. */
   .sep-title {
