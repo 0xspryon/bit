@@ -554,7 +554,7 @@
             id="slug-hint"
             class={["quiet", slugProblem !== undefined && "bad"]}
             >{slugProblem ??
-              `Lowercase letters, numbers and hyphens. Saved as ${prefix}${slug || "…"}.`}</span
+              `Lowercase letters, numbers and hyphens. Saved as ${prefix}${slug === "" ? "…" : `${slug}.`}`}</span
           >
         </label>
         <label class="field">
@@ -856,7 +856,8 @@
   .dialog {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    /* Tight enough that T9 fits a 1024×768 window too (slice 5b fix 1, L9). */
+    gap: 8px;
     font: 400 13px/19px var(--font-sans);
   }
   .dialog p {
