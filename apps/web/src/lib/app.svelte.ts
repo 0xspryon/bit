@@ -1114,13 +1114,6 @@ export class App {
   goalAnswerNotice = $state<
     { readonly session: string | undefined; readonly text: string } | undefined
   >(undefined);
-  /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
-  goalAnswerNoticeShown = $derived(
-    this.goalAnswerNotice !== undefined &&
-      this.goalAnswerNotice.session === this.goalChatSession
-      ? this.goalAnswerNotice.text
-      : "",
-  );
   /**
    * What the server said about the session this tab's last message landed in.
    *
@@ -1206,6 +1199,14 @@ export class App {
     if (newest !== undefined) return newest;
     return this.openGoalId === "" ? undefined : this.openGoalId;
   });
+
+  /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
+  goalAnswerNoticeShown = $derived(
+    this.goalAnswerNotice !== undefined &&
+      this.goalAnswerNotice.session === this.goalChatSession
+      ? this.goalAnswerNotice.text
+      : "",
+  );
 
   /**
    * A session the URL names that this goal does not list (fix 1): a bogus or another goal's
