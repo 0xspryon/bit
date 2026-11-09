@@ -89,6 +89,11 @@ export interface ContinuationDecided {
   readonly harnessSessionId: string;
   /** The outbox row this is queued as, or `undefined` when nothing is owed. */
   readonly outboxId: string | undefined;
+  /**
+   * An interrupted attempt of a worker chain, which the chain carries on rather than this
+   * pass (slice 5a fix 2 nit: startup must not then say nothing was interrupted).
+   */
+  readonly chain?: true;
   readonly detail: string;
 }
 
@@ -209,6 +214,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
           subject,
           harnessSessionId: entry.attempt.harness_session_id ?? "",
           outboxId: undefined,
+          chain: true,
           detail: `attempt ${attemptId} belongs to its intent's worker chain, which carries it on (Resume in another worker…); nothing is continued under it here`,
         });
         continue;

@@ -47,6 +47,20 @@ const field = (payload: unknown, key: string): unknown =>
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
 
+/** A chain event's skipped workers, each as "worker N was skipped: why". */
+const skippedOf = (payload: unknown): string[] => {
+  const list = field(payload, "skipped");
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry: unknown) => {
+    const index = field(entry, "index");
+    if (typeof index !== "number") return [];
+    const reason = text(field(entry, "reason"));
+    return [
+      `worker ${String(index + 1)} was skipped${reason === null ? "" : `: ${reason}`}`,
+    ];
+  });
+};
+
 /** One `intent.*` event as a history line, or `undefined` for one the tab does not show. */
 export const historyLine = (
   event: {
@@ -56,6 +70,11 @@ export const historyLine = (
     readonly callerScope: string | null;
   },
   roundNumber: (roundId: string) => number | null,
+  /**
+   * For a handoff: whether the chain stopped before another worker started (fix 2 nit),
+   * so the line does not promise a next worker that never ran.
+   */
+  chainStoppedAfter = false,
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -112,8 +131,8 @@ export const historyLine = (
         who: "loop",
         text:
           state === "stored"
-            ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary; the next worker continues from it.`
-            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"}), so the next worker reads its attempt instead.`,
+            ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it."}`
+            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
       };
     }
     case "intent.worker_failed":
@@ -151,10 +170,30 @@ export const historyLine = (
       };
     case "intent.completed": {
       const outcome = text(field(payload, "outcome"));
+      const words = OUTCOME_WORDS[outcome ?? ""] ?? outcome ?? "?";
+      const ran = field(payload, "ran");
+      const of = field(payload, "of");
+      const skipped = skippedOf(payload);
+      // A partial chain says how much of it ran (fix 2, M-1).
+      if (typeof ran === "number" && typeof of === "number" && ran < of) {
+        return {
+          at,
+          who: "loop",
+          text: `Completed · ${words} — ${String(ran)} of ${String(of)} workers ran${skipped.length === 0 ? "" : `; ${skipped.join("; ")}`}. Its outcome derived from the observations of the workers that ran; every worker session was ended.`,
+        };
+      }
       return {
         at,
         who: "loop",
-        text: `Completed · ${OUTCOME_WORDS[outcome ?? ""] ?? outcome ?? "?"}: its outcome derived from its observations; every worker session was ended.`,
+        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.`,
+      };
+    }
+    case "intent.chain.none_ran": {
+      const skipped = skippedOf(payload);
+      return {
+        at,
+        who: "loop",
+        text: `No worker of its chain could start${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}, so there is no outcome; it is open again.`,
       };
     }
     case "intent.released":
@@ -273,6 +312,7 @@ const intentViewOf = (
             : { reason: row.stop_reason, at: row.stopped_at },
         failure: row.failure,
         resumedFrom: row.resumed_from,
+        startRefusal: row.start_refusal,
         steers: steers
           .filter((steer) => steer.attemptId === row.id)
           .map((steer) => ({
@@ -285,16 +325,47 @@ const intentViewOf = (
       };
     });
 
+    /*
+     * A handoff the chain did not follow with a worker (fix 2 nit): the next thing after it
+     * is the chain stopping, not an attempt starting. Its line then ends at the summary.
+     */
+    const stoppedAfter = (at: number): boolean => {
+      const nextStart = attempts.find((row) => row.started_at >= at);
+      const nextStop = events.find(
+        (other) =>
+          other.recordedAt >= at &&
+          (other.kind === "intent.chain.paused" ||
+            other.kind === "intent.chain.none_ran"),
+      );
+      return (
+        nextStop !== undefined &&
+        (nextStart === undefined || nextStop.recordedAt <= nextStart.started_at)
+      );
+    };
     const history: IntentHistoryEntry[] = [
       ...events.flatMap((event) => {
-        const line = historyLine(event, goal.roundNumber);
+        const line = historyLine(
+          event,
+          goal.roundNumber,
+          event.kind === "intent.handoff" && stoppedAfter(event.recordedAt),
+        );
         return line === undefined ? [] : [line];
       }),
-      ...attempts.map((row, index): IntentHistoryEntry => ({
-        at: row.started_at,
-        who: "loop",
-        text: `${row.chain_index === null ? "An attempt" : `Worker ${String(row.chain_index + 1)}`} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`,
-      })),
+      ...attempts.map((row, index): IntentHistoryEntry => {
+        const worker =
+          row.chain_index === null
+            ? "An attempt"
+            : `Worker ${String(row.chain_index + 1)}`;
+        return {
+          at: row.started_at,
+          who: "loop",
+          // A row whose start failed never ran (fix 2, M-1).
+          text:
+            row.start_refusal === null
+              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`
+              : `${worker} could not start: ${row.start_refusal}`,
+        };
+      }),
     ].sort((a, b) => a.at - b.at);
 
     return {

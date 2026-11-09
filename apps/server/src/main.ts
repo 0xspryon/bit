@@ -1055,6 +1055,7 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
     let sent = 0;
     let refused = 0;
     let switchedOff = 0;
+    let chained = 0;
 
     for (const target of swept) {
       const row = yield* Effect.result(registry.target(target.targetId));
@@ -1184,6 +1185,13 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         continue;
       }
       for (const entry of outcome.success.decided) {
+        if (entry.chain === true) {
+          chained += 1;
+          console.log(
+            `  ${target.targetId}: ${renderContinuationDecided(entry)}`,
+          );
+          continue;
+        }
         if (entry.outboxId === undefined) continue;
         queued += 1;
         console.log(
@@ -1207,10 +1215,12 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
      */
     console.log(
       queued > 0 || sent > 0 || refused > 0
-        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent`
-        : switchedOff > 0
-          ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
-          : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
+        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent${chained > 0 ? `; ${String(chained)} interrupted chain attempt(s) left to their worker chain` : ""}`
+        : chained > 0
+          ? `startup continuation: ${String(chained)} interrupted chain attempt(s) left to their worker chain, which carries them on; nothing else was interrupted`
+          : switchedOff > 0
+            ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
+            : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
     );
   });
 

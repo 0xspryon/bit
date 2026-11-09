@@ -8,7 +8,7 @@
  * advance the chain, that a steer is recorded only once the harness took it, and that a
  * chain waiting on a settled attempt is driven on after a restart.
  */
-import { builtInGoalSettings } from "@bit/contracts";
+import { builtInGoalSettings, RunRefused } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +30,7 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
+import { historyLine, intentViewsOf } from "../http/intentViews";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -43,6 +44,7 @@ import {
   AttemptSteerRefused,
   RunSupervisor,
   WorkerEndpoints,
+  isWorkersOwnFailure,
   summaryAfterRequest,
   type RunInput,
 } from "./supervisor";
@@ -100,6 +102,27 @@ const fakeHarness = () => {
   // Unique per process, as real session ids are: a second world must not mint the first's.
   const prefix = Math.random().toString(36).slice(2, 8);
   let refuseSteers = false;
+  // Fix 2's knobs: a start that fails after its row is written, at session create or at
+  // the MCP registration, and a settlement read parked between a turn's end and the chain.
+  const knobs: {
+    failCreate: boolean;
+    failRegister: boolean;
+    parkStatus: Deferred.Deferred<void> | undefined;
+    statusParked: Deferred.Deferred<void>;
+  } = {
+    failCreate: false,
+    failRegister: false,
+    parkStatus: undefined,
+    statusParked: Deferred.makeUnsafe<void>(),
+  };
+  const outage = (operation: string) =>
+    new HarnessTransportError({
+      operation,
+      status: undefined,
+      tag: "TestError",
+      detail: "connection refused",
+      cause: undefined,
+    });
   const session = (id: string): FakeSession => {
     const held = sessions.get(id);
     if (held !== undefined) return held;
@@ -121,20 +144,28 @@ const fakeHarness = () => {
       return `ses_${prefix}_${String(minted)}`;
     },
     createSession: (input) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (knobs.failCreate) return Effect.fail(outage("session.create"));
         const id = input.sessionId ?? "ses_unnamed";
         session(id);
         created.push(id);
-        return { id };
+        return Effect.succeed({ id });
       }),
     registerMcpServer: (_id, _name, config) =>
-      Effect.sync(() => {
-        bearers.push(
-          Redacted.value(
-            config.headers["authorization"] ?? Redacted.make(""),
-          ).replace(/^Bearer /, ""),
-        );
-      }),
+      Effect.suspend(() => {
+        if (knobs.failRegister) return Effect.fail(outage("mcp.add"));
+        return Effect.void;
+      }).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            bearers.push(
+              Redacted.value(
+                config.headers["authorization"] ?? Redacted.make(""),
+              ).replace(/^Bearer /, ""),
+            );
+          }),
+        ),
+      ),
     prompt: (id, text, delivery) =>
       Effect.suspend(() => {
         if (
@@ -165,10 +196,14 @@ const fakeHarness = () => {
         return Deferred.await(held.main);
       }),
     sessionStatus: (id) =>
-      Effect.sync(() => ({
-        activity: "idle" as const,
-        outcome: session(id).outcome,
-      })),
+      Effect.gen(function* () {
+        const park = knobs.parkStatus;
+        if (park !== undefined) {
+          yield* Deferred.succeed(knobs.statusParked, undefined);
+          yield* Deferred.await(park);
+        }
+        return { activity: "idle" as const, outcome: session(id).outcome };
+      }),
     messages: (id) =>
       Effect.sync(() => {
         const held = session(id);
@@ -216,6 +251,7 @@ const fakeHarness = () => {
     refuseSteers: (value: boolean) => {
       refuseSteers = value;
     },
+    knobs,
   };
 };
 
@@ -822,14 +858,16 @@ describe("a worker that cannot start (fix 1, H2)", () => {
       );
       await observe(world, started.attemptId, "negative");
       await release(world, started.harnessSessionId);
+      // A skipped start gives the claim back for a moment before the chain ends, so wait
+      // for the outcome itself.
       const done = await until(
         () => intentOf(world, intentId),
-        (intent) => intent?.status !== "claimed",
+        (intent) => intent?.status.startsWith("completed") === true,
       );
-      expect(done?.status).toBe("completed_negative");
       const events = await onStore(world, (store) =>
         store.intentEvents(intentId),
       );
+      expect(done?.status).toBe("completed_negative");
       expect(events.map((event) => event.kind)).toContain(
         "intent.worker_skipped",
       );
@@ -887,6 +925,21 @@ describe("a worker that cannot start (fix 1, H2)", () => {
         expect(events.map((event) => event.kind)).not.toContain(
           "intent.worker_skipped",
         );
+        // The handoff line does not promise a next worker the chain never started (fix 2).
+        const views = await onStore(world, (store) =>
+          Effect.flatMap(store.intent(intentId), (intent) =>
+            intentViewsOf(store, intent === undefined ? [] : [intent]),
+          ),
+        );
+        const lines = views[0]?.history.map((line) => line.text) ?? [];
+        const handoffLine = lines.find((line) =>
+          line.startsWith("Worker 1 ended"),
+        );
+        expect(handoffLine).toBeDefined();
+        expect(handoffLine).not.toContain("the next worker");
+        expect(
+          lines.findIndex((line) => line.startsWith("The chain stopped")),
+        ).toBeGreaterThan(lines.indexOf(handoffLine ?? ""));
       } finally {
         await world.runtime.dispose();
       }
@@ -1065,6 +1118,260 @@ describe("steer_attempt's delivery: deliver, then record", () => {
       });
       expect((late as { failure: AttemptSteerRefused }).failure.reason).toBe(
         "not_running",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
+  for (const where of ["failCreate", "failRegister"] as const) {
+    test(`${where === "failCreate" ? "session create" : "the MCP registration"}: the row settles failed, the folder is freed, a later run starts`, async () => {
+      const world = newWorld();
+      try {
+        const intentId = await seed(world, 0);
+        const other = await seed(world, 0, "goal-2");
+        world.fake.knobs[where] = true;
+        const refused = await world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            Effect.result(s.start(input(world, intentId))),
+          ),
+        );
+        expect(refused._tag).toBe("Failure");
+        if (refused._tag === "Failure")
+          expect(refused.failure.reason).toBe("harness_unreachable");
+        const rows = await attemptsOf(world, intentId);
+        expect(rows.map((row) => row.status)).toEqual(["failed"]);
+        expect(rows[0]?.start_refusal).toContain("connection refused");
+        expect((await intentOf(world, intentId))?.status).toBe("open");
+        expect(
+          await world.run(Effect.flatMap(RunSupervisor, (s) => s.running)),
+        ).toEqual([]);
+        // The folder is free: the next run in it starts, without a restart.
+        world.fake.knobs[where] = false;
+        const next = await world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            Effect.result(s.start(input(world, other))),
+          ),
+        );
+        expect(next._tag).toBe("Success");
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+  }
+
+  test("harness_unreachable for the next worker pauses the chain: open, no outcome, the harness named, the folder free", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const other = await seed(world, 0, "goal-2");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      world.fake.knobs.failCreate = true;
+      await release(world, started.harnessSessionId);
+      const paused = await until(
+        () => onStore(world, (store) => store.intentEvents(intentId)),
+        (events) =>
+          events.some((event) => event.kind === "intent.chain.paused"),
+      );
+      const intent = await intentOf(world, intentId);
+      expect(intent?.status).toBe("open");
+      expect(intent?.completedAt ?? null).toBeNull();
+      expect(paused.map((event) => event.kind)).not.toContain(
+        "intent.completed",
+      );
+      expect(paused.map((event) => event.kind)).not.toContain(
+        "intent.worker_skipped",
+      );
+      const line = paused
+        .map((event) => historyLine(event, () => null))
+        .find((each) => each?.text.startsWith("The chain stopped"));
+      expect(line?.text).toContain("could not be reached");
+      expect(line?.text).toContain("Resume in another worker");
+      // Worker 2's row never ran: it is failed, and its history says it could not start.
+      const rows = await attemptsOf(world, intentId);
+      expect(
+        rows.map((row) => [row.status, row.start_refusal !== null]),
+      ).toEqual([
+        ["succeeded", false],
+        ["failed", true],
+      ]);
+      await until(
+        () => world.run(Effect.flatMap(RunSupervisor, (s) => s.running)),
+        (running) => running.length === 0,
+      );
+      world.fake.knobs.failCreate = false;
+      const next = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.start(input(world, other))),
+        ),
+      );
+      expect(next._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an intent completes only if a worker ran: a chain whose every worker never ran goes to Open with the reasons", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await onStore(world, (store) =>
+        store.suggestWorker(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          intentId,
+          {
+            definitionId: "worker",
+            pill: { harness: "no-such-harness", model: null, thinking: null },
+            from: "operator",
+            stage: null,
+          },
+        ),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // Worker 1's row marked as one that never ran, as a failed start leaves it.
+      await onStore(world, (store) =>
+        store.recordStartRefusal(started.attemptId, "simulated outage"),
+      );
+      await release(world, started.harnessSessionId);
+      const events = await until(
+        () => onStore(world, (store) => store.intentEvents(intentId)),
+        (all) => all.some((event) => event.kind === "intent.chain.none_ran"),
+      );
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      expect(events.map((event) => event.kind)).not.toContain(
+        "intent.completed",
+      );
+      const line = events
+        .map((event) => historyLine(event, () => null))
+        .find((each) => each?.text.startsWith("No worker"));
+      expect(line?.text).toContain(
+        "worker 2 was skipped: harness 'no-such-harness'",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a partial chain says how many of its workers ran", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await onStore(world, (store) =>
+        store.suggestWorker(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          intentId,
+          {
+            definitionId: "worker",
+            pill: { harness: "no-such-harness", model: null, thinking: null },
+            from: "operator",
+            stage: null,
+          },
+        ),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      const line = events
+        .map((event) => historyLine(event, () => null))
+        .find((each) => each?.text.startsWith("Completed"));
+      expect(line?.text).toStartWith(
+        "Completed · Negative — 1 of 2 workers ran; worker 2 was skipped: harness 'no-such-harness'",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("every refusal a start can answer skips the worker or pauses the chain (fix 2)", () => {
+  test("only harness_not_ready skips; every other reason pauses", () => {
+    const reasons = (
+      RunRefused.fields.reason as unknown as {
+        readonly literals: readonly string[];
+      }
+    ).literals;
+    expect(reasons.length).toBeGreaterThan(5);
+    const decided = Object.fromEntries(
+      reasons.map((reason) => [
+        reason,
+        isWorkersOwnFailure(
+          new RunRefused({ reason: reason as never, detail: "x" }),
+        )
+          ? "skip"
+          : "pause",
+      ]),
+    );
+    for (const reason of reasons)
+      expect(decided[reason]).toBe(
+        reason === "harness_not_ready" ? "skip" : "pause",
+      );
+  });
+});
+
+describe("a stop that lands just after a turn ends (fix 2, L-2)", () => {
+  test("pauses the chain: no summary asked, no next worker, and the stop does not wait out a summary", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      // Park the settlement read: the turn has ended, the chain step has not begun.
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkStatus = park;
+      await release(world, started.harnessSessionId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.statusParked));
+      const stopping = world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(started.attemptId, undefined)),
+        ),
+      );
+      await Bun.sleep(50);
+      world.fake.knobs.parkStatus = undefined;
+      await Effect.runPromise(Deferred.succeed(park, undefined));
+      // The summary would hang if asked: the stop must not wait for it.
+      world.fake.session(started.harnessSessionId).summaryHangs = true;
+      const before = Date.now();
+      const stopped = await stopping;
+      expect(stopped._tag).toBe("Success");
+      expect(Date.now() - before).toBeLessThan(1_500);
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      expect(
+        prompts.some((prompt) =>
+          prompt.text.includes('kind="handoff-summary-request"'),
+        ),
+      ).toBe(false);
+      const intent = await until(
+        () => intentOf(world, intentId),
+        (each) => each?.status === "open",
+      );
+      expect(intent?.status).toBe("open");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      const paused = events.find(
+        (event) => event.kind === "intent.chain.paused",
+      );
+      expect(JSON.stringify(paused?.payload)).toContain(
+        "stopped by the operator",
       );
     } finally {
       await world.runtime.dispose();

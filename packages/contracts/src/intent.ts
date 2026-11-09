@@ -362,6 +362,11 @@ export const IntentAttemptView = Schema.Struct({
   failure: Schema.NullOr(Schema.String),
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */
   resumedFrom: Schema.NullOr(Schema.String),
+  /**
+   * Why this attempt never ran, when its start failed after its row was written (fix 2,
+   * M-1): it is `failed`, and its worker "could not start". `null` for one that ran.
+   */
+  startRefusal: Schema.NullOr(Schema.String),
   steers: Schema.Array(AttemptSteerView),
 });
 export type IntentAttemptView = typeof IntentAttemptView.Type;

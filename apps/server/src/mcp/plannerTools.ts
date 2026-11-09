@@ -891,7 +891,7 @@ export const STEER_ATTEMPT_DESCRIPTION = [
   "An attempt of another goal is refused 'other_goal', one that is not running",
   "'not_running'. If the harness does not take the message it is refused",
   "'not_delivered' and nothing is recorded. operation_id is yours: reuse it to retry",
-  "safely.",
+  "safely; a retry of a delivered steer answers it again with replayed: true.",
 ].join("\n");
 
 /** A steer_attempt call this server declined. Nothing was delivered or recorded. */
@@ -931,9 +931,14 @@ export const SteerAttemptArgs = Schema.Struct({
 export const SteerAttemptOutcome = Schema.Struct({
   attempt_id: Schema.String,
   intent_id: Schema.String,
-  /** The harness took it. False only when this operation was already delivered. */
+  /** The harness took it. A recorded steer was taken, so a replay says true as well. */
   delivered: Schema.Boolean,
   delivered_at: Schema.String,
+  /**
+   * This answer is the stored one, for a retried operation_id (fix 2 nit): nothing was sent
+   * again. Absent on the call that delivered it.
+   */
+  replayed: Schema.optional(Schema.Boolean),
 });
 
 export const SteerAttempt = Tool.make("steer_attempt", {
@@ -1594,8 +1599,10 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             return {
               attempt_id: input.attempt_id,
               intent_id: replay.intentId,
-              delivered: false,
+              // Only a steer the harness took is recorded (deliver, then record).
+              delivered: true,
               delivered_at: new Date(replay.at).toISOString(),
+              replayed: true,
             };
           }
           if (Option.isNone(supervisor)) {

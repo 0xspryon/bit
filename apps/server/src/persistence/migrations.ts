@@ -1517,7 +1517,8 @@ const plannerChannels = statements(
  * **Attempts** gain their place in a chain (`chain_run`, `chain_index`, and `worker`: the
  * chain worker it ran as, JSON), their handoff summary (`handoff_state`, `handoff_summary`,
  * `handoff_reason`), the operator's stop (`stopped_at`, `stop_reason`), a technical
- * `failure` and `resumed_from` (the attempt Resume in another worker… continued).
+ * `failure`, `resumed_from` (the attempt Resume in another worker… continued) and
+ * `start_refusal` (why a start whose row was written never ran).
  *
  * **`attempt_steers`**: a steer the main agent delivered into a running attempt, written
  * only once the harness accepted it (deliver, then record). One per attempt per round.
@@ -1603,6 +1604,9 @@ const workerChain = statements(
   `ALTER TABLE attempts ADD COLUMN stop_reason TEXT`,
   `ALTER TABLE attempts ADD COLUMN failure TEXT`,
   `ALTER TABLE attempts ADD COLUMN resumed_from TEXT REFERENCES attempts(id)`,
+  // Why a start that wrote its row never ran (fix 2, M-1): the attempt is `failed`, and its
+  // history says it could not start rather than that it started.
+  `ALTER TABLE attempts ADD COLUMN start_refusal TEXT`,
   `CREATE TABLE attempt_steers (
      message_id TEXT PRIMARY KEY,
      attempt_id TEXT NOT NULL REFERENCES attempts(id),

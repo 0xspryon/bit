@@ -1782,6 +1782,8 @@ const AttemptRow = Schema.Struct({
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
+  /** Why a start whose row was written never ran (fix 2, M-1); `null` for one that ran. */
+  start_refusal: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 

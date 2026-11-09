@@ -269,6 +269,19 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * Marks an attempt as one that never ran (fix 2, M-1): its start failed after its row was
+   * written. The caller settles it `failed` first; this says why, on the row and as its
+   * failure.
+   */
+  const recordStartRefusal = Effect.fn("ObservationStore.recordStartRefusal")(
+    function* (attemptId: string, detail: string) {
+      yield* query(sql`UPDATE attempts SET start_refusal = ${detail},
+          failure = COALESCE(failure, ${`could not start: ${detail}`})
+        WHERE id = ${attemptId}`);
+    },
+  );
+
+  /**
    * Ends a chain: the intent leaves `claimed` held by `heldBy`, into `status` — an outcome
    * (`completed_*`, with `completed_at`) or `open` (a stop, an uncertain attempt, a chain that
    * recorded nothing) — with one event saying why. Refused `not_held` when the claim moved on.
@@ -580,6 +593,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     recordHandoff,
     recordAttemptStop,
     recordAttemptFailure,
+    recordStartRefusal,
     endChain,
     recordChainEvent,
     chainsWaiting,

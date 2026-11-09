@@ -1256,7 +1256,8 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
     expect(retried.data).toMatchObject({
       attempt_id: ATTEMPT.attemptId,
       intent_id: ATTEMPT.intentId,
-      delivered: false,
+      delivered: true,
+      replayed: true,
     });
     // A new operation in the same round is still the second steer, and refused as such
     // once the attempt runs; here, where nothing runs, it is not_running.
