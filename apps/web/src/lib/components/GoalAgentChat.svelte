@@ -69,7 +69,7 @@
   let sessionEnded = $derived(
     !app.goalNewSession && app.goalChatSessionView?.state === "ended",
   );
-  let active = $derived(goalOpen && !sessionEnded);
+  let active = $derived(goalOpen && !sessionEnded && !app.goalSessionMissing);
   /**
    * Words, or files: a message of files alone is let through to Send, which refuses it in
    * the dialog with the reason (A6 U13) rather than leaving the arrow dead without one.
@@ -448,7 +448,14 @@
     {/snippet}
 
     {#snippet controls()}
-      {#if goalOpen && sessionEnded}
+      {#if goalOpen && app.goalSessionMissing}
+        <!-- A link naming a session this goal does not have (fix 1). -->
+        <p class="hint" role="status">
+          This session doesn't exist on this goal, so there is nothing to show
+          or send to. Pick one of the goal's sessions above, or start a new one
+          with +.
+        </p>
+      {:else if goalOpen && sessionEnded}
         <!-- An ended session (slice 6a): its credential is revoked; another session talks. -->
         <p class="hint">
           This session was ended: its harness session ended and its credential

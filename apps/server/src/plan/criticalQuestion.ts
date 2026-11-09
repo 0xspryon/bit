@@ -25,7 +25,7 @@ export const isCriticalActionId = (questionId: string): boolean =>
   questionId.startsWith("cra_");
 
 /** How much of the intent's question the dock quotes. */
-export const INTENT_QUOTED_CHARS = 100;
+export const INTENT_QUOTED_CHARS = 60;
 
 /** "Worker 2", or "attempt 3" for an attempt outside a chain. */
 export const workerWords = (input: {
@@ -55,8 +55,8 @@ export const criticalActionField = (input: {
   if (input.action.kind === "stop") {
     return {
       key: CRITICAL_FIELD_KEY,
-      // The dock tags it Critical action itself (`PendingQuestion.tag`).
-      header: null,
+      // Both kinds alike (fix 1): the dock draws it as its Critical action tag.
+      header: "Critical action",
       question: `Stop ${worker}${on}? — ${input.action.why}`,
       kind: "one",
       options: [

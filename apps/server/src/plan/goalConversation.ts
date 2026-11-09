@@ -1021,7 +1021,16 @@ const make = Effect.fnUntraced(function* () {
         : read.success.sessions.find(
             (row) => row.goalSessionId === input.goalSessionId,
           );
-    if (input.goalSessionId !== undefined && named === undefined) {
+    // The goal's own id names its first session (fix 1): a link to it before anybody has
+    // talked to the goal opens that first session rather than being refused.
+    const firstByName =
+      input.goalSessionId === input.goalId &&
+      read.success.sessions.length === 0;
+    if (
+      input.goalSessionId !== undefined &&
+      named === undefined &&
+      !firstByName
+    ) {
       return yield* new GoalConversationRefused({
         reason: "unknown_session",
         detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}; nothing was sent`,

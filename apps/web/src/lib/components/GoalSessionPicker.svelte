@@ -13,6 +13,7 @@
    */
   import { tick } from "svelte";
 
+  import ConfirmAction from "./ConfirmAction.svelte";
   import { IconAngleDown, IconPlus } from "../icons";
   import { composing } from "../composing";
   import { sessionName, sessionStateLabel, sessionWhen } from "../goalFormat";
@@ -74,6 +75,29 @@
   function pick(goalSessionId: string): void {
     app.openGoalSession(goalSessionId);
     hide();
+  }
+
+  /** The session End asks about (fix 1: it cannot be undone, so it is confirmed once). */
+  let ending = $state<{ id: string; name: string } | undefined>(undefined);
+
+  function askEnd(id: string, label: string): void {
+    ending = { id, name: label };
+    hide(false);
+  }
+
+  async function confirmEnd(): Promise<void> {
+    const which = ending;
+    if (which === undefined) return;
+    await app.endGoalSession(which.id);
+    ending = undefined;
+    // Back on the picker, never on BODY (fix 1).
+    await tick();
+    toggle?.focus();
+  }
+
+  function cancelEnd(): void {
+    ending = undefined;
+    void tick().then(() => toggle?.focus());
   }
 
   function fresh(): void {
@@ -163,7 +187,8 @@
                 disabled={app.goalSessionEnding !== ""}
                 aria-label="End {sessionName(session, sessions)}"
                 title="End this session: its harness session ends and its credential is revoked"
-                onclick={() => void app.endGoalSession(session.goalSessionId)}
+                onclick={() =>
+                  askEnd(session.goalSessionId, sessionName(session, sessions))}
               >
                 {app.goalSessionEnding === session.goalSessionId
                   ? "Ending…"
@@ -183,6 +208,24 @@
     </div>
   {/if}
 </div>
+
+{#if ending !== undefined}
+  <ConfirmAction
+    title="End {ending.name}?"
+    confirmLabel="End session"
+    workingLabel="Ending…"
+    tone="danger"
+    working={app.goalSessionEnding !== ""}
+    onconfirm={() => void confirmEnd()}
+    oncancel={cancelEnd}
+  >
+    {#snippet body()}
+      Its harness session ends and its credential is revoked, so it takes no
+      further message; a critical action it has waiting is withdrawn. What was
+      said stays readable. This cannot be undone.
+    {/snippet}
+  </ConfirmAction>
+{/if}
 
 <style>
   .sessions {

@@ -1189,6 +1189,20 @@ export class App {
     return this.openGoalId === "" ? undefined : this.openGoalId;
   });
 
+  /**
+   * A session the URL names that this goal does not list (fix 1): a bogus or another goal's
+   * `?session=`. The chat says so and takes no message for it.
+   */
+  goalSessionMissing = $derived(
+    !this.goalNewSession &&
+      this.goalSessionId !== undefined &&
+      this.goalSessionsGoalId === this.openGoalId &&
+      this.goalSessionsDetail === "" &&
+      !this.goalSessions.some(
+        (session) => session.goalSessionId === this.goalSessionId,
+      ),
+  );
+
   /** The open session's own row, when the list has it. */
   goalChatSessionView = $derived(
     this.goalSessions.find(

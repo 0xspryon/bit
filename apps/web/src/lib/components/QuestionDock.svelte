@@ -363,9 +363,14 @@
   <header class="head">
     <span class="mark" aria-hidden="true"><IconHelp /></span>
     <span class="counter" id="{uid}-counter">
-      Question <strong>{index + 1}</strong>
-      <span class="of">of</span>
-      <strong>{fields.length}</strong>
+      {#if question.pending.tag === "critical"}
+        <!-- A critical action (A9 H2): what it is, not a count of one. -->
+        <strong>{question.asker} needs your approval</strong>
+      {:else}
+        Question <strong>{index + 1}</strong>
+        <span class="of">of</span>
+        <strong>{fields.length}</strong>
+      {/if}
     </span>
     <span class="bar" aria-hidden="true">
       {#if bar._tag === "segments"}
@@ -515,7 +520,8 @@
       {/if}
       <span class="tag">{kindTag(field.kind)}</span>
       <span class="requirement">{requirementLabel(field, draft)}</span>
-      {#if field.header !== null}<span class="header-name">{field.header}</span
+      {#if field.header !== null && question.pending.tag !== "critical"}<span
+          class="header-name">{field.header}</span
         >{/if}
     </div>
     <p

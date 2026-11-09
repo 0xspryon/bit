@@ -3759,6 +3759,14 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
     expect(app.goalTurns.map((turn) => turn.from)).toEqual(["bit"]);
   });
 
+  test("a session the goal does not list is reported, and takes no message (fix 1)", async () => {
+    const [app] = await onGoal(() => {}, "gas_bogus");
+    expect(app.goalSessionMissing).toBe(true);
+    app.openGoalSession("gas_2");
+    await settle();
+    expect(app.goalSessionMissing).toBe(false);
+  });
+
   test("End session asks the server and reads the list again", async () => {
     const [app, fake] = await onGoal(() => {}, "gas_2");
     const listed = fake.countOf("goalSessions");

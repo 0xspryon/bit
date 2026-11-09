@@ -98,10 +98,11 @@ describe("the floating composer (A9 H2c/H2d)", () => {
     flushSync();
     expect(short()).toBe(500);
 
-    // ↓ Latest: to the newest message, following again.
+    // ↓ Latest: to the newest message, following again, with focus in the box (fix 1).
     (target.querySelector("button.latest") as HTMLButtonElement).click();
     flushSync();
     expect(short()).toBe(0);
+    expect(document.activeElement?.id).toBe("box");
     expect(target.querySelector("button.latest")).toBeNull();
     geometry.content += 100;
     chat.write([reply(1), reply(2), reply(3)]);

@@ -328,10 +328,24 @@
     if (untrack(() => pinned)) follow();
   });
 
-  /** "↓ Latest" (H2c): back to the newest message, following again. */
+  /** The floating composer, for ↓ Latest to hand focus back to (fix 1). */
+  let floatingComposer = $state<HTMLDivElement | undefined>(undefined);
+  /** The stage, and how far below the chat's own top it starts (its heading, footnote). */
+  let stage = $state<HTMLDivElement | undefined>(undefined);
+  let above = $state(0);
+  $effect(() => {
+    void composerHeight;
+    void composerResting;
+    if (float && stage !== undefined) above = stage.offsetTop;
+  });
+
+  /** "↓ Latest" (H2c): back to the newest message, following again, focus in the box. */
   function toLatest(): void {
     pinned = true;
     follow();
+    floatingComposer
+      ?.querySelector<HTMLElement>("textarea, section.question-dock")
+      ?.focus();
   }
 </script>
 
@@ -389,8 +403,10 @@
   {/if}
 
   <div
+    bind:this={stage}
     class={["stage", float && "floating-stage"]}
     style:--rest="{restHeight}px"
+    style:--above="{above}px"
   >
     <ol
       bind:this={list}
@@ -527,7 +543,8 @@
       {/if}
       {#if (!readonly && composer !== undefined) || controls !== undefined}
         <div
-          class="composer floating-composer"
+          class={["composer", "floating-composer", !composerResting && "grown"]}
+          bind:this={floatingComposer}
           bind:clientHeight={composerHeight}
         >
           {#if controls !== undefined}
@@ -724,13 +741,34 @@
     left: 0;
     display: flex;
     flex-direction: column;
+    /* Never wrapped into a second column when its height is capped (fix 1, M4). */
+    flex-wrap: nowrap;
     align-items: stretch;
     gap: 8px;
-    /* Never taller than the log less a strip of it: a long dock scrolls inside. */
+    /* Never taller than the log less a strip of it: a long draft scrolls inside. */
     max-height: calc(100% - 72px);
     padding-top: 10px;
+    overflow-x: hidden;
     overflow-y: auto;
     background: var(--bg-base);
+  }
+  /*
+   * A question docked (fix 1, M4): the dock may use the whole log, so every choice, the
+   * own-words field and Send show at once (A9 H2) — still never above it, so the picker and
+   * the heading stay in view.
+   */
+  /* Docked, it may also cover the chat's heading and footnote — never what is above. */
+  .floating-composer.grown {
+    max-height: calc(100% + var(--above, 0px));
+    padding-top: 0;
+  }
+  /* A controls row with nothing in it takes no gap above the box or the dock. */
+  .floating-composer > .controls:not(:has(*)) {
+    display: none;
+  }
+  /* The stage's offset is measured from the chat itself. */
+  .chat.floating {
+    position: relative;
   }
   /* Messages running on under the box dissolve just above its top edge. */
   .floating-composer::before {
