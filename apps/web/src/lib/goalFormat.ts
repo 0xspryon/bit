@@ -554,8 +554,23 @@ export const sessionName = (
 };
 
 export const attentionLine = (
-  goal: Pick<GoalView, "openPlannerQuestions">,
-): string =>
-  goal.openPlannerQuestions > 0
-    ? `Needs your attention · ${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`
-    : "Needs your attention";
+  goal: Pick<GoalView, "openPlannerQuestions"> &
+    Partial<Pick<GoalView, "pendingCriticalActions">>,
+): string => {
+  const parts = [
+    ...(goal.openPlannerQuestions > 0
+      ? [
+          `${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`,
+        ]
+      : []),
+    // A critical action a goal-agent session asks you to approve (slice 6a).
+    ...((goal.pendingCriticalActions ?? 0) > 0
+      ? [
+          `${String(goal.pendingCriticalActions)} critical ${goal.pendingCriticalActions === 1 ? "action" : "actions"}`,
+        ]
+      : []),
+  ];
+  return parts.length === 0
+    ? "Needs your attention"
+    : `Needs your attention · ${parts.join(" · ")}`;
+};

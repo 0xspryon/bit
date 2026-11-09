@@ -37,6 +37,7 @@ import {
 } from "@bit/contracts";
 
 import { App, fromSummary } from "../src/lib/app.svelte";
+import { pathOf, placeOf } from "../src/lib/place";
 import { FakeCountdown } from "./fakeCountdown";
 import {
   AT,
@@ -3579,6 +3580,191 @@ describe("the goal conversation", () => {
     app.applyLiveFrame("acme-corp", turnEnded);
     await settle();
     expect(fake.countOf("goalConversation")).toBe(asked + 2);
+  });
+});
+
+describe("several goal-agent sessions per goal (slice 6a)", () => {
+  const onGoal = async (
+    arrange: (fake: FakeServer) => void = () => {},
+    session?: string,
+  ): Promise<[App, FakeServer]> => {
+    const { app, fake } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    fake.onGoals = (_baseUrl, targetId) =>
+      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
+    fake.onGoalSessions = (_baseUrl, _targetId, goalId) =>
+      ok({
+        goalId,
+        sessions: [
+          {
+            goalSessionId: "gas_2",
+            goalId,
+            title: null,
+            state: "needs_attention",
+            live: true,
+            harnessSessionId: "ses_2",
+            harnessInstanceId: "opencode",
+            model: "m",
+            openedAt: 200,
+            lastActiveAt: 300,
+            endedAt: null,
+            pendingCritical: 1,
+          },
+          {
+            goalSessionId: "goal_1",
+            goalId,
+            title: null,
+            state: "idle",
+            live: false,
+            harnessSessionId: "ses_1",
+            harnessInstanceId: "opencode",
+            model: "m",
+            openedAt: 100,
+            lastActiveAt: 150,
+            endedAt: null,
+            pendingCritical: 0,
+          },
+        ],
+      });
+    arrange(fake);
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "chat", session);
+    await settle();
+    return [app, fake];
+  };
+
+  test("a link's session is the one read, and the place carries it", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    const read = fake.calls.filter((call) => call.method === "goalConversation");
+    expect(read.at(-1)?.args[3]).toBe("gas_2");
+    expect(app.goalChatSession).toBe("gas_2");
+    expect(app.goalChatSessionView?.state).toBe("needs_attention");
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/chat?session=gas_2",
+    );
+  });
+
+  test("switching sessions reads the other one and ends nothing", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.goalMessage = "a draft for gas_2";
+    app.openGoalSession("goal_1");
+    await settle();
+    expect(
+      fake.calls.filter((call) => call.method === "goalConversation").at(-1)
+        ?.args[3],
+    ).toBe("goal_1");
+    expect(app.goalChatSession).toBe("goal_1");
+    expect(app.goalTurns).toEqual([]);
+    expect(fake.calls.some((call) => call.method === "endGoalSession")).toBe(
+      false,
+    );
+  });
+
+  test("New session opens a fresh one with its first message, and the chat moves onto it", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.startNewGoalSession();
+    expect(app.goalNewSession).toBe(true);
+    expect(app.goalChatSession).toBeUndefined();
+    expect(app.goalConversationChat.groups).toEqual([]);
+    app.goalMessage = "a fresh look at the export route";
+    await app.sendGoalMessage();
+    await settle();
+    expect(fake.calls.some((call) => call.method === "newGoalSession")).toBe(
+      true,
+    );
+    expect(fake.calls.some((call) => call.method === "sendGoalMessage")).toBe(
+      false,
+    );
+    expect(app.goalNewSession).toBe(false);
+    expect(app.goalSessionId).toBe("gas_new");
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/chat?session=gas_new",
+    );
+  });
+
+  test("a message goes to the session on screen", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    const sent = fake.calls.find((call) => call.method === "sendGoalMessage");
+    expect(sent?.args[6]).toBe("gas_2");
+  });
+
+  test("another session's narration is not drawn in this one", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    fake.watch.send(liveOpened());
+    fake.watch.send(
+      liveActivity({
+        id: "activity:9",
+        goalId: "goal_1",
+        goalSessionId: "goal_1",
+        roundId: null,
+        kind: "turn.reply",
+        body: "From the other session.",
+      }),
+    );
+    fake.watch.send(
+      liveActivity({
+        id: "activity:10",
+        goalId: "goal_1",
+        goalSessionId: "gas_2",
+        roundId: null,
+        kind: "turn.reply",
+        body: "From this session.",
+      }),
+    );
+    await settle();
+    const bodies = app.goalConversationChat.groups.flatMap((group) =>
+      liveRows(group).map((row) => row.item.body),
+    );
+    expect(bodies).toEqual(["From this session."]);
+  });
+
+  test("Answer on a planner question opens the new session the server started", async () => {
+    const [app, fake] = await onGoal((fake) => {
+      fake.onPlannerChannels = (_baseUrl, _targetId, goalId) =>
+        ok({
+          goalId,
+          questions: [
+            {
+              questionId: "pq_1",
+              number: 1,
+              roundId: "rnd_1",
+              roundNumber: 1,
+              stage: 1,
+              question: "Which accounts are in scope?",
+              suggestedAnswers: [],
+              why: "",
+              intentIds: [],
+              state: "open",
+              askedAt: 1,
+              answer: null,
+              earlierAnswers: [],
+            },
+          ],
+          notes: [],
+        } as never);
+    }, "gas_2");
+    await app.answerPlannerQuestion("pq_1");
+    await settle();
+    expect(
+      fake.calls.some((call) => call.method === "answerPlannerQuestion"),
+    ).toBe(true);
+    expect(app.goalSessionId).toBe("gas_answer");
+    expect(app.openGoalTab).toBe("chat");
+    expect(app.goalTurns.map((turn) => turn.from)).toEqual(["bit"]);
+  });
+
+  test("End session asks the server and reads the list again", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    const listed = fake.countOf("goalSessions");
+    await app.endGoalSession("gas_2");
+    await settle();
+    const ended = fake.calls.find((call) => call.method === "endGoalSession");
+    expect(ended?.args[3]).toBe("gas_2");
+    expect(fake.countOf("goalSessions")).toBeGreaterThan(listed);
   });
 });
 
