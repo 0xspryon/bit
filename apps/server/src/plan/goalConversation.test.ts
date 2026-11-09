@@ -1403,6 +1403,38 @@ describe("when a conversation may not be had", () => {
     await first.runtime.dispose();
   });
 
+  /** Fix 1: a link naming the goal's own id opens its first session; another id is refused. */
+  test("the goal's own id opens its first session; an unknown session id is refused", async () => {
+    const { first, ready } = world();
+    await ready;
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const unknown = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: "gas_bogus",
+            text: "hello",
+          }),
+        );
+        const opened = yield* conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: GOAL,
+          text: "hello",
+        });
+        return { unknown, opened };
+      }),
+    );
+    expect(outcome.unknown._tag).toBe("Failure");
+    if (outcome.unknown._tag === "Failure")
+      expect(outcome.unknown.failure.reason).toBe("unknown_session");
+    expect(outcome.opened.goalSessionId).toBe(GOAL);
+    expect(outcome.opened.conversation).toBe("opened");
+    await first.runtime.dispose();
+  });
+
   /** Fix 1, M3: a refused End has no side effect — another goal's session keeps its grant. */
   test("End session naming another goal's session is refused and revokes nothing", async () => {
     const { first, ready } = world();
