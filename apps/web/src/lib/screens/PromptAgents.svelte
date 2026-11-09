@@ -3,11 +3,11 @@
    * Target settings › Agents (A10 T2): the agent definitions — what bit sends each kind of
    * agent — as this target has them. A row opens the definition's editor (T3).
    *
-   * **Custom challengers** (goal-loop slice 4a, A10 T8/T9): New agent definition always
-   * duplicates a challenger — the built-in or a custom — into `challenger-<slug>`; a custom
-   * is archived, never deleted, with the dialog listing where it is used, and restored from
-   * the Active · Archived · All filter. Worker customs arrive with slice 5, so the dialog
-   * offers the challenger card only.
+   * **Custom challengers and workers** (goal-loop slices 4a, 5b, A10 T8/T9): New agent
+   * definition always duplicates a definition of the role it is for — the built-in or a
+   * custom — into `challenger-<slug>` or `worker-<slug>`; the role card chosen first fixes
+   * the prefix and the tools. A custom is archived, never deleted, with the dialog listing
+   * where it is used, and restored from the Active · Archived · All filter.
    *
    * **Focus after an action** (fix 1, M1): Archive and Restore move it to the row that took
    * the gone row's place (or the row's own new button, when the filter still shows it), or
@@ -17,7 +17,11 @@
    * **Hidden** (the operator's rule: never show an edit that changes nothing): the quota
    * probe, which arrives with quotas (slice 7); the server lists none.
    */
-  import { CHALLENGER_PREFIX, definitionSlugProblem } from "@bit/contracts";
+  import {
+    customPrefix,
+    definitionSlugProblem,
+    type CustomDefinitionRole,
+  } from "@bit/contracts";
   import { builtInDefinition, roleSpec } from "@bit/prompts";
   import { tick } from "svelte";
 
@@ -66,17 +70,22 @@
   /* ── New agent definition (T9) ───────────────────────────────────────── */
 
   let creating = $state(false);
+  /** The role card chosen (A10 T9): it fixes the prefix and the tools. */
+  let role = $state<CustomDefinitionRole>("challenger");
   let copyFrom = $state("challenger");
   let slug = $state("");
   let description = $state("");
+  let prefix = $derived(customPrefix(role));
   let copySources = $derived(
     every.filter(
-      (row) =>
-        row.role === "challenger" &&
-        !row.archived &&
-        row.state !== "unreadable",
+      (row) => row.role === role && !row.archived && row.state !== "unreadable",
     ),
   );
+  /** Another role card: copy from that role's built-in. */
+  const chooseRole = (next: CustomDefinitionRole): void => {
+    role = next;
+    copyFrom = next;
+  };
   /** A Create was pressed: an empty field now says what it needs. */
   let tried = $state(false);
   let slugProblem = $derived(
@@ -85,12 +94,13 @@
         ? "Choose a name: lowercase letters, numbers and hyphens."
         : undefined
       : (definitionSlugProblem(slug) ??
-          (every.some((row) => row.id === `${CHALLENGER_PREFIX}${slug}`)
-            ? `${CHALLENGER_PREFIX}${slug} already exists. Choose another name.`
+          (every.some((row) => row.id === `${prefix}${slug}`)
+            ? `${prefix}${slug} already exists. Choose another name.`
             : undefined)),
   );
-  const openCreate = (): void => {
-    copyFrom = "challenger";
+  const openCreate = (as: CustomDefinitionRole = "challenger"): void => {
+    role = as;
+    copyFrom = as;
     slug = "";
     description = "";
     tried = false;
@@ -99,9 +109,10 @@
   };
   // "New challenger definition…" from a chain editor: open the dialog once the index is in.
   $effect(() => {
-    if (prompts.newDefinitionRequested && view !== undefined) {
+    const requested = prompts.newDefinitionRequested;
+    if (requested !== false && view !== undefined) {
       prompts.newDefinitionRequested = false;
-      openCreate();
+      openCreate(requested);
     }
   });
   let slugField: HTMLInputElement | undefined = $state();
@@ -122,7 +133,7 @@
       return;
     }
     const id = await prompts.createDefinition(app.viewTargetId, {
-      role: "challenger",
+      role,
       slug,
       description,
       copyFrom,
@@ -288,11 +299,11 @@
           oninput={(event) => (query = event.currentTarget.value)}
         />
         <span class="spacer"></span>
-        <Button variant="primary" size="sm" onclick={openCreate}
+        <Button variant="primary" size="sm" onclick={() => openCreate()}
           >New agent definition</Button
         >
       </div>
-      <p class="quiet">Custom definitions are challengers only, for now.</p>
+      <p class="quiet">Custom definitions are challengers or workers only.</p>
       <section class="table" aria-label="Agent definitions">
         <div class="row header" role="presentation">
           <span>Name</span>
@@ -437,18 +448,33 @@
         }}
       >
         <p class="quiet">
-          Every new definition starts as a copy of a challenger, so it starts
-          with every locked block and a prompt known to work. It opens in the
-          editor once created.
+          Every new definition starts as a copy of a challenger or worker, so it
+          starts with every locked block and a prompt known to work. It opens in
+          the editor once created.
         </p>
-        <div class="field">
-          <span class="label">Role</span>
-          <span class="role-card"
-            ><strong>Challenger</strong> · tools: {roleSpec(
-              "challenger",
-            ).tools.join(", ")} · the role sets the tools and can't be changed later</span
+        <fieldset class="field roles">
+          <legend class="label">Duplicate</legend>
+          {#each ["challenger", "worker"] as const as each (each)}
+            <label class={["role-card", role === each && "on"]}>
+              <input
+                type="radio"
+                name="new-definition-role"
+                value={each}
+                checked={role === each}
+                onchange={() => chooseRole(each)}
+              />
+              <span
+                ><strong>{roleSpec(each).label}</strong>
+                <span class="quiet"
+                  >tools: {roleSpec(each).tools.join(", ")}</span
+                ></span
+              >
+            </label>
+          {/each}
+          <span class="quiet"
+            >The role sets the tools and can't be changed later.</span
           >
-        </div>
+        </fieldset>
         <label class="field">
           <span class="label">Copy the prompt from</span>
           <select bind:value={copyFrom}>
@@ -456,12 +482,12 @@
               <option value={source.id}>{source.id}</option>
             {/each}
           </select>
-          <span class="quiet">The built-in, or any custom challenger.</span>
+          <span class="quiet">The built-in, or any custom {role}.</span>
         </label>
         <label class="field">
           <span class="label">Name</span>
           <span class="slug">
-            <span class="prefix mono">{CHALLENGER_PREFIX}</span>
+            <span class="prefix mono">{prefix}</span>
             <input
               id="new-definition-slug"
               bind:this={slugField}
@@ -475,7 +501,7 @@
             id="slug-hint"
             class={["quiet", slugProblem !== undefined && "bad"]}
             >{slugProblem ??
-              `Lowercase letters, numbers and hyphens. Saved as ${CHALLENGER_PREFIX}${slug || "…"}.`}</span
+              `Lowercase letters, numbers and hyphens. Saved as ${prefix}${slug || "…"}.`}</span
           >
         </label>
         <label class="field">
@@ -772,11 +798,32 @@
     color: var(--text-base);
     font-weight: 500;
   }
+  .roles {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .roles legend {
+    padding: 0 0 4px;
+  }
   .role-card {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
     padding: 8px 10px;
-    border: 1px solid var(--border-focus);
+    border: 1px solid var(--border-muted);
     border-radius: 6px;
     font-size: 12px;
+    cursor: pointer;
+  }
+  .role-card.on {
+    border-color: var(--border-focus);
+  }
+  .role-card > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-wrap: anywhere;
   }
   .field input,
   .field select {

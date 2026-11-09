@@ -28,7 +28,7 @@
    * side panel goes under the text (M4, a container query on the body); in Preview the side
    * panel is "Filled from mock data" and the size breakdown (T5).
    *
-   * A custom challenger (goal-loop slice 4a) has no Reset: it has no built-in text. Its
+   * A custom challenger or worker (goal-loop slices 4a, 5b) has no Reset: it has no built-in text. Its
    * **··· menu** holds Archive, or Restore once archived (T8; slice 4a fix 1, decision 5):
    * the same dialog as the Agents row, and the record is taken in place, so an unsaved draft
    * stays and focus comes back to the menu's button. Hidden this slice: **Duplicate** (New
@@ -106,9 +106,10 @@
         },
       ];
     }
-    // A custom challenger has the built-in challenger's moments, variables and blocks.
+    // A custom challenger or worker has its role's built-in moments, variables and blocks
+    // (the role's id is its built-in's: `challenger`, `worker`).
     const definition = builtInDefinition(
-      record.detail.custom ? "challenger" : record.detail.id,
+      record.detail.custom ? record.detail.role : record.detail.id,
     );
     return (definition?.moments ?? []).map((moment) => ({
       key: moment.moment,
@@ -128,7 +129,9 @@
   let tabs = $derived(tabsOf(item));
   let definition = $derived(
     item.kind === "definition"
-      ? builtInDefinition(item.detail.custom ? "challenger" : item.detail.id)
+      ? builtInDefinition(
+          item.detail.custom ? item.detail.role : item.detail.id,
+        )
       : undefined,
   );
   let brief = $derived(
@@ -608,6 +611,23 @@
         {/if}
       </div>
     {:else}
+      {#if item.kind === "definition" && role === "worker"}
+        <!-- What follows a worker's opening (slice 5b): the brief says what to test. -->
+        <p class="worker-note">
+          Sent first in a worker's first message, then the
+          <a
+            href={app.targetSettingsHref("briefs", "worker-attempt")}
+            onclick={(event) => {
+              event.preventDefault();
+              app.openTargetSettings("briefs", "worker-attempt");
+            }}>Worker attempt brief</a
+          >
+          — or the Next-worker handoff when it continues an intent's chain. The role
+          sets its tools, whatever this text says: {roleSpec(
+            "worker",
+          ).tools.join(", ")}.
+        </p>
+      {/if}
       {#if item.kind === "definition"}
         <div class="tabs" role="tablist" aria-label="Moments">
           {#each tabs as each, index (each.key)}
@@ -1263,6 +1283,12 @@
   }
   .no-moments p {
     margin: 0;
+  }
+  .worker-note {
+    max-width: 720px;
+    margin: 0 0 12px;
+    color: var(--text-muted);
+    font: 400 13px/19px var(--font-sans);
   }
   .no-moments a {
     color: var(--text-base);

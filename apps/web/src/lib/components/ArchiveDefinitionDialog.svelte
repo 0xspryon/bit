@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * Archive a custom challenger? (A10 T8) — the one dialog, opened from a row on Agents and
-   * from the editor's ··· menu (slice 4a fix 1, decision 5).
+   * Archive a custom challenger or worker? (A10 T8) — the one dialog, opened from a row on
+   * Agents and from the editor's ··· menu (slice 4a fix 1, decision 5). A worker's uses
+   * include the open and claimed intents whose chain names it (slice 5b).
    *
    * It reads where the definition is used while it is open, and says so: archiving hides it
    * from pickers and new chains, and keeps it running wherever it is already used. `ondone`
@@ -83,10 +84,17 @@
           {#each uses as use, index (index)}
             <li>
               <strong
-                >{use.kind === "defaults" ? "Goal defaults" : "Goal"}</strong
+                >{use.kind === "defaults"
+                  ? "Goal defaults"
+                  : use.kind === "intent"
+                    ? "Intent"
+                    : "Goal"}</strong
               >
+              {#if use.kind === "intent" && use.question !== undefined}<span
+                  class="question">{use.question}</span
+                >{/if}
               {#if use.goalTitle !== null}<span class="quiet">
-                  {use.goalTitle}</span
+                  {use.kind === "intent" ? "in " : ""}{use.goalTitle}</span
                 >{/if}
               — {use.position}{use.running ? " · running" : ""}
             </li>
@@ -124,6 +132,7 @@
   .uses {
     margin: 0;
     padding-left: 18px;
+    overflow-wrap: anywhere;
   }
   .bad {
     color: var(--state-fg-danger);

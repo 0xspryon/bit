@@ -422,7 +422,7 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
     click(button("New agent definition"));
     await settle();
     expect(text()).toContain(
-      "Every new definition starts as a copy of a challenger",
+      "Every new definition starts as a copy of a challenger or worker",
     );
     const slug = document.querySelector<HTMLInputElement>(
       'input[aria-describedby="slug-hint"]',
@@ -442,10 +442,10 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
     );
     slug.value = "timing";
     slug.dispatchEvent(new Event("input", { bubbles: true }));
-    const description = [
-      ...document.querySelectorAll<HTMLInputElement>(".field input"),
-    ].find((each) => each !== slug);
-    if (description === undefined) throw new Error("no description field");
+    const description = document.querySelector<HTMLInputElement>(
+      "#new-definition-description",
+    );
+    if (description === null) throw new Error("no description field");
     description.value = "Look for steps that can be raced.";
     description.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -464,6 +464,60 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
       }),
     );
     expect(app.targetSettingsItem).toBe("challenger-timing");
+  });
+
+  test("the worker card makes a worker-<slug>, copied from a worker (slice 5b)", async () => {
+    const { app, fake } = await openAgents();
+    click(button("New agent definition"));
+    await settle();
+    const worker = document.querySelector<HTMLInputElement>(
+      'input[name="new-definition-role"][value="worker"]',
+    );
+    if (worker === null) throw new Error("no worker card");
+    worker.checked = true;
+    worker.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(text(document.querySelector(".prefix") ?? document)).toBe("worker-");
+    // The copy sources are workers only.
+    expect(
+      [
+        ...document.querySelectorAll<HTMLOptionElement>(
+          "#new-definition option",
+        ),
+      ]
+        .map((option) => option.value)
+        .join(","),
+    ).toBe("worker");
+    const slug = document.querySelector<HTMLInputElement>(
+      "#new-definition-slug",
+    );
+    const description = document.querySelector<HTMLInputElement>(
+      "#new-definition-description",
+    );
+    if (slug === null || description === null) throw new Error("no fields");
+    slug.value = "race";
+    slug.dispatchEvent(new Event("input", { bubbles: true }));
+    description.value = "Sends each request twice at once.";
+    description.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(text(document.getElementById("slug-hint") ?? document)).toBe(
+      "Lowercase letters, numbers and hyphens. Saved as worker-race.",
+    );
+    click(button("Create"));
+    await settle();
+    await settle();
+    const created = fake.calls.find(
+      (each) => each.method === "createAgentDefinition",
+    );
+    expect(JSON.stringify(created?.args[2])).toBe(
+      JSON.stringify({
+        role: "worker",
+        slug: "race",
+        description: "Sends each request twice at once.",
+        copyFrom: "worker",
+      }),
+    );
+    expect(app.targetSettingsItem).toBe("worker-race");
   });
 
   test("Archive lists where it is used, then archives with the row's version", async () => {

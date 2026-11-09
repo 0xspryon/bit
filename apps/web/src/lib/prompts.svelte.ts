@@ -504,16 +504,19 @@ export class PromptsState {
     }
   }
 
-  /* ── Custom challengers (goal-loop slice 4a, A10 T8/T9) ─────────────────── */
+  /* ── Custom challengers and workers (goal-loop slices 4a, 5b, A10 T8/T9) ── */
 
   /** New agent definition's refusal: the server's problems, shown by their fields. */
   createRefusal = $state<PromptRefusal | undefined>(undefined);
-  /** A chain editor's "New challenger definition…": Agents opens its dialog on arrival. */
-  newDefinitionRequested = $state(false);
+  /**
+   * A chain editor's "New challenger definition…" or a worker picker's "New worker
+   * definition…" (slice 5b): Agents opens its dialog on arrival, with that role chosen.
+   */
+  newDefinitionRequested = $state<false | "challenger" | "worker">(false);
   creating = $state(false);
 
   /**
-   * Creates a custom challenger by duplicating one, then reads the index again. Answers
+   * Creates a custom challenger or worker by duplicating one, then reads the index again. Answers
    * the new definition's id, or `undefined` when it was refused (see {@link createRefusal}).
    */
   async createDefinition(

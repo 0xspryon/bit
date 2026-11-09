@@ -1603,9 +1603,9 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["createAgentDefinition"]>
   ) => Answer<"createAgentDefinition"> = (_baseUrl, targetId, draft) =>
     ok(
-      agentDefinitionDetailView("challenger", {
+      agentDefinitionDetailView(draft.role, {
         targetId,
-        id: `challenger-${draft.slug}`,
+        id: `${draft.role}-${draft.slug}`,
         description: draft.description,
         state: "edited",
         version: 1,

@@ -16,6 +16,7 @@ import type {
 } from "@bit/contracts";
 import {
   builtInDefinition,
+  customRoleOf,
   normalise,
   render,
   roleSpec,
@@ -50,9 +51,8 @@ export const definitionSearchText = (
   role: PromptRole,
   description: string,
 ): string => {
-  const definition = builtInDefinition(
-    id.startsWith("challenger-") ? "challenger" : id,
-  );
+  // A custom searches by its role's built-in text (challenger-…, worker-…).
+  const definition = builtInDefinition(customRoleOf(id) ?? id);
   const words = (definition?.moments ?? []).flatMap((moment) =>
     moment.builtIn.flatMap((part) => (part.kind === "text" ? [part.text] : [])),
   );

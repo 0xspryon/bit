@@ -13,6 +13,7 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   attemptTranscript,
   FakeServer,
+  goalSettingsView,
   goalView,
   intentView,
   ok,
@@ -797,5 +798,134 @@ describe("fix round 3", () => {
     expect(
       document.querySelector('[aria-label="Transcript of attempt 1"]'),
     ).not.toBeNull();
+  });
+});
+
+describe("custom worker definitions in the dialogs (slice 5b)", () => {
+  const definitions = [
+    {
+      id: "worker",
+      role: "worker" as const,
+      description: "Runs one intent.",
+      builtIn: true,
+      archived: false,
+    },
+    {
+      id: "worker-race",
+      role: "worker" as const,
+      description: "Sends each request twice at once.",
+      builtIn: false,
+      archived: false,
+    },
+    {
+      id: "worker-old",
+      role: "worker" as const,
+      description: "An earlier race worker.",
+      builtIn: false,
+      archived: true,
+    },
+  ];
+  const withDefinitions = (fake: FakeServer) => {
+    fake.onGoalSettings = (_base, _target, goalId) =>
+      ok(goalSettingsView({ goalId, definitions }));
+  };
+  const pickerEntries = async (dialog: Element | null): Promise<string[]> => {
+    click(
+      dialog?.querySelector<HTMLElement>("button.worker-definition") ??
+        document.body,
+    );
+    await settle();
+    return [
+      ...document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
+    ].map((each) => text(each));
+  };
+
+  test("Suggest a worker… lists the active worker definitions with their descriptions, and sends the one picked", async () => {
+    const { app, fake } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a")],
+      }),
+    ]);
+    withDefinitions(fake);
+    app.openIntentDialog({ kind: "suggest", intentId: "i-1" });
+    await settle();
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    const entries = await pickerEntries(dialog);
+    expect(entries.join(" | ")).toContain("worker-race");
+    expect(entries.join(" | ")).toContain("Sends each request twice at once.");
+    // Archived: never offered anywhere new.
+    expect(entries.join(" | ")).not.toContain("worker-old");
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+        (each) => text(each).startsWith("worker-race"),
+      ) ?? document.body,
+    );
+    await settle();
+    click(
+      [...(dialog?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+        (each) => text(each) === "Suggest worker",
+      ) ?? document.body,
+    );
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "suggestWorker")
+      ?.args[3] as { definitionId: string } | undefined;
+    expect(sent?.definitionId).toBe("worker-race");
+  });
+
+  test("Resume keeps a chain worker's archived definition as its own, and sends another one only when picked", async () => {
+    const { app, fake } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [{ ...worker("default", "a"), definitionId: "worker-old" }],
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            stop: { reason: null, at: AT + 30_000 },
+            result: null,
+          }),
+        ],
+      }),
+    ]);
+    withDefinitions(fake);
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "i-1",
+      attemptId: "att-1",
+    });
+    await settle();
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    // The chain worker is named by its definition.
+    expect(text(dialog)).toContain("worker-old");
+    const entries = await pickerEntries(dialog);
+    // Its own archived definition stays listed (it is the current choice); no other is.
+    expect(entries.map((entry) => entry.split(" ")[0])).toEqual([
+      "worker",
+      "worker-race",
+      "worker-old",
+    ]);
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+        (each) => text(each).startsWith("worker-race"),
+      ) ?? document.body,
+    );
+    await settle();
+    click(
+      [...(dialog?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+        (each) => text(each) === "Resume",
+      ) ?? document.body,
+    );
+    await settle();
+    expect(
+      fake.calls.find((call) => call.method === "resumeIntent")?.args[3],
+    ).toEqual({
+      fromAttemptId: "att-1",
+      workerIndex: 0,
+      definitionId: "worker-race",
+    });
   });
 });

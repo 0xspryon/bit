@@ -187,6 +187,10 @@
           <!-- One grid cell, so "planned: …" never pushes the state onto a row of its
                own (fix 2 nit). -->
           <span class="pill-cell">
+            {#if worker.definitionId !== "worker"}
+              <!-- A custom worker definition it runs as (slice 5b); bit's goes unnamed. -->
+              <span class="definition mono">{worker.definitionId}</span>
+            {/if}
             <span class="pill mono"
               >{ran?.actual ?? pillWords(worker.pill)}</span
             >
@@ -229,7 +233,13 @@
                 <span class="mono">{pillWords(attempt.pill)}</span>
                 · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
                 {#if attempt.resumedFrom !== null}
-                  · resumed from <span class="mono">{attempt.resumedFrom}</span>
+                  {@const from = intent.attemptList.find(
+                    (each) => each.attemptId === attempt.resumedFrom,
+                  )}
+                  <!-- By its number, as the attempt list counts them (5a review 4 nit). -->
+                  · resumed from {#if from === undefined}<span class="mono"
+                      >{attempt.resumedFrom}</span
+                    >{:else}attempt {from.number}{/if}
                 {/if}
               </span>
             </div>
@@ -241,7 +251,8 @@
                 Stopped by you{attempt.stop.reason === null
                   ? ""
                   : ` — “${attempt.stop.reason}”`}, {whenText(attempt.stop.at)}.
-                Its transcript stays.
+                <!-- A start that never ran has no transcript (5a review 4, L2). -->
+                {#if attempt.startRefusal === null}Its transcript stays.{/if}
               </p>
             {/if}
             {#if attempt.startRefusal !== null}
@@ -454,6 +465,11 @@
   .planned {
     color: var(--text-faint);
     font-size: 11px;
+  }
+  .definition {
+    color: var(--text-muted);
+    font-size: 11px;
+    overflow-wrap: anywhere;
   }
   .from,
   .state {

@@ -602,12 +602,17 @@ describe("the definition editor (A10 T3)", () => {
     ).toBe(true);
   });
 
-  test("the worker has no opening of its own: the editor says so and points to its brief", async () => {
+  test("the worker's opening (slice 5b): sent before its brief, its tools the role's", async () => {
     await open("agents", "worker");
-    expect(text()).toContain("bit sends a worker no opening of its own");
+    expect(text()).toContain("Sent first in a worker's first message");
     expect(text()).toContain("list_attempts");
     expect(text()).toContain("record_observation");
-    click(button("Open the Worker attempt brief"));
+    expect(text()).toContain("You are a worker of bit");
+    click(
+      [...document.querySelectorAll<HTMLElement>(".worker-note a")].find(
+        (link) => text(link) === "Worker attempt brief",
+      ) ?? document.body,
+    );
     await settle();
     expect(text()).toContain("Worker attempt brief");
     expect(text()).toContain("Sent when");
