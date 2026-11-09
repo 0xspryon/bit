@@ -452,6 +452,29 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     );
 
   /**
+   * The steer recorded under one message id, if any (fix 1 nit): `steer_attempt` derives the
+   * id from the caller and its `operation_id`, so a retry finds the steer it already
+   * delivered and answers it again rather than being refused `already_steered`.
+   */
+  const attemptSteerByMessageId = (messageId: string) =>
+    query(
+      sql<
+        typeof SteerRow.Encoded
+      >`SELECT message_id, attempt_id, round_id, goal_id,
+          message, delivered_at
+        FROM attempt_steers WHERE message_id = ${messageId}`,
+    ).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined
+          ? undefined
+          : toSteer({
+              ...rows[0],
+              delivered_at: Number(rows[0].delivered_at),
+            }),
+      ),
+    );
+
+  /**
    * Records a steer the harness **accepted** (deliver, then record), with a
    * `plan.attempt.steered` event in the round's goal stream. Refused `already_steered` when
    * the round has already steered that attempt; the caller checks that before delivering,
@@ -565,6 +588,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     attemptSteersForGoal,
     attemptSteersForIntent,
     attemptSteerInRound,
+    attemptSteerByMessageId,
     recordAttemptSteer,
     intentEvents,
     draftConditionsForIntent,

@@ -33,6 +33,7 @@
  *
  * Nothing here touches `apps/server/.runtime/`. Every test gets a fresh temporary file.
  */
+import { historyLine } from "../http/intentViews";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -537,6 +538,7 @@ describe("0009: intent outcomes and the worker chain", () => {
           ["i-inc", "answered"],
           ["i-neg", "answered"],
           ["i-bare", "answered"],
+          ["i-bare-2", "answered"],
           ["i-drop", "abandoned"],
           ["i-drop-old", "abandoned"],
           ["i-open", "open"],
@@ -595,6 +597,30 @@ describe("0009: intent outcomes and the worker chain", () => {
     // Seeded by hand with no observation: nothing to derive an outcome from.
     expect(byId["i-bare"]?.status).toBe("open");
     expect(byId["i-bare"]?.completed_at).toBeNull();
+    expect(byId["i-bare-2"]?.status).toBe("open");
+    // Each says why in its history, numbered on past the event seeded at sequence 1.
+    const reopened = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          sequence: number;
+          subject_id: string;
+        }>`SELECT id, sequence, subject_id FROM events
+          WHERE kind = 'intent.reopened_without_outcome' ORDER BY sequence`,
+    );
+    expect(reopened).toEqual([
+      { id: "evt_000002", sequence: 2, subject_id: "i-bare" },
+      { id: "evt_000003", sequence: 3, subject_id: "i-bare-2" },
+    ]);
+    const cursor = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          value: number;
+        }>`SELECT value FROM sequence_cursor WHERE name = 'events'`,
+    );
+    expect(cursor[0]?.value).toBe(3);
     expect(byId["i-drop"]?.status).toBe("rejected");
     expect(JSON.parse(byId["i-drop"]?.rejection ?? "{}")).toEqual({
       reason: "Abandoned before outcomes existed",
@@ -616,14 +642,23 @@ describe("0009: intent outcomes and the worker chain", () => {
         const goal = yield* store.loadGoal("g-1");
         return {
           intents: yield* store.intentsForGoal("g-1"),
+          history: yield* store.intentEvents("i-bare"),
           counts: goal?.intentStatus,
         };
       }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
-    expect(read.intents).toHaveLength(9);
+    expect(read.intents).toHaveLength(10);
+    expect(
+      read.history.map((event) => {
+        const line = historyLine(event, () => null);
+        return line === undefined ? event.kind : `${line.who}: ${line.text}`;
+      }),
+    ).toEqual([
+      "loop: No observation was recorded; reopened when outcomes were introduced.",
+    ]);
     expect(read.counts).toEqual({
       proposed: 1,
-      open: 2,
+      open: 3,
       claimed: 0,
       completedPositive: 1,
       completedInconclusive: 1,

@@ -23,6 +23,7 @@
  * carries its own protocol metadata and a test that hand-rolled part of it would be
  * asserting against its own mistake.
  */
+import { derivedMessageId } from "../harness/messageId";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -225,6 +226,22 @@ class Seeded extends Context.Service<
         harnessSessionId: ATTEMPT.harnessSessionId,
         workerId: ATTEMPT.workerId,
         attemptFence: 0,
+      });
+      // A steer this round already delivered (fix 1 nit), for a retry to find by its
+      // operation: the tool derives the message id from the round's scope and operation_id.
+      yield* store.recordAttemptSteer({
+        messageId: derivedMessageId(
+          `${TARGET}/round/${ROUND}`,
+          "steer_attempt:op-steer-retry",
+        ),
+        attemptId: ATTEMPT.attemptId,
+        intentId: ATTEMPT.intentId,
+        roundId: ROUND,
+        goalId: GOAL,
+        targetId: TARGET,
+        callerScope: `${TARGET}/round/${ROUND}`,
+        operationId: "op-steer-retry",
+        message: "Stay on /api/v2.",
       });
 
       // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
@@ -1227,6 +1244,28 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
       message: "Hello.",
     });
     expect(idle.data).toMatchObject({ reason: "not_running" });
+  });
+
+  test("a retry with the same operation_id replays the stored answer, not already_steered", async () => {
+    const retried = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-retry",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Stay on /api/v2.",
+    });
+    expect(retried.isError).toBe(false);
+    expect(retried.data).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      intent_id: ATTEMPT.intentId,
+      delivered: false,
+    });
+    // A new operation in the same round is still the second steer, and refused as such
+    // once the attempt runs; here, where nothing runs, it is not_running.
+    const fresh = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-new",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Something else.",
+    });
+    expect(fresh.data).toMatchObject({ reason: "not_running" });
   });
 
   test("a challenger has no steer_attempt: not on its endpoint, and refused at the planner's", async () => {

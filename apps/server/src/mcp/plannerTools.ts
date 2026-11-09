@@ -1541,7 +1541,11 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           }
           // The attempt must be this goal's: checked against the record first, so another
           // goal's attempt is refused as such whether or not it is running.
-          const owner = yield* withTargetStore(
+          const messageId = derivedMessageId(
+            caller.callerScope,
+            `steer_attempt:${input.operation_id}`,
+          );
+          const { owner, replay } = yield* withTargetStore(
             stores,
             caller.targetId,
             (store) =>
@@ -1550,9 +1554,20 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                   input.attempt_id,
                   caller.targetId,
                 );
-                if (row === undefined) return undefined;
+                if (row === undefined)
+                  return { owner: undefined, replay: undefined };
                 const intent = yield* store.intent(row.intent_id);
-                return intent?.goalId ?? null;
+                // A retry of an operation this server already delivered: its stored
+                // answer, whatever the attempt is doing now (fix 1 nit).
+                const before = yield* store.attemptSteerByMessageId(messageId);
+                return {
+                  owner: intent?.goalId ?? null,
+                  replay:
+                    before !== undefined &&
+                    before.attemptId === input.attempt_id
+                      ? { intentId: row.intent_id, at: before.deliveredAt }
+                      : undefined,
+                };
               }),
           ).pipe(
             Effect.mapError(
@@ -1575,6 +1590,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               detail: `attempt ${input.attempt_id} works another goal's intent; a round steers only its own goal's workers, and nothing was sent or recorded`,
             });
           }
+          if (replay !== undefined) {
+            return {
+              attempt_id: input.attempt_id,
+              intent_id: replay.intentId,
+              delivered: false,
+              delivered_at: new Date(replay.at).toISOString(),
+            };
+          }
           if (Option.isNone(supervisor)) {
             return yield* new SteerAttemptRefused({
               reason: "not_running",
@@ -1590,10 +1613,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               message: input.message,
               callerScope: caller.callerScope,
               operationId: input.operation_id,
-              messageId: derivedMessageId(
-                caller.callerScope,
-                `steer_attempt:${input.operation_id}`,
-              ),
+              messageId,
             })
             .pipe(
               Effect.mapError(

@@ -1503,7 +1503,8 @@ const plannerChannels = statements(
  *   `completed_at` is its last attempt's end, or its creation when none is recorded. bit only
  *   ever wrote `answered` with an observation under it, but a row seeded by hand without one
  *   (seen in a review database) has no evidence to derive from: it becomes `open`, because
- *   an absence of evidence is not an outcome.
+ *   an absence of evidence is not an outcome, with an `intent.reopened_without_outcome`
+ *   event so its history says why.
  * - an `abandoned` intent becomes `rejected`, with the reason "Abandoned before outcomes
  *   existed" and the time of its `intent.abandoned` event (its creation when none is found).
  * - every other status keeps its meaning and its spelling.
@@ -1529,6 +1530,32 @@ const workerChain = statements(
   `ALTER TABLE intents ADD COLUMN chain_run INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE intents ADD COLUMN chain_next INTEGER`,
   `ALTER TABLE intents ADD COLUMN completed_at INTEGER`,
+  // An `answered` intent with no observation is sent to Open below; its history says why
+  // (fix 1 nit). One `intent.reopened_without_outcome` event each, numbered on from the
+  // event cursor (or the highest sequence written, if a row was seeded past it).
+  `CREATE TEMP TABLE reopened_without_outcome AS
+     SELECT id, target_id,
+       ROW_NUMBER() OVER (ORDER BY created_at, id) AS n
+     FROM intents
+     WHERE status = 'answered'
+       AND NOT EXISTS (SELECT 1 FROM observations
+                        WHERE observations.intent_id = intents.id)`,
+  `INSERT INTO events (id, sequence, target_id, kind, payload, caller_scope,
+       intent_id, attempt_id, operation, operation_id, subject_id, recorded_at)
+     SELECT printf('evt_%06d', base.value + reopened.n), base.value + reopened.n,
+       reopened.target_id, 'intent.reopened_without_outcome', '{}', NULL,
+       reopened.id, NULL, 'migration_0009', NULL, reopened.id,
+       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+     FROM reopened_without_outcome AS reopened,
+       (SELECT MAX(
+          COALESCE((SELECT value FROM sequence_cursor WHERE name = 'events'), 0),
+          COALESCE((SELECT MAX(sequence) FROM events), 0)) AS value) AS base`,
+  `INSERT INTO sequence_cursor (name, value)
+     SELECT 'events', MAX(sequence) FROM events
+     WHERE EXISTS (SELECT 1 FROM reopened_without_outcome)
+     HAVING MAX(sequence) IS NOT NULL
+     ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)`,
+  `DROP TABLE reopened_without_outcome`,
   `UPDATE intents SET
        status = CASE
          WHEN EXISTS (SELECT 1 FROM observations

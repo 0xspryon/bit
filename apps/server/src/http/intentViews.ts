@@ -81,6 +81,12 @@ export const historyLine = (
       };
     case "intent.reopened":
       return { at, who: "you", text: "Reopened it." };
+    case "intent.reopened_without_outcome":
+      return {
+        at,
+        who: "loop",
+        text: "No observation was recorded; reopened when outcomes were introduced.",
+      };
     case "intent.worker_suggested": {
       const worker = field(payload, "worker") as IntentWorker | undefined;
       const why = text(worker?.why);
