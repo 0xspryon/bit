@@ -130,10 +130,7 @@ import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
-import {
-  RESTART_WITHDRAWN_OUTCOME,
-  criticalActionQuestion,
-} from "./criticalQuestion";
+import { criticalActionQuestion, restartCame } from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
@@ -1270,22 +1267,37 @@ const make = Effect.fnUntraced(function* () {
             ? reopen.reopen.sessionId
             : undefined;
         /*
-         * What the restart withdrew while this session was dormant (fix 2): named in its
-         * resume note, one line each, so the agent learns its request will get no answer.
-         * Only those settled since the session was last active, so each is named once.
+         * What the restart settled while this session was dormant (fix 2, fix 3): named in
+         * its resume note, one line each — withdrawn, or approved with delivery recorded or
+         * not known — so the agent learns what came of each. Only those settled since the
+         * session was last active, so each is named once.
          */
-        const withdrawnByRestart =
+        const settledByRestart =
           resume === undefined || recorded === undefined
             ? []
             : yield* stores.open(input.targetId).pipe(
                 Effect.flatMap((store) =>
-                  store.criticalActionsWithdrawnSince({
+                  store.criticalActionsSettledSince({
                     goalSessionId,
-                    outcome: RESTART_WITHDRAWN_OUTCOME,
                     since: recorded.lastActiveAt,
                   }),
                 ),
                 Effect.scoped,
+                Effect.map((rows) =>
+                  rows.flatMap((row) => {
+                    const came = restartCame(row);
+                    return came === undefined
+                      ? []
+                      : [
+                          {
+                            actionId: row.actionId,
+                            kind: row.kind,
+                            attemptId: row.attemptId,
+                            came,
+                          },
+                        ];
+                  }),
+                ),
                 Effect.orElseSucceed(() => []),
               );
         return {
@@ -1354,7 +1366,7 @@ const make = Effect.fnUntraced(function* () {
                     : goalResumeMessage(
                         texts.success.resume,
                         undefined,
-                        withdrawnByRestart,
+                        settledByRestart,
                       )
                 }\n\n${input.text}`
               : resume === undefined
@@ -1367,7 +1379,7 @@ const make = Effect.fnUntraced(function* () {
                 : goalResumeMessage(
                     texts.success.resume,
                     input.text,
-                    withdrawnByRestart,
+                    settledByRestart,
                   ),
           meta: {
             providerId: provenance.providerId,
@@ -1466,7 +1478,10 @@ const make = Effect.fnUntraced(function* () {
           const pending = yield* store.pendingCriticalActions({
             goalSessionId,
           });
-          const action = pending[0];
+          // The oldest one nobody claimed (fix 3, M1), as the critical actions' own
+          // `oldestOpen` serves it: a claimed row is being acted on, and no answer to it
+          // would be taken.
+          const action = pending.find((each) => each.claim === null);
           if (action === undefined) return undefined;
           const intent = yield* store.intent(action.intentId);
           const attempts = yield* store.attemptsForIntent(action.intentId);

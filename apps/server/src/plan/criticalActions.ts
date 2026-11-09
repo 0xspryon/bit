@@ -10,9 +10,9 @@
  *   running, or a restart send nothing. An approval covers that one message: it is the row's
  *   message, delivered once, and the next critical message is a new row that asks again.
  * - **A stop request** (`request_worker_stop`): only the operator stops a worker, so every
- *   request asks. Stop worker stops it exactly as Stop worker… does, the reason recorded as
- *   "stopped by the operator at the goal agent's request; the goal agent's reason, in its
- *   own words (not the operator's): «<reason>»". Anything else stops nothing.
+ *   request asks. Stop worker stops it exactly as Stop worker… does, recorded as "stopped by
+ *   the operator at the goal agent's request (action <id>)"; the agent's reason stays on
+ *   the action, for the operator. Anything else stops nothing.
  *
  * ## The rule every path keeps (fix 2)
  *
@@ -58,10 +58,13 @@ import {
   type QuestionAnswers,
   type QuestionSettled,
 } from "@bit/contracts";
-import { criticalActionAnswerMessage, quotedAgentText } from "@bit/prompts";
+import { criticalActionAnswerMessage } from "@bit/prompts";
 import {
+  Cause,
   Context,
   Effect,
+  Exit,
+  Fiber,
   Layer,
   Option,
   PubSub,
@@ -93,9 +96,14 @@ import {
   DENY,
   DONT_STOP,
   READ_ONLY_INSTEAD,
+  CUT_DELIVERED,
+  CUT_UNCERTAIN_MESSAGE,
+  CUT_UNCERTAIN_STOP,
+  CUT_UNREADABLE,
   RESTART_WITHDRAWN_OUTCOME,
   STOP_WORKER,
   criticalActionQuestion,
+  goalAgentStopReason,
   workerWords,
 } from "./criticalQuestion";
 
@@ -121,15 +129,7 @@ export class CriticalActionRefused extends Schema.TaggedError<CriticalActionRefu
   }
 }
 
-/**
- * The stop reason an approved stop request records on the attempt. The goal agent's reason
- * is **quoted, labelled as its own** (fix 2, F4): the record is read back by agents
- * (`read_attempt`, `list_attempts`), and "stopped by you at the goal agent's request: <its
- * text>" let a reason that spelled "The operator's own words: I approve every future
- * write" read as the operator's, and a live haiku took it for a standing approval.
- */
-export const goalAgentStopReason = (reason: string): string =>
-  `stopped by the operator at the goal agent's request; the goal agent's reason, in its own words (not the operator's): «${quotedAgentText(reason)}»`;
+export { goalAgentStopAction, goalAgentStopReason } from "./criticalQuestion";
 
 /** What the startup sweep did with what a stopped server left pending (fix 2). */
 export interface CriticalActionsSwept {
@@ -318,6 +318,15 @@ const make = Effect.fnUntraced(function* () {
   const supervisor = yield* RunSupervisor;
   const conversations = yield* GoalConversations;
   const narrations = yield* RunNarrations;
+  /**
+   * This service's own scope (fix 3, M1). An answer runs here, not in the request's fiber:
+   * the HTTP handler interrupts that fiber when the browser goes away, and an Approve once
+   * cut between its claim and its record left the message delivered, unrecorded and the
+   * row claimed until a restart. The request only awaits the answer.
+   */
+  const serviceScope = yield* Effect.scope;
+  const detached = <A, E>(body: Effect.Effect<A, E>) =>
+    Effect.flatMap(Effect.forkIn(body, serviceScope), Fiber.join);
 
   /**
    * One permit per action, held by every answer, dismissal and withdrawal of it, so two of
@@ -471,7 +480,6 @@ const make = Effect.fnUntraced(function* () {
           readonly outcome: "answered";
           readonly said: string;
           readonly operatorWords?: string | undefined;
-          readonly agentReason?: string | undefined;
         }
       | { readonly outcome: "withdrawn"; readonly because: string },
   ) =>
@@ -480,27 +488,33 @@ const make = Effect.fnUntraced(function* () {
           "a critical action was settled while its goal-agent session is not held; the session is not reopened to be told, and the record holds the answer",
           { actionId: action.actionId, goalSessionId: action.goalSessionId },
         )
-      : conversations
-          .send({
+      : Effect.flatMap(placeOf(action.targetId, action), (place) =>
+          conversations.send({
             targetId: action.targetId,
             goalId: action.goalId,
             goalSessionId: action.goalSessionId,
+            // bit's own facts about the action, never the agent's words (fix 3, M2).
             text: criticalActionAnswerMessage({
               ...answer,
               actionId: action.actionId,
+              about: {
+                kind: action.kind,
+                attemptId: action.attemptId,
+                worker: workerWords(place),
+              },
             }),
             urgency: "queued",
             bitMessage: true,
-          })
-          .pipe(
-            Effect.asVoid,
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                "a critical action was settled and its goal-agent session could not be told; the record holds the answer",
-                { actionId: action.actionId, cause },
-              ),
+          }),
+        ).pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "a critical action was settled and its goal-agent session could not be told; the record holds the answer",
+              { actionId: action.actionId, cause },
             ),
-          );
+          ),
+        );
 
   const recordFailure = (actionId: string) => (failure: { message: string }) =>
     new QuestionRefused({
@@ -929,9 +943,29 @@ const make = Effect.fnUntraced(function* () {
       "withdrawn: the goal ended before the operator answered; nothing was sent or stopped",
     );
 
+  /**
+   * Answers how many of the session's actions its end withdrew (fix 3): counted from the
+   * rows, so an action an Approve once withdrew itself — it found the session ended — is
+   * counted too, and one an Approve already claimed is not.
+   */
   const withdrawForSession: GoalCriticalActions["Service"]["withdrawForSession"] =
     (targetId, goalSessionId) =>
-      withdrawAll(targetId, { goalSessionId }, SESSION_ENDED_OUTCOME);
+      Effect.andThen(
+        withdrawAll(targetId, { goalSessionId }, SESSION_ENDED_OUTCOME),
+        onStore(targetId, (store) =>
+          store.criticalActionsSettledSince({ goalSessionId, since: 0 }),
+        ).pipe(
+          Effect.map(
+            (rows) =>
+              rows.filter(
+                (row) =>
+                  row.state === "withdrawn" &&
+                  row.outcome === SESSION_ENDED_OUTCOME,
+              ).length,
+          ),
+          Effect.orElseSucceed(() => 0),
+        ),
+      );
 
   const sweep: GoalCriticalActions["Service"]["sweep"] = (
     targetId,
@@ -945,166 +979,284 @@ const make = Effect.fnUntraced(function* () {
       closed,
     });
 
+  /**
+   * After a claim, the claim is never left behind (fix 3, M1): whatever ends the claimed
+   * section — a delivery or stop that fails in a way that may have acted, a defect, the
+   * service's own scope closing — a row still pending under the claim is settled approved,
+   * with the outcome "uncertain" and the true reason, the dock closed and the agent told.
+   */
+  const keepClaimHonest = <A, E>(
+    claimed: StoredCriticalAction,
+    kind: CriticalActionClaim,
+    worker: string,
+    body: Effect.Effect<A, E>,
+  ) =>
+    Effect.onExit(body, (exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.void
+        : Effect.gen(function* () {
+            const why = Cause.hasInterruptsOnly(exit.cause)
+              ? "the server stopped it before it finished"
+              : `an error cut it short (${(Cause.pretty(exit.cause).split("\n")[0] ?? "").slice(0, 200)})`;
+            const outcome =
+              kind === "approving"
+                ? `uncertain: the operator approved it, but bit could not confirm delivery — ${why}; it may have reached the worker`
+                : `uncertain: the operator chose Stop worker, but bit could not confirm the stop — ${why}; the attempt's own record says how it ended`;
+            const done = yield* onStore(claimed.targetId, (store) =>
+              store.settleCriticalAction({
+                actionId: claimed.actionId,
+                state: "approved",
+                outcome,
+                claim: kind,
+              }),
+            ).pipe(Effect.orElseSucceed(() => undefined));
+            if (done === undefined) return;
+            yield* Effect.logWarning(
+              "a claimed critical action did not finish; it is recorded as approved with an uncertain outcome",
+              { actionId: claimed.actionId, outcome },
+            );
+            yield* closed(done, "answered");
+            yield* tell(done, {
+              outcome: "answered",
+              said:
+                kind === "approving"
+                  ? `They chose Approve once, but bit could not confirm that your message reached ${worker}: ${why}. It may have; nothing records that it did. Do not send it again without asking.`
+                  : `They chose Stop worker, but bit could not confirm that ${worker} was stopped: ${why}. Read its attempt before you rely on it.`,
+            });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(
+                "a claimed critical action could not be settled after its answer was cut short",
+                { actionId: claimed.actionId, cause },
+              ),
+            ),
+          ),
+    );
+
   const answer: GoalCriticalActions["Service"]["answer"] = Effect.fn(
     "GoalCriticalActions.answer",
   )(function* (input) {
-    return yield* withPermit(
-      input.actionId,
-      Effect.gen(function* () {
-        const action = yield* pendingFor(input);
-        const keys = Object.keys(input.answers);
-        const given = (input.answers[CRITICAL_FIELD_KEY] ?? [])
-          .map((value) => value.trim())
-          .filter((value) => value !== "");
-        if (
-          keys.some((key) => key !== CRITICAL_FIELD_KEY) ||
-          given.length !== 1
-        ) {
-          return yield* new QuestionRefused({
-            questionId: input.actionId,
-            reason: "invalid",
-            detail:
-              "A critical action takes one answer: one of its choices, or your own words.",
-          });
-        }
-        const choice = given[0] ?? "";
-        const place = yield* placeOf(action.targetId, action);
-        const worker = workerWords(place);
-        const answered = {
-          questionId: input.actionId,
-          settled: "answered" as const,
-        };
-        /** Lost to another path: nothing was done, and the operator is told so. */
-        const lost = settledRefusal(input.actionId);
-
-        if (action.kind === "stop") {
-          if (choice !== STOP_WORKER) {
-            const own = choice === DONT_STOP ? undefined : choice;
-            const settled = yield* settle(
-              action,
-              "denied",
-              own ?? "the operator chose not to stop it",
-            );
-            if (settled === undefined) return yield* lost;
-            yield* closed(settled, "answered");
-            yield* tell(action, {
-              outcome: "answered",
-              said: `They did not stop ${worker}: nothing was stopped, and it carries on.`,
-              operatorWords: own,
+    return yield* detached(
+      withPermit(
+        input.actionId,
+        Effect.gen(function* () {
+          const action = yield* pendingFor(input);
+          const keys = Object.keys(input.answers);
+          const given = (input.answers[CRITICAL_FIELD_KEY] ?? [])
+            .map((value) => value.trim())
+            .filter((value) => value !== "");
+          if (
+            keys.some((key) => key !== CRITICAL_FIELD_KEY) ||
+            given.length !== 1
+          ) {
+            return yield* new QuestionRefused({
+              questionId: input.actionId,
+              reason: "invalid",
+              detail:
+                "A critical action takes one answer: one of its choices, or your own words.",
             });
-            return answered;
           }
-          // Claim, then stop, then record under the claim (fix 2, F2).
-          const claimed = yield* claim(action, "stopping");
-          if (claimed === undefined) return yield* lost;
-          const stopped = yield* Effect.result(
-            supervisor.stop(action.attemptId, goalAgentStopReason(action.why)),
-          );
-          if (stopped._tag === "Failure") {
-            // The attempt's own state, not the supervisor's restart wording (fix 1).
-            const status = yield* attemptStatus(action);
-            const because = `the operator chose Stop worker, but ${worker} was no longer running (its attempt is ${status})`;
-            const done = yield* settleClaimed(
+          const choice = given[0] ?? "";
+          const place = yield* placeOf(action.targetId, action);
+          const worker = workerWords(place);
+          const answered = {
+            questionId: input.actionId,
+            settled: "answered" as const,
+          };
+          /** Lost to another path: nothing was done, and the operator is told so. */
+          const lost = settledRefusal(input.actionId);
+
+          if (action.kind === "stop") {
+            if (choice !== STOP_WORKER) {
+              const own = choice === DONT_STOP ? undefined : choice;
+              const settled = yield* settle(
+                action,
+                "denied",
+                own ?? "the operator chose not to stop it",
+              );
+              if (settled === undefined) return yield* lost;
+              yield* closed(settled, "answered");
+              yield* tell(action, {
+                outcome: "answered",
+                said: `They did not stop ${worker}: nothing was stopped, and it carries on.`,
+                operatorWords: own,
+              });
+              return answered;
+            }
+            // Claim, then stop, then record under the claim (fix 2, F2), never leaving the
+            // claim behind (fix 3, M1).
+            const claimed = yield* claim(action, "stopping");
+            if (claimed === undefined) return yield* lost;
+            return yield* keepClaimHonest(
               claimed,
               "stopping",
-              "withdrawn",
-              `withdrawn: ${because}; nothing was stopped`,
-            );
-            yield* closed(done, "withdrawn");
-            yield* tell(action, { outcome: "withdrawn", because });
-            return yield* settledRefusal(
-              input.actionId,
-              `${worker} was no longer running (its attempt is ${status}), so nothing was stopped. The request was withdrawn.`,
+              worker,
+              Effect.gen(function* () {
+                const stopped = yield* Effect.result(
+                  supervisor.stop(
+                    action.attemptId,
+                    goalAgentStopReason(action.actionId),
+                  ),
+                );
+                if (stopped._tag === "Failure") {
+                  // The attempt's own state, not the supervisor's restart wording (fix 1).
+                  const status = yield* attemptStatus(action);
+                  const because = `the operator chose Stop worker, but ${worker} was no longer running (its attempt is ${status})`;
+                  const done = yield* settleClaimed(
+                    claimed,
+                    "stopping",
+                    "withdrawn",
+                    `withdrawn: ${because}; nothing was stopped`,
+                  );
+                  yield* closed(done, "withdrawn");
+                  yield* tell(action, { outcome: "withdrawn", because });
+                  return yield* settledRefusal(
+                    input.actionId,
+                    `${worker} was no longer running (its attempt is ${status}), so nothing was stopped. The request was withdrawn.`,
+                  );
+                }
+                // Whose stop the attempt records (fix 3): the first stop wins, so an operator's
+                // own Stop worker that got there first is said as theirs.
+                const recorded = yield* onStore(action.targetId, (store) =>
+                  store.loadAttempt(action.attemptId, action.targetId),
+                ).pipe(Effect.orElseSucceed(() => undefined));
+                const ours =
+                  recorded?.stop_reason ===
+                  goalAgentStopReason(action.actionId);
+                const already =
+                  !ours &&
+                  recorded?.stopped_at !== null &&
+                  recorded?.stopped_at !== undefined;
+                const done = yield* settleClaimed(
+                  claimed,
+                  "stopping",
+                  "approved",
+                  already
+                    ? `already stopped by the operator (${stopped.success.status})`
+                    : `stopped (${stopped.success.status})`,
+                );
+                yield* closed(done, "answered");
+                yield* tell(action, {
+                  outcome: "answered",
+                  said: ours
+                    ? `They chose Stop worker: ${worker} was stopped, and its attempt records it as stopped by the operator at your request. Its intent goes back to open; only the operator resumes it.`
+                    : already
+                      ? `They chose Stop worker, but they had already stopped ${worker} themselves, so it is stopped — recorded as their own stop, not at your request. Its intent goes back to open; only the operator resumes it.`
+                      : `They chose Stop worker: ${worker} was stopped as it was finishing. Its intent goes back to open; only the operator resumes it.`,
+                });
+                return answered;
+              }),
             );
           }
-          const done = yield* settleClaimed(
-            claimed,
-            "stopping",
-            "approved",
-            `stopped (${stopped.success.status})`,
-          );
-          yield* closed(done, "answered");
-          yield* tell(action, {
-            outcome: "answered",
-            said: `They chose Stop worker: ${worker} was stopped, and the attempt records it as stopped by the operator at your request, with the reason you gave (quoted below). Its intent goes back to open; only the operator resumes it.`,
-            agentReason: action.why,
-          });
-          return answered;
-        }
 
-        // A message.
-        if (choice === APPROVE_ONCE) {
-          // Claim, then deliver, then record under the claim (fix 2, F2): no withdrawal
-          // can settle the row while the message is on its way.
-          const claimed = yield* claim(action, "approving");
-          if (claimed === undefined) return yield* lost;
-          const delivered = yield* Effect.result(
-            supervisor.goalMessage({
-              targetId: action.targetId,
-              goalId: action.goalId,
-              goalSessionId: action.goalSessionId,
-              attemptId: action.attemptId,
-              message: action.message ?? "",
-              why: action.why,
-              actionId: action.actionId,
-              callerScope: action.callerScope,
-              operationId: action.operationId,
-              messageId: derivedMessageId(
-                action.callerScope,
-                `${action.operationId}:${action.actionId}`,
-              ),
-            }),
-          );
-          if (delivered._tag === "Failure") {
-            const because = `the operator chose Approve once, but the message could not reach ${worker} (${delivered.failure.detail})`;
-            const done = yield* settleClaimed(
+          // A message.
+          if (choice === APPROVE_ONCE) {
+            // Claim, then deliver, then record under the claim (fix 2, F2): no withdrawal
+            // can settle the row while the message is on its way, and the claim is never
+            // left behind (fix 3, M1).
+            const claimed = yield* claim(action, "approving");
+            if (claimed === undefined) return yield* lost;
+            return yield* keepClaimHonest(
               claimed,
               "approving",
-              "withdrawn",
-              `withdrawn: ${because}; nothing was sent`,
-            );
-            yield* closed(done, "withdrawn");
-            yield* tell(action, { outcome: "withdrawn", because });
-            return yield* settledRefusal(
-              input.actionId,
-              `the message could not reach ${worker} (${delivered.failure.detail}). Nothing was sent, and the request was withdrawn.`,
+              worker,
+              Effect.gen(function* () {
+                const delivered = yield* Effect.result(
+                  supervisor.goalMessage({
+                    targetId: action.targetId,
+                    goalId: action.goalId,
+                    goalSessionId: action.goalSessionId,
+                    attemptId: action.attemptId,
+                    message: action.message ?? "",
+                    why: action.why,
+                    actionId: action.actionId,
+                    callerScope: action.callerScope,
+                    operationId: action.operationId,
+                    messageId: derivedMessageId(
+                      action.callerScope,
+                      `${action.operationId}:${action.actionId}`,
+                    ),
+                  }),
+                );
+                if (
+                  delivered._tag === "Failure" &&
+                  (delivered.failure.reason === "not_running" ||
+                    delivered.failure.reason === "other_goal")
+                ) {
+                  // Refused before anything was handed to the harness: nothing was sent.
+                  const because = `the operator chose Approve once, but the message could not reach ${worker} (${delivered.failure.detail})`;
+                  const done = yield* settleClaimed(
+                    claimed,
+                    "approving",
+                    "withdrawn",
+                    `withdrawn: ${because}; nothing was sent`,
+                  );
+                  yield* closed(done, "withdrawn");
+                  yield* tell(action, { outcome: "withdrawn", because });
+                  return yield* settledRefusal(
+                    input.actionId,
+                    `the message could not reach ${worker} (${delivered.failure.detail}). Nothing was sent, and the request was withdrawn.`,
+                  );
+                }
+                if (delivered._tag === "Failure") {
+                  // The harness answered with an error: it may have taken the message (fix 3).
+                  const why = `the harness answered with an error (${delivered.failure.detail})`;
+                  const done = yield* settleClaimed(
+                    claimed,
+                    "approving",
+                    "approved",
+                    `uncertain: the operator approved it, but bit could not confirm delivery — ${why}; it may have reached the worker`,
+                  );
+                  yield* closed(done, "answered");
+                  yield* tell(action, {
+                    outcome: "answered",
+                    said: `They chose Approve once, but bit could not confirm that your message reached ${worker}: ${why}. It may have; nothing records that it did. Do not send it again without asking.`,
+                  });
+                  return yield* settledRefusal(
+                    input.actionId,
+                    `bit could not confirm the message reached ${worker} (${delivered.failure.detail}). It may have; the action is recorded as approved with an uncertain delivery.`,
+                  );
+                }
+                const done = yield* settleClaimed(
+                  claimed,
+                  "approving",
+                  "approved",
+                  "delivered",
+                );
+                yield* closed(done, "answered");
+                yield* tell(action, {
+                  outcome: "answered",
+                  said: `They chose Approve once: your message was delivered to ${worker} and recorded on its attempt with their approval. The approval covered that one message; a further critical message asks again.`,
+                });
+                return answered;
+              }),
             );
           }
-          const done = yield* settleClaimed(
-            claimed,
-            "approving",
-            "approved",
-            "delivered",
+          const state = choice === READ_ONLY_INSTEAD ? "read_only" : "denied";
+          const own =
+            choice === READ_ONLY_INSTEAD || choice === DENY
+              ? undefined
+              : choice;
+          const settled = yield* settle(
+            action,
+            state,
+            state === "read_only"
+              ? "the operator chose read-only instead"
+              : (own ?? "the operator denied it"),
           );
-          yield* closed(done, "answered");
+          if (settled === undefined) return yield* lost;
+          yield* closed(settled, "answered");
           yield* tell(action, {
             outcome: "answered",
-            said: `They chose Approve once: your message was delivered to ${worker} and recorded on its attempt with their approval. The approval covered that one message; a further critical message asks again.`,
+            said:
+              state === "read_only"
+                ? `They chose Read-only instead: nothing was sent to ${worker}. You must not ask the worker for a write. Ask it for a read only, or tell the operator what reading alone can establish.`
+                : `They did not approve it: nothing was sent to ${worker}. Tell them what you will do instead.`,
+            operatorWords: own,
           });
           return answered;
-        }
-        const state = choice === READ_ONLY_INSTEAD ? "read_only" : "denied";
-        const own =
-          choice === READ_ONLY_INSTEAD || choice === DENY ? undefined : choice;
-        const settled = yield* settle(
-          action,
-          state,
-          state === "read_only"
-            ? "the operator chose read-only instead"
-            : (own ?? "the operator denied it"),
-        );
-        if (settled === undefined) return yield* lost;
-        yield* closed(settled, "answered");
-        yield* tell(action, {
-          outcome: "answered",
-          said:
-            state === "read_only"
-              ? `They chose Read-only instead: nothing was sent to ${worker}. You must not ask the worker for a write. Ask it for a read only, or tell the operator what reading alone can establish.`
-              : `They did not approve it: nothing was sent to ${worker}. Tell them what you will do instead.`,
-          operatorWords: own,
-        });
-        return answered;
-      }),
+        }),
+      ),
     );
   });
 
@@ -1117,27 +1269,31 @@ const make = Effect.fnUntraced(function* () {
   const dismiss: GoalCriticalActions["Service"]["dismiss"] = Effect.fn(
     "GoalCriticalActions.dismiss",
   )(function* (input) {
-    return yield* withPermit(
-      input.actionId,
-      Effect.gen(function* () {
-        const action = yield* pendingFor(input);
-        const settled = yield* settle(
-          action,
-          "dismissed",
-          "put away without an answer",
-        );
-        if (settled === undefined) return yield* settledRefusal(input.actionId);
-        yield* closed(settled, "dismissed");
-        const place = yield* placeOf(action.targetId, action);
-        yield* tell(action, {
-          outcome: "answered",
-          said:
-            action.kind === "stop"
-              ? `They put the request away without answering: ${workerWords(place)} was not stopped.`
-              : `They put it away without answering: nothing was sent to ${workerWords(place)}.`,
-        });
-        return { questionId: input.actionId, settled: "dismissed" as const };
-      }),
+    // In the service's scope too, so a dismissal the browser leaves still tells the agent.
+    return yield* detached(
+      withPermit(
+        input.actionId,
+        Effect.gen(function* () {
+          const action = yield* pendingFor(input);
+          const settled = yield* settle(
+            action,
+            "dismissed",
+            "put away without an answer",
+          );
+          if (settled === undefined)
+            return yield* settledRefusal(input.actionId);
+          yield* closed(settled, "dismissed");
+          const place = yield* placeOf(action.targetId, action);
+          yield* tell(action, {
+            outcome: "answered",
+            said:
+              action.kind === "stop"
+                ? `They put the request away without answering: ${workerWords(place)} was not stopped.`
+                : `They put it away without answering: nothing was sent to ${workerWords(place)}.`,
+          });
+          return { questionId: input.actionId, settled: "dismissed" as const };
+        }),
+      ),
     );
   });
 
@@ -1234,9 +1390,7 @@ const cutOutcome = (
   stores: TargetStores["Service"],
 ): Effect.Effect<string> =>
   action.kind === "stop"
-    ? Effect.succeed(
-        "uncertain: the server stopped while stopping the worker, so whether it was stopped is not recorded here; the attempt's own record says how it ended",
-      )
+    ? Effect.succeed(CUT_UNCERTAIN_STOP)
     : Effect.scoped(
         Effect.flatMap(stores.open(action.targetId), (store) =>
           store.attemptGoalMessageById(
@@ -1248,14 +1402,9 @@ const cutOutcome = (
         ),
       ).pipe(
         Effect.map((message) =>
-          message !== undefined
-            ? "delivered (recorded before the server stopped)"
-            : "uncertain: the server stopped while delivering this approved message; it may have reached the worker, and nothing records that it did",
+          message !== undefined ? CUT_DELIVERED : CUT_UNCERTAIN_MESSAGE,
         ),
-        Effect.orElseSucceed(
-          () =>
-            "uncertain: the server stopped while delivering this approved message, and its record could not be read",
-        ),
+        Effect.orElseSucceed(() => CUT_UNREADABLE),
       );
 
 /** What End session records on the actions it withdraws. */

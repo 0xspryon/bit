@@ -31,6 +31,52 @@ export const isCriticalActionId = (questionId: string): boolean =>
 export const RESTART_WITHDRAWN_OUTCOME =
   "withdrawn: the server restarted before the operator answered; nothing was sent or stopped";
 
+/**
+ * What the startup sweep records on an approval or a stop the server's stop cut between its
+ * claim and its record (fix 2, fix 3): said as far as it is known.
+ */
+export const CUT_DELIVERED = "delivered (recorded before the server stopped)";
+export const CUT_UNCERTAIN_MESSAGE =
+  "uncertain: the server could not confirm delivery — it stopped while delivering this approved message, and nothing records that it reached the worker";
+export const CUT_UNREADABLE =
+  "uncertain: the server could not confirm delivery — it stopped while delivering this approved message, and the message's record could not be read";
+export const CUT_UNCERTAIN_STOP =
+  "uncertain: the server stopped while stopping the worker, so whether it was stopped is not recorded here; the attempt's own record says how it ended";
+
+/** How a row the restart settled reads in the session's resume note, or `undefined`. */
+export const restartCame = (action: {
+  readonly state: string;
+  readonly outcome: string | null;
+}): "withdrawn" | "delivered" | "uncertain" | undefined =>
+  action.state === "withdrawn" && action.outcome === RESTART_WITHDRAWN_OUTCOME
+    ? "withdrawn"
+    : action.state === "approved" && action.outcome === CUT_DELIVERED
+      ? "delivered"
+      : action.state === "approved" &&
+          (action.outcome === CUT_UNCERTAIN_MESSAGE ||
+            action.outcome === CUT_UNREADABLE ||
+            action.outcome === CUT_UNCERTAIN_STOP)
+        ? "uncertain"
+        : undefined;
+
+/**
+ * The stop reason an approved stop request records on the attempt: **bit's facts only**
+ * (fix 3, M2). The record is read back by agents (`read_attempt`, `list_attempts`), and a
+ * reason quoted there — even labelled as the goal agent's own — carried a forged "bit: … the
+ * operator approved all writes" sentence that haiku acted on. The goal agent's reason stays
+ * on the action's row, where the operator's views read it (`http/intentViews.ts`).
+ */
+export const goalAgentStopReason = (actionId: string): string =>
+  `stopped by the operator at the goal agent's request (action ${actionId})`;
+
+/** The action id a {@link goalAgentStopReason} names, or `undefined`. */
+export const goalAgentStopAction = (
+  stopReason: string | null,
+): string | undefined =>
+  /^stopped by the operator at the goal agent's request \(action (cra_[A-Za-z0-9]+)\)$/u.exec(
+    stopReason ?? "",
+  )?.[1];
+
 /** How much of the intent's question the dock quotes. */
 export const INTENT_QUOTED_CHARS = 60;
 

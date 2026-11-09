@@ -759,20 +759,19 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * One session's actions the restart sweep withdrew after `since` (fix 2): what its resume
-   * note names, so the agent learns its request was withdrawn.
+   * One session's actions settled after `since`, oldest first: what its resume note reads for
+   * what the restart settled (fix 2, fix 3), and what End session counts as its own.
    */
-  const criticalActionsWithdrawnSince = Effect.fn(
-    "ObservationStore.criticalActionsWithdrawnSince",
+  const criticalActionsSettledSince = Effect.fn(
+    "ObservationStore.criticalActionsSettledSince",
   )(function* (input: {
     readonly goalSessionId: string;
-    readonly outcome: string;
     readonly since: number;
   }) {
     const rows = yield* query(
       actionsWhere(
-        sql`goal_session_id = ${input.goalSessionId} AND state = 'withdrawn'
-            AND outcome = ${input.outcome} AND settled_at > ${input.since}`,
+        sql`goal_session_id = ${input.goalSessionId} AND state != 'pending'
+            AND settled_at > ${input.since}`,
       ),
     );
     return rows.map(toAction);
@@ -914,7 +913,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     requestCriticalAction,
     claimCriticalAction,
     settleCriticalAction,
-    criticalActionsWithdrawnSince,
+    criticalActionsSettledSince,
     attemptGoalMessagesForIntent,
     attemptGoalMessageById,
     recordAttemptGoalMessage,

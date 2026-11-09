@@ -20,6 +20,7 @@ import {
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
   definitionOfWorker,
   type ObservationStore,
@@ -459,7 +460,10 @@ const intentViewOf = (
         stop:
           row.stopped_at === null
             ? null
-            : { reason: row.stop_reason, at: row.stopped_at },
+            : {
+                reason: operatorStopReason(row.stop_reason, criticalActions),
+                at: row.stopped_at,
+              },
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startRefusal: row.start_refusal,
@@ -601,3 +605,17 @@ const intentViewOf = (
       statusChangedAt: statusChangedAt(intent, events, attempts),
     } satisfies IntentView;
   });
+
+/**
+ * A stop reason as the operator reads it (slice 6a fix 3, M2). A stop the goal agent asked
+ * for is recorded with bit's facts only — what agents read back — and the operator's view
+ * adds the agent's reason from the action's row: theirs to see, never an agent's.
+ */
+const operatorStopReason = (
+  stopReason: string | null,
+  actions: readonly { readonly actionId: string; readonly why: string }[],
+): string | null => {
+  const actionId = goalAgentStopAction(stopReason);
+  const why = actions.find((action) => action.actionId === actionId)?.why;
+  return why === undefined ? stopReason : `${stopReason ?? ""}: “${why}”`;
+};

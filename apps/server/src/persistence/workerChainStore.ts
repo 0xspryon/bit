@@ -249,14 +249,16 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   /**
    * Marks a running attempt as stopped by the operator, with the optional reason (Stop
    * worker…, H4g). Written **before** the fiber is interrupted, so the settlement that
-   * follows, and the chain after it, read it as the operator's stop.
+   * follows, and the chain after it, read it as the operator's stop. **The first stop
+   * wins** (slice 6a fix 3): a second one racing it — the operator's own Stop worker and a
+   * goal agent's approved stop request — does not rewrite whose stop it was.
    */
   const recordAttemptStop = Effect.fn("ObservationStore.recordAttemptStop")(
     function* (attemptId: string, reason: string | null) {
       const at = yield* Clock.currentTimeMillis;
       yield* query(sql`UPDATE attempts
         SET stopped_at = ${at}, stop_reason = ${reason}
-        WHERE id = ${attemptId} AND status = 'running'`);
+        WHERE id = ${attemptId} AND status = 'running' AND stopped_at IS NULL`);
     },
   );
 
