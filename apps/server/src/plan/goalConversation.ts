@@ -114,6 +114,7 @@ import {
   type CheckedModelSwitch,
 } from "../harness/modelSwitch";
 import { HarnessResolver } from "../harness/resolver";
+import { runsWithFullPermissions } from "../harness/rolePermissions";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
 import {
   roleDirectoryMatcher,
@@ -481,7 +482,13 @@ export class GoalConversations extends Context.Service<
         live: () => undefined,
         liveForGoal: () => [],
         status: () => Effect.succeed({ _tag: "not_live" } as const),
-        sessions: (input) => listSessions(stores, input, () => undefined),
+        sessions: (input) =>
+          listSessions(
+            stores,
+            input,
+            () => undefined,
+            () => undefined,
+          ),
         endSession: (input) =>
           endRecorded(stores, input).pipe(
             Effect.map((ended) => ({
@@ -559,6 +566,7 @@ const sessionView = (
   goalOpen: boolean,
   held: { readonly running: boolean; readonly waiting: boolean } | undefined,
   pendingCritical: number,
+  driver: string | undefined,
 ): GoalSessionView => ({
   goalSessionId: row.goalSessionId,
   goalId: row.goalId,
@@ -579,6 +587,7 @@ const sessionView = (
   lastActiveAt: row.lastActiveAt,
   endedAt: row.endedAt ?? null,
   pendingCritical,
+  fullPermissions: runsWithFullPermissions("goal", driver),
 });
 
 /**
@@ -593,6 +602,8 @@ const listSessions = (
   ) =>
     | Effect.Effect<{ readonly running: boolean; readonly waiting: boolean }>
     | undefined,
+  /** Which driver an instance is, for the full-permissions mark; see `rolePermissions.ts`. */
+  driverOf: (instanceId: string) => string | undefined,
 ): Effect.Effect<GoalSessionsView> =>
   stores.open(input.targetId).pipe(
     Effect.flatMap((store) =>
@@ -615,6 +626,9 @@ const listSessions = (
             pending.filter(
               (action) => action.goalSessionId === row.goalSessionId,
             ).length,
+            row.harnessInstanceId === null
+              ? undefined
+              : driverOf(row.harnessInstanceId),
           );
         }),
       ),
@@ -665,6 +679,10 @@ const endRecorded = (
 
 const make = Effect.fnUntraced(function* () {
   const resolver = yield* HarnessResolver;
+  const driverOf = (instanceId: string): string | undefined =>
+    resolver.instances.find(
+      (listing) => listing.instance.instanceId === instanceId,
+    )?.instance.driver;
   const stores = yield* TargetStores;
   const fleet = yield* FleetStore;
   const credentials = yield* McpCredentials;
@@ -1822,21 +1840,26 @@ const make = Effect.fnUntraced(function* () {
   });
 
   const sessionsOf: GoalConversations["Service"]["sessions"] = (input) =>
-    listSessions(stores, input, (goalSessionId) => {
-      const held = sessions.get(goalSessionId);
-      if (held === undefined || held.meta.goalId !== input.goalId)
-        return undefined;
-      return Effect.gen(function* () {
-        const status = yield* sessions.status(goalSessionId);
-        const asked = yield* Effect.result(
-          held.harness.pendingQuestions(held.sessionId),
-        );
-        return {
-          running: status._tag === "live" && status.running,
-          waiting: asked._tag === "Success" && asked.success.length > 0,
-        };
-      });
-    });
+    listSessions(
+      stores,
+      input,
+      (goalSessionId) => {
+        const held = sessions.get(goalSessionId);
+        if (held === undefined || held.meta.goalId !== input.goalId)
+          return undefined;
+        return Effect.gen(function* () {
+          const status = yield* sessions.status(goalSessionId);
+          const asked = yield* Effect.result(
+            held.harness.pendingQuestions(held.sessionId),
+          );
+          return {
+            running: status._tag === "live" && status.running,
+            waiting: asked._tag === "Success" && asked.success.length > 0,
+          };
+        });
+      },
+      driverOf,
+    );
 
   const endSession: GoalConversations["Service"]["endSession"] = Effect.fn(
     "GoalConversations.endSession",

@@ -3609,6 +3609,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             lastActiveAt: 300,
             endedAt: null,
             pendingCritical: 1,
+            fullPermissions: true,
           },
           {
             goalSessionId: "goal_1",
@@ -3623,6 +3624,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             lastActiveAt: 150,
             endedAt: null,
             pendingCritical: 0,
+            fullPermissions: false,
           },
         ],
       });

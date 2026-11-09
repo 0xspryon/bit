@@ -227,6 +227,13 @@ export const AgentSessionView = Schema.Struct({
    * "Planner main agent", "Worker" — from this target's definitions (goal-loop slice 3).
    */
   definition: Schema.String,
+  /**
+   * Whether the session runs with full permissions: every tool without asking (goal-loop
+   * slice 6b). A Claude Code session of a worker, the goal agent or the planner's main
+   * agent; and any OpenCode session, which bit gives no permission config. The list marks
+   * it so the operator sees which agents can do anything.
+   */
+  fullPermissions: Schema.Boolean,
 });
 export type AgentSessionView = typeof AgentSessionView.Type;
 

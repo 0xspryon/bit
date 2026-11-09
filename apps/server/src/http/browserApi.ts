@@ -2667,6 +2667,10 @@ const fleetHandlers = HttpApiBuilder.group(
             goalLive: conversations.live,
             importers,
             instanceRun: (instanceId) => instancesRun.has(instanceId),
+            driverOf: (instanceId) =>
+              harnesses.instances.find(
+                (listing) => listing.instance.instanceId === instanceId,
+              )?.instance.driver,
             workers: read.workers,
             planners: read.planners,
             activity: (subject) => summaries.get(activityKey(subject)),

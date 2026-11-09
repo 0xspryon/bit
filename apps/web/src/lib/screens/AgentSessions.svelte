@@ -62,6 +62,7 @@
   } from "@bit/contracts";
 
   import {
+    FULL_PERMISSIONS_TITLE,
     doingLine,
     groupLabel,
     harnessOf,
@@ -275,6 +276,12 @@
         >
         <span class="crumb-place">{session.surface.place}</span>
       </span>
+      {#if session.fullPermissions}
+        <!-- Goal-loop slice 6b: this agent may run any tool without asking. -->
+        <span class="full-permissions" title={FULL_PERMISSIONS_TITLE}
+          >Full permissions</span
+        >
+      {/if}
       {#if harness.strandedOn !== undefined}
         <!-- Marked, not hidden: the harness this was minted on is not one this server runs,
              so nothing here can act on the session, though it may be alive there. -->
@@ -1007,6 +1014,15 @@
   .row.go:hover .time,
   .row.go:focus-visible .time {
     display: none;
+  }
+  .full-permissions {
+    flex: none;
+    padding: 0 7px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: var(--radius-sm);
+    color: var(--state-fg-warning);
+    font-size: 11px;
+    white-space: nowrap;
   }
   .stranded {
     flex: none;

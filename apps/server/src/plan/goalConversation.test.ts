@@ -1483,6 +1483,10 @@ describe("when a conversation may not be had", () => {
     expect(stateOf(two.goalSessionId)).toBe("ended");
     // The other is held and its scripted turn still runs: it is not ended.
     expect(stateOf(GOAL)).toBe("running");
+    // Every goal-agent session is marked as running with full permissions (slice 6b).
+    expect(
+      outcome.listed.sessions.map((session) => session.fullPermissions),
+    ).toEqual([true, true]);
     // An ended session is not revived by a message.
     expect(outcome.again._tag).toBe("Failure");
     if (outcome.again._tag === "Failure")
