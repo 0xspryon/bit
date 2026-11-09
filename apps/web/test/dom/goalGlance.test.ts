@@ -113,7 +113,7 @@ describe("Overview's At a glance (H1)", () => {
     );
     await settle();
     expect(app.openGoalTab).toBe("intents");
-    expect(app.intentStatusFilter).toBe("all");
+    expect(app.intentStatusFilter as string).toBe("all");
     expect(app.intentExpanded).toBe("i-1");
   });
 
