@@ -153,10 +153,42 @@
   let expandedFor = $state<string | undefined>(undefined);
   let expanded = $derived(expandedFor === pending.questionId);
   let quotedText = $state<HTMLElement | undefined>(undefined);
+  /**
+   * How many lines the capped quote shows: six at most, fewer when the dock would
+   * otherwise scroll inside the floating composer — at 1024×768 with the run bar, six lines
+   * of a long message still pushed the own-words field and Send out of view. Measured, and
+   * measured again whenever the composer's box changes size.
+   */
+  const QUOTE_LINES = 6;
+  let quoteLines = $state(QUOTE_LINES);
+  $effect(() => {
+    const quote = quotedText;
+    if (quote === undefined || expanded) return;
+    const scroller = quote.closest<HTMLElement>(".floating-composer");
+    if (scroller === null) return;
+    let frame = 0;
+    const fit = () => {
+      const line = Number.parseFloat(getComputedStyle(quote).lineHeight) || 20;
+      const over = scroller.scrollHeight - scroller.clientHeight;
+      if (over > 0)
+        quoteLines = Math.max(1, quoteLines - Math.ceil(over / line));
+    };
+    const observer = new ResizeObserver(() => {
+      quoteLines = QUOTE_LINES;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    observer.observe(scroller);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  });
   /** Whether the capped quote hides lines, measured once it is drawn. */
   let overflows = $state(false);
   $effect(() => {
     void parts;
+    void quoteLines;
     if (quotedText === undefined || expanded) return;
     overflows = quotedText.scrollHeight > quotedText.clientHeight + 1;
   });
@@ -574,6 +606,7 @@
         <p class="lead">{parts.lead}</p>
         <p
           class={["quoted", !expanded && "clamped"]}
+          style:--quote-lines={quoteLines}
           id="{uid}-quoted"
           bind:this={quotedText}
         >
@@ -1040,8 +1073,8 @@
     display: -webkit-box;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 6;
-    line-clamp: 6;
+    -webkit-line-clamp: var(--quote-lines, 6);
+    line-clamp: var(--quote-lines, 6);
   }
   .show-all {
     align-self: flex-start;
