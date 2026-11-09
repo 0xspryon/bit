@@ -36,6 +36,7 @@
   import ComposerTray from "./ComposerTray.svelte";
   import ContextMeter from "./ContextMeter.svelte";
   import ErrorDialog from "./ErrorDialog.svelte";
+  import GoalSessionPicker from "./GoalSessionPicker.svelte";
   import QuestionDock from "./QuestionDock.svelte";
   import { tick } from "svelte";
   import { composing } from "../composing";
@@ -60,7 +61,15 @@
    * away rather than submitting into a refusal — and the sentence that replaces it says
    * which, because a box that is simply gone is a question.
    */
-  let active = $derived(goal === undefined || goalIsOpen(goal.status));
+  let goalOpen = $derived(goal === undefined || goalIsOpen(goal.status));
+  /**
+   * An ended goal-agent session takes no message either (slice 6a): the picker ended it, so
+   * its credential is gone. New session, or another session, is where to talk.
+   */
+  let sessionEnded = $derived(
+    !app.goalNewSession && app.goalChatSessionView?.state === "ended",
+  );
+  let active = $derived(goalOpen && !sessionEnded && !app.goalSessionMissing);
   /**
    * Words, or files: a message of files alone is let through to Send, which refuses it in
    * the dialog with the reason (A6 U13) rather than leaving the arrow dead without one.
@@ -164,7 +173,11 @@
       ? app.goalConversationDetail
       : goal === undefined
         ? ""
-        : connectionNote(app.liveConnection[goalUsageScope(goal.goalId)]),
+        : connectionNote(
+            app.liveConnection[
+              goalUsageScope(app.goalChatSession ?? goal.goalId)
+            ],
+          ),
   );
 
   /**
@@ -278,16 +291,25 @@
   ondrop={fileDrop.ondrop}
   role="presentation"
 >
+  <!-- The session picker above the transcript (A9 H2b, goal-loop slice 6a). -->
+  <div class="session-bar">
+    <GoalSessionPicker {app} disabled={!goalOpen} />
+  </div>
   <Chat
     label="Goal conversation"
     {groups}
+    floating
+    composerResting={question === undefined &&
+      app.goalMessage.split("\n").length <= 3}
     readonly={!active}
     count={app.goalTurns.length === 0
       ? ""
       : `${String(app.goalTurns.length)} sent from this tab`}
     note={app.goalSessionNote}
     {detail}
-    empty="Nobody has talked to this goal's agent yet. Say what you want investigated and it will steer the planner; it cannot create intents itself."
+    empty={app.goalNewSession
+      ? "A new session starts empty, but the goal agent still has the goal, its intents and the briefing; only the conversation is fresh."
+      : "Nobody has talked to this goal's agent yet. Say what you want investigated and it will steer the planner; it cannot create intents itself."}
   >
     {#snippet separator(group)}
       <!--
@@ -426,7 +448,22 @@
     {/snippet}
 
     {#snippet controls()}
-      {#if !active}
+      {#if goalOpen && app.goalSessionMissing}
+        <!-- A link naming a session this goal does not have (fix 1). -->
+        <p class="hint" role="status">
+          This session doesn't exist on this goal, so there is nothing to show
+          or send to. Pick one of the goal's sessions above, or start a new one
+          with +.
+        </p>
+      {:else if goalOpen && sessionEnded}
+        <!-- An ended session (slice 6a): its credential is revoked; another session talks. -->
+        <p class="hint">
+          This session was ended: its harness session ended and its credential
+          was revoked, so it takes no further message. What was said is above
+          for as long as the harness keeps it. Open another session, or start a
+          new one with +.
+        </p>
+      {:else if !active}
         <!--
         No composer, and a sentence instead of a disabled box. An ended goal's agent has no
         authority left, so a box that submitted into a refusal would be worse than one that
@@ -481,8 +518,18 @@
 {/if}
 
 <style>
+  /* The picker above, the transcript filling the rest, the composer floating over it. */
   .drop-area {
-    display: contents;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+  }
+  .session-bar {
+    display: flex;
+    align-items: center;
+    flex: none;
   }
   .dock {
     flex: 1;

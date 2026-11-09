@@ -120,8 +120,8 @@ export interface ContinuationDecided {
  * - **An import whose authority the operator ended.** `ended_reason: 'operator'` is the one
  *   ending that is final (`0027`), its tools refuse every write, and `ScopeImporter.send`
  *   refuses it — so queueing one would be queueing a refusal.
- * - **A goal that is not `active`.** Its agent's writes would all be refused
- *   (`checkGoalAuthority`), so the turn could only disappoint.
+ * - **Every goal-agent session** (slice 6a): dormant after a restart, reopened by the
+ *   operator's next message.
  *
  * Every skip is returned with its sentence rather than dropped, because "why did my session
  * not carry on" is the question this whole slice has to be able to answer.
@@ -281,49 +281,14 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       });
     }
 
-    /* The goal conversations: one per goal, the latest session each, same bound. */
-    const goals = yield* store.goalSessionsForTarget(input.targetId);
-    for (const session of goals.slice(0, CONTINUATION_SESSIONS_ASKED)) {
-      const subject: ContinuationSubject = {
-        kind: "goal",
-        goalId: session.goalId,
-      };
-      if (session.goalStatus !== "running" && session.goalStatus !== "paused") {
-        decided.push({
-          subject,
-          harnessSessionId: session.harnessSessionId,
-          outboxId: undefined,
-          detail: `goal ${session.goalId} is ${session.goalStatus}, so its agent's authority has ended and a turn into it would be refused`,
-        });
-        continue;
-      }
-      const report = yield* status.of(
-        session.harnessSessionId,
-        session.harnessInstanceId,
-      );
-      const trigger = continuationTrigger(report.observed, report.detail);
-      if (trigger._tag === "none") {
-        decided.push({
-          subject,
-          harnessSessionId: session.harnessSessionId,
-          outboxId: undefined,
-          detail: trigger.detail,
-        });
-        continue;
-      }
-      yield* queue({
-        subject,
-        subjectId: session.goalId,
-        harnessSessionId: session.harnessSessionId,
-        harnessInstanceId: session.harnessInstanceId,
-        observed: report.observed,
-        detail: trigger.detail,
-      });
-    }
-
-    const notAsked =
-      Math.max(0, imports.length - CONTINUATION_SESSIONS_ASKED) +
-      Math.max(0, goals.length - CONTINUATION_SESSIONS_ASKED);
+    /*
+     * Goal-agent sessions are not continued (goal-loop slice 6a): after a restart a session
+     * is dormant, and the operator's next message reopens it — a resume when the harness
+     * still holds it, else a fresh session that says so. A goal has several sessions, and a
+     * turn bit started in each on its own would be words nobody asked for. (This also ends
+     * the restart notice sent as if it were the operator's words, slice 3's L-a.)
+     */
+    const notAsked = Math.max(0, imports.length - CONTINUATION_SESSIONS_ASKED);
     if (notAsked > 0) {
       yield* Effect.logInfo(
         "older conversations were not asked about, so nothing of them was continued",

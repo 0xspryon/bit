@@ -486,6 +486,7 @@ describe("the goal conversation", () => {
   ): GoalConversationView => ({
     targetId: "acme-corp",
     goalId: GOAL,
+    goalSessionId: GOAL,
     harnessSessionId: "ses_goal",
     live: true,
     source: "harness",

@@ -82,6 +82,9 @@ import {
   GoalConversationRefused,
   GoalConversationView,
   GoalMessageDraft,
+  GoalSessionEnded,
+  GoalSessionRefused,
+  GoalSessionsView,
   GoalTurnAccepted,
 } from "./goalAgent";
 import {
@@ -880,6 +883,12 @@ export const RunStopped = Schema.Struct({
   /** Live MCP grants dropped for this attempt. Zero is normal on a second stop. */
   credentialsRevoked: Schema.Int,
   stoppedAt: EpochMillis,
+  /**
+   * Set when the goal agent's stop request, approved by the operator, had already stopped
+   * it (slice 6a fix 4, L4): when they approved it. This stop and its reason were not
+   * recorded — the first stop recorded on an attempt is its stop.
+   */
+  alreadyStoppedAtGoalAgentRequest: Schema.optional(EpochMillis),
 });
 export type RunStopped = typeof RunStopped.Type;
 
@@ -2816,6 +2825,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         success: GoalConversationView,
         error: [GoalNotFound, TargetNotFound, TargetUnavailable],
       },
@@ -2842,6 +2852,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         // JSON, or the same JSON under `message` with files beside it (A6 F9).
         payload: [GoalMessageDraft, MessageWithFilesDraft],
         success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
@@ -2867,6 +2878,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation/stop",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         success: ConversationStopped,
         error: [
           ConversationStopRefused,
@@ -2891,6 +2903,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation/model",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         payload: ConversationModelDraft,
         success: ConversationModelSwitched,
         error: [
@@ -2916,6 +2929,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
           goalId: Schema.String,
           questionId: Schema.String,
         },
+        query: { session: Schema.optional(Schema.String) },
         payload: QuestionAnswerRequest,
         success: QuestionSettled,
         error: [
@@ -2936,9 +2950,69 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
           goalId: Schema.String,
           questionId: Schema.String,
         },
+        query: { session: Schema.optional(Schema.String) },
         success: QuestionSettled,
         error: [
           QuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * A goal's goal-agent sessions, newest first (goal-loop slice 6a, A9 H2b): the Chat tab's
+     * session picker. Each with its state — needs your attention, running, idle (held or
+     * dormant after a restart) or ended — and when it was last active.
+     */
+    HttpApiEndpoint.get(
+      "goalSessions",
+      "/targets/:targetId/goals/:goalId/sessions",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalSessionsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * New session (A9 H2b): opens a fresh goal-agent session on the goal's goal-agent pill
+     * with this first message. The goal's other sessions are not touched. `202` with the new
+     * session's id in {@link GoalTurnAccepted.goalSessionId}.
+     */
+    HttpApiEndpoint.post(
+      "newGoalSession",
+      "/targets/:targetId/goals/:goalId/sessions",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: [GoalMessageDraft, MessageWithFilesDraft],
+        success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
+        error: [
+          GoalConversationRefused,
+          MessageUploadRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Ends one goal-agent session from the picker (slice 6a): its turn is cut, its harness
+     * session ended, its MCP registration taken back and its credential revoked, and the
+     * critical actions it had waiting are withdrawn (nothing of them is sent). Its transcript
+     * stays the harness's and still replays. The goal's other sessions keep their authority.
+     */
+    HttpApiEndpoint.post(
+      "endGoalSession",
+      "/targets/:targetId/goals/:goalId/sessions/:goalSessionId/end",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          goalSessionId: Schema.String,
+        },
+        success: GoalSessionEnded,
+        error: [
+          GoalSessionRefused,
           GoalNotFound,
           TargetNotFound,
           TargetUnavailable,

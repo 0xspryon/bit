@@ -112,6 +112,7 @@ import {
   WORKER_OPENING,
   WORKER_OPENING_SPEC,
   attemptSteerText,
+  goalAgentMessageText,
   handoffBriefValues,
   summaryRequestValues,
   workerBriefValues,
@@ -550,16 +551,64 @@ export const goalOpeningMessage = (
 export const goalResumeMessage = (
   template: PromptTemplate,
   message?: string,
+  /**
+   * The critical actions of this session settled without the agent being told (slice 6a,
+   * fix 2 to 4), one line each in bit's own words: settled while it was dormant, or by a
+   * server that stopped before bit's answer reached it.
+   */
+  settledByRestart: readonly RestartSettledCriticalAction[] = [],
 ): string =>
   wrapBitMessage({
     kind: "goal-agent.resume",
-    framing: render(
-      template,
-      momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
-      NO_VALUES,
-    ),
+    framing: [
+      render(
+        template,
+        momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
+        NO_VALUES,
+      ),
+      ...(settledByRestart.length === 0
+        ? []
+        : [
+            "",
+            "While you were away, bit settled these critical actions of yours:",
+            ...settledByRestart.map((action) => {
+              const what = `your ${action.kind === "stop" ? "request to stop the worker of" : "critical message to the worker of"} attempt ${neutraliseTag(action.attemptId)}`;
+              const nothing = action.kind === "stop" ? "stopped" : "sent";
+              const came = {
+                withdrawn: `withdrawn before the operator answered, nothing was ${nothing}; ask again if you still need it`,
+                delivered: "approved by the operator and delivered",
+                stopped: "approved by the operator, and the worker was stopped",
+                denied: `not approved by the operator, nothing was ${nothing}`,
+                read_only:
+                  "the operator chose read-only instead, nothing was sent; ask the worker for a read only",
+                dismissed: `put away by the operator without an answer, nothing was ${nothing}`,
+                // Never "ask again" for an uncertain one (fix 4, L2): it may have happened.
+                uncertain:
+                  action.kind === "stop"
+                    ? "approved by the operator, but bit could not confirm the worker was stopped: read its attempt first, and do not ask again without the operator"
+                    : "approved by the operator, but bit could not confirm delivery: it may have reached the worker. Check with the worker first, and do not send it again without asking the operator",
+              }[action.came];
+              return `- ${neutraliseTag(action.actionId)}: ${what} — ${came}.`;
+            }),
+          ]),
+    ].join("\n"),
     operatorMessage: message,
   });
+
+/** A critical action the restart settled, as the resume note names it. */
+export interface RestartSettledCriticalAction {
+  readonly actionId: string;
+  readonly kind: "message" | "stop";
+  readonly attemptId: string;
+  readonly came:
+    | "withdrawn"
+    | "delivered"
+    | "stopped"
+    | "uncertain"
+    | "denied"
+    | "read_only"
+    | "dismissed";
+}
 
 /** A planner stage's one message, and the two lengths that describe it. */
 export interface RoundMessage {
@@ -782,4 +831,89 @@ export const attemptSteerMessage = (message: string): string =>
   wrapBitMessage({
     kind: "attempt-steer",
     framing: attemptSteerText(neutraliseTag(message)),
+  });
+
+/**
+ * A goal-agent session's message into a running attempt (goal-loop slice 6a), in its own
+ * bit-only tag: the goal agent's words neutralised, never as the operator's.
+ */
+export const goalAgentWorkerMessage = (
+  message: string,
+  critical: boolean,
+): string =>
+  wrapBitMessage({
+    kind: "goal-agent-message",
+    framing: goalAgentMessageText(neutraliseTag(message), critical),
+  });
+
+/** The most a goal agent's one-line reason may hold at the tool boundary (fix 2, F4). */
+export const AGENT_REASON_MAX_CHARS = 300;
+
+/**
+ * A goal agent's one-line text — a critical action's `why`, a stop's reason — as one line
+ * (slice 6a, fix 2): every run of whitespace becomes one space, including the line breaks
+ * JavaScript's `\s` misses — NEL (U+0085) — besides U+2028 and U+2029 (fix 3).
+ */
+export const oneLine = (text: string): string =>
+  text.replace(/[\s\u0085\u2028\u2029]+/gu, " ").trim();
+
+/** What introduces the operator's own words in a critical-action answer. */
+export const CRITICAL_OPERATOR_WORDS_PREFIX = "Their own words: ";
+
+/** What a critical action was about, in bit's own facts: never the agent's text. */
+export interface CriticalActionAbout {
+  readonly kind: "message" | "stop";
+  readonly attemptId: string;
+  /** bit's name for the worker: "Worker 2", or "the worker of attempt 3". */
+  readonly worker: string;
+}
+
+const aboutWords = (about: CriticalActionAbout): string =>
+  `your ${about.kind === "stop" ? "request to stop" : "critical message to"} ${neutraliseTag(about.worker)} (attempt ${neutraliseTag(about.attemptId)})`;
+
+/**
+ * bit telling a goal-agent session what came of one of its critical actions (slice 6a).
+ * The answer to `message_worker`/`request_worker_stop` arrives this way rather than as the
+ * tool's result, because the operator may take longer to answer than a tool call may wait.
+ *
+ * Plain and short (fix 4): which action, what the operator chose and what happened — and
+ * their own words on a line of their own when they wrote some. The agent's own reason is
+ * not repeated: it wrote it, and it is in its own transcript. Every value is neutralised
+ * (fix 1, M2), so none can close bit's tag.
+ */
+export const criticalActionAnswerMessage = (
+  input:
+    | {
+        readonly outcome: "answered";
+        readonly actionId: string;
+        readonly about: CriticalActionAbout;
+        /** bit's own sentence about the operator's answer. */
+        readonly said: string;
+        readonly operatorWords?: string | undefined;
+      }
+    | {
+        readonly outcome: "withdrawn";
+        readonly actionId: string;
+        readonly about: CriticalActionAbout;
+        /** Why it was withdrawn, as a clause: "the goal ended before the operator answered". */
+        readonly because: string;
+      },
+): string =>
+  wrapBitMessage({
+    kind: "critical-action-answer",
+    framing: (input.outcome === "withdrawn"
+      ? [
+          `Your critical action ${neutraliseTag(input.actionId)} — ${aboutWords(input.about)} — was withdrawn: ${neutraliseTag(input.because)}. Nothing was sent or stopped.`,
+        ]
+      : [
+          `The operator answered your critical action ${neutraliseTag(input.actionId)}: ${aboutWords(input.about)}.`,
+          neutraliseTag(input.said),
+          ...(input.operatorWords === undefined ||
+          input.operatorWords.trim() === ""
+            ? []
+            : [
+                `${CRITICAL_OPERATOR_WORDS_PREFIX}${neutraliseTag(input.operatorWords.trim())}`,
+              ]),
+        ]
+    ).join("\n"),
   });

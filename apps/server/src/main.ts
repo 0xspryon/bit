@@ -136,6 +136,7 @@ import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses, plannerHarnessesOf } from "./mcp/plannerTools";
 import { GoalConversations } from "./plan/goalConversation";
+import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
@@ -146,7 +147,7 @@ import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
-import { WorkerSteering } from "./run/steering";
+import { AttemptSettlements, WorkerSteering } from "./run/steering";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -562,6 +563,9 @@ const withoutHarness = Layer.mergeAll(
   // previous conversation can still be reported as absent or as forgotten without one,
   // which is why this variant reads the store rather than refusing both operations.
   GoalConversations.unavailable.pipe(Layer.provide(targetStores)),
+  // No harness, so no worker runs and no critical action can be asked (slice 6a). It still
+  // sweeps what a process with one left pending, so it reads the store.
+  GoalCriticalActions.unavailable.pipe(Layer.provide(targetStores)),
   HarnessSessionStatus.fromAnswers({}),
   // And once more: a process with no harness still creates targets, and a target created
   // with program links still has to be told why nothing read them. `start` refuses with a
@@ -618,6 +622,16 @@ const withoutHarness = Layer.mergeAll(
  * recovery can reach an implementation to branch on it: the supervisor is handed one
  * `AgentHarness` per run and the recovery adapter one per attempt.
  */
+/**
+ * The goal agents' critical actions (slice 6a), as one layer value: the plan supervisor and
+ * the shared graph both take it, and a layer is memoised by reference, so there is exactly
+ * one instance — one set of permits, one subscriber to settled attempts.
+ */
+const goalCriticalActionsLayer = GoalCriticalActions.layer.pipe(
+  Layer.provide(GoalConversations.layer),
+  Layer.provide(RunSupervisor.layer),
+);
+
 const agent =
   configured.length === 0
     ? Layer.effectDiscard(
@@ -644,6 +658,9 @@ const agent =
         // value as the one merged below, so the build memoises one instance.
         PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
           Layer.provide(GoalConversations.layer),
+          // The same instance as the one merged below: a goal the planner finishes has its
+          // pending critical actions withdrawn (slice 6a fix 1).
+          Layer.provide(goalCriticalActionsLayer),
         ),
         // The goal conversations, in this graph rather than inside the listener's, for the
         // reason the plan supervisor is here: it holds every live goal session and each
@@ -652,6 +669,10 @@ const agent =
         // failure recorded on `endpoint` below, which was observed once already for
         // workers.
         GoalConversations.layer,
+        // Critical actions (slice 6a): over this graph's run supervisor and goal
+        // conversations, so an Approve once delivers through the supervisor that runs the
+        // worker and the answer reaches the session this process holds.
+        goalCriticalActionsLayer,
         // Opens a round from a target and a goal, which is all the goal agent's tool has.
         // `provideMerge` below puts it in this graph's context so it can be handed across
         // the listener's memo-map boundary as a value.
@@ -680,6 +701,9 @@ const agent =
         // writes it, a round's briefing reads it for "Running now". One instance, in this
         // graph, so both supervisors see the same one.
         Layer.provideMerge(WorkerActivity.layer),
+        // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
+        // the critical actions withdraw what waited on it. One hub, so both see it.
+        Layer.provideMerge(AttemptSettlements.layer),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.
@@ -743,6 +767,9 @@ const endpoint = Layer.unwrap(
       // composer has to talk to the *same* service whose goal credentials the MCP endpoint
       // accepts, and whose sessions this process's shutdown closes.
       | GoalConversations
+      // The critical actions (slice 6a), for the same reason: the dock's answer and the
+      // goal agent's tool must reach the one instance whose pending rows they settle.
+      | GoalCriticalActions
       // The round opener, so the goal agent's `wake_planner` and the browser's "Plan next"
       // assemble one answer to where planning happens.
       | RoundOpener
@@ -803,6 +830,14 @@ const endpoint = Layer.unwrap(
           GoalPlanning.of({
             steer: Context.get(shared, PlanSupervisor).steer,
             openRound: Context.get(shared, RoundOpener).open,
+            // The goal agent's worker tools (slice 6a): a message sent at once goes through
+            // this graph's run supervisor; a critical one through this graph's critical
+            // actions, which hold it for the operator.
+            // Both go through the critical actions (fix 2, F1): one receipt per operation id
+            // across both tables, so a message sent at once and a critical one can never
+            // share one.
+            messageWorker: Context.get(shared, GoalCriticalActions).messageNow,
+            requestCritical: Context.get(shared, GoalCriticalActions).request,
           }),
         ),
         /**
@@ -929,6 +964,7 @@ const reconcile = Effect.gen(function* () {
   }
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
+  const critical = yield* GoalCriticalActions;
   const rows = yield* registry.targets();
   // And never a round this process is driving, whatever its start time.
   const driving = new Set(
@@ -966,6 +1002,21 @@ const reconcile = Effect.gen(function* () {
       );
       continue;
     }
+    // The critical actions a stopped server left pending (slice 6a), through the service
+    // that answers them (fix 2, F2): each under its permit, and never one this process's
+    // Approve once already claimed.
+    const settledCritical = yield* critical.sweep(
+      row.targetId,
+      PROCESS_STARTED_AT,
+    );
+    for (const actionId of settledCritical.withdrawn)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action pending->withdrawn`,
+      );
+    for (const actionId of settledCritical.cut)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action claimed->approved (cut by the stop)`,
+      );
     swept += 1;
     attempts += outcome.success.attempts.length;
     rounds += outcome.success.rounds.length;

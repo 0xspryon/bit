@@ -111,6 +111,11 @@ export const PendingQuestion = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
 });
 export type PendingQuestion = typeof PendingQuestion.Type;
@@ -147,6 +152,11 @@ export const LiveQuestion = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
   at: EpochMillis,
 });
@@ -172,6 +182,12 @@ export type QuestionAnswerRequest = typeof QuestionAnswerRequest.Type;
 export const QuestionSettled = Schema.Struct({
   questionId: Schema.String,
   settled: Schema.Literals(["answered", "dismissed"]),
+  /**
+   * What the operator must know about how it settled, when it did not go as chosen
+   * (slice 6a fix 4, F1): an Approve once whose delivery bit could not confirm. The chat
+   * keeps it above the box after the dock closes.
+   */
+  notice: Schema.optional(Schema.String),
 });
 export type QuestionSettled = typeof QuestionSettled.Type;
 

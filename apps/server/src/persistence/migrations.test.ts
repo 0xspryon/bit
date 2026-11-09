@@ -325,6 +325,7 @@ describe("a fresh database", () => {
       "asset_imports",
       "asset_scope_labels",
       "assets",
+      "attempt_goal_messages",
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
@@ -333,6 +334,7 @@ describe("a fresh database", () => {
       "draft_suggestions",
       "effect_sql_migrations",
       "events",
+      "goal_critical_actions",
       "goal_defaults",
       "goal_sessions",
       "goals",
@@ -487,6 +489,7 @@ describe("0007: steers queued for a round's main agent", () => {
           callerScope: "t/goal/g-1",
           targetId: "t",
           goalId: "g-1",
+          goalSessionId: "g-1",
         };
         const queued = yield* store.queueRoundSteer(goalAgent, {
           operationId: "op-1",
@@ -669,6 +672,74 @@ describe("0009: intent outcomes and the worker chain", () => {
   });
 });
 
+describe("0011: several goal-agent sessions per goal", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0011"),
+    ),
+  );
+
+  test("a goal's one session keeps its goal id as its session id, and a second can be added", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Accounts see only their own records', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-2', 't', 'A goal nobody talked to', 1)`;
+        yield* sql`INSERT INTO goal_sessions (goal_id, target_id, harness_session_id,
+            harness_instance_id, opened_at, model, model_options)
+          VALUES ('g-1', 't', 'ses_old', 'claude-code', 40, 'anthropic/claude-haiku-4-5',
+            '[{"id":"effort","value":"low"}]')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          goal_id: string;
+          harness_session_id: string;
+          model_options: string | null;
+          opened_at: number;
+          last_active_at: number;
+          ended_at: number | null;
+        }>`SELECT id, goal_id, harness_session_id, model_options, opened_at,
+            last_active_at, ended_at FROM goal_sessions ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        id: "g-1",
+        goal_id: "g-1",
+        harness_session_id: "ses_old",
+        model_options: '[{"id":"effort","value":"low"}]',
+        opened_at: 40,
+        last_active_at: 40,
+        ended_at: null,
+      },
+    ]);
+    // A second session of the same goal: the old primary key would have refused it.
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id,
+            harness_session_id, opened_at, last_active_at)
+          VALUES ('gas_2', 'g-1', 't', 'ses_new', 50, 50)`;
+        yield* sql`PRAGMA foreign_key_check`;
+      }),
+    );
+    const count = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_sessions WHERE goal_id = 'g-1'`,
+    );
+    expect(count[0]?.n).toBe(2);
+  });
+});
+
 describe("0010: the definition each attempt ran as", () => {
   const before = SqliteMigrator.fromRecord(
     Object.fromEntries(
@@ -757,6 +828,7 @@ describe("0008: the planner channels", () => {
           callerScope: "t/goal/g-1",
           targetId: "t",
           goalId: "g-1",
+          goalSessionId: "g-1",
         };
         const goalBefore = yield* store.loadGoal("g-1");
         const sent = yield* store.sendNote(goalAgent, {
@@ -1596,5 +1668,57 @@ describe("a failing migration", () => {
     if (failure._tag === "Failure") {
       expect((failure.failure as DatabaseError).reason).toContain("Duplicates");
     }
+  });
+});
+
+describe("0012: one claim per critical action", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0012"),
+    ),
+  );
+
+  test("a pending action from before keeps no claim, and a claim outside the two words is refused", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'A question?', 1)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            harness_instance_id, provider_id, model_id, status, started_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'stub', 'p', 'm', 'running', 1)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id, harness_session_id,
+            opened_at, last_active_at)
+          VALUES ('g-1', 'g-1', 't', 'ses', 1, 1)`;
+        yield* sql`INSERT INTO goal_critical_actions (id, goal_id, target_id,
+            goal_session_id, kind, attempt_id, intent_id, caller_scope, operation_id,
+            message, why, requested_at)
+          VALUES ('cra_1', 'g-1', 't', 'g-1', 'message', 'a-1', 'i-1', 't/goal/g-1/g-1',
+            'op-1', 'Change it.', 'it writes', 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          state: string;
+          claim: string | null;
+          claimed_at: number | null;
+        }>`SELECT id, state, claim, claimed_at FROM goal_critical_actions`,
+    );
+    expect(rows).toEqual([
+      { id: "cra_1", state: "pending", claim: null, claimed_at: null },
+    ]);
+    const refused = await withSql(path, (sql) =>
+      Effect.result(
+        sql`UPDATE goal_critical_actions SET claim = 'sending' WHERE id = 'cra_1'`,
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
   });
 });

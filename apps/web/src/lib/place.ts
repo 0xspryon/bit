@@ -158,6 +158,11 @@ export type Place =
        * another row replaces the entry rather than adding one.
        */
       readonly intent?: string | undefined;
+      /**
+       * On the Chat tab, the goal-agent session that is open (goal-loop slice 6a), in the
+       * query string: `…/goals/<g>/chat?session=<id>`. Switching sessions replaces the entry.
+       */
+      readonly session?: string | undefined;
     }
   /** Target settings, on one of its pages (A10). */
   | {
@@ -223,6 +228,8 @@ const FILTER_PARAM = "filter";
 
 /** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
 const INTENT_PARAM = "intent";
+/** The Chat tab's open goal-agent session (goal-loop slice 6a). */
+const SESSION_PARAM = "session";
 
 const ESTATE_FILTERS: readonly EstateFilter[] = [
   "all",
@@ -291,6 +298,9 @@ export const placeOf = (app: App): Place => {
           tab: app.openGoalTab,
           ...(app.openGoalTab === "intents" && app.intentExpanded !== ""
             ? { intent: app.intentExpanded }
+            : {}),
+          ...(app.openGoalTab === "chat" && app.goalSessionId !== undefined
+            ? { session: app.goalSessionId }
             : {}),
         };
   }
@@ -381,7 +391,11 @@ export const pathOf = (place: Place): string => {
             place.intent !== undefined &&
             place.intent !== ""
               ? `?${INTENT_PARAM}=${encodeURIComponent(place.intent)}`
-              : ""
+              : place.tab === "chat" &&
+                  place.session !== undefined &&
+                  place.session !== ""
+                ? `?${SESSION_PARAM}=${encodeURIComponent(place.session)}`
+                : ""
           }`;
     case "targetSettings":
       return place.item === ""
@@ -445,12 +459,17 @@ export const parsePath = (path: string): Place => {
       tab === "intents"
         ? (new URLSearchParams(query).get(INTENT_PARAM) ?? "")
         : "";
+    const session =
+      tab === "chat"
+        ? (new URLSearchParams(query).get(SESSION_PARAM) ?? "")
+        : "";
     return {
       kind: "goal",
       targetId,
       goalId: third,
       tab,
       ...(intent === "" ? {} : { intent }),
+      ...(session === "" ? {} : { session }),
     };
   }
 
@@ -590,10 +609,12 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         app.openGoalTab = place.tab;
         if (place.intent !== undefined && app.intentExpanded !== place.intent)
           app.showIntent(place.intent);
+        if (place.session !== undefined && app.goalSessionId !== place.session)
+          app.openGoalSession(place.session);
         return SETTLED;
       }
       app.toSection("goals");
-      app.openGoal(place.goalId, place.tab);
+      app.openGoal(place.goalId, place.tab, place.session);
       // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
       if (place.intent !== undefined) app.showIntent(place.intent);
       /*

@@ -142,6 +142,7 @@ import {
 import { narratesOnSharedBus, RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GoalConversations } from "./goalConversation";
+import { GoalCriticalActions } from "./criticalActions";
 
 /**
  * The server's ceiling on intents per round. A goal round's limit is its settings'
@@ -491,6 +492,11 @@ export class PlanSupervisor extends Context.Service<
        * queue (fix 2). Defaults to `messageId`.
        */
       readonly operationId?: string | undefined;
+      /**
+       * The goal-agent session that steers (slice 6a): a queued steer is recorded under its
+       * caller scope. Defaults to the goal's own id, the session a goal had before 0011.
+       */
+      readonly goalSessionId?: string | undefined;
     }) => Effect.Effect<SteerAttempt, PlanRefused>;
     /** The rounds this process is supervising right now, from the fiber map itself. */
     readonly running: Effect.Effect<readonly RunningRound[]>;
@@ -631,6 +637,8 @@ const make = Effect.fnUntraced(function* (options?: {
    * that never opens a conversation need not build the service.
    */
   const conversations = yield* Effect.serviceOption(GoalConversations);
+  /** The goal agents' critical actions, withdrawn when the planner finishes a goal. */
+  const criticalActions = yield* Effect.serviceOption(GoalCriticalActions);
 
   /** One entry per running round, owned by this layer's scope. See `run/supervisor.ts`. */
   const fibers = yield* FiberMap.make<string, void, unknown>();
@@ -1411,8 +1419,15 @@ const make = Effect.fnUntraced(function* (options?: {
       (goal._tag === "Success" &&
         goal.success !== undefined &&
         goal.success.endedRoundId === roundId);
+    // Its pending critical actions are withdrawn too (slice 6a fix 1): nothing is sent or
+    // stopped for a goal that has ended.
+    if (finished && Option.isSome(criticalActions))
+      yield* criticalActions.value.withdrawForGoal(
+        input.targetId,
+        input.goalId,
+      );
     if (finished && Option.isSome(conversations)) {
-      yield* conversations.value.close(input.goalId);
+      yield* conversations.value.closeGoal(input.goalId);
       yield* Effect.logInfo(
         "the planner finished a goal; its goal-agent sessions were closed",
         { roundId, goalId: input.goalId },
@@ -1857,9 +1872,11 @@ const make = Effect.fnUntraced(function* (options?: {
                   _tag: "goal",
                   targetId: live.targetId,
                   goalId: input.goalId,
+                  goalSessionId: input.goalSessionId ?? input.goalId,
                 }),
                 targetId: live.targetId,
                 goalId: input.goalId,
+                goalSessionId: input.goalSessionId ?? input.goalId,
               },
               {
                 operationId: input.operationId ?? input.messageId,

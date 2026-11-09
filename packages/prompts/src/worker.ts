@@ -333,3 +333,31 @@ export const attemptSteerText = (message: string): string =>
     "",
     message,
   ].join("\n");
+
+/**
+ * A message from a goal-agent session into the attempt a worker is running (goal-loop slice
+ * 6a, `message_worker`): bit's framing round the goal agent's words. `critical` adds that the
+ * operator approved this one message, which is all the approval covers.
+ */
+export const goalAgentMessageText = (
+  message: string,
+  critical: boolean,
+): string =>
+  [
+    "The goal agent of this goal — the agent the operator talks to — is speaking into the",
+    "attempt you are already working. Everything you were told at the start still holds: the",
+    "same intent, the same scope and the same way of recording what you observe. Take its",
+    "message into account in the work you have left. It cannot stop you; finish your attempt",
+    "as usual, and record what you observe as an observation.",
+    ...(critical
+      ? [
+          "",
+          "The operator approved this one message before it was sent. The approval covers what",
+          "it asks and nothing beyond it.",
+        ]
+      : []),
+    "",
+    "The goal agent's message:",
+    "",
+    message,
+  ].join("\n");

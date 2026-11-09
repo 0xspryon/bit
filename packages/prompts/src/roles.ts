@@ -15,8 +15,13 @@
  * - `importer` — reads a program's pages and writes the scope it finds (D13). Endpoint
  *   `importer/mcp`, credential `importer`.
  * - `goal` — the goal chat's agent: steers the planner, sends it notes, records the answers
- *   the operator confirms to the planner's questions (slice 4b) and reads the record; it
- *   cannot create an intent or end the goal. Endpoint `goal/mcp`, credential `goal`.
+ *   the operator confirms to the planner's questions (slice 4b) and reads the record — its
+ *   goal's attempts (`list_attempts`, `read_attempt`) and graph (`read_graph`) too (slice
+ *   6a). It may message a running worker of its goal (`message_worker`: a critical message
+ *   waits for the operator's Approve once, enforced by bit) and ask the operator to stop one
+ *   (`request_worker_stop`: only the operator's yes stops it). It cannot create an intent,
+ *   stop a worker itself or end the goal. Endpoint `goal/mcp`, credential `goal`, one per
+ *   goal-agent session.
  * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
  *   promotes intents, closes drafts that attempts already answer, resolves the operator's
  *   notes, may ask the operator a question (slice 4b), and records the round's
@@ -43,9 +48,13 @@ export const ROLE_TOOLS = {
     "wake_planner",
     "send_planner_note",
     "answer_planner_question",
+    "message_worker",
+    "request_worker_stop",
     "get_goal_briefing",
+    "read_graph",
     "list_intents",
     "list_attempts",
+    "read_attempt",
     "list_observations",
     "list_open_questions",
   ],
@@ -119,7 +128,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "goal",
     label: "Goal agent",
     writes:
-      "Steers and notes for the planner, and the answers you confirm to its questions; it creates no intent",
+      "Steers and notes for the planner, the answers you confirm to its questions, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
     tools: ROLE_TOOLS.goal,
   },
   {

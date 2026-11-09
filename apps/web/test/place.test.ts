@@ -772,3 +772,32 @@ describe("an intent on the Intents tab (slice 5b fix 1, L7)", () => {
     ).toBe("replace");
   });
 });
+
+describe("the open goal-agent session on the Chat tab (slice 6a)", () => {
+  test("travels in the query, round trips, and is dropped on every other tab", () => {
+    const path = "/t/acme/goals/goal_1/chat?session=gas_9";
+    expect(parsePath(path)).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "chat",
+      session: "gas_9",
+    });
+    expect(pathOf(parsePath(path))).toBe(path);
+    expect(parsePath("/t/acme/goals/goal_1/intents?session=gas_9")).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "intents",
+    });
+  });
+
+  test("switching sessions replaces the entry rather than adding one", () => {
+    expect(
+      historyWrite(
+        { pathname: "/t/acme/goals/goal_1/chat", search: "?session=goal_1" },
+        "/t/acme/goals/goal_1/chat?session=gas_2",
+      ),
+    ).toBe("replace");
+  });
+});

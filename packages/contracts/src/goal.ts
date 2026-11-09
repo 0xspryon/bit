@@ -194,9 +194,13 @@ export const GoalAttention = Schema.Struct({
   /**
    * The reasons it is on, for the goal's page to name: `approvals` — more than half of the
    * goal's open intents await approval; `planner_questions` — a planner question waits on
-   * the operator (goal-loop slice 4b). Critical-action questions join them in slice 6.
+   * the operator (goal-loop slice 4b); `critical_actions` — a goal-agent session asks the
+   * operator to approve a critical action (slice 6a: a critical message to a worker, or a
+   * worker stop), until it is answered.
    */
-  reasons: Schema.Array(Schema.Literals(["approvals", "planner_questions"])),
+  reasons: Schema.Array(
+    Schema.Literals(["approvals", "planner_questions", "critical_actions"]),
+  ),
 });
 export type GoalAttention = typeof GoalAttention.Type;
 
@@ -242,6 +246,11 @@ export const GoalView = Schema.Struct({
    * while the goal runs; none of them holds anything back.
    */
   openPlannerQuestions: Schema.Int,
+  /**
+   * Critical actions waiting on the operator in this goal's goal-agent sessions (slice 6a).
+   * Each puts `critical_actions` in {@link attention}'s reasons while the goal runs.
+   */
+  pendingCriticalActions: Schema.Int,
   /** The latest moment anything under the goal moved: its own row, an intent, an attempt or a round. */
   updatedAt: EpochMillis,
 });

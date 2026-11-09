@@ -157,6 +157,11 @@ export const AgentSessionView = Schema.Struct({
    */
   subjectId: Schema.String,
   /**
+   * The goal-agent session a `goal` row is (goal-loop slice 6a): a goal has several, each
+   * its own row, and the Chat tab opens on it (`?session=`). Absent on every other kind.
+   */
+  goalSessionId: Schema.optionalKey(Schema.String),
+  /**
    * The harness instance that minted the session, or null where none was recorded. Resolved
    * to a name — and compared against the instances this server runs, to mark a session whose
    * harness is gone — by the caller, as the importer picker does: the server answering this
