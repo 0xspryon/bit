@@ -51,5 +51,6 @@
   {composer}
   floating
   composerResting={!dock}
+  readonly={false}
   empty="Nothing yet."
 />
