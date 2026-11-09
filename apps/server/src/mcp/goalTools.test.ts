@@ -1248,9 +1248,9 @@ describe("the goal agent's worker tools", () => {
     expect(sent.isError).toBe(false);
     expect(sent.data["status"]).toBe("delivered");
     expect(workerCalls.critical).toEqual([]);
-    expect(workerCalls.messages.map((message) => message.goalSessionId)).toEqual(
-      [GOAL],
-    );
+    expect(
+      workerCalls.messages.map((message) => message.goalSessionId),
+    ).toEqual([GOAL]);
     expect(workerCalls.messages[0]?.actionId).toBeNull();
     expect(workerCalls.messages[0]?.callerScope).toBe(
       `${TARGET}/goal/${GOAL}/${GOAL}`,

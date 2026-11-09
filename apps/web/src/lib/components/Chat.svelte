@@ -379,150 +379,157 @@
     <p class="footnote">{@render footnote()}</p>
   {/if}
 
-  <div class={["stage", float && "floating-stage"]} style:--rest="{restHeight}px">
-  <ol
-    bind:this={list}
-    onscroll={trackPinned}
-    class={["groups", !anything && "hollow"]}
-    role="log"
-    aria-label="{label}, oldest first"
+  <div
+    class={["stage", float && "floating-stage"]}
+    style:--rest="{restHeight}px"
   >
-    {#each groups as group (group.key)}
-      {@const place = thread && footer !== undefined ? lastProse(group) : null}
-      <li class="group" {@attach watchSize}>
-        {#snippet closing()}
-          {@render footer?.(group)}
-        {/snippet}
-        <!--
+    <ol
+      bind:this={list}
+      onscroll={trackPinned}
+      class={["groups", !anything && "hollow"]}
+      role="log"
+      aria-label="{label}, oldest first"
+    >
+      {#each groups as group (group.key)}
+        {@const place =
+          thread && footer !== undefined ? lastProse(group) : null}
+        <li class="group" {@attach watchSize}>
+          {#snippet closing()}
+            {@render footer?.(group)}
+          {/snippet}
+          <!--
           The caller's own heading. Every part of it that survives a reload does so because
           it comes from a row rather than from narration; this component makes no claim
           about what is in it.
         -->
-        <div class="sep">{@render separator(group)}</div>
+          <div class="sep">{@render separator(group)}</div>
 
-        {#if group.prose._tag === "loading"}
-          <p class="note" role="status">
-            Reading what the harness still has of this…
-          </p>
-        {:else if group.prose._tag === "replayed"}
-          <!--
+          {#if group.prose._tag === "loading"}
+            <p class="note" role="status">
+              Reading what the harness still has of this…
+            </p>
+          {:else if group.prose._tag === "replayed"}
+            <!--
             Replayed, and labelled as such: the harness's own copy, which it may delete. The
             rows themselves are below with the live ones — the replay is the same items the
             live stream carries (A6 F10), so a reloaded turn is drawn by `ChatItem` exactly as
             a watched one was, and only this note says where it came from.
           -->
-          <!-- Said once a thread: a later replayed group carries no sentence. -->
-          {#if group.prose.note !== ""}
-            <p class="note">{group.prose.note}</p>
-          {/if}
-          {#if group.prose.truncated}
-            <p class="note">
-              Shortened: not every message the harness holds is shown.
-            </p>
-          {/if}
-        {:else if group.prose._tag !== "live"}
-          <!--
+            <!-- Said once a thread: a later replayed group carries no sentence. -->
+            {#if group.prose.note !== ""}
+              <p class="note">{group.prose.note}</p>
+            {/if}
+            {#if group.prose.truncated}
+              <p class="note">
+                Shortened: not every message the harness holds is shown.
+              </p>
+            {/if}
+          {:else if group.prose._tag !== "live"}
+            <!--
             The three absences and the budget note, each as its own sentence from the
             server. `role="status"` only on `pending`, which is the one worth announcing as
             it changes; "the harness has forgotten this" is a fact about a finished subject
             and announcing it on arrival would interrupt a reader for no action.
           -->
-          <p
-            class="note"
-            role={group.prose._tag === "pending" ? "status" : undefined}
-          >
-            {group.prose.note}
-          </p>
-        {/if}
+            <p
+              class="note"
+              role={group.prose._tag === "pending" ? "status" : undefined}
+            >
+              {group.prose.note}
+            </p>
+          {/if}
 
-        {#if group.rows.length > 0 && thread}
-          <!--
+          {#if group.rows.length > 0 && thread}
+            <!--
             A thread draws a turn as D3 does (A6 U4): the agent's prose full width, and each
             run of consecutive tool calls folded into one muted line, its calls one click
             away. The panel's ledger, below, keeps one row per item: its rows carry their
             kind, time and ids, which is what a panel among other things on a page is for.
           -->
-          <ol class="items">
-            {#each threadEntries(group.rows, questionLive) as entry (entry.key)}
-              {#if entry._tag === "tools"}
-                <ToolRun rows={entry.rows} summary={entry.summary} />
-              {:else if subagent !== undefined && entry.row.item.kind === SUBAGENT_KIND}
-                <li class="subagent-card" data-origin={entry.row.item.origin}>
-                  {@render subagent(entry.row)}
-                </li>
-              {:else}
-                <ChatItem
-                  item={entry.row.item}
-                  proposedBy={entry.row.proposedBy}
-                  result={entry.row.result}
-                  write={entry.row.write}
-                  summary={entry.row.summary}
-                  stream={entry.row.stream}
-                  narrated
-                  footer={place?._tag === "row" && place.key === entry.key
-                    ? closing
-                    : undefined}
-                />
-              {/if}
-            {/each}
-          </ol>
-          {#if place === null && footer !== undefined}
-            <!-- No prose to hang it under: under the turn's last row instead. -->
-            {@render closing()}
+            <ol class="items">
+              {#each threadEntries(group.rows, questionLive) as entry (entry.key)}
+                {#if entry._tag === "tools"}
+                  <ToolRun rows={entry.rows} summary={entry.summary} />
+                {:else if subagent !== undefined && entry.row.item.kind === SUBAGENT_KIND}
+                  <li class="subagent-card" data-origin={entry.row.item.origin}>
+                    {@render subagent(entry.row)}
+                  </li>
+                {:else}
+                  <ChatItem
+                    item={entry.row.item}
+                    proposedBy={entry.row.proposedBy}
+                    result={entry.row.result}
+                    write={entry.row.write}
+                    summary={entry.row.summary}
+                    stream={entry.row.stream}
+                    narrated
+                    footer={place?._tag === "row" && place.key === entry.key
+                      ? closing
+                      : undefined}
+                  />
+                {/if}
+              {/each}
+            </ol>
+            {#if place === null && footer !== undefined}
+              <!-- No prose to hang it under: under the turn's last row instead. -->
+              {@render closing()}
+            {/if}
+          {:else if group.rows.length > 0}
+            <ol class="items">
+              {#each group.rows as row (row.key)}
+                {#if subagent !== undefined && row.item.kind === SUBAGENT_KIND}
+                  <li class="subagent-card" data-origin={row.item.origin}>
+                    {@render subagent(row)}
+                  </li>
+                {:else}
+                  <ChatItem
+                    item={row.item}
+                    proposedBy={row.proposedBy}
+                    result={row.result}
+                    write={row.write}
+                    summary={row.summary}
+                    stream={row.stream}
+                  />
+                {/if}
+              {/each}
+            </ol>
           {/if}
-        {:else if group.rows.length > 0}
-          <ol class="items">
-            {#each group.rows as row (row.key)}
-              {#if subagent !== undefined && row.item.kind === SUBAGENT_KIND}
-                <li class="subagent-card" data-origin={row.item.origin}>
-                  {@render subagent(row)}
-                </li>
-              {:else}
-                <ChatItem
-                  item={row.item}
-                  proposedBy={row.proposedBy}
-                  result={row.result}
-                  write={row.write}
-                  summary={row.summary}
-                  stream={row.stream}
-                />
-              {/if}
-            {/each}
-          </ol>
-        {/if}
 
-        {#if tail !== undefined}
-          {@render tail(group)}
-        {/if}
-      </li>
-    {/each}
-  </ol>
+          {#if tail !== undefined}
+            {@render tail(group)}
+          {/if}
+        </li>
+      {/each}
+    </ol>
 
-  {#if !anything && !thread}
-    <p class="empty" role="status">{empty}</p>
-  {/if}
-
-  {#if float}
-    {#if !pinned && anything}
-      <!-- Centred just above the composer, or the dock when it is open (H2c). -->
-      <button
-        type="button"
-        class="latest"
-        style:bottom="{composerHeight + 10}px"
-        onclick={toLatest}>↓ Latest</button
-      >
+    {#if !anything && !thread}
+      <p class="empty" role="status">{empty}</p>
     {/if}
-    {#if (!readonly && composer !== undefined) || controls !== undefined}
-      <div class="composer floating-composer" bind:clientHeight={composerHeight}>
-        {#if controls !== undefined}
-          <div class="controls">{@render controls()}</div>
-        {/if}
-        {#if !readonly && composer !== undefined}
-          {@render composer()}
-        {/if}
-      </div>
+
+    {#if float}
+      {#if !pinned && anything}
+        <!-- Centred just above the composer, or the dock when it is open (H2c). -->
+        <button
+          type="button"
+          class="latest"
+          style:bottom="{composerHeight + 10}px"
+          onclick={toLatest}>↓ Latest</button
+        >
+      {/if}
+      {#if (!readonly && composer !== undefined) || controls !== undefined}
+        <div
+          class="composer floating-composer"
+          bind:clientHeight={composerHeight}
+        >
+          {#if controls !== undefined}
+            <div class="controls">{@render controls()}</div>
+          {/if}
+          {#if !readonly && composer !== undefined}
+            {@render composer()}
+          {/if}
+        </div>
+      {/if}
     {/if}
-  {/if}
   </div>
 
   <!--

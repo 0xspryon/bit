@@ -818,6 +818,11 @@ export const criticalActionAnswerMessage = (input: {
       input.words,
       ...(input.operatorWords === undefined || input.operatorWords.trim() === ""
         ? []
-        : ["", "The operator's own words:", "", neutraliseTag(input.operatorWords)]),
+        : [
+            "",
+            "The operator's own words:",
+            "",
+            neutraliseTag(input.operatorWords),
+          ]),
     ].join("\n"),
   });

@@ -263,11 +263,11 @@ export const unionAgentSessions = (
         : endedHere
           ? "stopped"
           : goal.goalStatus === "completed_met" ||
-            goal.goalStatus === "completed_not_met"
-          ? "completed"
-          : goal.goalStatus === "ended"
-            ? "stopped"
-            : null,
+              goal.goalStatus === "completed_not_met"
+            ? "completed"
+            : goal.goalStatus === "ended"
+              ? "stopped"
+              : null,
       resumable:
         !live &&
         !endedHere &&

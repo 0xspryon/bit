@@ -377,8 +377,7 @@ export const AttemptCriticalRequestView = Schema.Struct({
   requestedAt: EpochMillis,
   settledAt: Schema.NullOr(EpochMillis),
 });
-export type AttemptCriticalRequestView =
-  typeof AttemptCriticalRequestView.Type;
+export type AttemptCriticalRequestView = typeof AttemptCriticalRequestView.Type;
 
 /** One attempt against an intent, as its details show it. */
 export const IntentAttemptView = Schema.Struct({

@@ -1686,13 +1686,15 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         READ_ONLY_INSTEAD,
       );
       expect(readOnly._tag).toBe("Success");
-      expect((await actionOf(world, first.success.action.actionId))?.state).toBe(
-        "read_only",
-      );
+      expect(
+        (await actionOf(world, first.success.action.actionId))?.state,
+      ).toBe("read_only");
       expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(0);
       expect(told.at(-1)?.goalSessionId).toBe("gas_one");
       expect(told.at(-1)?.text).toContain('kind="critical-action-answer"');
-      expect(told.at(-1)?.text).toContain("must not ask the worker for a write");
+      expect(told.at(-1)?.text).toContain(
+        "must not ask the worker for a write",
+      );
       // A second answer to the same action does nothing more.
       const late = await answer(
         world,
@@ -1848,7 +1850,11 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         kind: "stop",
       });
       if (yes._tag !== "Success") throw new Error("not asked");
-      const stopped = await answer(world, yes.success.action.actionId, STOP_WORKER);
+      const stopped = await answer(
+        world,
+        yes.success.action.actionId,
+        STOP_WORKER,
+      );
       expect(stopped._tag).toBe("Success");
       expect(await running()).toBe(false);
       const row = (await attemptsOf(world, intentId))[0];

@@ -530,7 +530,10 @@ export const sessionWhen = (at: number, now: number = Date.now()): string => {
   if (days === 0)
     return `today ${then.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
   if (days === 1) return "yesterday";
-  return then.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit" });
+  return then.toLocaleDateString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+  });
 };
 
 /**
@@ -541,7 +544,8 @@ export const sessionName = (
   session: { readonly goalSessionId: string; readonly title: string | null },
   all: readonly { readonly goalSessionId: string; readonly openedAt: number }[],
 ): string => {
-  if (session.title !== null && session.title.trim() !== "") return session.title;
+  if (session.title !== null && session.title.trim() !== "")
+    return session.title;
   const order = [...all].sort((a, b) => a.openedAt - b.openedAt);
   const at = order.findIndex(
     (each) => each.goalSessionId === session.goalSessionId,

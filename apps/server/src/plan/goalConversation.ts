@@ -552,9 +552,7 @@ const recordedSession = (
 const sessionView = (
   row: StoredGoalSession,
   goalOpen: boolean,
-  held:
-    | { readonly running: boolean; readonly waiting: boolean }
-    | undefined,
+  held: { readonly running: boolean; readonly waiting: boolean } | undefined,
   pendingCritical: number,
 ): GoalSessionView => ({
   goalSessionId: row.goalSessionId,
@@ -1038,8 +1036,7 @@ const make = Effect.fnUntraced(function* () {
     const chosenRow =
       input.newSession === true
         ? undefined
-        : (named ??
-          read.success.sessions.find((row) => row.endedAt === null));
+        : (named ?? read.success.sessions.find((row) => row.endedAt === null));
     // A goal's first session is named after the goal — as the one session a goal had
     // before 0011 is — so its directory is `goal/<goalId>/` as it always was; every later
     // one mints `gas_…`.

@@ -226,9 +226,7 @@ const MessageRow = Schema.Struct({
   delivered_at: Schema.Finite,
 });
 
-const toMessage = (
-  row: typeof MessageRow.Type,
-): StoredAttemptGoalMessage => ({
+const toMessage = (row: typeof MessageRow.Type): StoredAttemptGoalMessage => ({
   messageId: row.message_id,
   attemptId: row.attempt_id,
   goalId: row.goal_id,
@@ -537,7 +535,8 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
             callerScope: input.callerScope,
             intentId: null,
             attemptId: null,
-            operation: input.kind === "stop" ? "request_worker_stop" : "message_worker",
+            operation:
+              input.kind === "stop" ? "request_worker_stop" : "message_worker",
             operationId: input.operationId,
             subjectId: input.intentId,
             payload: {
@@ -657,9 +656,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     "ObservationStore.withdrawAllPendingCriticalActions",
   )(function* (outcome: string, requestedBefore?: number) {
     const at = yield* Clock.currentTimeMillis;
-    return yield* transaction(
-      withdrawWhere({ requestedBefore }, outcome, at),
-    );
+    return yield* transaction(withdrawWhere({ requestedBefore }, outcome, at));
   });
 
   /* ── Worker messages ──────────────────────────────────────────────────── */

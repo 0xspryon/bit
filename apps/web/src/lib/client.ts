@@ -1212,12 +1212,20 @@ export const server = {
     files?: readonly File[],
   ) =>
     runMessage(
-      Effect.flatMap(messageBody(GoalMessageDraft, { text }, files), (payload) =>
-        Effect.flatMap(client(baseUrl), (api) =>
-          payload instanceof FormData
-            ? api.fleet.newGoalSession({ params: { targetId, goalId }, payload })
-            : api.fleet.newGoalSession({ params: { targetId, goalId }, payload }),
-        ),
+      Effect.flatMap(
+        messageBody(GoalMessageDraft, { text }, files),
+        (payload) =>
+          Effect.flatMap(client(baseUrl), (api) =>
+            payload instanceof FormData
+              ? api.fleet.newGoalSession({
+                  params: { targetId, goalId },
+                  payload,
+                })
+              : api.fleet.newGoalSession({
+                  params: { targetId, goalId },
+                  payload,
+                }),
+          ),
       ),
       files,
     ),

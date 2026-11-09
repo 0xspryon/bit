@@ -210,7 +210,8 @@ export const attemptWire = (
 });
 
 /** What a worker reads in place of a goal agent's message to another worker (slice 6a). */
-export const GOAL_MESSAGE_WITHHELD = "[bit sent: a message from the goal agent]";
+export const GOAL_MESSAGE_WITHHELD =
+  "[bit sent: a message from the goal agent]";
 
 /** What a worker reads in place of a steer another worker received (slice 5b review 2). */
 export const STEER_WITHHELD = "[bit sent: a steer from the planner]";

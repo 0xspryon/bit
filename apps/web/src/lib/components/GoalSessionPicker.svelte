@@ -62,7 +62,10 @@
 
   function onfocusout(event: FocusEvent): void {
     const next = event.relatedTarget;
-    if (next instanceof Node && (panel?.contains(next) || toggle?.contains(next)))
+    if (
+      next instanceof Node &&
+      (panel?.contains(next) || toggle?.contains(next))
+    )
       return;
     if (next === null) return;
     hide(false);

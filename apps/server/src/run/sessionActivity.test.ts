@@ -246,12 +246,17 @@ describe("the store", () => {
   test("keeps each subject apart and drops the one narrated longest ago past its bound", () => {
     const store = new SessionActivities(2);
     store.record({ _tag: "import", importId: "a" }, call(1, "Read"));
-    store.record({ _tag: "goal", goalId: "a", goalSessionId: "a" }, call(2, "Bash"));
+    store.record(
+      { _tag: "goal", goalId: "a", goalSessionId: "a" },
+      call(2, "Bash"),
+    );
     store.record({ _tag: "import", importId: "a" }, call(3, "Grep"));
     store.record({ _tag: "attempt", attemptId: "x" }, call(4, "Edit"));
     expect(store.size).toBe(2);
     // The goal was narrated longest ago; the import, touched again at 3, was kept.
-    expect(store.get({ _tag: "goal", goalId: "a", goalSessionId: "a" })).toBeUndefined();
+    expect(
+      store.get({ _tag: "goal", goalId: "a", goalSessionId: "a" }),
+    ).toBeUndefined();
     expect(store.get({ _tag: "import", importId: "a" })).toMatchObject({
       calls: 2,
       lastTool: "Grep",

@@ -103,7 +103,6 @@ import {
 } from "../run/steering";
 import { HarnessResolver as HarnessResolverTag } from "../harness/resolver";
 import {
-  AttemptReadRefused,
   attemptReads,
   attemptWire,
   observationConditions,
@@ -1172,9 +1171,9 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
     // life of the process and the figure `get_goal_briefing` refuses by.
     const briefingCeiling = yield* GoalBriefingCeiling;
     // `read_attempt`'s transcript, through this graph's resolver when there is one.
-    const resolver = yield* Effect.serviceOption(
-      HarnessResolverTag,
-    ).pipe(Effect.map(Option.getOrUndefined));
+    const resolver = yield* Effect.serviceOption(HarnessResolverTag).pipe(
+      Effect.map(Option.getOrUndefined),
+    );
     const reads = attemptReads(stores, resolver);
 
     /**
@@ -1725,28 +1724,30 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
         }),
 
         /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
-        request_worker_stop: Effect.fn("request_worker_stop")(function* (input) {
-          const caller = yield* goalCaller();
-          const asked = yield* planning
-            .requestCritical({
-              caller,
-              kind: "stop",
-              attemptId: input.attempt_id,
-              message: null,
-              why: input.reason,
-              operationId: input.operation_id,
-            })
-            .pipe(Effect.mapError(criticalRefusal));
-          return {
-            attempt_id: input.attempt_id,
-            status: "awaiting_operator" as const,
-            action_id: asked.action.actionId,
-            said:
-              asked.action.state === "pending"
-                ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
-                : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
-          };
-        }),
+        request_worker_stop: Effect.fn("request_worker_stop")(
+          function* (input) {
+            const caller = yield* goalCaller();
+            const asked = yield* planning
+              .requestCritical({
+                caller,
+                kind: "stop",
+                attemptId: input.attempt_id,
+                message: null,
+                why: input.reason,
+                operationId: input.operation_id,
+              })
+              .pipe(Effect.mapError(criticalRefusal));
+            return {
+              attempt_id: input.attempt_id,
+              status: "awaiting_operator" as const,
+              action_id: asked.action.actionId,
+              said:
+                asked.action.state === "pending"
+                  ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
+                  : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
+            };
+          },
+        ),
 
         /**
          * `read_graph` (slice 6a): intents, observations and attempts in one read, every
@@ -1786,8 +1787,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               anchored_to: intent.anchoredTo,
               addresses_dimension: intent.addressesDimension,
               chain: [...intent.workers, ...intent.suggestedWorkers].map(
-                (worker) =>
-                  `${worker.definitionId} (${pillText(worker.pill)})`,
+                (worker) => `${worker.definitionId} (${pillText(worker.pill)})`,
               ),
               chain_next: intent.chainNext,
             })),

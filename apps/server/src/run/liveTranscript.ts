@@ -723,7 +723,9 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     }
     // The worker chain's steps (goal-loop slice 5a), in the Intents tab's history words. A
     // chain that ran no worker and a planner's closure move the status too (slice 5b): the
-    // Intents tab and Overview's At a glance re-read on them.
+    // Intents tab and Overview's At a glance re-read on them. The goal agent's worker
+    // messages and critical actions (slice 6a) too: the goal chat shows the agent's own as
+    // records.
     case "intent.completed":
     case "intent.handoff":
     case "intent.worker_failed":
@@ -736,8 +738,6 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.closed_by_planner":
     case "intent.reopened":
     case "intent.approved":
-    // The goal agent's worker messages and critical actions (slice 6a): the goal chat
-    // shows the agent's own as records, and the Intents tab re-reads on each.
     case "intent.goal_message":
     case "intent.critical_action.requested":
     case "intent.critical_action.settled": {

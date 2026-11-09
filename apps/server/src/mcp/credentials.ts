@@ -435,7 +435,9 @@ export class McpCredentials extends Context.Service<
      * many there were. A goal has several sessions, each with its own grant; ending one must
      * leave the others their authority, so this never touches another session's.
      */
-    readonly revokeGoalSession: (goalSessionId: string) => Effect.Effect<number>;
+    readonly revokeGoalSession: (
+      goalSessionId: string,
+    ) => Effect.Effect<number>;
     /**
      * Revokes every live grant bound to one scope import, returning how many there were.
      *

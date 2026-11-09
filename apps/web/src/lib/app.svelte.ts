@@ -3808,7 +3808,10 @@ export class App {
     this.goalSessionsDetail =
       call._tag === "Unreachable"
         ? "No server answered at this address, so this goal's sessions could not be listed."
-        : this.#refusalText(call.error, "This goal's sessions could not be listed.");
+        : this.#refusalText(
+            call.error,
+            "This goal's sessions could not be listed.",
+          );
   }
 
   /**
