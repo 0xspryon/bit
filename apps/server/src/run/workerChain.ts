@@ -20,7 +20,11 @@ import type {
   ModelPill,
   WorkerChoice,
 } from "@bit/contracts";
-import type { HandoffAttemptOutcome } from "@bit/prompts";
+import {
+  bitMessagePieces,
+  neutraliseTag,
+  type HandoffAttemptOutcome,
+} from "@bit/prompts";
 
 import {
   oneLine,
@@ -89,8 +93,17 @@ export const renderTranscript = (entries: readonly MessageEntry[]): string => {
   const lines: string[] = [];
   for (const entry of entries) {
     if (entry.type === "user") {
-      if (entry.text.trim() !== "")
-        lines.push(`[${entry.type}] ${oneLine(entry.text, 2_000)}`);
+      if (entry.text.trim() === "") continue;
+      // bit's own messages are marked as bit's, so the reader can tell them from the earlier
+      // worker's words and from anything an agent or a target wrote (fix 1, M1).
+      for (const piece of bitMessagePieces(entry.text)) {
+        if (piece.kind === "bit")
+          lines.push(
+            `[bit sent: ${piece.messageKind}] ${oneLine(piece.framing, 1_200)}`,
+          );
+        else if (piece.text.trim() !== "")
+          lines.push(`[user] ${oneLine(piece.text, 2_000)}`);
+      }
       continue;
     }
     for (const part of entry.parts) {
@@ -116,7 +129,10 @@ export const renderTranscript = (entries: readonly MessageEntry[]): string => {
     if (entry.parts.length === 0 && entry.text.trim() !== "")
       lines.push(`[${entry.type}] ${oneLine(entry.text, 2_000)}`);
   }
-  const text = lines.join("\n");
+  // Every line has bit's tag made inert (fix 1, M1): a transcript is other agents' and the
+  // target's text, and a `<bit_message>` in it — bit's own, or one forged by a model or a
+  // target — must never read as a message from bit to the worker reading it.
+  const text = lines.map(neutraliseTag).join("\n");
   if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
   return `(the oldest ${String(text.length - TRANSCRIPT_MAX_CHARS)} characters are cut)\n${text.slice(-TRANSCRIPT_MAX_CHARS)}`;
 };

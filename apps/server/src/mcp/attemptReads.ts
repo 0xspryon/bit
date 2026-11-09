@@ -22,6 +22,7 @@
  * OpenCode database reset, a Claude Code project folder cleaned up).
  */
 import type { Observation } from "@bit/contracts";
+import { neutraliseTag } from "@bit/prompts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
@@ -178,12 +179,14 @@ const attemptWire = (
   ended_at: iso(row.ended_at),
   result: resultOf(observations.map((observation) => observation.outcome)),
   observation_count: observations.length,
-  handoff_summary: row.handoff_summary,
+  // Other agents' words, with bit's tag made inert (fix 1, M1).
+  handoff_summary:
+    row.handoff_summary === null ? null : neutraliseTag(row.handoff_summary),
   handoff_note:
     row.handoff_summary === null ? (row.handoff_reason ?? null) : null,
   stopped_by_operator: row.stopped_at !== null,
-  stop_reason: row.stop_reason,
-  failure: row.failure,
+  stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
+  failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
 });
 
@@ -368,13 +371,13 @@ export const attemptReads = (
         question: found.question,
         observations: found.observations.map((observation) => ({
           observation_id: observation.observationId,
-          tested_claim: observation.testedClaim,
+          tested_claim: neutraliseTag(observation.testedClaim),
           outcome: observation.outcome,
-          interpretation: observation.interpretation,
-          conditions: observationConditions(observation),
+          interpretation: neutraliseTag(observation.interpretation),
+          conditions: neutraliseTag(observationConditions(observation)),
         })),
         steers: found.steers.map((steer) => ({
-          message: steer.message,
+          message: neutraliseTag(steer.message),
           delivered_at: new Date(steer.deliveredAt).toISOString(),
         })),
         transcript: transcript.transcript,
