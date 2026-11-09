@@ -111,6 +111,11 @@ export const PendingQuestion = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
 });
 export type PendingQuestion = typeof PendingQuestion.Type;
@@ -147,6 +152,11 @@ export const LiveQuestion = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
   at: EpochMillis,
 });

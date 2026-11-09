@@ -112,6 +112,7 @@ import {
   WORKER_OPENING,
   WORKER_OPENING_SPEC,
   attemptSteerText,
+  goalAgentMessageText,
   handoffBriefValues,
   summaryRequestValues,
   workerBriefValues,
@@ -782,4 +783,41 @@ export const attemptSteerMessage = (message: string): string =>
   wrapBitMessage({
     kind: "attempt-steer",
     framing: attemptSteerText(neutraliseTag(message)),
+  });
+
+/**
+ * A goal-agent session's message into a running attempt (goal-loop slice 6a), in its own
+ * bit-only tag: the goal agent's words neutralised, never as the operator's.
+ */
+export const goalAgentWorkerMessage = (
+  message: string,
+  critical: boolean,
+): string =>
+  wrapBitMessage({
+    kind: "goal-agent-message",
+    framing: goalAgentMessageText(neutraliseTag(message), critical),
+  });
+
+/**
+ * bit telling a goal-agent session what the operator chose on one of its critical actions
+ * (slice 6a). The answer to `message_worker`/`request_worker_stop` arrives this way rather
+ * than as the tool's result, because the operator may take longer to answer than a tool
+ * call may wait. `words` is bit's own sentence; the operator's own words, when there are
+ * any, are quoted neutralised.
+ */
+export const criticalActionAnswerMessage = (input: {
+  readonly actionId: string;
+  readonly words: string;
+  readonly operatorWords?: string | undefined;
+}): string =>
+  wrapBitMessage({
+    kind: "critical-action-answer",
+    framing: [
+      `The operator answered your critical action ${input.actionId}.`,
+      "",
+      input.words,
+      ...(input.operatorWords === undefined || input.operatorWords.trim() === ""
+        ? []
+        : ["", "The operator's own words:", "", neutraliseTag(input.operatorWords)]),
+    ].join("\n"),
   });

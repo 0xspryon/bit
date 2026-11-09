@@ -332,6 +332,54 @@ export const AttemptSteerView = Schema.Struct({
 });
 export type AttemptSteerView = typeof AttemptSteerView.Type;
 
+/**
+ * One message the goal agent delivered into an attempt with `message_worker` (goal-loop
+ * slice 6a): "Message from the goal agent (session …)". Recorded only once the harness took
+ * it. A critical one carries the operator's approval.
+ */
+export const AttemptGoalMessageView = Schema.Struct({
+  messageId: Schema.String,
+  goalSessionId: Schema.String,
+  /** The goal-agent session's title when it has one, for "(session …)". */
+  sessionTitle: Schema.NullOr(Schema.String),
+  message: Schema.String,
+  why: Schema.String,
+  critical: Schema.Boolean,
+  /** The critical action the operator approved for it, or null for one sent without asking. */
+  approvedActionId: Schema.NullOr(Schema.String),
+  approvedAt: Schema.NullOr(EpochMillis),
+  deliveredAt: EpochMillis,
+});
+export type AttemptGoalMessageView = typeof AttemptGoalMessageView.Type;
+
+/**
+ * A critical action about one attempt that did not end as a delivered message (slice 6a):
+ * a stop request with its outcome, or a critical message that was refused, denied, put away
+ * or withdrawn. An approved message shows as its {@link AttemptGoalMessageView} instead.
+ */
+export const AttemptCriticalRequestView = Schema.Struct({
+  actionId: Schema.String,
+  kind: Schema.Literals(["message", "stop"]),
+  goalSessionId: Schema.String,
+  sessionTitle: Schema.NullOr(Schema.String),
+  /** The message asked for, or null for a stop request. */
+  message: Schema.NullOr(Schema.String),
+  why: Schema.String,
+  state: Schema.Literals([
+    "pending",
+    "approved",
+    "read_only",
+    "denied",
+    "dismissed",
+    "withdrawn",
+  ]),
+  outcome: Schema.NullOr(Schema.String),
+  requestedAt: EpochMillis,
+  settledAt: Schema.NullOr(EpochMillis),
+});
+export type AttemptCriticalRequestView =
+  typeof AttemptCriticalRequestView.Type;
+
 /** One attempt against an intent, as its details show it. */
 export const IntentAttemptView = Schema.Struct({
   attemptId: Schema.String,
@@ -373,14 +421,21 @@ export const IntentAttemptView = Schema.Struct({
    */
   startRefusal: Schema.NullOr(Schema.String),
   steers: Schema.Array(AttemptSteerView),
+  /** Messages the goal agent delivered into it (slice 6a), oldest first. */
+  goalMessages: Schema.Array(AttemptGoalMessageView),
+  /** Stop requests and undelivered critical messages about it (slice 6a), oldest first. */
+  criticalRequests: Schema.Array(AttemptCriticalRequestView),
 });
 export type IntentAttemptView = typeof IntentAttemptView.Type;
 
 /** One line of an intent's history (H4): who did what, and when. */
 export const IntentHistoryEntry = Schema.Struct({
   at: EpochMillis,
-  /** `you` — the operator; `planner` — a planner round; `loop` — the worker chain. */
-  who: Schema.Literals(["you", "planner", "loop"]),
+  /**
+   * `you` — the operator; `planner` — a planner round; `loop` — the worker chain;
+   * `goal_agent` — a goal-agent session (slice 6a: a message to a worker, a stop request).
+   */
+  who: Schema.Literals(["you", "planner", "loop", "goal_agent"]),
   text: Schema.String,
 });
 export type IntentHistoryEntry = typeof IntentHistoryEntry.Type;
