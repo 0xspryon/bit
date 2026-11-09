@@ -734,3 +734,68 @@ describe("fix round 2", () => {
     expect(choices.some((choice) => choice.includes("again"))).toBe(false);
   });
 });
+
+describe("fix round 3", () => {
+  test("a reopened intent whose last attempt stored a summary offers Resume with the next worker, not Run", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            handoff: { state: "stored", summary: "Tried /a.", reason: null },
+          }),
+        ],
+      }),
+    ]);
+    const entries = await menuEntries("i-1");
+    expect(entries).toContain("Resume with Worker 2…");
+    expect(entries).not.toContain("Run this intent");
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    expect(
+      text(
+        document.querySelector(
+          '[aria-label="Resume in another worker: attempt 1"]',
+        ),
+      ),
+    ).toBe("Resume with Worker 2…");
+  });
+
+  test("an open intent with nothing to resume still offers Run this intent", async () => {
+    await openIntents([intentView({ intentId: "i-open", status: "open" })]);
+    expect(await menuEntries("i-open")).toContain("Run this intent");
+  });
+
+  test("a start that never ran offers no Transcript", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({}),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "interrupted",
+            chainIndex: 1,
+            result: null,
+            observationCount: 0,
+            conditions: "",
+            startRefusal: "stopped by the operator while it started",
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    expect(
+      document.querySelector('[aria-label="Transcript of attempt 2"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[aria-label="Transcript of attempt 1"]'),
+    ).not.toBeNull();
+  });
+});

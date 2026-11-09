@@ -26,6 +26,8 @@
     outcomeSentence,
     pillWords,
     ranAsPlanned,
+    resumableAttempt,
+    resumeWorkerIndex,
     whenText,
     workerFromText,
   } from "../goalFormat";
@@ -71,30 +73,8 @@
     return () => clearInterval(timer);
   });
 
-  /**
-   * The attempt Resume in another worker… continues from, on an open intent: its latest
-   * attempt, when the chain stopped there — stopped, uncertain, interrupted or failed, or
-   * paused after (or during) its handoff summary. A start that never ran (fix 2, M-1) is
-   * resumed from the attempt before it that did.
-   */
-  let resumable = $derived.by(() => {
-    if (intent.status !== "open") return undefined;
-    const newest = [...intent.attemptList]
-      .reverse()
-      .filter((attempt) => attempt.status !== "running");
-    const latest = newest[0];
-    if (latest === undefined) return undefined;
-    if (latest.startRefusal !== null)
-      return newest.find((attempt) => attempt.startRefusal === null);
-    return latest.stop !== null ||
-      latest.status === "uncertain" ||
-      latest.status === "interrupted" ||
-      latest.status === "failed" ||
-      latest.handoff?.state === "stored" ||
-      latest.handoff?.state === "missing"
-      ? latest
-      : undefined;
-  });
+  /** The attempt Resume in another worker… continues from (`resumableAttempt`). */
+  let resumable = $derived(resumableAttempt(intent));
 
   /**
    * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the
@@ -314,15 +294,21 @@
               </details>
             {/if}
             <div class="attempt-actions">
-              <Button
-                size="sm"
-                variant="quiet"
-                ariaLabel={`Transcript of attempt ${String(attempt.number)}`}
-                onclick={() =>
-                  void app.loadTranscript(app.viewTargetId, attempt.attemptId)}
-              >
-                Transcript
-              </Button>
+              {#if attempt.startRefusal === null}
+                <!-- A start that never ran has no transcript (fix 3 nit). -->
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  ariaLabel={`Transcript of attempt ${String(attempt.number)}`}
+                  onclick={() =>
+                    void app.loadTranscript(
+                      app.viewTargetId,
+                      attempt.attemptId,
+                    )}
+                >
+                  Transcript
+                </Button>
+              {/if}
               {#if attempt.status === "running" && goalOpen}
                 <Button
                   size="sm"
@@ -350,7 +336,7 @@
                       attemptId: attempt.attemptId,
                     })}
                 >
-                  Resume in another worker…
+                  Resume with Worker {resumeWorkerIndex(intent, attempt) + 1}…
                 </Button>
               {/if}
             </div>

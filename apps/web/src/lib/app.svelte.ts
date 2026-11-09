@@ -114,6 +114,7 @@ import {
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
+import { resumeWorkerIndex } from "./goalFormat";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -4907,10 +4908,8 @@ export class App {
       const from = intent?.attemptList.find(
         (attempt) => attempt.attemptId === dialog.attemptId,
       );
-      const chainLength = intent?.chain.length ?? 1;
-      const next = (from?.chainIndex ?? -1) + 1;
       this.intentDialogWorker =
-        next < chainLength ? next : Math.max(0, chainLength - 1);
+        intent === undefined ? 0 : resumeWorkerIndex(intent, from);
     }
   }
 

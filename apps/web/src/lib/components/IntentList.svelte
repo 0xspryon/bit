@@ -50,6 +50,8 @@
     intentActions,
     intentOutcomeGlyph,
     intentStatusLabel,
+    resumableAttempt,
+    resumeWorkerIndex,
     type IntentAction,
   } from "../goalFormat";
   import { IconEllipsis } from "../icons";
@@ -116,6 +118,16 @@
       case "run":
         app.chooseRun(intent.intentId);
         return;
+      case "resume": {
+        const from = resumableAttempt(intent);
+        if (from !== undefined)
+          app.openIntentDialog({
+            kind: "resume",
+            intentId: intent.intentId,
+            attemptId: from.attemptId,
+          });
+        return;
+      }
       case "reject":
         app.openIntentDialog({ kind: "reject", intentId: intent.intentId });
         return;
@@ -324,11 +336,13 @@
       <tbody>
         {#each shown as intent (intent.intentId)}
           {@const open = app.intentExpanded === intent.intentId}
+          {@const resumable = resumableAttempt(intent)}
           {@const actions = intentActions(
             intent.status,
             goal?.status === "running",
             goal !== undefined &&
               (goal.status === "running" || goal.status === "paused"),
+            resumable !== undefined,
           )}
           <tr
             class={[
@@ -382,7 +396,10 @@
                   width={220}
                   items={actions.map((action) => ({
                     id: action,
-                    label: intentActionLabel(action),
+                    label: intentActionLabel(
+                      action,
+                      resumeWorkerIndex(intent, resumable),
+                    ),
                   }))}
                   onpick={(id) => void act(intent, id as IntentAction)}
                 >

@@ -191,20 +191,76 @@ export const workerFromText = (worker: IntentView["chain"][number]): string =>
  * offers what the server would refuse.
  */
 export type IntentAction =
-  "approve" | "reject" | "suggest" | "run" | "open_worker" | "stop" | "reopen";
+  | "approve"
+  | "reject"
+  | "suggest"
+  | "run"
+  | "resume"
+  | "open_worker"
+  | "stop"
+  | "reopen";
+
+/**
+ * The attempt Resume in another worker… continues from, on an open intent: its latest
+ * attempt, when the chain stopped there — stopped, uncertain, interrupted or failed, or
+ * paused after (or during) its handoff summary. A start that never ran (fix 2, M-1) is
+ * resumed from the attempt before it that did.
+ */
+export const resumableAttempt = (
+  intent: IntentView,
+): IntentView["attemptList"][number] | undefined => {
+  if (intent.status !== "open") return undefined;
+  const newest = [...intent.attemptList]
+    .reverse()
+    .filter((attempt) => attempt.status !== "running");
+  const latest = newest[0];
+  if (latest === undefined) return undefined;
+  if (latest.startRefusal !== null)
+    return newest.find((attempt) => attempt.startRefusal === null);
+  return latest.stop !== null ||
+    latest.status === "uncertain" ||
+    latest.status === "interrupted" ||
+    latest.status === "failed" ||
+    latest.handoff?.state === "stored" ||
+    latest.handoff?.state === "missing"
+    ? latest
+    : undefined;
+};
+
+/**
+ * Which chain worker a resume runs by default (0-based): the one after the attempt's, or the
+ * same one again when it was the last.
+ */
+export const resumeWorkerIndex = (
+  intent: IntentView,
+  attempt: IntentView["attemptList"][number] | undefined,
+): number => {
+  const next = (attempt?.chainIndex ?? -1) + 1;
+  return next < intent.chain.length
+    ? next
+    : Math.max(0, intent.chain.length - 1);
+};
 
 export const intentActions = (
   status: IntentStatus,
   goalRunning: boolean,
   /** Whether the goal is running or paused: an ended goal's intents take no action. */
   goalOpen = goalRunning,
+  /**
+   * Whether the intent can be resumed (fix 3 nit): then Resume is its action, not Run this
+   * intent — one of the two, never both. Run starts the chain over from its first worker,
+   * and is the operator's to pick in the Resume dialog.
+   */
+  resumable = false,
 ): readonly IntentAction[] => {
   if (!goalOpen) return [];
   switch (status) {
     case "proposed":
       return ["approve", "reject", "suggest"];
     case "open":
-      return goalRunning ? ["run", "suggest", "reject"] : ["suggest", "reject"];
+      return goalRunning
+        ? [resumable ? "resume" : "run", "suggest", "reject"]
+        : ["suggest", "reject"];
     case "claimed":
       return ["open_worker", "stop"];
     default:
@@ -213,8 +269,14 @@ export const intentActions = (
 };
 
 /** The menu's words for each action. */
-export const intentActionLabel = (action: IntentAction): string => {
+export const intentActionLabel = (
+  action: IntentAction,
+  /** The worker a resume runs by default, 0-based. */
+  resumeWorker = 0,
+): string => {
   switch (action) {
+    case "resume":
+      return `Resume with Worker ${String(resumeWorker + 1)}…`;
     case "approve":
       return "Approve";
     case "reject":
