@@ -2826,7 +2826,9 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       );
       const said = told.at(-1)?.text ?? "";
       expect(said).toContain("they had already stopped");
-      expect(said).not.toContain("records it as stopped by the operator at your request");
+      expect(said).not.toContain(
+        "records it as stopped by the operator at your request",
+      );
     } finally {
       await service.runtime.dispose();
       await world.runtime.dispose();
