@@ -1228,6 +1228,14 @@ export class App {
     readonly attemptId: string;
     readonly at: number;
   } | null>(null);
+  /**
+   * An intent whose worker Stop worker… just stopped (fix 2, L-1): once the list shows it
+   * no longer claimed, focus goes to its Resume in another worker… or to its row's menu,
+   * never the page. Dropped after {@link ATTEMPT_FOCUS_MS} like the request above.
+   */
+  stopFocus = $state<{ readonly intentId: string; readonly at: number } | null>(
+    null,
+  );
   /** The table's status filter (H4): every status, or one. */
   intentStatusFilter = $state<IntentStatus | "all">("all");
   /** The table's search text, matched against the question and the anchor. */
@@ -5000,6 +5008,8 @@ export class App {
         if (dialog.kind === "reject" && this.runIntentId === dialog.intentId)
           this.runIntentId = "";
       } else {
+        if (dialog.kind === "stop")
+          this.stopFocus = { intentId: dialog.intentId, at: Date.now() };
         if (dialog.kind === "resume") {
           const started = call.value as { readonly attemptId: string };
           this.intentExpanded = dialog.intentId;

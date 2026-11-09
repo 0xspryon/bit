@@ -53,7 +53,7 @@
     type IntentAction,
   } from "../goalFormat";
   import { IconEllipsis } from "../icons";
-  import type { App } from "../app.svelte";
+  import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
 
@@ -74,6 +74,37 @@
       row?.querySelector<HTMLElement>("button.expand")
     )?.focus();
   };
+
+  /**
+   * After Stop worker… (fix 2, L-1): the control that was pressed is gone with the stop, so
+   * once the list shows the intent no longer claimed, focus goes to its Resume in another
+   * worker… when its details are open, else to its row's menu — never the page.
+   */
+  $effect(() => {
+    const want = app.stopFocus;
+    if (want === null) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.stopFocus = null;
+      return;
+    }
+    const intent = app.intents.find((each) => each.intentId === want.intentId);
+    if (intent === undefined || intent.status === "claimed") return;
+    void tick().then(() => {
+      const details = document.getElementById(
+        `intent-details-${want.intentId}`,
+      );
+      const row = document.querySelector<HTMLElement>(
+        `tr[data-intent="${CSS.escape(want.intentId)}"]`,
+      );
+      const target =
+        details?.querySelector<HTMLElement>(
+          '[aria-label^="Resume in another worker"]',
+        ) ?? row?.querySelector<HTMLElement>(".row-menu");
+      if (target === null || target === undefined) return;
+      target.focus();
+      if (app.stopFocus === want) app.stopFocus = null;
+    });
+  });
 
   /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
   const act = async (intent: IntentView, action: IntentAction) => {

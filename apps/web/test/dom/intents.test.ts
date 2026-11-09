@@ -101,6 +101,7 @@ const attempt = (
   stop: null,
   failure: null,
   resumedFrom: null,
+  startRefusal: null,
   steers: [],
   ...over,
 });
@@ -435,6 +436,7 @@ describe("fix round 1", () => {
         attemptList: [
           attempt({
             chainIndex: 1,
+            pill: { harness: "opencode", model: "b", thinking: null },
             status: "interrupted",
             stop: { reason: null, at: AT + 30_000 },
             result: null,
@@ -549,5 +551,186 @@ describe("fix round 1", () => {
     const trigger = document.querySelector<HTMLElement>(".picker .trigger");
     expect(text(trigger)).toContain("glm-5.3-flash");
     expect(text(trigger)).toContain("high");
+  });
+});
+
+describe("fix round 2", () => {
+  const stoppedList = (): IntentView[] => [
+    intentView({
+      intentId: "i-1",
+      status: "open",
+      chain: [worker("default", "a"), worker("operator", "b")],
+      attemptList: [
+        attempt({
+          status: "interrupted",
+          stop: { reason: null, at: AT + 30_000 },
+          result: null,
+        }),
+      ],
+    }),
+  ];
+  const claimed = (): IntentView =>
+    intentView({
+      intentId: "i-1",
+      status: "claimed",
+      claimedByAttemptId: "att-1",
+      chain: [worker("default", "a"), worker("operator", "b")],
+      attemptList: [
+        attempt({ status: "running", endedAt: null, result: null }),
+      ],
+    });
+
+  const stopFrom = async (open: () => Promise<void>) => {
+    const { fake } = await openIntents([claimed()]);
+    await open();
+    fake.onIntents = () => ok({ intents: stoppedList() });
+    const area = document.getElementById("intent-dialog-text");
+    expect(area).not.toBeNull();
+    (
+      document.getElementById("intent-dialog-form") as HTMLFormElement | null
+    )?.requestSubmit();
+    for (let index = 0; index < 5; index += 1) await settle();
+  };
+
+  test("L-1: Stop worker… from the row menu leaves focus on the row's menu, never the page", async () => {
+    await stopFrom(async () => {
+      const trigger = row("i-1").querySelector<HTMLElement>(".row-menu");
+      trigger?.focus();
+      click(trigger ?? document.body);
+      await settle();
+      click(
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (each) => text(each) === "Stop worker…",
+        ) ?? document.body,
+      );
+      await settle();
+    });
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.classList.contains("row-menu")).toBe(true);
+  });
+
+  test("L-1: Stop worker… in the open details moves focus to Resume in another worker…", async () => {
+    await stopFrom(async () => {
+      click(row("i-1").querySelector("button.expand") ?? document.body);
+      await settle();
+      const stop = document.querySelector<HTMLElement>(
+        '[aria-label="Stop worker: attempt 1"]',
+      );
+      stop?.focus();
+      click(stop ?? document.body);
+      await settle();
+    });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Resume in another worker: attempt 1",
+    );
+  });
+
+  test("a start that never ran reads 'Could not start', and Resume continues from the attempt before it", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            handoff: { state: "stored", summary: "Tried /a.", reason: null },
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "failed",
+            chainIndex: 1,
+            result: null,
+            observationCount: 0,
+            conditions: "",
+            failure: "could not start: connection refused",
+            startRefusal: "connection refused",
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const words = text(document.getElementById("intent-details-i-1"));
+    expect(words).toContain("Attempt 2 Could not start");
+    expect(words).toContain("Could not start: connection refused");
+    expect(words).not.toContain("Failed: could not start");
+    expect(
+      document.querySelector(
+        '[aria-label="Resume in another worker: attempt 1"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[aria-label="Resume in another worker: attempt 2"]',
+      ),
+    ).toBeNull();
+  });
+
+  test("'planned: …' is not shown for the same model with and without its provider prefix", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "completed_negative",
+        chain: [
+          {
+            definitionId: "worker",
+            pill: {
+              harness: "opencode",
+              model: "opencode/glm-5.3-flash-free",
+              thinking: null,
+            },
+            from: "operator",
+            stage: null,
+          },
+        ],
+        attemptList: [
+          attempt({
+            pill: {
+              harness: "opencode",
+              model: "glm-5.3-flash-free",
+              thinking: null,
+            },
+            result: "negative",
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const words = text(document.getElementById("intent-details-i-1"));
+    expect(words).toContain("opencode › glm-5.3-flash-free");
+    expect(words).not.toContain("planned:");
+  });
+
+  test("'again' marks the stopped worker only when the pill that ran is the chain's", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            chainIndex: 1,
+            pill: { harness: "claude-code", model: "haiku", thinking: null },
+            status: "interrupted",
+            stop: { reason: null, at: AT + 30_000 },
+            result: null,
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    click(
+      document.querySelector<HTMLElement>(
+        '[aria-label="Resume in another worker: attempt 1"]',
+      ) ?? document.body,
+    );
+    await settle();
+    const choices = [
+      ...document.querySelectorAll<HTMLElement>('[role="dialog"] .choice'),
+    ].map((each) => text(each));
+    expect(choices.some((choice) => choice.includes("again"))).toBe(false);
   });
 });

@@ -153,6 +153,31 @@ export const pillWords = (pill: {
     .concat(pill.thinking === null ? [] : [pill.thinking])
     .join(" › ");
 
+/** A model id without its provider prefix: `opencode/glm-5` and `glm-5` are one model. */
+const bareModel = (model: string | null): string | null =>
+  model === null ? null : model.slice(model.indexOf("/") + 1);
+
+/**
+ * Whether what ran is what the chain planned (fix 2 nit): a field the plan left to the
+ * default is not a difference, and a model is compared without its provider prefix.
+ */
+export const ranAsPlanned = (
+  planned: {
+    readonly harness: string | null;
+    readonly model: string | null;
+    readonly thinking: string | null;
+  },
+  actual: {
+    readonly harness: string | null;
+    readonly model: string | null;
+    readonly thinking: string | null;
+  },
+): boolean =>
+  (planned.harness === null || planned.harness === actual.harness) &&
+  (planned.model === null ||
+    bareModel(planned.model) === bareModel(actual.model)) &&
+  (planned.thinking === null || planned.thinking === actual.thinking);
+
 /** Where a chain worker came from, as its line says it. */
 export const workerFromText = (worker: IntentView["chain"][number]): string =>
   worker.from === "operator"
@@ -212,6 +237,8 @@ export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
 ): string => {
   if (attempt.status === "running") return "Running";
+  // A start whose row was written but that never ran (fix 2, M-1).
+  if (attempt.startRefusal !== null) return "Could not start";
   if (attempt.stop !== null) return "Stopped by you";
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "uncertain") return "Outcome unknown";

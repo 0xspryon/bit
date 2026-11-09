@@ -11,7 +11,7 @@
   import Button from "./Button.svelte";
   import Modal from "./Modal.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
-  import { pillWords, workerFromText } from "../goalFormat";
+  import { pillWords, ranAsPlanned, workerFromText } from "../goalFormat";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -152,8 +152,10 @@
                   Worker {index + 1} ·
                   <span class="mono">{pillWords(worker.pill)}</span>
                   <span class="quiet">{workerFromText(worker)}</span>
-                  {#if index === attempt?.chainIndex}
-                    <!-- The worker that ran the stopped attempt: choosing it runs it again. -->
+                  {#if index === attempt?.chainIndex && attempt !== undefined && ranAsPlanned(worker.pill, attempt.pill)}
+                    <!-- The pill that ran the attempt: choosing it runs that again (fix 2
+                         nit). When the Run override ran something else, this worker is
+                         not "again". -->
                     <span class="again">again</span>
                   {/if}
                 </span>

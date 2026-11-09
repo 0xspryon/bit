@@ -25,6 +25,7 @@
     durationText,
     outcomeSentence,
     pillWords,
+    ranAsPlanned,
     whenText,
     workerFromText,
   } from "../goalFormat";
@@ -70,20 +71,30 @@
     return () => clearInterval(timer);
   });
 
-  /** The latest attempt Resume in another worker… continues from, on an open intent. */
-  let resumable = $derived(
-    intent.status === "open"
-      ? [...intent.attemptList]
-          .reverse()
-          .find(
-            (attempt) =>
-              attempt.stop !== null ||
-              attempt.status === "uncertain" ||
-              attempt.status === "interrupted" ||
-              attempt.status === "failed",
-          )
-      : undefined,
-  );
+  /**
+   * The attempt Resume in another worker… continues from, on an open intent: its latest
+   * attempt, when the chain stopped there — stopped, uncertain, interrupted or failed, or
+   * paused after (or during) its handoff summary. A start that never ran (fix 2, M-1) is
+   * resumed from the attempt before it that did.
+   */
+  let resumable = $derived.by(() => {
+    if (intent.status !== "open") return undefined;
+    const newest = [...intent.attemptList]
+      .reverse()
+      .filter((attempt) => attempt.status !== "running");
+    const latest = newest[0];
+    if (latest === undefined) return undefined;
+    if (latest.startRefusal !== null)
+      return newest.find((attempt) => attempt.startRefusal === null);
+    return latest.stop !== null ||
+      latest.status === "uncertain" ||
+      latest.status === "interrupted" ||
+      latest.status === "failed" ||
+      latest.handoff?.state === "stored" ||
+      latest.handoff?.state === "missing"
+      ? latest
+      : undefined;
+  });
 
   /**
    * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the
@@ -98,13 +109,9 @@
       .filter((attempt) => attempt.chainIndex === index)
       .at(-1);
     if (last === undefined) return null;
-    const differs =
-      (planned.harness !== null && planned.harness !== last.pill.harness) ||
-      (planned.model !== null && planned.model !== last.pill.model) ||
-      (planned.thinking !== null && planned.thinking !== last.pill.thinking);
     return {
       actual: pillWords(last.pill),
-      planned: differs ? pillWords(planned) : null,
+      planned: ranAsPlanned(planned, last.pill) ? null : pillWords(planned),
     };
   };
 
@@ -197,10 +204,16 @@
         {@const ran = ranAs(index, worker.pill)}
         <li class={["worker", intent.chainNext === index && "next"]}>
           <span class="number">{index + 1}</span>
-          <span class="pill mono">{ran?.actual ?? pillWords(worker.pill)}</span>
-          {#if ran?.planned != null}
-            <span class="planned mono">planned: {ran.planned}</span>
-          {/if}
+          <!-- One grid cell, so "planned: …" never pushes the state onto a row of its
+               own (fix 2 nit). -->
+          <span class="pill-cell">
+            <span class="pill mono"
+              >{ran?.actual ?? pillWords(worker.pill)}</span
+            >
+            {#if ran?.planned != null}
+              <span class="planned mono">planned: {ran.planned}</span>
+            {/if}
+          </span>
           <span class="from">{workerFromText(worker)}</span>
           <span class="state">{workerState(index)}</span>
           {#if worker.why}<span class="why">“{worker.why}”</span>{/if}
@@ -251,7 +264,9 @@
                 Its transcript stays.
               </p>
             {/if}
-            {#if attempt.failure !== null}
+            {#if attempt.startRefusal !== null}
+              <p class="quiet">Could not start: {attempt.startRefusal}</p>
+            {:else if attempt.failure !== null}
               <p class="quiet">Failed: {attempt.failure}</p>
             {/if}
             {#if attempt.handoff !== null}
@@ -443,6 +458,12 @@
   .number {
     color: var(--text-faint);
     font-variant-numeric: tabular-nums;
+  }
+  .pill-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
   }
   .planned {
     color: var(--text-faint);
