@@ -1749,6 +1749,17 @@ const criticalActionClaims = statements(
 );
 
 /**
+ * `0013`: **whether the goal agent was told** what came of each critical action (slice 6a,
+ * fix 4). bit tells a session only while this process holds it; an answer settled while it
+ * is dormant, or one a stopping server could not deliver, was otherwise lost. `agent_told_at`
+ * is set when bit's answer reached the session, and the session's resume note names every
+ * settled action without it.
+ */
+const criticalActionTold = statements(
+  `ALTER TABLE goal_critical_actions ADD COLUMN agent_told_at INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1779,6 +1790,7 @@ export const MIGRATIONS: Record<
   "0010_attempt_definition": attemptDefinition,
   "0011_goal_agent_sessions": goalAgentSessions,
   "0012_critical_action_claims": criticalActionClaims,
+  "0013_critical_action_told": criticalActionTold,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

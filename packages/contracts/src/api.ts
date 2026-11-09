@@ -883,6 +883,12 @@ export const RunStopped = Schema.Struct({
   /** Live MCP grants dropped for this attempt. Zero is normal on a second stop. */
   credentialsRevoked: Schema.Int,
   stoppedAt: EpochMillis,
+  /**
+   * Set when the goal agent's stop request, approved by the operator, had already stopped
+   * it (slice 6a fix 4, L4): when they approved it. This stop and its reason were not
+   * recorded — the first stop recorded on an attempt is its stop.
+   */
+  alreadyStoppedAtGoalAgentRequest: Schema.optional(EpochMillis),
 });
 export type RunStopped = typeof RunStopped.Type;
 

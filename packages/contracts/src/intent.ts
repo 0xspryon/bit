@@ -408,7 +408,16 @@ export const IntentAttemptView = Schema.Struct({
   handoff: Schema.NullOr(IntentAttemptHandoff),
   /** Set when the operator stopped it with Stop worker…: the reason is optional. */
   stop: Schema.NullOr(
-    Schema.Struct({ reason: Schema.NullOr(Schema.String), at: EpochMillis }),
+    Schema.Struct({
+      reason: Schema.NullOr(Schema.String),
+      at: EpochMillis,
+      /**
+       * A stop the goal agent asked for and the operator approved (slice 6a fix 4, L5):
+       * `reason` is then null, and the agent's own reason is here, for the operator only.
+       */
+      atGoalAgentRequest: Schema.optional(Schema.Boolean),
+      goalAgentReason: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
   ),
   /** Why it failed, for an attempt that failed for a technical reason. */
   failure: Schema.NullOr(Schema.String),

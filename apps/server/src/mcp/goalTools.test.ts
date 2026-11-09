@@ -210,6 +210,7 @@ const GOAL_WORKERS = {
           settledAt: null,
           claim: null,
           claimedAt: null,
+          agentToldAt: null,
         },
         replayed: false,
         worker: "Worker 1",

@@ -202,6 +202,8 @@ export class GoalCriticalActions extends Context.Service<
     readonly withdrawForSession: (
       targetId: string,
       goalSessionId: string,
+      /** When the End began: only what was withdrawn since is counted (fix 4, L3). */
+      since?: number,
     ) => Effect.Effect<number>;
     /**
      * The startup sweep's half (fix 2): what a stopped server left pending — requested, or
@@ -507,6 +509,12 @@ const make = Effect.fnUntraced(function* () {
             bitMessage: true,
           }),
         ).pipe(
+          // Told (fix 4, L1): the resume note names only what never reached the session.
+          Effect.andThen(
+            onStore(action.targetId, (store) =>
+              store.markCriticalActionsTold([action.actionId]),
+            ).pipe(Effect.ignore),
+          ),
           Effect.asVoid,
           Effect.catchCause((cause) =>
             Effect.logWarning(
@@ -949,11 +957,16 @@ const make = Effect.fnUntraced(function* () {
    * counted too, and one an Approve already claimed is not.
    */
   const withdrawForSession: GoalCriticalActions["Service"]["withdrawForSession"] =
-    (targetId, goalSessionId) =>
+    (targetId, goalSessionId, since = 0) =>
       Effect.andThen(
         withdrawAll(targetId, { goalSessionId }, SESSION_ENDED_OUTCOME),
         onStore(targetId, (store) =>
-          store.criticalActionsSettledSince({ goalSessionId, since: 0 }),
+          // Only what was withdrawn since this End began (fix 4, L3): a repeated End
+          // withdrew nothing, whatever the session's history holds.
+          store.criticalActionsSettledSince({
+            goalSessionId,
+            since: since - 1,
+          }),
         ).pipe(
           Effect.map(
             (rows) =>
@@ -985,12 +998,12 @@ const make = Effect.fnUntraced(function* () {
    * service's own scope closing — a row still pending under the claim is settled approved,
    * with the outcome "uncertain" and the true reason, the dock closed and the agent told.
    */
-  const keepClaimHonest = <A, E>(
+  const keepClaimHonest = (
     claimed: StoredCriticalAction,
     kind: CriticalActionClaim,
     worker: string,
-    body: Effect.Effect<A, E>,
-  ) =>
+    body: Effect.Effect<QuestionSettled, QuestionRefused>,
+  ): Effect.Effect<QuestionSettled, QuestionRefused> =>
     Effect.onExit(body, (exit) =>
       Exit.isSuccess(exit)
         ? Effect.void
@@ -1031,6 +1044,18 @@ const make = Effect.fnUntraced(function* () {
               ),
             ),
           ),
+    ).pipe(
+      // A defect is answered as what the row now says (fix 4, F1): the operator learns the
+      // outcome is uncertain. An interruption is the server stopping, and is passed on.
+      Effect.catchCause((cause) =>
+        Cause.hasFails(cause) || Cause.hasInterrupts(cause)
+          ? Effect.failCause(cause)
+          : Effect.succeed({
+              questionId: claimed.actionId,
+              settled: "answered" as const,
+              notice: uncertainNotice(kind, worker),
+            }),
+      ),
     );
 
   const answer: GoalCriticalActions["Service"]["answer"] = Effect.fn(
@@ -1212,10 +1237,13 @@ const make = Effect.fnUntraced(function* () {
                     outcome: "answered",
                     said: `They chose Approve once, but bit could not confirm that your message reached ${worker}: ${why}. It may have; nothing records that it did. Do not send it again without asking.`,
                   });
-                  return yield* settledRefusal(
-                    input.actionId,
-                    `bit could not confirm the message reached ${worker} (${delivered.failure.detail}). It may have; the action is recorded as approved with an uncertain delivery.`,
-                  );
+                  // Answered, with what the operator must know (fix 4, F1): the dock
+                  // closes, and the chat keeps the notice above the box.
+                  return {
+                    questionId: input.actionId,
+                    settled: "answered" as const,
+                    notice: uncertainNotice("approving", worker),
+                  };
                 }
                 const done = yield* settleClaimed(
                   claimed,
@@ -1406,6 +1434,18 @@ const cutOutcome = (
         ),
         Effect.orElseSucceed(() => CUT_UNREADABLE),
       );
+
+/**
+ * What the operator is told when an approval's outcome is uncertain (fix 4, F1): the dock
+ * closes, and this stays in the chat above the box.
+ */
+export const uncertainNotice = (
+  kind: CriticalActionClaim,
+  worker: string,
+): string =>
+  kind === "approving"
+    ? `bit could not confirm the message reached ${worker}. It may have. Check the worker before approving it again.`
+    : `bit could not confirm ${worker} was stopped. Check its attempt before asking it to stop again.`;
 
 /** What End session records on the actions it withdraws. */
 const SESSION_ENDED_OUTCOME =

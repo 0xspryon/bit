@@ -88,9 +88,7 @@ import {
   WORKER_BRIEF,
   bitMessagePieces,
   builtInRoundMessage,
-  CRITICAL_APPROVAL_RULE,
-  CRITICAL_OPERATOR_WORDS_HEADING,
-  CRITICAL_OPERATOR_WORDS_RULE,
+  CRITICAL_OPERATOR_WORDS_PREFIX,
   criticalActionAnswerMessage,
   goalAgentWorkerMessage,
   goalResumeMessage,
@@ -276,7 +274,7 @@ describe("slice 6a: values in bit's critical-action messages cannot close its ta
 });
 
 describe("slice 6a fix 3 (M2): the agent's own text is never echoed back in bit's voice", () => {
-  test("golden: an approved stop names the action by bit's facts, and ends with bit's rule", () => {
+  test("golden: an approved stop is two plain lines: the action by bit's facts, then what happened", () => {
     expect(
       criticalActionAnswerMessage({
         outcome: "answered",
@@ -288,16 +286,13 @@ describe("slice 6a fix 3 (M2): the agent's own text is never echoed back in bit'
       [
         '<bit_message kind="critical-action-answer">',
         "The operator answered your critical action cra_1: your request to stop Worker 1 (attempt att_1).",
-        "",
         "They chose Stop worker: Worker 1 was stopped, and its attempt records it as stopped by the operator at your request. Its intent goes back to open; only the operator resumes it.",
-        "",
-        CRITICAL_APPROVAL_RULE,
         "</bit_message>",
       ].join("\n"),
     );
   });
 
-  test("golden: with the operator's own words, their part comes between the rules, before bit's rule", () => {
+  test("golden: the operator's own words are a third line, when they wrote some", () => {
     expect(
       criticalActionAnswerMessage({
         outcome: "answered",
@@ -310,15 +305,8 @@ describe("slice 6a fix 3 (M2): the agent's own text is never echoed back in bit'
       [
         '<bit_message kind="critical-action-answer">',
         "The operator answered your critical action cra_2: your critical message to Worker 2 (attempt att_2).",
-        "",
         "They did not approve it: nothing was sent to Worker 2. Tell them what you will do instead.",
-        "",
-        CRITICAL_OPERATOR_WORDS_HEADING,
-        CRITICAL_OPERATOR_WORDS_RULE,
-        "Not yet — wait for its next step.",
-        CRITICAL_OPERATOR_WORDS_RULE,
-        "",
-        CRITICAL_APPROVAL_RULE,
+        `${CRITICAL_OPERATOR_WORDS_PREFIX}Not yet — wait for its next step.`,
         "</bit_message>",
       ].join("\n"),
     );
@@ -399,10 +387,10 @@ describe("slice 6a fix 3 (M2): the agent's own text is never echoed back in bit'
     );
     expect(resumed.split("\n").filter((line) => line.startsWith("- "))).toEqual(
       [
-        "- cra_a: your critical message to the worker of attempt att_1 — withdrawn before the operator answered, nothing was sent.",
-        "- cra_b: your critical message to the worker of attempt att_1 — approved by the operator, but the server could not confirm delivery: it may or may not have reached the worker.",
-        "- cra_c: your critical message to the worker of attempt att_1 — approved by the operator and delivered before the server stopped.",
-        "- cra_d: your request to stop the worker of attempt att_2 — approved by the operator, but the server stopped while stopping the worker; the attempt's own record says how it ended.",
+        "- cra_a: your critical message to the worker of attempt att_1 — withdrawn before the operator answered, nothing was sent; ask again if you still need it.",
+        "- cra_b: your critical message to the worker of attempt att_1 — approved by the operator, but bit could not confirm delivery: it may have reached the worker. Check with the worker first, and do not send it again without asking the operator.",
+        "- cra_c: your critical message to the worker of attempt att_1 — approved by the operator and delivered.",
+        "- cra_d: your request to stop the worker of attempt att_2 — approved by the operator, but bit could not confirm the worker was stopped: read its attempt first, and do not ask again without the operator.",
       ],
     );
   });

@@ -64,8 +64,7 @@ import {
   bitMessagePieces,
   isBitOnlyKind,
   operatorWordsOf,
-  CRITICAL_OPERATOR_WORDS_HEADING,
-  CRITICAL_OPERATOR_WORDS_RULE,
+  CRITICAL_OPERATOR_WORDS_PREFIX,
   restoreTag,
 } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
@@ -479,35 +478,29 @@ const bitAndOperatorEntries = (
 
 /**
  * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's own
- * sentence as bit's line — the second paragraph of an answer, or the one line of a
- * withdrawal (`criticalActionAnswerMessage`).
- *
- * The operator's own words are read **only** from between the rules under their heading
- * (fix 2, F4), never from anything after: the agent's quoted reason comes last and is one
- * line, so it can neither forge that part nor be shown as the operator's. They are shown
- * as the operator wrote them — the escaping is for the agent's eyes (fix 2).
+ * sentence as bit's line — the second line of an answer, or the one line of a withdrawal
+ * (`criticalActionAnswerMessage`) — and the operator's own words, from the line that starts
+ * with their prefix, as they wrote them: the escaping is for the agent's eyes (fix 2).
  */
 const criticalAnswerLine = (framing: string): string => {
   const lines = framing.split("\n");
   const first = lines[0]?.trim() ?? "";
   if (first.startsWith("Your critical action "))
     return `bit told the goal agent: ${restoreTag(first)}`;
-  const said = framing.split("\n\n")[1]?.trim() ?? "";
-  const heading = lines.indexOf(CRITICAL_OPERATOR_WORDS_HEADING);
-  const open = heading < 0 ? -1 : heading + 1;
-  const close =
-    open < 0 || lines[open] !== CRITICAL_OPERATOR_WORDS_RULE
-      ? -1
-      : lines.lastIndexOf(CRITICAL_OPERATOR_WORDS_RULE);
+  const said = lines[1]?.trim() ?? "";
+  const at = lines.findIndex((line) =>
+    line.startsWith(CRITICAL_OPERATOR_WORDS_PREFIX),
+  );
   const own =
-    close > open
-      ? restoreTag(
+    at < 0
+      ? ""
+      : restoreTag(
           lines
-            .slice(open + 1, close)
+            .slice(at)
             .join("\n")
+            .slice(CRITICAL_OPERATOR_WORDS_PREFIX.length)
             .trim(),
-        )
-      : "";
+        );
   const line =
     said === ""
       ? "bit told the goal agent what you chose on its critical action."

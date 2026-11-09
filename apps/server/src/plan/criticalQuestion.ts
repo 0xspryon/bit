@@ -43,21 +43,40 @@ export const CUT_UNREADABLE =
 export const CUT_UNCERTAIN_STOP =
   "uncertain: the server stopped while stopping the worker, so whether it was stopped is not recorded here; the attempt's own record says how it ended";
 
-/** How a row the restart settled reads in the session's resume note, or `undefined`. */
-export const restartCame = (action: {
+/**
+ * What came of a settled action, as a resume note names it (fix 2, fix 4): the agent was
+ * never told — it was settled while its session was dormant, or by a server that stopped
+ * before bit's answer reached it.
+ */
+export const cameOf = (action: {
+  readonly kind: "message" | "stop";
   readonly state: string;
   readonly outcome: string | null;
-}): "withdrawn" | "delivered" | "uncertain" | undefined =>
-  action.state === "withdrawn" && action.outcome === RESTART_WITHDRAWN_OUTCOME
-    ? "withdrawn"
-    : action.state === "approved" && action.outcome === CUT_DELIVERED
-      ? "delivered"
-      : action.state === "approved" &&
-          (action.outcome === CUT_UNCERTAIN_MESSAGE ||
-            action.outcome === CUT_UNREADABLE ||
-            action.outcome === CUT_UNCERTAIN_STOP)
+}):
+  | "withdrawn"
+  | "delivered"
+  | "stopped"
+  | "uncertain"
+  | "denied"
+  | "read_only"
+  | "dismissed"
+  | undefined => {
+  switch (action.state) {
+    case "withdrawn":
+    case "denied":
+    case "read_only":
+    case "dismissed":
+      return action.state;
+    case "approved":
+      return action.outcome?.startsWith("uncertain") === true
         ? "uncertain"
-        : undefined;
+        : action.kind === "stop"
+          ? "stopped"
+          : "delivered";
+    default:
+      return undefined;
+  }
+};
 
 /**
  * The stop reason an approved stop request records on the attempt: **bit's facts only**

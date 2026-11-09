@@ -254,12 +254,18 @@ export const historyLine = (
       const outcome = text(field(payload, "outcome"));
       switch (field(payload, "state")) {
         case "approved":
+          // An approval whose outcome bit could not confirm says so (fix 4, F1): an
+          // operator reading "Approved" might approve a re-ask, and send it twice.
           return {
             at,
             who: "you",
-            text: stop
-              ? `Stopped ${worker} at the goal agent's request.`
-              : `Approved the goal agent's critical message to ${worker}, once.`,
+            text: isUncertainOutcome(outcome)
+              ? stop
+                ? `Approved stopping ${worker} at the goal agent's request — stop uncertain: bit could not confirm it was stopped. Check its attempt before asking it to stop again.`
+                : `Approved the goal agent's critical message to ${worker}, once — delivery uncertain: bit could not confirm the message reached the worker. It may have; check the worker before approving it again.`
+              : stop
+                ? `Stopped ${worker} at the goal agent's request.`
+                : `Approved the goal agent's critical message to ${worker}, once.`,
           };
         case "read_only":
           return {
@@ -460,10 +466,7 @@ const intentViewOf = (
         stop:
           row.stopped_at === null
             ? null
-            : {
-                reason: operatorStopReason(row.stop_reason, criticalActions),
-                at: row.stopped_at,
-              },
+            : operatorStop(row.stop_reason, row.stopped_at, criticalActions),
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startRefusal: row.start_refusal,
@@ -497,12 +500,18 @@ const intentViewOf = (
               deliveredAt: message.deliveredAt,
             };
           }),
-        // An approved message shows as its delivered message, with the approval.
+        // An approved message shows as its delivered message, with the approval — unless
+        // its delivery was not confirmed (fix 4, F1): no message row says it was sent, so
+        // the request stays here with its outcome.
         criticalRequests: criticalActions
           .filter(
             (action) =>
               action.attemptId === row.id &&
-              !(action.kind === "message" && action.state === "approved"),
+              !(
+                action.kind === "message" &&
+                action.state === "approved" &&
+                !isUncertainOutcome(action.outcome)
+              ),
           )
           .map((action) => ({
             actionId: action.actionId,
@@ -606,16 +615,28 @@ const intentViewOf = (
     } satisfies IntentView;
   });
 
+/** Whether an approved action's outcome is one bit could not confirm (fix 3, fix 4). */
+export const isUncertainOutcome = (outcome: string | null): boolean =>
+  outcome?.startsWith("uncertain") === true;
+
 /**
- * A stop reason as the operator reads it (slice 6a fix 3, M2). A stop the goal agent asked
+ * A stop as the operator reads it (slice 6a fix 3 M2, fix 4 L5). A stop the goal agent asked
  * for is recorded with bit's facts only — what agents read back — and the operator's view
- * adds the agent's reason from the action's row: theirs to see, never an agent's.
+ * says it was at the goal agent's request, with the agent's reason from the action's row on
+ * its own line: theirs to see, never an agent's. The action id is for agents only.
  */
-const operatorStopReason = (
+const operatorStop = (
   stopReason: string | null,
+  at: number,
   actions: readonly { readonly actionId: string; readonly why: string }[],
-): string | null => {
+) => {
   const actionId = goalAgentStopAction(stopReason);
-  const why = actions.find((action) => action.actionId === actionId)?.why;
-  return why === undefined ? stopReason : `${stopReason ?? ""}: “${why}”`;
+  if (actionId === undefined) return { reason: stopReason, at };
+  return {
+    reason: null,
+    at,
+    atGoalAgentRequest: true,
+    goalAgentReason:
+      actions.find((action) => action.actionId === actionId)?.why ?? null,
+  };
 };

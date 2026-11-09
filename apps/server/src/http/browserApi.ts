@@ -196,6 +196,7 @@ import { importerSessionTitles } from "../import/importerTitle";
 import { ScopeImporter } from "../import/scopeImporter";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalCriticalActions } from "../plan/criticalActions";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
 import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor } from "../plan/planSupervisor";
 import { roundNarration } from "../plan/roundNarration";
@@ -2011,17 +2012,60 @@ const fleetHandlers = HttpApiBuilder.group(
        * together are what a browser tab believes it is looking at.
        */
       stopRun: Effect.fn(function* ({ params, payload }) {
-        const stopped = yield* supervisor.stop(
-          params.attemptId,
-          payload?.reason,
-        );
+        /*
+         * Whether the goal agent's stop request, approved by the operator, stopped it first
+         * (slice 6a fix 4, L4): the first stop recorded on an attempt is its stop, so this
+         * one and its reason were not recorded, and the operator is told rather than left
+         * to think their own reason is on the attempt.
+         */
+        const approvedAgentStop = Effect.gen(function* () {
+          const found = yield* withTargetStore(
+            stores,
+            params.targetId,
+            (store) =>
+              Effect.gen(function* () {
+                const attempt = yield* store.loadAttempt(
+                  params.attemptId,
+                  params.targetId,
+                );
+                const actionId = goalAgentStopAction(
+                  attempt?.stop_reason ?? null,
+                );
+                if (attempt === undefined || actionId === undefined)
+                  return undefined;
+                return yield* store.criticalAction(actionId);
+              }),
+          );
+          return found?.settledAt ?? found?.claimedAt ?? undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        const stopped = yield* supervisor
+          .stop(params.attemptId, payload?.reason)
+          .pipe(
+            Effect.catchTag("RunRefused", (refused) =>
+              refused.reason !== "unknown_attempt"
+                ? Effect.fail(refused)
+                : Effect.flatMap(approvedAgentStop, (approvedAt) =>
+                    Effect.fail(
+                      approvedAt === undefined
+                        ? refused
+                        : new RunRefused({
+                            reason: "unknown_attempt",
+                            detail: `This worker was already stopped at the goal agent's request, with your approval at ${new Date(approvedAt).toISOString().slice(11, 16)} UTC. Nothing more was stopped, and your reason was not recorded.`,
+                          }),
+                    ),
+                  ),
+            ),
+          );
         if (stopped.targetId !== "" && stopped.targetId !== params.targetId) {
           return yield* new RunRefused({
             reason: "unknown_attempt",
             detail: `${params.attemptId} is running against target '${stopped.targetId}', not '${params.targetId}'`,
           });
         }
-        return stopped;
+        const approvedAt = yield* approvedAgentStop;
+        return approvedAt === undefined
+          ? stopped
+          : { ...stopped, alreadyStoppedAtGoalAgentRequest: approvedAt };
       }),
 
       /** Every run this process is supervising. See the contract for why it is not scoped. */
@@ -4207,6 +4251,7 @@ const fleetHandlers = HttpApiBuilder.group(
       endGoalSession: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
+        const began = Date.now();
         const ended = yield* conversations.endSession({
           targetId: row.targetId,
           goalId: params.goalId,
@@ -4217,6 +4262,7 @@ const fleetHandlers = HttpApiBuilder.group(
         const withdrawn = yield* critical.withdrawForSession(
           row.targetId,
           params.goalSessionId,
+          began,
         );
         return { ...ended, withdrawnCritical: withdrawn };
       }),

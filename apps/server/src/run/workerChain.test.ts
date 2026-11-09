@@ -56,6 +56,7 @@ import {
 import {
   APPROVE_ONCE,
   CRITICAL_FIELD_KEY,
+  DENY,
   DONT_STOP,
   READ_ONLY_INSTEAD,
   RESTART_WITHDRAWN_OUTCOME,
@@ -2866,6 +2867,158 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       );
       expect(counted._tag === "Success" && counted.success).toBe(1);
       expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(0);
+    } finally {
+      await service.runtime.dispose();
+      await world.runtime.dispose();
+    }
+  });
+
+  /* ── Fix 4 ───────────────────────────────────────────────────────────── */
+
+  const viewOf = (world: World, intentId: string) =>
+    onStore(world, (store) =>
+      Effect.flatMap(store.intent(intentId), (intent) =>
+        intentViewsOf(store, intent === undefined ? [] : [intent]),
+      ),
+    ).then((views) => views[0]);
+
+  test("an approval whose delivery is uncertain is said to the operator: the answer's notice, the card and the history (fix 4, F1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "uncertain-1",
+      });
+      if (asked._tag !== "Success") throw new Error("not asked");
+      const actionId = asked.success.action.actionId;
+      // The harness answers the delivery with an error: it may have taken the message.
+      world.fake.refuseSteers(true);
+      const approved = await answer(world, actionId, APPROVE_ONCE);
+      world.fake.refuseSteers(false);
+      expect(approved._tag).toBe("Success");
+      if (approved._tag === "Success")
+        expect(approved.success.notice).toBe(
+          "bit could not confirm the message reached Worker 1. It may have. Check the worker before approving it again.",
+        );
+      const row = await actionOf(world, actionId);
+      expect(row?.state).toBe("approved");
+      expect(row?.outcome?.startsWith("uncertain")).toBe(true);
+      const view = await viewOf(world, intentId);
+      // On the card: the request stays, with its outcome (no message row says it was sent).
+      const request = view?.attemptList[0]?.criticalRequests.find(
+        (each) => each.actionId === actionId,
+      );
+      expect(request?.state).toBe("approved");
+      expect(request?.outcome?.startsWith("uncertain")).toBe(true);
+      // In the history: never a bare "Approved".
+      const lines = view?.history.map((line) => line.text) ?? [];
+      expect(
+        lines.filter((line) => line.includes("delivery uncertain")),
+      ).toHaveLength(1);
+      expect(lines).not.toContain(
+        "Approved the goal agent's critical message to Worker 1, once.",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an action settled while its session was not held stays untold until a resume names it (fix 4, L1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const kept = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "told-1",
+      });
+      const dormant = await ask(world, {
+        session: "gas_two",
+        attemptId: started.attemptId,
+        operationId: "untold-1",
+      });
+      if (kept._tag !== "Success" || dormant._tag !== "Success")
+        throw new Error("not asked");
+      await answer(world, kept.success.action.actionId, DENY);
+      held.delete("gas_two");
+      try {
+        await answer(world, dormant.success.action.actionId, DENY);
+      } finally {
+        held.add("gas_two");
+      }
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.criticalActionsUntold("gas_one"),
+          )
+        ).map((row) => row.actionId),
+      ).toEqual([]);
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.criticalActionsUntold("gas_two"),
+          )
+        ).map((row) => row.actionId),
+      ).toEqual([dormant.success.action.actionId]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a repeated End withdraws nothing and says 0; an agent-requested stop reads as the operator's, with the reason on its own (fix 4, L3 L5)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "end-twice",
+      });
+      if (asked._tag !== "Success") throw new Error("not asked");
+      const first = Date.now();
+      await onStore(world, (store) =>
+        store.endGoalSession("gas_one", "operator"),
+      );
+      const once = await service.run((actions) =>
+        actions.withdrawForSession(TARGET, "gas_one", first),
+      );
+      expect(once._tag === "Success" && once.success).toBe(1);
+      await Bun.sleep(5);
+      const again = await service.run((actions) =>
+        actions.withdrawForSession(TARGET, "gas_one", Date.now()),
+      );
+      expect(again._tag === "Success" && again.success).toBe(0);
+
+      const stop = await ask(world, {
+        session: "gas_two",
+        attemptId: started.attemptId,
+        operationId: "card-stop",
+        kind: "stop",
+      });
+      if (stop._tag !== "Success") throw new Error("not asked");
+      await answer(world, stop.success.action.actionId, STOP_WORKER);
+      const card = (await viewOf(world, intentId))?.attemptList[0]?.stop;
+      expect(card?.reason).toBeNull();
+      expect(card?.atGoalAgentRequest).toBe(true);
+      expect(card?.goalAgentReason).toBe("it writes to another account's data");
     } finally {
       await service.runtime.dispose();
       await world.runtime.dispose();

@@ -130,7 +130,7 @@ import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
-import { criticalActionQuestion, restartCame } from "./criticalQuestion";
+import { cameOf, criticalActionQuestion } from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
@@ -1091,6 +1091,8 @@ const make = Effect.fnUntraced(function* () {
      * and a joiner never reaches either.
      */
     let resumed: SessionReopen | undefined = undefined;
+    /** The critical actions the resume note named, marked told once it reached the session. */
+    let namedInResume: readonly string[] = [];
     return yield* sessions.open<
       GoalTurnAccepted,
       GoalConversationRefused,
@@ -1267,25 +1269,22 @@ const make = Effect.fnUntraced(function* () {
             ? reopen.reopen.sessionId
             : undefined;
         /*
-         * What the restart settled while this session was dormant (fix 2, fix 3): named in
-         * its resume note, one line each — withdrawn, or approved with delivery recorded or
-         * not known — so the agent learns what came of each. Only those settled since the
-         * session was last active, so each is named once.
+         * What was settled without this session being told (fix 2 to 4, L1): settled while
+         * it was dormant, or by a server that stopped before bit's answer reached it. Named in
+         * its resume note, one line each, and marked told once the session opened on it, so
+         * each is named once.
          */
         const settledByRestart =
           resume === undefined || recorded === undefined
             ? []
             : yield* stores.open(input.targetId).pipe(
                 Effect.flatMap((store) =>
-                  store.criticalActionsSettledSince({
-                    goalSessionId,
-                    since: recorded.lastActiveAt,
-                  }),
+                  store.criticalActionsUntold(goalSessionId),
                 ),
                 Effect.scoped,
                 Effect.map((rows) =>
                   rows.flatMap((row) => {
-                    const came = restartCame(row);
+                    const came = cameOf(row);
                     return came === undefined
                       ? []
                       : [
@@ -1300,6 +1299,7 @@ const make = Effect.fnUntraced(function* () {
                 ),
                 Effect.orElseSucceed(() => []),
               );
+        namedInResume = settledByRestart.map((action) => action.actionId);
         return {
           targetId: input.targetId,
           harness,
@@ -1391,6 +1391,15 @@ const make = Effect.fnUntraced(function* () {
       opened: (entry) =>
         Effect.gen(function* () {
           const carriedOn = resumed?._tag === "resume";
+          // The resume note reached the session: what it named is told (fix 4, L1).
+          if (namedInResume.length > 0)
+            yield* stores.open(input.targetId).pipe(
+              Effect.flatMap((store) =>
+                store.markCriticalActionsTold(namedInResume),
+              ),
+              Effect.scoped,
+              Effect.ignore,
+            );
           yield* Effect.logInfo(
             carriedOn
               ? "a goal conversation was resumed"

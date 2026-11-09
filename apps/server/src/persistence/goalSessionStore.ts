@@ -129,6 +129,8 @@ export interface StoredCriticalAction {
   /** What claimed it while still pending (fix 2): an approval or a stop in progress. */
   readonly claim: CriticalActionClaim | null;
   readonly claimedAt: number | null;
+  /** When bit's answer about it reached its session (fix 4, 0013); null until then. */
+  readonly agentToldAt: number | null;
 }
 
 /** What an answer that does harness work claims a pending action for (fix 2). */
@@ -217,6 +219,7 @@ const ActionRow = Schema.Struct({
   settled_at: Schema.NullOr(Schema.Finite),
   claim: Schema.NullOr(Schema.Literals(["approving", "stopping"])),
   claimed_at: Schema.NullOr(Schema.Finite),
+  agent_told_at: Schema.NullOr(Schema.Finite),
 });
 
 const toAction = (row: typeof ActionRow.Type): StoredCriticalAction => ({
@@ -237,6 +240,7 @@ const toAction = (row: typeof ActionRow.Type): StoredCriticalAction => ({
   settledAt: row.settled_at,
   claim: row.claim,
   claimedAt: row.claimed_at,
+  agentToldAt: row.agent_told_at,
 });
 
 const MessageRow = Schema.Struct({
@@ -462,7 +466,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
 
   const ACTION_COLUMNS = `id, goal_id, target_id, goal_session_id, kind, attempt_id,
     intent_id, caller_scope, operation_id, message, why, state, outcome, requested_at,
-    settled_at, claim, claimed_at`;
+    settled_at, claim, claimed_at, agent_told_at`;
 
   const actionsWhere = (where: Statement.Fragment) =>
     SqlSchema.findAll({
@@ -759,6 +763,35 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * One session's settled actions its agent was never told about, oldest first (fix 4):
+   * what its resume note names — settled while it was dormant, or by a server that stopped
+   * before its answer reached the session.
+   */
+  const criticalActionsUntold = Effect.fn(
+    "ObservationStore.criticalActionsUntold",
+  )(function* (goalSessionId: string) {
+    const rows = yield* query(
+      actionsWhere(
+        sql`goal_session_id = ${goalSessionId} AND state != 'pending'
+            AND agent_told_at IS NULL`,
+      ),
+    );
+    return rows.map(toAction);
+  });
+
+  /** Marks actions as told to their session: bit's answer, or a resume note, reached it. */
+  const markCriticalActionsTold = Effect.fn(
+    "ObservationStore.markCriticalActionsTold",
+  )(function* (actionIds: readonly string[]) {
+    const at = yield* Clock.currentTimeMillis;
+    for (const actionId of actionIds)
+      yield* query(
+        sql`UPDATE goal_critical_actions SET agent_told_at = ${at}
+            WHERE id = ${actionId} AND agent_told_at IS NULL`,
+      );
+  });
+
+  /**
    * One session's actions settled after `since`, oldest first: what its resume note reads for
    * what the restart settled (fix 2, fix 3), and what End session counts as its own.
    */
@@ -914,6 +947,8 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     claimCriticalAction,
     settleCriticalAction,
     criticalActionsSettledSince,
+    criticalActionsUntold,
+    markCriticalActionsTold,
     attemptGoalMessagesForIntent,
     attemptGoalMessageById,
     recordAttemptGoalMessage,

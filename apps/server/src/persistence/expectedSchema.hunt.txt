@@ -107,7 +107,7 @@ CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL
 ## table events (on events)
 CREATE TABLE events ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, caller_scope TEXT, intent_id TEXT REFERENCES intents(id), attempt_id TEXT REFERENCES attempts(id), operation TEXT NOT NULL, operation_id TEXT, subject_id TEXT NOT NULL, recorded_at INTEGER NOT NULL )
 ## table goal_critical_actions (on goal_critical_actions)
-CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
+CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, agent_told_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
 ## table goal_defaults (on goal_defaults)
 CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
 ## table goal_sessions (on goal_sessions)
@@ -313,6 +313,7 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   subject_id TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
 ## columns goal_critical_actions
+  agent_told_at INTEGER notnull=0 default=- pk=0
   attempt_id TEXT notnull=1 default=- pk=0
   caller_scope TEXT notnull=1 default=- pk=0
   claim TEXT notnull=0 default=- pk=0

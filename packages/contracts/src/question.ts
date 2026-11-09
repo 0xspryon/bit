@@ -182,6 +182,12 @@ export type QuestionAnswerRequest = typeof QuestionAnswerRequest.Type;
 export const QuestionSettled = Schema.Struct({
   questionId: Schema.String,
   settled: Schema.Literals(["answered", "dismissed"]),
+  /**
+   * What the operator must know about how it settled, when it did not go as chosen
+   * (slice 6a fix 4, F1): an Approve once whose delivery bit could not confirm. The chat
+   * keeps it above the box after the dock closes.
+   */
+  notice: Schema.optional(Schema.String),
 });
 export type QuestionSettled = typeof QuestionSettled.Type;
 

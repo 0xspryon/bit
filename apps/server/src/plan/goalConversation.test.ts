@@ -868,7 +868,7 @@ describe("a restart with a goal conversation live", () => {
   });
 
   /** Fix 2: the agent learns what the restart withdrew, once, in its resume note. */
-  test("a resumed session's note names each critical action the restart withdrew, once", async () => {
+  test("a resumed session's note names each critical action it was never told about, once (fix 4, L1)", async () => {
     const { first, make, ready, root } = world();
     await ready;
     await sending(first.runtime, "what is happening?");
@@ -926,12 +926,12 @@ describe("a restart with a goal conversation live", () => {
     await sending(second.runtime, "are you still there?");
     const prompt = second.recorder.prompts[0]?.text ?? "";
     expect(prompt).toContain(
-      "While the server was stopped, bit settled these critical actions of yours.",
+      "While you were away, bit settled these critical actions of yours:",
     );
     expect(
       prompt.split("\n").filter((line) => line.startsWith("- cra_restart:")),
     ).toEqual([
-      "- cra_restart: your critical message to the worker of attempt att-1 — withdrawn before the operator answered, nothing was sent.",
+      "- cra_restart: your critical message to the worker of attempt att-1 — withdrawn before the operator answered, nothing was sent; ask again if you still need it.",
     ]);
     // Inside bit's tag, above the operator's words.
     expect(operatorTextOf(prompt)).toBe("are you still there?");
