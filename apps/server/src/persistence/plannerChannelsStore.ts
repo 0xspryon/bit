@@ -99,6 +99,11 @@ export interface ChannelGoalWriter {
   readonly callerScope: string;
   readonly targetId: string;
   readonly goalId: string;
+  /**
+   * The goal-agent session writing (slice 6a): its harness session is what a note or an
+   * answer records. Absent: the goal's first session, whose id is the goal's own.
+   */
+  readonly goalSessionId?: string | undefined;
 }
 
 type AppendEvent = (input: {
@@ -358,22 +363,32 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     });
 
   const GoalAuthority = SqlSchema.findOneOption({
-    Request: Schema.String,
+    Request: Schema.Struct({
+      goalId: Schema.String,
+      goalSessionId: Schema.String,
+    }),
     Result: Schema.Struct({
       target_id: Schema.String,
       status: Schema.String,
       harness_session_id: Schema.NullOr(Schema.String),
     }),
-    execute: (goalId) =>
+    // The writer's own goal-agent session (slice 6a): a goal has several.
+    execute: ({ goalId, goalSessionId }) =>
       sql`SELECT goals.target_id AS target_id, goals.status AS status,
                  goal_sessions.harness_session_id AS harness_session_id
-            FROM goals LEFT JOIN goal_sessions ON goal_sessions.goal_id = goals.id
+            FROM goals LEFT JOIN goal_sessions
+              ON goal_sessions.goal_id = goals.id AND goal_sessions.id = ${goalSessionId}
            WHERE goals.id = ${goalId}`,
   });
 
   const checkGoal = (writer: ChannelGoalWriter, write: string) =>
     Effect.gen(function* () {
-      const found = yield* inTx(GoalAuthority(writer.goalId));
+      const found = yield* inTx(
+        GoalAuthority({
+          goalId: writer.goalId,
+          goalSessionId: writer.goalSessionId ?? writer.goalId,
+        }),
+      );
       if (Option.isNone(found) || found.value.target_id !== writer.targetId) {
         return yield* new ChannelWriteRefused({
           reason: "unauthorized",
