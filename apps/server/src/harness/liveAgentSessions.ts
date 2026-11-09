@@ -65,6 +65,7 @@
  * to the permit finds the entry either preambled or gone.
  */
 import { bitMcpServerName, type ModelOptionSelection } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   type Duration,
   Effect,
@@ -130,10 +131,13 @@ const createRoleSession = (
     readonly operatorQuestions?: boolean | undefined;
     /** See {@link OpenPlan.fetchesPages}. */
     readonly fetchesPages?: boolean | undefined;
+    /** See {@link LiveSessionRole.permissions}. */
+    readonly permissions: RolePermissions;
   },
 ) =>
   harness.createSession({
     title: input.title,
+    permissions: input.permissions,
     ...(input.operatorQuestions === true ? { operatorQuestions: true } : {}),
     ...(input.fetchesPages === true ? { fetchesPages: true } : {}),
     model: input.model,
@@ -147,6 +151,10 @@ const createRoleSession = (
       : { resume: input.resume }),
     multiTurn: true,
   });
+
+/** A fresh id for one delivered message: random, never derived (see `deliver`). */
+export const newDeliveryId = (): string =>
+  crypto.randomUUID().replaceAll("-", "");
 
 /** One session this process is holding, as the registry knows it. */
 export interface LiveAgentSession<Meta> {
@@ -221,6 +229,12 @@ export type LiveSessionOpenFailure =
 export interface LiveSessionRole<Meta> {
   /** Which of the role endpoints this session's MCP registration points at. */
   readonly endpoint: (urls: WorkerUrls) => string;
+  /**
+   * What the session may do beyond its bit tools: the surface's role's entry in
+   * `@bit/prompts`' `ROLE_PERMISSIONS` (slice 6b), handed to `createSession` as it is.
+   * Fixed per surface, beside the endpoint and the credential it goes with.
+   */
+  readonly permissions: RolePermissions;
   /**
    * Mints the session's credential, in the session's own scope. `meta` is the open's own
    * ({@link OpenPlan.meta}), for a surface whose grant names more than the id (the
@@ -589,6 +603,12 @@ export interface LiveAgentSessions<Meta> {
      * was never asked.
      */
     uploads?: readonly ReadUpload[],
+    /**
+     * The id to deliver under, minted by a caller that must know it before the harness can
+     * take the message (slice 6b: the goal chat waits for a `taken` naming it). Absent: one
+     * is minted here. Either way a fresh random id, never derived.
+     */
+    messageId?: string,
   ) => Effect.Effect<
     {
       /**
@@ -959,6 +979,7 @@ export const makeLiveAgentSessions = <Meta>(
               ? { operatorQuestions: true }
               : {}),
             ...(plan.fetchesPages === true ? { fetchesPages: true } : {}),
+            permissions: role.permissions,
           }),
           (made) =>
             endHarnessSession(harness, made, scope, {
@@ -1214,6 +1235,7 @@ export const makeLiveAgentSessions = <Meta>(
       prompt,
       urgency,
       uploads,
+      minted,
     ) =>
       Effect.gen(function* () {
         // Stored before the harness is asked, and a failure here closes nothing.
@@ -1221,7 +1243,7 @@ export const makeLiveAgentSessions = <Meta>(
           uploads === undefined || uploads.length === 0
             ? []
             : yield* storeUploads(entry.directory, uploads);
-        const messageId = crypto.randomUUID().replaceAll("-", "");
+        const messageId = minted ?? newDeliveryId();
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,

@@ -71,14 +71,20 @@
  *
  * ## What is pinned, and why
  *
- * - `permissionMode: "dontAsk"` — denies anything not pre-approved, without a prompt. There
- *   is no operator at a prompt, so `default` would stall on the first tool call that needs
- *   one. What pre-approves a call is **the operator's own settings** (their allow and deny
- *   rules, as if they had launched the CLI themselves) plus {@link preapprovedTools}: bit's
- *   own MCP servers, which every role needs to do its job, and `WebFetch` for a role that
- *   reads pages (`fetchesPages`, the importer). Nothing else is bit's to allow.
- *   `bypassPermissions` was weighed and not taken: it would allow every tool for every
- *   role whatever the operator's settings say.
+ * - The permission mode, per role, from `@bit/prompts`' `ROLE_PERMISSIONS` and nowhere
+ *   else ({@link permissionOptions}). Never `default`: there is no operator at a prompt, so
+ *   it would stall on the first tool call that needs one.
+ *
+ *   **`full`** (workers, the goal agent, the planner's main agent; goal-loop slice 6b, the
+ *   operator's decision of 2026-11-07 for labs and CTFs, limits to come once they have
+ *   watched the agents): `bypassPermissions`. Every tool runs without asking; the
+ *   operator's deny rules and hooks still refuse what they refuse (measured, see there).
+ *
+ *   **`preapproved`** (challengers, the importer): `dontAsk`, which denies anything not
+ *   pre-approved, without a prompt. What pre-approves a call is **the operator's own
+ *   settings** (their allow and deny rules, as if they had launched the CLI themselves) plus
+ *   {@link preapprovedTools}: bit's own MCP servers, which every role needs to do its job,
+ *   and `WebFetch` for a role that reads pages (`fetchesPages`, the importer).
  *
  *   Measured 2026-11-06 under the operator's real settings (`src/spike/permissionProbe.ts`,
  *   haiku-4-5, CLI 2.1.310): with `dontAsk` alone, Read, Glob and a read-only Bash `echo`
@@ -89,9 +95,9 @@
  *
  *   V2(chat): until 2026-11-06 an `allow` from bit's `PreToolUse` policy gate pre-approved
  *   every call it permitted, which with the permissive policy was every call. The gate was
- *   removed at the operator's request, to be redone. Without it a **worker** can no longer
- *   write files or run commands that are not read-only unless the operator's settings
- *   allow them.
+ *   removed at the operator's request, to be redone; from then until slice 6b a worker
+ *   could not write files or run commands that were not read-only. A redone gate would sit
+ *   in front of `full` sessions as a `PreToolUse` hook, which bypass still runs.
  * - `settingSources: ["user", "project", "local"]` — stated rather than defaulted, because
  *   those settings are what decide every tool call bit does not pre-approve, and a future
  *   default of `[]` would silently change what every session may do.
@@ -119,6 +125,7 @@ import {
   type SubagentStop,
   type SubagentToolLine,
 } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   getSessionInfo as sdkGetSessionInfo,
   getSessionMessages as sdkGetSessionMessages,
@@ -615,6 +622,8 @@ interface SessionRecord {
   readonly operatorQuestions: boolean;
   /** From `createSession`'s `fetchesPages`: whether `WebFetch` is pre-approved. */
   readonly fetchesPages: boolean;
+  /** From `createSession`'s `permissions` (its role's entry); absent there is `preapproved`. */
+  readonly permissions: RolePermissions;
   /**
    * Whether this record stands for a session the CLI already has, to be **resumed**.
    *
@@ -4155,10 +4164,11 @@ export const claudeCodeHarness = (
                   // The operator's settings decide what bit does not pre-approve; stated
                   // rather than defaulted so a future default cannot change that.
                   settingSources: ["user", "project", "local"],
-                  // No prompt, and the operator's settings plus `preapprovedTools` are
-                  // what allow a call; see the header.
-                  permissionMode: "dontAsk",
-                  allowedTools: preapprovedTools(record),
+                  // No prompt either way. `preapproved`: the operator's settings plus
+                  // `preapprovedTools` are what allow a call; `full`: every call runs
+                  // unless the operator's deny rules or hooks refuse it. See the header
+                  // and `permissionOptions`.
+                  ...permissionOptions(record),
                   /*
                    * The operator's answers to `AskUserQuestion`, for a conversation only (A7-Q).
                    * See `answerHook` for what was measured and why the permission mode
@@ -4175,12 +4185,9 @@ export const claudeCodeHarness = (
                    * with `operatorQuestions`, give them a route to answer through, and their
                    * questions count in Needs you already (the narration bus's `waiting`).
                    */
-                  ...(record.multiTurn && record.operatorQuestions
+                  ...(asksOperator(record)
                     ? {
                         canUseTool: refuseEveryPrompt,
-                        // See `QUESTION_SESSION_DISALLOWED_TOOLS`: registering
-                        // `canUseTool` also offers plan mode, which cannot work here.
-                        disallowedTools: [...QUESTION_SESSION_DISALLOWED_TOOLS],
                         hooks: { PreToolUse: [answerHook(record)] },
                       }
                     : {}),
@@ -4316,6 +4323,7 @@ export const claudeCodeHarness = (
           multiTurn: input.multiTurn === true,
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
+          permissions: input.permissions ?? "preapproved",
           resumed: input.resume !== undefined,
           idle,
           ended: yield* Deferred.make<void>(),
@@ -5755,6 +5763,80 @@ export const preapprovedTools = (record: {
 ];
 
 /**
+ * Whether a session is offered `AskUserQuestion`, answered by the operator in bit's dock
+ * (A7-Q): a conversation opened with `operatorQuestions` — today the importer's and the goal
+ * agent's.
+ */
+const asksOperator = (record: {
+  readonly multiTurn: boolean;
+  readonly operatorQuestions: boolean;
+}): boolean => record.multiTurn && record.operatorQuestions;
+
+/**
+ * The permission options of a session's `query()`, from its role's entry in
+ * `@bit/prompts`' `ROLE_PERMISSIONS` (goal-loop slice 6b) — the only place they are set.
+ *
+ * - **`preapproved`** (challengers, the importer): `dontAsk` with {@link preapprovedTools}.
+ *   A call the operator's settings and bit's own tools do not allow is refused without a
+ *   prompt.
+ * - **`full`** (workers, the goal agent, the planner's main agent): `bypassPermissions`, which
+ *   the SDK refuses without `allowDangerouslySkipPermissions`. No `allowedTools`: everything
+ *   is allowed already.
+ *
+ * Plan mode is kept out of both a `full` session and a question session
+ * ({@link QUESTION_SESSION_DISALLOWED_TOOLS}). A plain `preapproved` session is not offered
+ * it, and is left exactly as the operator would run the CLI.
+ *
+ * **What `full` leaves in force**, measured on the CLI of SDK 0.3.310 with haiku-4-5 and the
+ * operator's real settings (`src/spike/bypassProbe.ts`, 2026-11-09):
+ *
+ * - the operator's settings **deny rules** still refuse a call ("Permission to use Bash with
+ *   command … has been denied"), and a denied tool is not offered at all;
+ * - the operator's settings **`PreToolUse` hooks** still run (their input says
+ *   `permission_mode: "bypassPermissions"`), and one that refuses a call still refuses it;
+ * - Claude Code's own Bash check still blocks a **standalone long `sleep`** ("Blocked:
+ *   standalone sleep 30. To wait for a condition, use Monitor…"), as under `dontAsk`: it is
+ *   the CLI's, not a permission rule;
+ * - **plan mode is not offered** at all, with or without `disallowedTools`; it is disallowed
+ *   anyway, so an operator's setting can never offer it.
+ *
+ * And for a `full` question session (the goal agent): **`canUseTool` is never called** (the
+ * SDK says so with `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED`), but registering it is still what
+ * makes the CLI offer `AskUserQuestion` (plain bypass: not offered; with it: offered, and
+ * nothing else added). {@link answerHook} still fires under bypass and its `allow` with
+ * `answers` still answers the question, so the dock works as it does under `dontAsk`.
+ */
+export const permissionOptions = (record: {
+  readonly permissions: RolePermissions;
+  readonly multiTurn: boolean;
+  readonly operatorQuestions: boolean;
+  readonly mcpServers: Record<string, unknown>;
+  readonly fetchesPages: boolean;
+}): Pick<
+  Options,
+  | "permissionMode"
+  | "allowDangerouslySkipPermissions"
+  | "allowedTools"
+  | "disallowedTools"
+> => {
+  const planOff =
+    record.permissions === "full" || asksOperator(record)
+      ? { disallowedTools: [...QUESTION_SESSION_DISALLOWED_TOOLS] }
+      : {};
+  return record.permissions === "full"
+    ? {
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        ...planOff,
+      }
+    : {
+        permissionMode: "dontAsk",
+        allowedTools: preapprovedTools(record),
+        ...planOff,
+      };
+};
+
+/**
  * The tools a question session is not offered, though registering {@link refuseEveryPrompt}
  * makes the CLI offer them: plan mode's way in and out.
  *
@@ -5773,6 +5855,11 @@ export const preapprovedTools = (record: {
  * `operatorQuestions` registers no `canUseTool`, is offered neither tool already, and is
  * left exactly as it was. A question session is offered what that session is, plus
  * `AskUserQuestion`.
+ *
+ * A `full` session (slice 6b) has both disallowed too, question or not. Under
+ * `bypassPermissions` neither is offered anyway (measured, {@link permissionOptions}); said
+ * here so that no setting of the operator's can move a session that has no one to approve a
+ * plan into plan mode.
  */
 const QUESTION_SESSION_DISALLOWED_TOOLS = [
   "EnterPlanMode",
@@ -5781,6 +5868,9 @@ const QUESTION_SESSION_DISALLOWED_TOOLS = [
 
 /**
  * The permission prompt a conversation registers, and why it answers no to everything.
+ *
+ * Under a `full` session's `bypassPermissions` it is never asked at all (measured; see
+ * {@link permissionOptions}), and is registered there for the same one reason.
  *
  * **Registered only so the CLI offers `AskUserQuestion` at all.** Measured on CLI 2.1.310
  * (SDK 0.3.310, `claude-haiku-4-5`, `src/spike/askUserQuestionProbe.ts`): a query with no

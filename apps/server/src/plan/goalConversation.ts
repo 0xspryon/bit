@@ -91,13 +91,21 @@ import {
   goalIsOpen,
   questionAnswersProblem,
 } from "@bit/contracts";
-import { Context, Effect, Layer, Semaphore, type Duration } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Semaphore,
+  Stream,
+  type Duration,
+} from "effect";
 
 import type { AgentHarness, HarnessFailure } from "../harness/agentHarness";
 import type { QuestionNotPending } from "../harness/errors";
 import { pendingQuestionView } from "../harness/questions";
 import {
   makeLiveAgentSessions,
+  newDeliveryId,
   type LiveAgentSession,
   type LiveStatus,
 } from "../harness/liveAgentSessions";
@@ -114,6 +122,7 @@ import {
   type CheckedModelSwitch,
 } from "../harness/modelSwitch";
 import { HarnessResolver } from "../harness/resolver";
+import { runsWithFullPermissions } from "../harness/rolePermissions";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
 import {
   roleDirectoryMatcher,
@@ -128,7 +137,11 @@ import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
-import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
+import {
+  ROLE_PERMISSIONS,
+  goalOpeningMessage,
+  goalResumeMessage,
+} from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
@@ -290,6 +303,18 @@ export class GoalConversations extends Context.Service<
        * the opening (or the resume text) in a tag of its own.
        */
       readonly bitMessage?: boolean | undefined;
+      /**
+       * Run once the harness has taken this message into the conversation: the session's
+       * narration says `taken` naming its id, which is the moment the message is an entry
+       * of the transcript the agent reads (slice 6b, 6a review 5). What bit's own answers
+       * to critical actions use to mark themselves told, so a message queued and then lost
+       * to a stopping server is not counted.
+       *
+       * Only for a message delivered into a session already open (`conversation:
+       * "continued"`). One that opens a session is its opening prompt, and is never run
+       * this; the caller reads `conversation` to tell. Never run if the session ends first.
+       */
+      readonly onTaken?: Effect.Effect<void> | undefined;
     }) => Effect.Effect<GoalTurnAccepted, GoalConversationRefused>;
     /**
      * Answers the question the goal agent is waiting on (goal-loop slice 4b; A7-Q's dock in
@@ -477,7 +502,13 @@ export class GoalConversations extends Context.Service<
         live: () => undefined,
         liveForGoal: () => [],
         status: () => Effect.succeed({ _tag: "not_live" } as const),
-        sessions: (input) => listSessions(stores, input, () => undefined),
+        sessions: (input) =>
+          listSessions(
+            stores,
+            input,
+            () => undefined,
+            () => undefined,
+          ),
         endSession: (input) =>
           endRecorded(stores, input).pipe(
             Effect.map((ended) => ({
@@ -555,6 +586,7 @@ const sessionView = (
   goalOpen: boolean,
   held: { readonly running: boolean; readonly waiting: boolean } | undefined,
   pendingCritical: number,
+  driver: string | undefined,
 ): GoalSessionView => ({
   goalSessionId: row.goalSessionId,
   goalId: row.goalId,
@@ -575,6 +607,7 @@ const sessionView = (
   lastActiveAt: row.lastActiveAt,
   endedAt: row.endedAt ?? null,
   pendingCritical,
+  fullPermissions: runsWithFullPermissions("goal", driver),
 });
 
 /**
@@ -589,6 +622,8 @@ const listSessions = (
   ) =>
     | Effect.Effect<{ readonly running: boolean; readonly waiting: boolean }>
     | undefined,
+  /** Which driver an instance is, for the full-permissions mark; see `rolePermissions.ts`. */
+  driverOf: (instanceId: string) => string | undefined,
 ): Effect.Effect<GoalSessionsView> =>
   stores.open(input.targetId).pipe(
     Effect.flatMap((store) =>
@@ -611,6 +646,9 @@ const listSessions = (
             pending.filter(
               (action) => action.goalSessionId === row.goalSessionId,
             ).length,
+            row.harnessInstanceId === null
+              ? undefined
+              : driverOf(row.harnessInstanceId),
           );
         }),
       ),
@@ -661,6 +699,10 @@ const endRecorded = (
 
 const make = Effect.fnUntraced(function* () {
   const resolver = yield* HarnessResolver;
+  const driverOf = (instanceId: string): string | undefined =>
+    resolver.instances.find(
+      (listing) => listing.instance.instanceId === instanceId,
+    )?.instance.driver;
   const stores = yield* TargetStores;
   const fleet = yield* FleetStore;
   const credentials = yield* McpCredentials;
@@ -689,6 +731,8 @@ const make = Effect.fnUntraced(function* () {
       // tool list is produced — which is what makes "no `add_intent`" a property of the
       // registration rather than of a filter.
       endpoint: (urls) => urls.goalMcp,
+      // Full permissions (slice 6b): the role list's one map decides.
+      permissions: ROLE_PERMISSIONS.goal,
       issue: (input) =>
         credentials.issueWithoutExpiry({
           // A goal agent, said rather than implied: the registry takes a tagged binding,
@@ -725,6 +769,40 @@ const make = Effect.fnUntraced(function* () {
    * `refused` so the next message opens a fresh one. The scope importer's conversation
    * delivers through the same call, which is why it is there rather than here.
    */
+  /**
+   * What to run when a message is taken into its conversation, by the id it was delivered
+   * under (slice 6b: `send`'s `onTaken`). Taken off when it runs, when its delivery is
+   * refused, and when its session's narrator ends — a message not taken by then is lost.
+   */
+  const takenWaiters = new Map<
+    string,
+    { readonly goalSessionId: string; readonly run: Effect.Effect<void> }
+  >();
+  /** Runs, once each, the waiters of the messages a `taken` names. */
+  const runTaken = (messageIds: readonly string[]) =>
+    Effect.forEach(
+      messageIds,
+      (messageId) => {
+        const waiter = takenWaiters.get(messageId);
+        if (waiter === undefined) return Effect.void;
+        takenWaiters.delete(messageId);
+        return Effect.catchCause(waiter.run, (cause) =>
+          Effect.logWarning(
+            "what was to run when a goal-agent session took a message failed",
+            { messageId, cause },
+          ),
+        );
+      },
+      { discard: true },
+    );
+  /** Drops one session's waiters: its narration has ended, so no `taken` will come. */
+  const dropWaiters = (goalSessionId: string) =>
+    Effect.sync(() => {
+      for (const [messageId, waiter] of takenWaiters)
+        if (waiter.goalSessionId === goalSessionId)
+          takenWaiters.delete(messageId);
+    });
+
   /** Marks a session active now, for the picker's order. A failure only costs the order. */
   const touch = (targetId: string, goalSessionId: string) =>
     stores.open(targetId).pipe(
@@ -738,16 +816,27 @@ const make = Effect.fnUntraced(function* () {
     text: string,
     urgency: SteerUrgency,
     uploads?: readonly ReadUpload[],
+    onTaken?: Effect.Effect<void>,
   ) {
+    /*
+     * The waiter is in place before the harness is asked, under an id minted here, so a
+     * take that lands before `deliver` returns still finds it.
+     */
+    const messageId = onTaken === undefined ? undefined : newDeliveryId();
+    if (messageId !== undefined && onTaken !== undefined)
+      takenWaiters.set(messageId, { goalSessionId: entry.id, run: onTaken });
     /*
      * The operator's words, verbatim. The files this message carried are the spine's to
      * store and the driver's to name, in the marked block after the words
      * (`harness/attachments.ts`); nothing re-lists earlier files (U13).
      */
     const accepted = yield* Effect.result(
-      sessions.deliver(entry, text, urgency, uploads),
+      sessions.deliver(entry, text, urgency, uploads, messageId),
     );
-    if (accepted._tag === "Failure") return yield* refuse(accepted.failure);
+    if (accepted._tag === "Failure") {
+      if (messageId !== undefined) takenWaiters.delete(messageId);
+      return yield* refuse(accepted.failure);
+    }
     yield* touch(entry.targetId, entry.id);
     return {
       targetId: entry.targetId,
@@ -789,7 +878,16 @@ const make = Effect.fnUntraced(function* () {
     // nowhere else (`run/streamingCoalescer.ts`).
     const outcome = yield* Effect.result(
       narrateCoalesced({
-        events: input.harness.sessionEvents(input.sessionId),
+        // A message taken into the conversation runs its waiter (slice 6b): see `onTaken`.
+        events: input.harness
+          .sessionEvents(input.sessionId)
+          .pipe(
+            Stream.tap((entry) =>
+              entry.detail._tag === "taken"
+                ? runTaken(entry.detail.messageIds)
+                : Effect.void,
+            ),
+          ),
         publish: (entry) =>
           narrations.publish({
             targetId: input.targetId,
@@ -1058,6 +1156,7 @@ const make = Effect.fnUntraced(function* () {
         input.text,
         input.urgency ?? "queued",
         input.uploads,
+        input.onTaken,
       );
     }
 
@@ -1105,6 +1204,7 @@ const make = Effect.fnUntraced(function* () {
           input.text,
           input.urgency ?? "queued",
           input.uploads,
+          input.onTaken,
         ),
       refuse,
       prepare: Effect.gen(function* () {
@@ -1334,7 +1434,7 @@ const make = Effect.fnUntraced(function* () {
               goalId: input.goalId,
               goalSessionId,
               sessionId,
-            }),
+            }).pipe(Effect.ensuring(dropWaiters(goalSessionId))),
           /*
            * The row, after everything above worked and before the prompt. A
            * `goal_sessions` row for a session that was never registered would make the next
@@ -1816,21 +1916,26 @@ const make = Effect.fnUntraced(function* () {
   });
 
   const sessionsOf: GoalConversations["Service"]["sessions"] = (input) =>
-    listSessions(stores, input, (goalSessionId) => {
-      const held = sessions.get(goalSessionId);
-      if (held === undefined || held.meta.goalId !== input.goalId)
-        return undefined;
-      return Effect.gen(function* () {
-        const status = yield* sessions.status(goalSessionId);
-        const asked = yield* Effect.result(
-          held.harness.pendingQuestions(held.sessionId),
-        );
-        return {
-          running: status._tag === "live" && status.running,
-          waiting: asked._tag === "Success" && asked.success.length > 0,
-        };
-      });
-    });
+    listSessions(
+      stores,
+      input,
+      (goalSessionId) => {
+        const held = sessions.get(goalSessionId);
+        if (held === undefined || held.meta.goalId !== input.goalId)
+          return undefined;
+        return Effect.gen(function* () {
+          const status = yield* sessions.status(goalSessionId);
+          const asked = yield* Effect.result(
+            held.harness.pendingQuestions(held.sessionId),
+          );
+          return {
+            running: status._tag === "live" && status.running,
+            waiting: asked._tag === "Success" && asked.success.length > 0,
+          };
+        });
+      },
+      driverOf,
+    );
 
   const endSession: GoalConversations["Service"]["endSession"] = Effect.fn(
     "GoalConversations.endSession",

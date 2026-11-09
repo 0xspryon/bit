@@ -1107,6 +1107,14 @@ export class App {
   /** Why a message was refused, in the server's words, beside the composer. */
   goalSendDetail = $state("");
   /**
+   * An answered question's notice (slice 6a fix 4, F1: an approval whose delivery bit could
+   * not confirm), with the session whose answer it was. Shown under the box only while that
+   * session is the one on screen (slice 6b), until that session's next message.
+   */
+  goalAnswerNotice = $state<
+    { readonly session: string | undefined; readonly text: string } | undefined
+  >(undefined);
+  /**
    * What the server said about the session this tab's last message landed in.
    *
    * Only ever non-empty for a turn that **opened** a conversation, which includes the first
@@ -1191,6 +1199,14 @@ export class App {
     if (newest !== undefined) return newest;
     return this.openGoalId === "" ? undefined : this.openGoalId;
   });
+
+  /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
+  goalAnswerNoticeShown = $derived(
+    this.goalAnswerNotice !== undefined &&
+      this.goalAnswerNotice.session === this.goalChatSession
+      ? this.goalAnswerNotice.text
+      : "",
+  );
 
   /**
    * A session the URL names that this goal does not list (fix 1): a bogus or another goal's
@@ -2767,6 +2783,9 @@ export class App {
    */
   #clearGoalConversation() {
     this.#clearGoalChat();
+    // Kept across a switch between the goal's sessions, where it shows under its own one
+    // only (slice 6b); gone with the goal.
+    this.goalAnswerNotice = undefined;
     this.goalSessionId = undefined;
     this.goalSessionAccepted = "";
     this.goalNewSession = false;
@@ -2845,6 +2864,13 @@ export class App {
    * for it first and this is only reached by the refusals that stay on the page.
    */
   #refusalText(error: object, fallback: string): string {
+    // A stop the goal agent's approved request got to first (slice 6a fix 4, L4): the
+    // approval's time, said here in the operator's own time zone (slice 6b).
+    if (
+      "alreadyStoppedAtGoalAgentRequest" in error &&
+      typeof error.alreadyStoppedAtGoalAgentRequest === "number"
+    )
+      return alreadyStoppedSentence(error.alreadyStoppedAtGoalAgentRequest);
     return "detail" in error && typeof error.detail === "string"
       ? error.detail
       : fallback;
@@ -4640,6 +4666,8 @@ export class App {
     )
       return;
     this.goalQuestionBusy = true;
+    // The session the answer goes to: its notice belongs under that session alone.
+    const session = this.goalChatSession;
     const call =
       how === "answer"
         ? await this.client.answerGoalQuestion(
@@ -4665,9 +4693,9 @@ export class App {
         this.goalQuestion = undefined;
       // An outcome the operator must see (slice 6a fix 4, F1): an approval whose delivery
       // bit could not confirm. The dock is gone, so the line under the box says it, until
-      // the next message.
+      // that session's next message, and only under that session (slice 6b).
       if (call.value.notice !== undefined)
-        this.goalSendDetail = call.value.notice;
+        this.goalAnswerNotice = { session, text: call.value.notice };
       // A critical action answered (slice 6a): Needs your attention and the picker's dot
       // move with it.
       if (question.tag === "critical") {
@@ -4755,6 +4783,8 @@ export class App {
     const sending = this.goalFiles.items;
     this.goalSending = true;
     this.goalSendDetail = "";
+    if (this.goalAnswerNotice?.session === this.goalChatSession)
+      this.goalAnswerNotice = undefined;
     // Taken before the message goes, so the turn sorts before whatever the agent says in
     // answer to it. See `SentTurn.after`.
     const after = this.#activityHighWater() ?? 0;
@@ -6459,10 +6489,10 @@ export class App {
           this.signOut("expired");
           return;
         }
-        this.runDetail =
-          "detail" in error && typeof error.detail === "string"
-            ? error.detail
-            : "That run could not be stopped.";
+        this.runDetail = this.#refusalText(
+          error,
+          "That run could not be stopped.",
+        );
         // Refreshed anyway: the most likely refusal is `unknown_attempt`, which means
         // this tab was holding a run the server has already finished, and the honest
         // response is to stop showing it.

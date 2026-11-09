@@ -107,6 +107,7 @@ import {
   transcriptQuestionId,
   type QuestionSubjectIds,
 } from "../harness/questions";
+import type { RolePermissions } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import type { CredentialRefused, IssuedCredential } from "../mcp/credentials";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
@@ -135,6 +136,8 @@ export interface ConversationPeriod {
 export interface ConversationRole {
   /** Which of the role endpoints a period's MCP registration points at. */
   readonly endpoint: (urls: WorkerUrls) => string;
+  /** See `LiveSessionRole.permissions`: the owner's role's entry in `ROLE_PERMISSIONS`. */
+  readonly permissions: RolePermissions;
   /** Mints one period's credential, in the session's own scope. */
   readonly issue: (
     period: ConversationPeriod,
@@ -587,6 +590,7 @@ export const makeConversations = <
       { endpoints: deps.endpoints },
       {
         endpoint: binding.role.endpoint,
+        permissions: binding.role.permissions,
         words: binding.role.words,
         issue: (input) => binding.role.issue(periodOf(input.id, input)),
         revokeStray: (id, entry) =>

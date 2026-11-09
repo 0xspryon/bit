@@ -497,6 +497,89 @@ describe("starting a session", () => {
     expect(await launch(false)).toEqual(["mcp__bit-imp_1"]);
   });
 
+  test("a full-permission session runs under bypassPermissions, with plan mode kept out and nothing pre-approved by name (slice 6b)", async () => {
+    const launch = (
+      permissions: "full" | "preapproved" | undefined,
+      operatorQuestions = false,
+    ) => {
+      const sessionId = newClaudeCodeSessionId();
+      return withHarness({}, (harness, seen) =>
+        Effect.gen(function* () {
+          yield* harness.createSession({
+            title: "bit worker: t",
+            model: "claude-sonnet-5",
+            directory: "/tmp/ws",
+            sessionId,
+            multiTurn: true,
+            ...(permissions === undefined ? {} : { permissions }),
+            ...(operatorQuestions ? { operatorQuestions: true } : {}),
+          });
+          yield* harness.registerMcpServer(sessionId, "bit-att_1", {
+            url: "http://127.0.0.1:9/api/v1/mcp",
+            headers: { authorization: Redacted.make("Bearer x") },
+            directory: "/tmp/ws",
+          });
+          yield* harness.prompt(sessionId, "go");
+          const options = seen[0]?.options;
+          return {
+            mode: options?.permissionMode,
+            dangerous: options?.allowDangerouslySkipPermissions,
+            allowed: options?.allowedTools,
+            disallowed: options?.disallowedTools,
+            asks: options?.canUseTool !== undefined,
+            hooks: (options?.hooks?.PreToolUse ?? []).map(
+              (matcher) => matcher.matcher,
+            ),
+            settings: options?.settingSources,
+          };
+        }),
+      );
+    };
+    // A worker, or the planner's main agent: every tool, with the SDK's explicit consent.
+    expect(await launch("full")).toEqual({
+      mode: "bypassPermissions",
+      dangerous: true,
+      allowed: undefined,
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: false,
+      hooks: [],
+      // The operator's settings still load: their deny rules and hooks still refuse.
+      settings: ["user", "project", "local"],
+    });
+    // The goal agent: the same, and the dock's question setup beside it.
+    expect(await launch("full", true)).toEqual({
+      mode: "bypassPermissions",
+      dangerous: true,
+      allowed: undefined,
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: true,
+      hooks: ["AskUserQuestion"],
+      settings: ["user", "project", "local"],
+    });
+    // A challenger, and a session that says nothing: unchanged.
+    for (const permissions of ["preapproved", undefined] as const) {
+      expect(await launch(permissions)).toEqual({
+        mode: "dontAsk",
+        dangerous: undefined,
+        allowed: ["mcp__bit-att_1"],
+        disallowed: undefined,
+        asks: false,
+        hooks: [],
+        settings: ["user", "project", "local"],
+      });
+    }
+    // The importer: unchanged too.
+    expect(await launch("preapproved", true)).toEqual({
+      mode: "dontAsk",
+      dangerous: undefined,
+      allowed: ["mcp__bit-att_1"],
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: true,
+      hooks: ["AskUserQuestion"],
+      settings: ["user", "project", "local"],
+    });
+  });
+
   test("a conversation asks for partial messages, and a single-turn session does not", async () => {
     // Only a conversation — an importer's or a goal's — shows a block while it is being
     // written. Asked for per `query()`, so a worker's attempt does not pay for hundreds of

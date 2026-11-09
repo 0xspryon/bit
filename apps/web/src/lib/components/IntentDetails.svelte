@@ -400,7 +400,7 @@
                       >{request.kind === "stop"
                         ? "Stop requested by the goal agent"
                         : request.state === "approved"
-                          ? "Message from the goal agent: delivery uncertain"
+                          ? "Critical message from the goal agent, approved by you"
                           : "Critical message asked by the goal agent"} (session {request.sessionTitle ??
                         request.goalSessionId}) · {whenText(
                         request.requestedAt,

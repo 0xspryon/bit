@@ -149,7 +149,7 @@ import {
   type RecordedImportSession,
 } from "./importerHistory";
 import { resolveImporterModel } from "./importerModel";
-import type { ImporterPromptInput } from "@bit/prompts";
+import { ROLE_PERMISSIONS, type ImporterPromptInput } from "@bit/prompts";
 import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
@@ -806,6 +806,8 @@ export class ScopeImporter extends Context.Service<
             // the same — which is what makes "three tools, and nowhere else" a property of
             // the registration rather than of a filter.
             endpoint: (urls) => urls.importerMcp,
+            // Unchanged by slice 6b (`dontAsk`): the role list's one map decides.
+            permissions: ROLE_PERMISSIONS.importer,
             // No clock, as a goal's has none (S2.3). A fourth caller kind is still what
             // makes this session's three tools unreachable from a worker, a planner or a goal
             // agent. What stands behind the missing clock is an `operator` end (`0026`,

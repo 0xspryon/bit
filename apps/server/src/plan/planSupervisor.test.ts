@@ -171,6 +171,8 @@ interface Recorder {
   readonly interrupts: string[];
   /** The `parentSessionId` each `createSession` was handed, so lineage is checkable. */
   readonly parents: (string | undefined)[];
+  /** The `permissions` each `createSession` was handed (slice 6b). */
+  readonly permissions: (string | undefined)[];
   readonly ended: string[];
   readonly options: (readonly { id: string; value: string }[] | undefined)[];
 }
@@ -203,6 +205,7 @@ const emptyRecorder = (): Recorder => ({
   unregistrations: [],
   interrupts: [],
   parents: [],
+  permissions: [],
   ended: [],
   options: [],
 });
@@ -305,6 +308,7 @@ const fakeClient = (
           created.add(id);
           recorder.order.push(`create:${input.directory}`);
           recorder.parents.push(input.parentSessionId);
+          recorder.permissions.push(input.permissions);
           recorder.options.push(input.options);
           return Effect.succeed({ id });
         }),
@@ -2803,6 +2807,12 @@ describe("a round runs its chain", () => {
       new Set(outcome.stages.map((stage) => stage.harnessSessionId)).size,
     ).toBe(3);
     expect(recorder.parents).toEqual([undefined, undefined, undefined]);
+    // Challengers keep `dontAsk`; the main agent runs with full permissions (slice 6b).
+    expect(recorder.permissions).toEqual([
+      "preapproved",
+      "preapproved",
+      "full",
+    ]);
     // Each stage on its own endpoint: two challengers, then the planner endpoint.
     expect(recorder.registrations.map((entry) => entry.url)).toEqual([
       "http://127.0.0.1:9/api/v1/challenger/mcp",

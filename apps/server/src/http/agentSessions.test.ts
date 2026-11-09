@@ -716,3 +716,62 @@ describe("a page of the list", () => {
     ).toEqual(["goal"]);
   });
 });
+
+describe("the full-permissions mark (slice 6b)", () => {
+  test("Claude Code marks the roles the role list makes full; OpenCode marks every session; an unconfigured instance falls back to the role list", () => {
+    const driverOf = (id: string) =>
+      id === "claude-code"
+        ? "claude-code"
+        : id === "opencode"
+          ? "opencode"
+          : undefined;
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        goals: [GOAL],
+        importers: [
+          {
+            ...IMPORTER,
+            latestImportId: "cc",
+            harnessInstanceId: "claude-code",
+          },
+          { ...IMPORTER, latestImportId: "oc", harnessInstanceId: "opencode" },
+          { ...IMPORTER, latestImportId: "gone", harnessInstanceId: "old" },
+        ],
+        workers: {
+          sessions: [
+            { ...ATTEMPT("w-cc", "running"), harnessInstanceId: "claude-code" },
+            { ...ATTEMPT("w-none", "succeeded"), harnessInstanceId: null },
+          ],
+          total: 2,
+        },
+        planners: [
+          {
+            goalId: "g1",
+            goalName: "Map auth",
+            harnessSessionId: "p1",
+            createdAt: 1,
+            round: {
+              roundId: "r1",
+              status: "running",
+              harnessInstanceId: "claude-code",
+              model: "anthropic/claude-haiku-4-5",
+              startedAt: 1,
+              endedAt: null,
+              disposition: null,
+            },
+          },
+        ],
+      }),
+    ).rows;
+    expect(rows.map((r) => [r.kind, r.subjectId, r.fullPermissions])).toEqual([
+      ["goal", "goal_1", true],
+      ["importer", "cc", false],
+      ["importer", "oc", true],
+      ["importer", "gone", false],
+      ["worker", "w-cc", true],
+      ["worker", "w-none", true],
+      ["planner", "g1", true],
+    ]);
+  });
+});

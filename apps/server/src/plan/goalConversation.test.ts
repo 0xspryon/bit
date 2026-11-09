@@ -33,6 +33,7 @@ import {
   Fiber,
   Layer,
   ManagedRuntime,
+  Queue,
   Redacted,
   Stream,
 } from "effect";
@@ -42,6 +43,7 @@ import type { ModelOptionSelection } from "@bit/contracts";
 import {
   AgentHarness,
   SESSION_NOT_FOUND_TAG,
+  type HarnessNarration,
   type McpRegistration,
   type SessionContinuation,
 } from "../harness/agentHarness";
@@ -104,6 +106,8 @@ interface Recorder {
     /** What the session was opened on: a reopen after a switch opens on the new model. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
+    /** What it may do beyond its bit tools (slice 6b). */
+    permissions: string | undefined;
   }[];
   /** Every `switchModel`, as the stub's `recordModelSwitches` records it (A6 F4). */
   readonly switches: readonly RecordedModelSwitch[];
@@ -199,6 +203,12 @@ const fakeHarness = (
     /** What `interruptSession` answers (A6 F5). The stub's `false` unless a test says. */
     readonly interrupt?:
       Effect.Effect<boolean, HarnessTransportError> | undefined;
+    /**
+     * Slice 6b: what the session narrates, for a test that plays a `taken`; and where the
+     * ids its steers were delivered under are written, for the test to name.
+     */
+    readonly events?: Queue.Queue<HarnessNarration> | undefined;
+    readonly steerIds?: string[] | undefined;
   },
 ): AgentHarness["Service"] =>
   stubHarness({
@@ -230,6 +240,7 @@ const fakeHarness = (
           resumed: input.resume,
           model: input.model,
           options: input.options,
+          permissions: input.permissions,
         });
         return { id };
       }),
@@ -277,6 +288,8 @@ const fakeHarness = (
                 yield* Deferred.await(options.openPromptGate);
               }
             }
+            if (delivery._tag === "steer")
+              options?.steerIds?.push(delivery.messageId);
             recorder.prompts.push({
               sessionId,
               text,
@@ -310,7 +323,10 @@ const fakeHarness = (
           at: undefined,
         }));
       }),
-    sessionEvents: () => Stream.never,
+    sessionEvents: () =>
+      options?.events === undefined
+        ? Stream.never
+        : Stream.fromQueue(options.events),
     ...(options?.interrupt === undefined
       ? {}
       : { interruptSession: () => options.interrupt ?? Effect.succeed(false) }),
@@ -341,6 +357,8 @@ const world = (options?: {
   readonly refuseModels?: ReadonlySet<string> | undefined;
   readonly interrupt?:
     Effect.Effect<boolean, HarnessTransportError> | undefined;
+  readonly events?: Queue.Queue<HarnessNarration> | undefined;
+  readonly steerIds?: string[] | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -493,6 +511,8 @@ describe("the first message on a goal", () => {
     // Multi-turn, which is what keeps the session answerable from the operator's second
     // message. On Claude Code a session closed when it idled could not take one.
     expect(first.recorder.created[0]?.multiTurn).toBe(true);
+    // The goal agent runs with full permissions (slice 6b).
+    expect(first.recorder.created[0]?.permissions).toBe("full");
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL
@@ -1122,8 +1142,12 @@ describe("a restart with a goal conversation live", () => {
       (item) => `${item.kind}|${item.headline}|${item.body}`,
     );
     expect(rows).toHaveLength(1);
+    // bit's whole answer (slice 6b, 6a review 5): the action line, then its sentence.
     expect(rows[0]).toContain(
-      "turn.other|bit|bit told the goal agent: They did not approve it: nothing was sent to Worker 1.",
+      "turn.other|bit|bit told the goal agent: The operator answered your critical action cra_1: ",
+    );
+    expect(rows[0]).toContain(
+      ". They did not approve it: nothing was sent to Worker 1. Tell them what you will do instead. Your words:",
     );
     // The operator's words as they wrote them (fix 2): escaping is for the agent, not the
     // operator's own screen. The agent's reason, quoted last, is not taken for them.
@@ -1478,6 +1502,10 @@ describe("when a conversation may not be had", () => {
     expect(stateOf(two.goalSessionId)).toBe("ended");
     // The other is held and its scripted turn still runs: it is not ended.
     expect(stateOf(GOAL)).toBe("running");
+    // Every goal-agent session is marked as running with full permissions (slice 6b).
+    expect(
+      outcome.listed.sessions.map((session) => session.fullPermissions),
+    ).toEqual([true, true]);
     // An ended session is not revived by a message.
     expect(outcome.again._tag).toBe("Failure");
     if (outcome.again._tag === "Failure")
@@ -2043,6 +2071,56 @@ describe("a message's files (A6 F9)", () => {
     expect(readFileSync(join(uploads, "notes.txt"), "utf8")).toBe(
       "bytes of notes.txt",
     );
+    await first.runtime.dispose();
+  });
+});
+
+/* ── Slice 6b: a message is told when the session takes it ───────────────────── */
+
+describe("a message's onTaken (slice 6b, 6a review 5)", () => {
+  test("runs when the session's narration says it took that message, and not on acceptance or another message's take", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await sending(first.runtime, "hello");
+    let ran = 0;
+    const accepted = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: "bit's answer",
+          bitMessage: true,
+          onTaken: Effect.sync(() => {
+            ran += 1;
+          }),
+        }),
+      ).pipe(Effect.orDie),
+    );
+    expect(accepted.conversation).toBe("continued");
+    const id = steerIds.at(-1) ?? "";
+    expect(id).not.toBe("");
+    // Accepted is not taken: a queued message can still be lost.
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    const taken = (messageIds: readonly string[]): HarnessNarration => ({
+      type: "user",
+      sequence: undefined,
+      at: Date.now(),
+      outcome: undefined,
+      detail: { _tag: "taken", messageIds },
+    });
+    Queue.offerUnsafe(events, taken(["someone-else"]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
+    // Once: a second take naming it runs nothing.
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
     await first.runtime.dispose();
   });
 });
