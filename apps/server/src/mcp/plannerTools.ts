@@ -77,6 +77,7 @@ import { openQuestionsOf } from "../briefing/briefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
+import { agentDefinitionsFor, workerChoiceProblem } from "../agent/promptTexts";
 
 /* ── The refusal ─────────────────────────────────────────────────────────────── */
 
@@ -132,6 +133,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "draft_used",
       "own_draft",
       "worker_stage",
+      /** `worker_definition` names no active worker definition of this target (slice 5b). */
+      "worker_definition",
       "citation",
       "question_limit",
       "duplicate_question",
@@ -358,6 +361,13 @@ export const ADD_INTENT_DESCRIPTION = [
   "the stage that drafted it, stages that appended a suggestion to it, or your own.",
   "Leave it empty for the goal's default worker.",
   "",
+  "worker_definition names the WORKER DEFINITION its workers run as: what each worker",
+  "is told about how to work. list_harnesses lists this target's worker definitions by",
+  "id, each with its description — 'worker' is bit's own, and a 'worker-…' is one the",
+  "operator made for a kind of test. Omit it for the goal's default worker definition.",
+  "A definition never changes a worker's tools: every worker records observations and",
+  "reads its own intent's attempts, whatever its definition says.",
+  "",
   "The goal is taken from your credential and is not an argument here. operation_id",
   "is yours: reuse the same value to retry a call safely — a retry replays and does",
   "not spend budget twice — and a new value for a genuinely new intent.",
@@ -399,6 +409,10 @@ export const AddIntentArgs = Schema.Struct({
   worker_stages: Schema.optional(Schema.Array(Schema.Int)).annotate({
     description:
       "Chain stage numbers whose harness and model run it, in order. Empty: the goal's default worker.",
+  }),
+  worker_definition: Schema.optional(Schema.NonEmptyString).annotate({
+    description:
+      "The worker definition its workers run as, by id, from list_harnesses' worker_definitions ('worker' or a 'worker-…'). Omit for the goal's default worker definition.",
   }),
 });
 
@@ -631,8 +645,22 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/** One worker definition the main agent may name in `add_intent` (goal-loop slice 5b). */
+export const PlannerWorkerDefinitionWire = Schema.Struct({
+  id: Schema.String,
+  description: Schema.String,
+  /** bit's own `worker`, rather than one the operator made. */
+  built_in: Schema.Boolean,
+});
+
 export const ListHarnessesOutcome = Schema.Struct({
   harnesses: Schema.Array(PlannerHarnessWire),
+  /**
+   * This target's worker definitions an intent may run as: bit's `worker` and the
+   * operator's active `worker-…` ones. An archived one is left out: it keeps running where
+   * it is already used, but cannot be named on a new intent.
+   */
+  worker_definitions: Schema.Array(PlannerWorkerDefinitionWire),
 });
 
 export const ListHarnesses = Tool.make("list_harnesses", {
@@ -649,6 +677,10 @@ export const ListHarnesses = Tool.make("list_harnesses", {
     "here that would give you one. An empty list means this server configures no",
     "harness at all; intents are still worth adding, and whoever runs them will",
     "choose.",
+    "",
+    "worker_definitions lists this target's worker definitions by id, each with its",
+    "description: what add_intent's worker_definition may name. 'worker' is bit's own;",
+    "a 'worker-…' is one the operator made for a kind of test.",
   ].join("\n"),
   parameters: Tool.EmptyParams,
   success: ListHarnessesOutcome,
@@ -1353,6 +1385,24 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       roleHandlers("main", {
         add_intent: Effect.fn("add_intent")(function* (input) {
           const caller = yield* roundCaller();
+          // A worker definition the main agent names must be an active one of this target
+          // (slice 5b): an archived one keeps running where it is, and is never added.
+          if (input.worker_definition !== undefined) {
+            const definitions = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => agentDefinitionsFor(store, caller.targetId),
+            );
+            const problem = workerChoiceProblem(
+              definitions,
+              input.worker_definition,
+            );
+            if (problem !== undefined)
+              return yield* refused(
+                "worker_definition",
+                `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
+              );
+          }
           const added = yield* onCallersStore(
             stores,
             caller.targetId,
@@ -1392,6 +1442,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     needsApproval: input.needs_approval ?? false,
                     approvalReason: input.approval_reason ?? null,
                     workerStages: input.worker_stages ?? [],
+                    workerDefinition: input.worker_definition,
                   },
                 )
                 .pipe(
@@ -1526,10 +1577,27 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         ...graphReads(stores),
 
         list_harnesses: Effect.fn("list_harnesses")(function* () {
-          // Narrowed first even though this read touches no target: a tool a round may call
-          // is a tool only a round may call, and the kind check is what says so.
-          yield* roundCaller();
-          return { harnesses: yield* harnesses.listed };
+          // Narrowed first: a tool a round may call is a tool only a round may call, and the
+          // kind check is what says so.
+          const caller = yield* roundCaller();
+          const definitions = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) => agentDefinitionsFor(store, caller.targetId),
+          );
+          return {
+            harnesses: yield* harnesses.listed,
+            worker_definitions: definitions
+              .filter(
+                (definition) =>
+                  definition.role === "worker" && !definition.archived,
+              )
+              .map((definition) => ({
+                id: definition.id,
+                description: definition.description,
+                built_in: definition.builtIn,
+              })),
+          };
         }),
 
         read_attempt: attemptReads(stores, Option.getOrUndefined(resolver))

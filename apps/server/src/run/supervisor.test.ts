@@ -36,6 +36,8 @@ import type { ModelOptionSelection } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   WORKER_BRIEF,
+  WORKER_OPENING,
+  ROLE_TOOLS,
   WORKER_DATA_RULE,
   untagged,
   workerAttemptMessage,
@@ -715,7 +717,7 @@ describe("starting a run", () => {
     // Prompted, which is what makes this a run rather than an open session.
     // The worker attempt brief: bit's text in its tag, the question last.
     expect(observed.prompts).toEqual([
-      `${observed.started.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "probe it" })}`,
+      `${observed.started.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "probe it" }, WORKER_OPENING)}`,
     ]);
     // One credential, delivered in the registration body and nowhere else.
     expect(observed.liveCredentials).toBe(1);
@@ -2322,6 +2324,140 @@ describe("one supervisor, two harnesses", () => {
     });
   }
 
+  /*
+   * A custom worker (goal-loop slice 5b), at the harness boundary: archived after it became
+   * the goal's default worker, it still runs there; what it is sent is its own text; and
+   * its credential admits exactly the worker role's tools, whatever that text claims.
+   */
+  test("a custom worker runs where it is used, is sent its own text, and gets exactly the worker's tools", async () => {
+    const targetId = "target-custom-worker";
+    const recorder = emptyRecorder();
+    const { scriptFor, release, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = listenerWorld(
+      targetId,
+      scriptFor,
+      recorder,
+      { newSessionId: newOpenCodeSessionId },
+    );
+    await ready;
+    const ownText =
+      "RACE WORKER: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.";
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "can a coupon apply twice?").pipe(Effect.orDie),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.gen(function* () {
+              const made = yield* store.saveDefinitionEdit(
+                targetId,
+                "worker-race",
+                "worker",
+                {
+                  description: { value: "Races.", basedOnRevision: null },
+                  opening: {
+                    value: [{ kind: "text", text: ownText }],
+                    basedOnRevision: null,
+                  },
+                  followUp: null,
+                  resume: null,
+                },
+                0,
+              );
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    definitionId: "worker-race",
+                  },
+                },
+                settings.version,
+              );
+              // Archived after the goal took it: it keeps running where it is used.
+              yield* store.setDefinitionArchived(
+                targetId,
+                "worker-race",
+                true,
+                made.version,
+              );
+            }),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const started = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(input),
+        ).pipe(Effect.orDie),
+      );
+
+      // Its own text, first, then bit's attempt brief with the data rule and the question.
+      const prompt = untagged(
+        (recorder.prompts[0] ?? "").slice(
+          `${started.harnessSessionId}:`.length,
+        ),
+      );
+      expect(prompt.startsWith(ownText)).toBe(true);
+      expect(prompt).not.toContain("You are a worker of bit");
+      expect(prompt).toContain(WORKER_DATA_RULE);
+      expect(prompt.endsWith("can a coupon apply twice?")).toBe(true);
+
+      // Its grant: the worker endpoint's tools, exactly, from the role list.
+      const registration = recorder.registrations[0];
+      expect(registration?.name).toBe(`bit-${started.attemptId}`);
+      const listed = await fetch(registration?.url ?? "", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/list",
+          authorization: registration?.bearer ?? "",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      });
+      expect(listed.status).toBe(200);
+      const body = (await listed.json()) as {
+        result?: { tools?: { name: string }[] };
+      };
+      expect(
+        (body.result?.tools ?? []).map((tool) => tool.name).sort(),
+      ).toEqual([...ROLE_TOOLS.worker].sort());
+
+      await runtime.runPromise(release(started.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, started.attemptId),
+        ),
+      );
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
+    expect(readAfterShutdown(root, targetId).attempts[0]?.status).toBe(
+      "succeeded",
+    );
+  });
+
   test("a second concurrent run in the same folder is refused, not queued", async () => {
     // Nothing else enforces one run at a time: slice A detached runs so they outlive the
     // request, and neither the route nor `start` had a guard. Two workers in one folder can
@@ -3352,7 +3488,7 @@ describe("running an existing intent", () => {
     // The run is against the intent it was given, and its prompt is that intent's question.
     expect(observed.run.intentId).toBe(observed.input.intentId);
     expect([...recorder.prompts]).toEqual([
-      `${observed.run.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "does login rate-limit?" })}`,
+      `${observed.run.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "does login rate-limit?" }, WORKER_OPENING)}`,
     ]);
     // Held by the attempt that is running it, and counted.
     expect(observed.intent?.status).toBe("claimed");
@@ -3425,10 +3561,17 @@ describe("running an existing intent", () => {
       ),
     );
 
-    // The block, first, with every item spelling out its reach.
+    // The worker definition's opening first (goal-loop slice 5b), then the block, with
+    // every item spelling out its reach.
+    expect(prompt.startsWith("You are a worker of bit")).toBe(true);
     expect(
-      prompt.startsWith("[Authorized testing scope — highest priority]"),
+      prompt
+        .slice(prompt.indexOf("[Authorized testing scope"))
+        .startsWith("[Authorized testing scope — highest priority]"),
     ).toBe(true);
+    expect(prompt.indexOf("[Authorized testing scope")).toBeGreaterThan(
+      prompt.indexOf("You are a worker of bit"),
+    );
     expect(prompt).toContain("acme.test and every subdomain");
     expect(prompt).toContain("203.0.113.0/24 (every address in the block)");
     expect(prompt).toContain("blog.acme.test (that host only)");

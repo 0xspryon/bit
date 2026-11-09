@@ -152,7 +152,7 @@ import {
   workerAttemptMessage,
   type HandoffAttemptOutcome,
 } from "@bit/prompts";
-import { briefText } from "../agent/promptTexts";
+import { briefText, workerOpeningText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
@@ -599,6 +599,11 @@ export interface ResumeInput extends Placement {
   readonly fromAttemptId: string;
   /** Which of the intent's chain workers runs it, 0-based. */
   readonly workerIndex: number;
+  /**
+   * The worker definition it runs as (slice 5b), when not that chain worker's own. Checked
+   * by the caller: an active worker definition of the target, or the chain worker's own.
+   */
+  readonly definitionId?: string | undefined;
 }
 
 export class RunSupervisor extends Context.Service<
@@ -2137,6 +2142,11 @@ const make = Effect.fnUntraced(function* (options?: {
         | { readonly replacesAttemptId: string; readonly note: string }
         | undefined;
       readonly resumedFrom?: string | undefined;
+      /**
+       * The definition the chain worker runs as, when Resume in another worker… chose one
+       * other than its own (slice 5b). Absent: the chain worker's.
+       */
+      readonly definitionId?: string | undefined;
       /** The chain attempt whose folder claim this one takes over (fix 1, H1). */
       readonly inheritWorkspaceFrom?: string | undefined;
       /**
@@ -2231,13 +2241,30 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
         const chain = effectiveChain(intent, settings.settings.defaultWorker);
-        const worker = chain[start.mode.index];
-        if (worker === undefined) {
+        const chainWorker = chain[start.mode.index];
+        if (chainWorker === undefined) {
           return yield* new RunRefused({
             reason: "intent_not_open",
             detail: `intent ${claim.intentId}'s chain has ${String(chain.length)} worker(s); there is no worker ${String(start.mode.index + 1)}`,
           });
         }
+        // Resume in another worker… may run that chain worker as another definition (slice
+        // 5b); its pill stays the chain worker's.
+        const worker =
+          start.definitionId === undefined
+            ? chainWorker
+            : { ...chainWorker, definitionId: start.definitionId };
+        // The worker's definition's opening, as this target has it now (slice 5b): the
+        // built-in worker's (an edit, or bit's) or a custom worker's own. Its tools are the
+        // worker role's whatever it says (`@bit/prompts`' role list).
+        const opening = yield* Effect.result(
+          Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              workerOpeningText(store, input.targetId, worker.definitionId),
+            ),
+          ),
+        );
+        if (opening._tag === "Failure") return yield* refuse(opening.failure);
 
         // The operator's explicit pick, else the chain worker's pill, else the intent's old
         // suggestion and the server's default (`chooseHarness`).
@@ -2288,26 +2315,34 @@ const make = Effect.fnUntraced(function* (options?: {
 
         const task =
           start.handoff === undefined
-            ? workerAttemptMessage(template, {
-                question: claim.question,
-                scopeBlock,
-                continuationNote: start.continuation?.note,
-                earlierAttempts: claim.earlierAttempts,
-              })
-            : handoffMessage(template, {
-                thesis: claim.question,
-                conditions: drafts
-                  .map((draft) => draft.conditions)
-                  .filter((text) => text.trim() !== "")
-                  .join("\n"),
-                attemptNumber: start.handoff.attemptNumber,
-                attemptId: start.handoff.attemptId,
-                outcome: start.handoff.outcome,
-                summary: start.handoff.summary,
-                summaryMissing: start.handoff.summaryMissing,
-                lastRequests: start.handoff.lastRequests,
-                scopeBlock,
-              });
+            ? workerAttemptMessage(
+                template,
+                {
+                  question: claim.question,
+                  scopeBlock,
+                  continuationNote: start.continuation?.note,
+                  earlierAttempts: claim.earlierAttempts,
+                },
+                opening.success,
+              )
+            : handoffMessage(
+                template,
+                {
+                  thesis: claim.question,
+                  conditions: drafts
+                    .map((draft) => draft.conditions)
+                    .filter((text) => text.trim() !== "")
+                    .join("\n"),
+                  attemptNumber: start.handoff.attemptNumber,
+                  attemptId: start.handoff.attemptId,
+                  outcome: start.handoff.outcome,
+                  summary: start.handoff.summary,
+                  summaryMissing: start.handoff.summaryMissing,
+                  lastRequests: start.handoff.lastRequests,
+                  scopeBlock,
+                },
+                opening.success,
+              );
 
         const dispatch: Dispatch = {
           ...input,
@@ -3097,6 +3132,7 @@ const make = Effect.fnUntraced(function* (options?: {
           mode: { _tag: "continue", index: input.workerIndex },
           handoff,
           resumedFrom: input.fromAttemptId,
+          definitionId: input.definitionId,
         },
       ),
     );

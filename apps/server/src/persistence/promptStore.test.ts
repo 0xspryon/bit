@@ -443,6 +443,7 @@ describe("where a text comes from (A10 T2)", () => {
           defaults: false,
           defaultsSaved: true,
           goals: 0,
+          intents: 0,
         });
       }),
     );

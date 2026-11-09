@@ -1098,6 +1098,11 @@ export interface RoundPromotionInput {
   readonly needsApproval: boolean;
   readonly approvalReason: string | null;
   readonly workerStages: readonly number[];
+  /**
+   * The worker definition its workers run as (goal-loop slice 5b), checked by the caller
+   * against the target's active worker definitions. Absent: the round's default worker's.
+   */
+  readonly workerDefinition?: string | undefined;
 }
 
 /** What closing a draft needs. */
@@ -4558,7 +4563,9 @@ const makeStore = Effect.fnUntraced(function* () {
         if (workers.some((worker) => worker.stage === number)) continue;
         workers.push({
           definitionId:
-            chain?.defaultWorker.definitionId ?? WORKER_DEFINITION_ID,
+            promotion.workerDefinition ??
+            chain?.defaultWorker.definitionId ??
+            WORKER_DEFINITION_ID,
           pill:
             stage.ran === null
               ? stage.requested
@@ -4573,7 +4580,8 @@ const makeStore = Effect.fnUntraced(function* () {
       }
       if (workers.length === 0 && chain !== undefined)
         workers.push({
-          definitionId: chain.defaultWorker.definitionId,
+          definitionId:
+            promotion.workerDefinition ?? chain.defaultWorker.definitionId,
           pill: chain.defaultWorker.pill,
           from: "default",
           stage: null,

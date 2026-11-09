@@ -1304,3 +1304,111 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
     expect(atPlanner.status).toBe(401);
   });
 });
+
+/* ── Custom workers (goal-loop slice 5b) ─────────────────────────────────────── */
+
+describe("the main agent names a worker definition", () => {
+  test("list_harnesses lists the active worker definitions; add_intent takes one, and refuses an archived or unknown one", async () => {
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.gen(function* () {
+          const parts = (text: string) => ({
+            description: { value: text, basedOnRevision: null },
+            opening: {
+              value: [{ kind: "text" as const, text }],
+              basedOnRevision: null,
+            },
+            followUp: null,
+            resume: null,
+          });
+          yield* store.saveDefinitionEdit(
+            TARGET,
+            "worker-race",
+            "worker",
+            parts("Sends each request twice at once."),
+            0,
+          );
+          const old = yield* store.saveDefinitionEdit(
+            TARGET,
+            "worker-old",
+            "worker",
+            parts("An earlier race worker."),
+            0,
+          );
+          yield* store.setDefinitionArchived(
+            TARGET,
+            "worker-old",
+            true,
+            old.version,
+          );
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const listed = await callPlanner("list_harnesses", {}, chainRoundToken);
+    expect(listed.isError).toBe(false);
+    expect(listed.data["worker_definitions"]).toEqual([
+      {
+        id: "worker",
+        description:
+          "Runs one intent against the target and records what it observed.",
+        built_in: true,
+      },
+      {
+        id: "worker-race",
+        description: "Sends each request twice at once.",
+        built_in: false,
+      },
+    ]);
+
+    for (const [name, words] of [
+      ["worker-old", "is archived"],
+      ["worker-nobody-made", "is not a worker definition this target has"],
+      ["challenger", "is not a worker definition this target has"],
+    ] as const) {
+      const refused = await callPlanner(
+        "add_intent",
+        {
+          operation_id: `op-definition-${name}`,
+          question: `Run as ${name}?`,
+          anchor_observation_ids: [],
+          addresses_dimension: null,
+          worker_definition: name,
+        },
+        chainRoundToken,
+      );
+      expect([name, refused.isError, refused.data["reason"]]).toEqual([
+        name,
+        true,
+        "worker_definition",
+      ]);
+      expect(String(refused.data["detail"])).toContain(words);
+    }
+
+    const added = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-definition-race",
+        question: "Does a coupon apply twice when both requests race?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        worker_definition: "worker-race",
+      },
+      chainRoundToken,
+    );
+    expect(added.isError).toBe(false);
+    const stored = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intent(String(added.data["intent_id"])),
+      ),
+    );
+    // The goal's default worker's pill, run as the definition the main agent named.
+    expect(stored?.workers).toEqual([
+      {
+        definitionId: "worker-race",
+        pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+        from: "default",
+        stage: null,
+      },
+    ]);
+  });
+});

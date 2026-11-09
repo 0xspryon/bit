@@ -110,6 +110,8 @@
       goalAgent: showGoalAgent,
       // The chain as saved: an archived challenger may stay, never be added (fix 1, L3).
       storedChain: settings.plannerChain.map((agent) => agent.definitionId),
+      // The default worker as saved: an archived one may stay, never be chosen (slice 5b).
+      storedDefaultWorker: settings.defaultWorker.definitionId,
     }),
   );
   let problems = $derived(check.problems);

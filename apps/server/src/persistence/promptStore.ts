@@ -163,6 +163,24 @@ export interface DefinitionUse {
   readonly defaultsSaved: boolean;
   /** Running and paused goals. */
   readonly goals: number;
+  /**
+   * Open and claimed intents whose chain names it (goal-loop slice 5b): the main agent's
+   * workers or the operator's suggested ones. Only a worker is ever named there.
+   */
+  readonly intents: number;
+}
+
+/** An open or claimed intent whose chain names a definition (goal-loop slice 5b). */
+export interface IntentNaming {
+  readonly intent_id: string;
+  readonly goal_id: string;
+  readonly goal_title: string | null;
+  readonly question: string;
+  readonly status: string;
+  /** The main agent's workers, JSON (`IntentWorker[]`), or null. */
+  readonly workers: string | null;
+  /** The operator's suggested workers, JSON, or null. */
+  readonly suggested_workers: string | null;
 }
 
 /** A row read into its parts, each decoded on its own; any part that fails marks the row. */
@@ -574,12 +592,43 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
               ), 0) AS names
             FROM goal_defaults WHERE target_id = ${targetId}`,
       );
+      const intents = yield* query(
+        sql<{ count: number }>`SELECT count(*) AS count FROM intents
+            WHERE target_id = ${targetId} AND status IN ('open', 'claimed')
+              AND (EXISTS (SELECT 1 FROM json_each(coalesce(workers, '[]')) AS link
+                           WHERE json_extract(link.value, '$.definitionId') = ${definitionId})
+                OR EXISTS (SELECT 1 FROM json_each(coalesce(suggested_workers, '[]')) AS link
+                           WHERE json_extract(link.value, '$.definitionId') = ${definitionId}))`,
+      );
       return {
         defaults: (defaults[0]?.names ?? 0) > 0,
         defaultsSaved: (defaults[0]?.saved ?? 0) > 0,
         goals: goals[0]?.count ?? 0,
+        intents: intents[0]?.count ?? 0,
       };
     });
+
+  /**
+   * The open and claimed intents whose chain names a definition (goal-loop slice 5b), for
+   * the archive dialog's "used by": oldest first.
+   */
+  const intentsNaming = (
+    targetId: string,
+    definitionId: string,
+  ): Effect.Effect<readonly IntentNaming[], DatabaseError> =>
+    query(
+      sql<IntentNaming>`SELECT intents.id AS intent_id, intents.goal_id AS goal_id,
+            goals.title AS goal_title, intents.question AS question,
+            intents.status AS status, intents.workers AS workers,
+            intents.suggested_workers AS suggested_workers
+          FROM intents LEFT JOIN goals ON goals.id = intents.goal_id
+          WHERE intents.target_id = ${targetId} AND intents.status IN ('open', 'claimed')
+            AND (EXISTS (SELECT 1 FROM json_each(coalesce(intents.workers, '[]')) AS link
+                         WHERE json_extract(link.value, '$.definitionId') = ${definitionId})
+              OR EXISTS (SELECT 1 FROM json_each(coalesce(intents.suggested_workers, '[]')) AS link
+                         WHERE json_extract(link.value, '$.definitionId') = ${definitionId}))
+          ORDER BY intents.created_at, intents.id`,
+    );
 
   return {
     definitionEdits,
@@ -592,6 +641,7 @@ export const makePromptOperations = Effect.fnUntraced(function* () {
     saveBriefEdit,
     resetBriefEdit,
     definitionUse,
+    intentsNaming,
   };
 });
 

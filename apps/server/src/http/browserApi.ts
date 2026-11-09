@@ -96,6 +96,7 @@ import {
   type ScopeView,
   type TargetCounts,
   type TargetSummary,
+  customPrefix,
 } from "@bit/contracts";
 import {
   Context,
@@ -154,7 +155,7 @@ import type { StoredStage } from "../persistence/chainStore";
 import {
   answerQuestionMessage,
   briefRevision,
-  isCustomChallengerId,
+  customRoleOf,
   renderScopeBlock,
 } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
@@ -177,7 +178,8 @@ import {
   definitionUsage,
   isCustom,
   newDefinitionProblems,
-  challengerOpeningText,
+  workerChoiceProblem,
+  customRoleOpeningText,
   draftParts,
   noEdits,
   partsWithout,
@@ -199,6 +201,7 @@ import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
+import { effectiveChain } from "../run/workerChain";
 import { readTranscript } from "../run/transcript";
 import {
   DEFAULT_UPLOAD_LIMITS,
@@ -851,6 +854,15 @@ const checkSettings = (
 const chainIds = (settings: GoalSettings): readonly string[] =>
   settings.plannerChain.map((agent) => agent.definitionId);
 
+/**
+ * What a stored record already names, for a save's check (slices 4a, 5b): an archived
+ * challenger or worker may stay where it already is, and is refused where it would be added.
+ */
+const storedNames = (settings: GoalSettings) => ({
+  storedChain: chainIds(settings),
+  storedDefaultWorker: settings.defaultWorker.definitionId,
+});
+
 /** The store's settings refusals, as the contract's. */
 const settingsRefusal = (targetId: string) =>
   Effect.catchTags({
@@ -1480,7 +1492,7 @@ const fleetHandlers = HttpApiBuilder.group(
       });
     /**
      * A definition this target has: a built-in it may show, or one of its own custom
-     * challengers (goal-loop slice 4a). Anything else is a typed 404.
+     * challengers or workers (goal-loop slices 4a, 5b). Anything else is a typed 404.
      */
     const anyDefinitionOrRefuse = (
       store: ObservationStore["Service"],
@@ -1496,7 +1508,7 @@ const fleetHandlers = HttpApiBuilder.group(
           return { _tag: "custom", edit } as const;
         return yield* new PromptNotFound({
           record: id,
-          detail: `this target has no agent definition '${id}': it is not one bit defines, and no custom challenger of that name was made here`,
+          detail: `this target has no agent definition '${id}': it is not one bit defines, and no custom challenger or worker of that name was made here`,
         });
       });
     const briefOrRefuse = (id: string) => {
@@ -2960,7 +2972,10 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      /** New agent definition: duplicates a challenger into `challenger-<slug>` (A10 T9). */
+      /**
+       * New agent definition: duplicates a challenger into `challenger-<slug>`, or a worker
+       * into `worker-<slug>` (A10 T9; workers since slice 5b).
+       */
       createAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const created = yield* withTargetStore(stores, row.targetId, (store) =>
@@ -2969,22 +2984,23 @@ const fleetHandlers = HttpApiBuilder.group(
             const checked = newDefinitionProblems(payload, edits);
             if (checked._tag === "invalid") {
               return yield* new PromptInvalid({
-                record: `challenger-${payload.slug}`,
+                record: `${customPrefix(payload.role)}${payload.slug}`,
                 problems: checked.problems,
                 detail: checked.problems
                   .map((problem) => problem.message)
                   .join(" "),
               });
             }
-            const opening = yield* challengerOpeningText(
+            const opening = yield* customRoleOpeningText(
               store,
               row.targetId,
+              payload.role,
               payload.copyFrom,
             );
             return yield* store.saveDefinitionEdit(
               row.targetId,
               checked.id,
-              "challenger",
+              payload.role,
               {
                 description: {
                   value: payload.description.trim(),
@@ -3015,7 +3031,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return customDetail(row.targetId, created);
       }),
 
-      /** Archive or restore a custom challenger (A10 T8). Built-ins are refused. */
+      /** Archive or restore a custom challenger or worker (A10 T8). Built-ins are refused. */
       archiveAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const saved = yield* withTargetStore(stores, row.targetId, (store) =>
@@ -3063,6 +3079,12 @@ const fleetHandlers = HttpApiBuilder.group(
             .filter((round) => round.targetId === row.targetId)
             .map((round) => round.goalId),
         );
+        // The intents a worker runs now (slice 5b): an archived worker keeps running there.
+        const runningIntents = new Set(
+          (yield* supervisor.running)
+            .filter((attempt) => attempt.targetId === row.targetId)
+            .map((attempt) => attempt.intentId),
+        );
         const uses = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
             yield* anyDefinitionOrRefuse(
@@ -3075,6 +3097,7 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               params.definitionId,
               running,
+              runningIntents,
             );
           }),
         ).pipe(
@@ -3110,7 +3133,7 @@ const fleetHandlers = HttpApiBuilder.group(
           ),
         );
         if (found._tag === "custom") {
-          // A custom challenger's description and opening are always its own (A10 T3).
+          // A custom's description and opening are always its own (A10 T3).
           const spec = customSpec(found.edit);
           const custom = checkDefinitionDraft(spec, payload);
           if (custom._tag === "invalid") {
@@ -3127,7 +3150,7 @@ const fleetHandlers = HttpApiBuilder.group(
               store.saveDefinitionEdit(
                 row.targetId,
                 spec.id,
-                "challenger",
+                spec.role,
                 customParts(custom),
                 payload.version,
               ),
@@ -3177,10 +3200,11 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       resetAgentDefinition: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        if (isCustomChallengerId(params.definitionId)) {
+        const customOf = customRoleOf(params.definitionId);
+        if (customOf !== undefined) {
           return yield* new PromptNotFound({
             record: params.definitionId,
-            detail: `${params.definitionId} is a custom challenger: it has no built-in text to reset to`,
+            detail: `${params.definitionId} is a custom ${customOf}: it has no built-in text to reset to`,
           });
         }
         const definition = yield* definitionOrRefuse(params.definitionId);
@@ -3307,9 +3331,7 @@ const fleetHandlers = HttpApiBuilder.group(
           payload.settings,
           yield* settingsCatalogue(row.targetId),
           {
-            storedChain: chainIds(
-              storedDefaults?.settings ?? builtInGoalSettings(),
-            ),
+            ...storedNames(storedDefaults?.settings ?? builtInGoalSettings()),
           },
         );
         const saved = yield* keepConflict(
@@ -3360,7 +3382,7 @@ const fleetHandlers = HttpApiBuilder.group(
                 params.goalId,
                 payload.settings,
                 yield* settingsCatalogue(row.targetId),
-                { goalAgent: false, storedChain: chainIds(stored.settings) },
+                { goalAgent: false, ...storedNames(stored.settings) },
               );
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
@@ -3429,7 +3451,7 @@ const fleetHandlers = HttpApiBuilder.group(
                 yield* settingsCatalogue(row.targetId),
                 {
                   goalAgent: false,
-                  storedChain: chainIds(
+                  ...storedNames(
                     storedDefaults?.settings ?? builtInGoalSettings(),
                   ),
                 },
@@ -3861,6 +3883,17 @@ const fleetHandlers = HttpApiBuilder.group(
       suggestWorker: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const why = payload.why?.trim() ?? "";
+        // An active worker definition of this target (slice 5b): an archived one keeps
+        // running where it is, and is never added to a chain.
+        const definitionProblem = workerChoiceProblem(
+          (yield* settingsCatalogue(row.targetId)).definitions,
+          payload.definitionId,
+        );
+        if (definitionProblem !== undefined)
+          return yield* new IntentRefused({
+            reason: "invalid",
+            detail: `${definitionProblem} Nothing was added.`,
+          });
         const suggested = yield* withTargetStore(
           stores,
           row.targetId,
@@ -3926,11 +3959,38 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
       resumeIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        // Another definition for the chain worker (slice 5b): an active worker definition
+        // of this target, or the chain worker's own even when it is archived since.
+        if (payload.definitionId !== undefined) {
+          const definitions = (yield* settingsCatalogue(row.targetId))
+            .definitions;
+          const own = yield* withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              const intent = yield* store.intent(params.intentId);
+              if (intent === undefined) return undefined;
+              const settings = yield* store.goalSettings(intent.goalId);
+              return effectiveChain(intent, settings.settings.defaultWorker)[
+                payload.workerIndex
+              ]?.definitionId;
+            }),
+          ).pipe(Effect.orElseSucceed(() => undefined));
+          const problem = workerChoiceProblem(
+            definitions,
+            payload.definitionId,
+            payload.definitionId === own,
+          );
+          if (problem !== undefined)
+            return yield* new RunRefused({
+              reason: "definition_unavailable",
+              detail: `${problem} Nothing was started.`,
+            });
+        }
         return yield* supervisor.resume({
           targetId: row.targetId,
           intentId: params.intentId,
           fromAttemptId: payload.fromAttemptId,
           workerIndex: payload.workerIndex,
+          definitionId: payload.definitionId,
           workspace: row.workspacePath ?? config.workspaceRoot,
           title: `bit: ${row.name}`,
         });

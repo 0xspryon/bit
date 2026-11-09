@@ -112,7 +112,8 @@ export const historyLine = (
       return {
         at,
         who: "you",
-        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${why === null ? "." : `: ${why}`}`,
+        // A custom worker definition is named (slice 5b); bit's own `worker` is not.
+        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${worker !== undefined && worker.definitionId !== "worker" ? ` (${worker.definitionId})` : ""}${why === null ? "." : `: ${why}`}`,
       };
     }
     case "intent.closed_by_planner": {
