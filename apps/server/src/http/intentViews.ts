@@ -126,7 +126,10 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${text(field(payload, "stopReason")) === null ? "" : ` (“${String(field(payload, "stopReason"))}”)`}. It is open again; Resume in another worker… carries it on.`,
+        text:
+          field(payload, "goalEnded") === true
+            ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
+            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${text(field(payload, "stopReason")) === null ? "" : ` (“${String(field(payload, "stopReason"))}”)`}. It is open again; Resume in another worker… carries it on.`,
       };
     case "intent.chain.no_result":
       return {

@@ -544,6 +544,12 @@ interface Supervised extends RunningAttempt {
   ending: boolean;
   /** Set under {@link lock} when a steer was delivered: the run waits for its turn too. */
   steered: boolean;
+  /**
+   * Set by Stop worker… once the turn is over and its handoff summary is being taken (fix 1,
+   * H1): the interrupted handoff records the summary as missing ("stopped by the operator")
+   * and the chain pauses, rather than leaving the chain to the next start's sweep.
+   */
+  handoffStopped: boolean;
 }
 
 /**
@@ -916,12 +922,9 @@ const make = Effect.fnUntraced(function* (options?: {
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
   /**
-   * The worker chains' own fibers (goal-loop slice 5a): one per chain step — a handoff
-   * summary being taken, the next worker being started, the sessions of a completed intent
-   * being ended. Keyed by a fresh id, and serialised per intent by {@link chainLocks}.
+   * One lock per intent, so its chain steps never overlap: the step that follows a
+   * settlement (in the attempt's own fiber) and the startup sweep's.
    */
-  const chainFibers = yield* FiberMap.make<string, void, unknown>();
-  const forkChain = yield* FiberMap.runtime(chainFibers)<never>();
   const chainLocks = new Map<string, Semaphore.Semaphore>();
   const chainLock = (intentId: string): Semaphore.Semaphore => {
     const held = chainLocks.get(intentId);
@@ -1011,10 +1014,18 @@ const make = Effect.fnUntraced(function* (options?: {
   const workspaceClaim = (
     workspace: string,
     claim: { readonly attemptId: string; readonly targetId: string },
+    /**
+     * The chain attempt handing the folder on to its next worker (fix 1, H1): the claim
+     * passes from it to the new attempt without the folder ever being free in between.
+     */
+    inheritFrom?: string | undefined,
   ): Effect.Effect<RunRefused | undefined> =>
     Effect.sync(() => {
       const held = claimedWorkspaces.get(workspace);
-      if (held !== undefined) {
+      if (
+        held !== undefined &&
+        (inheritFrom === undefined || held.attemptId !== inheritFrom)
+      ) {
         return new RunRefused({
           reason: "workspace_busy",
           detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: OpenCode registers its MCP endpoint per folder, so a second worker there could record an observation under the wrong attempt. Stop that run, or wait for it to settle, and start this one after.`,
@@ -1584,9 +1595,16 @@ const make = Effect.fnUntraced(function* (options?: {
         reason: `the harness refused the summary request: ${prompted.failure.message}`,
       };
     }
+    // The summary turn is narrated like the attempt's own (fix 1, H1): it is watched, not
+    // run in the dark.
+    const narrator = yield* Effect.forkChild(
+      narrateSession(attempt.target_id, attempt.id, sessionId, {
+        narrated: undefined,
+      }).pipe(Effect.provideService(AgentHarness, held.harness)),
+    );
     const waited = yield* Effect.result(
       Effect.timeout(held.harness.waitForIdle(sessionId), summaryTimeout),
-    );
+    ).pipe(Effect.ensuring(Fiber.interrupt(narrator)));
     if (waited._tag === "Failure") {
       yield* Effect.result(
         Effect.timeout(held.harness.interruptSession(sessionId), askTimeout),
@@ -1700,6 +1718,8 @@ const make = Effect.fnUntraced(function* (options?: {
     // Whether the start was answered: only a run that started drives its chain on. A
     // refused start's claim is the caller's to settle (`begin`).
     let started = false;
+    // Whether the chain step began in this fiber's main flow (see below).
+    let chained = false;
     return Effect.scoped(
       Effect.gen(function* () {
         const opened = yield* Effect.result(startHalf(input, ids));
@@ -1717,9 +1737,15 @@ const make = Effect.fnUntraced(function* (options?: {
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            supervised.delete(ids.attemptId);
-            yield* activity.end(ids.attemptId);
-            yield* releaseWorkspace(input.workspace, ids.attemptId);
+            // A run that started keeps its folder, its entry here and its activity until
+            // its chain step has taken the handoff summary and ended the session (fix 1,
+            // H1): released at the very end of this fiber, below. One that never started
+            // gives them back now.
+            if (!started) {
+              supervised.delete(ids.attemptId);
+              yield* activity.end(ids.attemptId);
+              yield* releaseWorkspace(input.workspace, ids.attemptId);
+            }
             if (ending._tag === "stopped") {
               const harness = yield* AgentHarness;
               const interrupted = yield* Effect.result(
@@ -1789,6 +1815,7 @@ const make = Effect.fnUntraced(function* (options?: {
           lock: Semaphore.makeUnsafe(1),
           ending: false,
           steered: false,
+          handoffStopped: false,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -1889,16 +1916,79 @@ const make = Effect.fnUntraced(function* (options?: {
         ),
       ),
       Effect.ensuring(releaseUnstarted(input.targetId, ids)),
-      // The chain's next step, once the attempt has settled and its authority is revoked:
-      // forked, so a stop answers as soon as the attempt is settled. Not while this layer
-      // closes: a shutdown's settlements are driven on by the next start's sweep.
-      Effect.ensuring(
-        Effect.suspend(() =>
-          started && !closing
-            ? triggerChain(input.targetId, ids.intentId, {
+      /*
+       * The chain's next step, in this fiber, once the attempt has settled and its
+       * authority is revoked (fix 1, H1). The fiber — and with it the folder claim, the
+       * entry in `running` and Stop worker… — lasts until the step has taken the handoff
+       * summary and ended the session, so no other run can use the folder meanwhile.
+       * Interruptible: a Stop during the summary pauses the chain ({@link pauseAfterStop}).
+       * Not while this layer closes: a shutdown's settlements are driven on by the next
+       * start's sweep, from their stored position.
+       */
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (!started || closing) return Effect.void;
+          chained = true;
+          return chainLock(ids.intentId)
+            .withPermit(
+              chainStep(input.targetId, ids.intentId, {
                 workspace: input.workspace,
                 title: input.title,
-              })
+              }),
+            )
+            .pipe(
+              Effect.onInterrupt(() =>
+                supervised.get(ids.attemptId)?.handoffStopped === true
+                  ? pauseAfterStop(input.targetId, ids.intentId, ids.attemptId)
+                  : Effect.void,
+              ),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logError(
+                      "a worker chain step failed; the intent stays as it is and the next start's sweep tries again",
+                      { intentId: ids.intentId, cause },
+                    ),
+              ),
+            );
+        }),
+      ),
+      // A run stopped (or broken) during its turn never reached the step above: its chain
+      // step runs here, to the end — it asks no summary, so it is short.
+      Effect.ensuring(
+        Effect.suspend(() =>
+          started && !closing && !chained
+            ? chainLock(ids.intentId)
+                .withPermit(
+                  chainStep(input.targetId, ids.intentId, {
+                    workspace: input.workspace,
+                    title: input.title,
+                  }),
+                )
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError(
+                      "a worker chain step failed after a stop; the intent stays as it is and the next start's sweep tries again",
+                      { intentId: ids.intentId, cause },
+                    ),
+                  ),
+                )
+            : Effect.void,
+        ),
+      ),
+      // Last: the folder, the entry and the activity of a run that started.
+      Effect.ensuring(
+        Effect.suspend(() =>
+          started
+            ? Effect.andThen(
+                Effect.sync(() => {
+                  supervised.delete(ids.attemptId);
+                }),
+                Effect.andThen(
+                  activity.end(ids.attemptId),
+                  releaseWorkspace(input.workspace, ids.attemptId),
+                ),
+              )
             : Effect.void,
         ),
       ),
@@ -1927,6 +2017,8 @@ const make = Effect.fnUntraced(function* (options?: {
         | { readonly replacesAttemptId: string; readonly note: string }
         | undefined;
       readonly resumedFrom?: string | undefined;
+      /** The chain attempt whose folder claim this one takes over (fix 1, H1). */
+      readonly inheritWorkspaceFrom?: string | undefined;
     },
   ) {
     const attemptId = identifier.newAttemptId();
@@ -2091,10 +2183,11 @@ const make = Effect.fnUntraced(function* (options?: {
           workerId,
         };
 
-        const busy = yield* workspaceClaim(input.workspace, {
-          attemptId,
-          targetId: input.targetId,
-        });
+        const busy = yield* workspaceClaim(
+          input.workspace,
+          { attemptId, targetId: input.targetId },
+          start.inheritWorkspaceFrom,
+        );
         if (busy !== undefined) return yield* busy;
 
         const gate = yield* Deferred.make<RunStarted, RunRefused>();
@@ -2138,15 +2231,17 @@ const make = Effect.fnUntraced(function* (options?: {
     );
     if (result._tag === "Success") return result.success;
     // A refused start whose attempt row was written holds the claim as a chain attempt; it
-    // drives nothing on (it never started), so the claim goes back here.
+    // drives nothing on (it never started), so the claim goes back here — silently: the
+    // caller says what became of it (the operator's refusal, or the chain's skip or pause),
+    // and a line saying "open again" here was false whenever the chain went on (fix 1, H2).
     yield* Effect.scoped(
       Effect.flatMap(stores.open(input.targetId), (store) =>
         store.endChain({
           intentId: claim.intentId,
           heldBy: attemptId,
           status: "open",
-          kind: "intent.chain.start_refused",
-          payload: { reason: result.failure.detail },
+          kind: undefined,
+          payload: {},
         }),
       ),
     ).pipe(Effect.ignore);
@@ -2155,29 +2250,47 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /* ── The chain's next step (goal-loop slice 5a) ───────────────────────── */
 
-  /** Forks one chain step for an intent, serialised with any other step of it. */
-  const triggerChain = (
+  /**
+   * Stop worker… during a handoff summary (fix 1, H1): the summary is recorded as missing,
+   * the session is ended, and the chain pauses — the intent goes back to open and offers
+   * Resume in another worker…, as any stop does. Uninterruptible: it runs as the stop.
+   */
+  const pauseAfterStop = (
     targetId: string,
     intentId: string,
-    placement: Placement,
+    attemptId: string,
   ): Effect.Effect<void> =>
-    Effect.sync(() => {
-      forkChain(
-        identifier.prefixed("chain"),
-        chainLock(intentId)
-          .withPermit(chainStep(targetId, intentId, placement))
-          .pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.void
-                : Effect.logError(
-                    "a worker chain step failed; the intent stays as it is and the next start's sweep tries again",
-                    { targetId, intentId, cause },
-                  ),
-            ),
-          ),
-      );
-    });
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* stores.open(targetId);
+        yield* store.recordHandoff(attemptId, {
+          state: "missing",
+          summary: null,
+          reason: "stopped by the operator while it wrote it",
+        });
+        const attempt = yield* store.loadAttempt(attemptId, targetId);
+        if (attempt !== undefined) yield* endAttemptSession(attempt);
+        yield* store
+          .endChain({
+            intentId,
+            heldBy: attemptId,
+            status: "open",
+            kind: "intent.chain.paused",
+            payload: {
+              why: "stopped by the operator while it wrote its handoff summary",
+              status: attempt?.status ?? null,
+            },
+          })
+          .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("a stopped handoff could not be recorded", {
+          attemptId,
+          cause,
+        }),
+      ),
+    );
 
   /**
    * What follows an attempt of an intent's chain, once it has settled.
@@ -2387,23 +2500,31 @@ const make = Effect.fnUntraced(function* (options?: {
             mode,
             handoff: next.handoff,
             resumedFrom: next.resumedFrom ?? undefined,
+            inheritWorkspaceFrom: next.heldBy,
           },
         ),
       );
       if (started._tag === "Success") return;
+      const refusal = started.failure;
+      if (!isWorkersOwnFailure(refusal)) {
+        // Nothing about this worker: the folder, the goal, the server. The chain pauses —
+        // never an outcome on the workers that did run (fix 1, H2).
+        yield* pauseChain(store, intent, refusal);
+        return;
+      }
       yield* Effect.logWarning(
         "a chain worker could not start; it is skipped and the next one is tried",
         {
           intentId: intent.intentId,
           index,
-          reason: started.failure.reason,
-          detail: started.failure.detail,
+          reason: refusal.reason,
+          detail: refusal.detail,
         },
       );
       yield* store.recordChainEvent({
         intentId: intent.intentId,
         kind: "intent.worker_skipped",
-        payload: { index, reason: started.failure.detail },
+        payload: { index, reason: refusal.detail },
       });
     }
     const after = yield* store.intent(intent.intentId);
@@ -2413,6 +2534,50 @@ const make = Effect.fnUntraced(function* (options?: {
       after,
       after.status === "claimed" ? after.claimedByAttemptId : null,
     );
+  });
+
+  /**
+   * A chain the next worker could not join for a reason that is not the worker's (fix 1,
+   * H2): the intent goes back to open with the reason in its history, worded from the
+   * goal's state — a paused goal's chain is resumed with Resume in another worker…; an ended
+   * goal's keeps no outcome. While this server stops, nothing is written: the next start's
+   * sweep finds the chain where it is.
+   */
+  const pauseChain = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    refusal: RunRefused,
+  ) {
+    if (closing) return;
+    const current = yield* store.intent(intent.intentId);
+    if (current === undefined) return;
+    if (current.status !== "claimed" && current.status !== "open") return;
+    const goal = yield* store.loadGoal(intent.goalId);
+    const goalStatus = goal?.status ?? "running";
+    const ended = goalStatus !== "running" && goalStatus !== "paused";
+    const why =
+      refusal.reason === "workspace_busy"
+        ? "the folder is busy with another run, so the next worker could not start"
+        : refusal.reason === "goal_not_active"
+          ? ended
+            ? "the goal ended"
+            : "the goal is paused"
+          : `the next worker could not start: ${refusal.detail}`;
+    yield* Effect.logInfo("a worker chain paused", {
+      intentId: intent.intentId,
+      reason: refusal.reason,
+      why,
+    });
+    yield* store
+      .endChain({
+        intentId: intent.intentId,
+        heldBy:
+          current.status === "claimed" ? current.claimedByAttemptId : null,
+        status: "open",
+        kind: "intent.chain.paused",
+        payload: { why, goalEnded: ended, refusal: refusal.reason },
+      })
+      .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
   });
 
   /**
@@ -2745,9 +2910,12 @@ const make = Effect.fnUntraced(function* (options?: {
       });
     }
     const held = supervised.get(attemptId);
+    // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
+    // that, records the summary missing and pauses the chain.
+    if (held !== undefined && held.ending) held.handoffStopped = true;
     // The operator's stop is recorded before the interrupt, so the settlement and the chain
     // after it read it as "Stopped by you": the chain does not advance.
-    if (held !== undefined) {
+    if (held !== undefined && !held.ending) {
       const trimmed = reason?.trim() ?? "";
       yield* Effect.scoped(
         Effect.flatMap(stores.open(held.targetId), (store) =>
@@ -2835,3 +3003,13 @@ const failureOf = (
   }
   return undefined;
 };
+
+/**
+ * Whether a refused start is the worker's own failure (fix 1, H2): its harness is not usable
+ * or did not answer — a refused or unknown model, a session that would not open. Those skip
+ * the worker. Everything else is about the folder, the goal or the server, and pauses the
+ * chain instead.
+ */
+export const isWorkersOwnFailure = (refusal: RunRefused): boolean =>
+  refusal.reason === "harness_not_ready" ||
+  refusal.reason === "harness_unreachable";

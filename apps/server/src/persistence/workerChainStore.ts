@@ -278,7 +278,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     /** The attempt holding the claim, or `null` for an intent its chain left open. */
     readonly heldBy: string | null;
     readonly status: IntentOutcomeStatus | "open";
-    readonly kind: string;
+    /** The history event, or `undefined` for a release the caller words itself. */
+    readonly kind: string | undefined;
     readonly payload: Record<string, unknown>;
   }) {
     const at = yield* Clock.currentTimeMillis;
@@ -305,14 +306,15 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             detail: `intent ${input.intentId} is no longer held by ${input.heldBy === null ? "nothing" : `attempt ${input.heldBy}`}`,
           });
         }
-        yield* event({
-          kind: input.kind,
-          targetId: row.target_id,
-          intentId: input.intentId,
-          operation: "worker_chain",
-          payload: { attemptId: input.heldBy, ...input.payload },
-          at,
-        });
+        if (input.kind !== undefined)
+          yield* event({
+            kind: input.kind,
+            targetId: row.target_id,
+            intentId: input.intentId,
+            operation: "worker_chain",
+            payload: { attemptId: input.heldBy, ...input.payload },
+            at,
+          });
         return { targetId: row.target_id, goalId: row.goal_id };
       }),
     );

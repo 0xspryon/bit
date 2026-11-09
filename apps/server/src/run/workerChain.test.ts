@@ -685,6 +685,178 @@ describe("Stop worker… and Resume in another worker…", () => {
   });
 });
 
+/** Waits until worker 1's handoff summary is being taken. */
+const inHandoff = (world: World, attemptId: string) =>
+  until(
+    () => onStore(world, (store) => store.loadAttempt(attemptId, TARGET)),
+    (row) => row?.handoff_state === "pending",
+  );
+
+describe("the handoff keeps the folder and can be stopped (fix 1, H1)", () => {
+  test("a second run in the same folder during the summary is refused workspace_busy, and the attempt is still listed", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const other = await seed(world, 0, "goal-2");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).summaryHangs = true;
+      await observe(world, started.attemptId, "negative");
+      await release(world, started.harnessSessionId);
+      await inHandoff(world, started.attemptId);
+      const refused = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.start(input(world, other))),
+        ),
+      );
+      expect(refused._tag).toBe("Failure");
+      expect((refused as { failure: { reason: string } }).failure.reason).toBe(
+        "workspace_busy",
+      );
+      const running = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.running),
+      );
+      expect(running.map((entry) => entry.attemptId)).toContain(
+        started.attemptId,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Stop during the summary ends the session, records the summary missing and pauses the chain; the folder is free after", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const other = await seed(world, 0, "goal-2");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).summaryHangs = true;
+      await observe(world, started.attemptId, "negative");
+      await release(world, started.harnessSessionId);
+      await inHandoff(world, started.attemptId);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.stop(started.attemptId, "Taking too long."),
+        ),
+      );
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.handoff_state).toBe("missing");
+      expect(row?.handoff_reason).toContain("stopped by the operator");
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+      const intent = await intentOf(world, intentId);
+      expect(intent?.status).toBe("open");
+      // No second worker: a stop does not advance the chain.
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      // And the folder is free.
+      const next = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.start(input(world, other))),
+        ),
+      );
+      expect(next._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("a worker that cannot start (fix 1, H2)", () => {
+  test("its own failure (a harness this server does not have) skips it, and the chain goes on to its end", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await onStore(world, (store) =>
+        store.suggestWorker(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          intentId,
+          {
+            definitionId: "worker",
+            pill: { harness: "no-such-harness", model: null, thinking: null },
+            from: "operator",
+            stage: null,
+          },
+        ),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_negative");
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      expect(events.map((event) => event.kind)).toContain(
+        "intent.worker_skipped",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  for (const how of ["paused", "ended"] as const) {
+    test(`a goal ${how} during the summary pauses the chain with no outcome, worded from the goal`, async () => {
+      const world = newWorld();
+      try {
+        const intentId = await seed(world, 1);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        world.fake.session(started.harnessSessionId).summaryHangs = true;
+        await observe(world, started.attemptId, "negative");
+        await release(world, started.harnessSessionId);
+        await inHandoff(world, started.attemptId);
+        const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
+        await onStore(world, (store) =>
+          how === "paused"
+            ? store.setGoalPaused(host, "goal-1", true)
+            : store.endGoal(host, {
+                operationId: "op-end",
+                goalId: "goal-1",
+                status: "ended",
+                endedBy: "operator",
+                reason: "",
+              }),
+        );
+        // The summary times out (two seconds in this world), then the next start is refused.
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(done?.status).toBe("open");
+        expect(done?.completedAt).toBeNull();
+        expect(await attemptsOf(world, intentId)).toHaveLength(1);
+        const events = await onStore(world, (store) =>
+          store.intentEvents(intentId),
+        );
+        const paused = events.find(
+          (event) => event.kind === "intent.chain.paused",
+        );
+        expect(JSON.stringify(paused?.payload)).toContain(
+          how === "paused" ? "the goal is paused" : "the goal ended",
+        );
+        expect(events.map((event) => event.kind)).not.toContain(
+          "intent.completed",
+        );
+        expect(events.map((event) => event.kind)).not.toContain(
+          "intent.worker_skipped",
+        );
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+  }
+});
+
 describe("the chain survives a restart", () => {
   test("a settled attempt whose summary was in flight is driven on by the next process", async () => {
     const first = newWorld();
