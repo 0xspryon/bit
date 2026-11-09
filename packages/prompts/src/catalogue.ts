@@ -687,7 +687,8 @@ export const steerMessage = (directive: string): string =>
 const workerOpening = (opening: PromptTemplate | undefined): string =>
   opening === undefined
     ? ""
-    : render(opening, momentSpec(WORKER_DEFINITION_ID, "opening"), NO_VALUES);
+    : // Its own paragraph: a blank line before the brief (slice 5b fix 1, L8).
+      `${render(opening, momentSpec(WORKER_DEFINITION_ID, "opening"), NO_VALUES).replace(/\s+$/, "")}\n`;
 
 /**
  * A worker's first message when it claims an intent: its definition's opening (the target's

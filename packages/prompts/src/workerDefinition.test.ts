@@ -47,7 +47,7 @@ describe("the worker definition's opening", () => {
       ownText,
     );
     expect(splitBitMessage(sent)?.kind).toBe("worker-attempt");
-    expect(untagged(sent)).toBe(`${ownText[0]?.text}\n${untagged(brief)}`);
+    expect(untagged(sent)).toBe(`${ownText[0]?.text}\n\n${untagged(brief)}`);
     // The question is still the last thing said.
     expect(untagged(sent).endsWith("Q?")).toBe(true);
   });
