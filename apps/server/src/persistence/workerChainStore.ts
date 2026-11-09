@@ -257,7 +257,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     function* (attemptId: string, reason: string | null) {
       const at = yield* Clock.currentTimeMillis;
       yield* query(sql`UPDATE attempts
-        SET stopped_at = ${at}, stop_reason = ${reason}
+        SET stopped_at = ${at}, stop_reason = ${reason}, stopped_by = 'operator'
         WHERE id = ${attemptId} AND status = 'running' AND stopped_at IS NULL`);
     },
   );

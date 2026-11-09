@@ -406,11 +406,22 @@ export const IntentAttemptView = Schema.Struct({
   /** The conditions its observations were tested under, joined; empty when it recorded none. */
   conditions: Schema.String,
   handoff: Schema.NullOr(IntentAttemptHandoff),
-  /** Set when the operator stopped it with Stop worker…: the reason is optional. */
+  /**
+   * Set when it was stopped: by the operator with Stop worker… (the reason is optional), or
+   * by a planner round's main agent with `stop_attempt` (slice 6c, H4g: "Stopped by planner",
+   * a two-word reason and the full message it sent the worker).
+   */
   stop: Schema.NullOr(
     Schema.Struct({
       reason: Schema.NullOr(Schema.String),
       at: EpochMillis,
+      /** Who stopped it. Absent on a view from before slice 6c: the operator. */
+      by: Schema.optional(Schema.Literals(["operator", "planner"])),
+      /** The planner's stop message to the worker, in full ("Stop message to the worker"). */
+      message: Schema.optional(Schema.NullOr(Schema.String)),
+      /** The round whose main agent stopped it, and its place in the goal. */
+      roundId: Schema.optional(Schema.NullOr(Schema.String)),
+      roundNumber: Schema.optional(Schema.NullOr(Schema.Int)),
       /**
        * A stop the goal agent asked for and the operator approved (slice 6a fix 4, L5):
        * `reason` is then null, and the agent's own reason is here, for the operator only.
@@ -423,6 +434,11 @@ export const IntentAttemptView = Schema.Struct({
   failure: Schema.NullOr(Schema.String),
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */
   resumedFrom: Schema.NullOr(Schema.String),
+  /**
+   * The goal loop started it by itself (goal-loop slice 6c, automatic dispatch): "Started
+   * automatically". False for Run this intent, Resume and a chain's next worker.
+   */
+  startedAutomatically: Schema.optional(Schema.Boolean),
   /**
    * Why this attempt never ran, when its start failed after its row was written (fix 2,
    * M-1): it is `failed`, and its worker "could not start". `null` for one that ran.

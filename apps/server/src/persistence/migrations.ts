@@ -1760,6 +1760,41 @@ const criticalActionTold = statements(
 );
 
 /**
+ * `0014`: **the loop runs by itself** (goal-loop slice 6c).
+ *
+ * - A round records **what started it**: `started_by` (`plan_next`, `goal_agent`,
+ *   `heartbeat`, `intent_completed`) and, for the last, `started_for` — the intents whose
+ *   outcome started it, as a JSON array. Both null on a round from before: nothing recorded
+ *   why it began, and a guess would be invented provenance.
+ * - A settled round that found nothing new **while work was in flight** neither counts
+ *   toward "End as not met after" nor resets the streak: `nothing_new_in_flight` says so.
+ *   0 on every round before, which counted as they did.
+ * - An attempt the loop **started by itself** is `started_automatically` (automatic
+ *   dispatch). 0 on every attempt before: each was started by the operator or a chain.
+ * - An attempt **a planner round stopped** (`stop_attempt`): `stopped_by` says who stopped
+ *   it, `stop_message` holds the message the main agent sent the worker, `stop_round_id`
+ *   the round, and `stop_message_id` the message's derived id, which makes a retried call
+ *   answer the stop it made rather than stopping twice. Every stop before was the
+ *   operator's, so `stopped_by` is backfilled `operator` where `stopped_at` is set.
+ */
+const autoLoop = statements(
+  `ALTER TABLE planner_rounds ADD COLUMN started_by TEXT
+     CHECK (started_by IS NULL OR started_by IN
+       ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed'))`,
+  `ALTER TABLE planner_rounds ADD COLUMN started_for TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN nothing_new_in_flight INTEGER NOT NULL
+     DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1))`,
+  `ALTER TABLE attempts ADD COLUMN started_automatically INTEGER NOT NULL
+     DEFAULT 0 CHECK (started_automatically IN (0, 1))`,
+  `ALTER TABLE attempts ADD COLUMN stopped_by TEXT
+     CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner'))`,
+  `ALTER TABLE attempts ADD COLUMN stop_message TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stop_round_id TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stop_message_id TEXT`,
+  `UPDATE attempts SET stopped_by = 'operator' WHERE stopped_at IS NOT NULL`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1791,6 +1826,7 @@ export const MIGRATIONS: Record<
   "0011_goal_agent_sessions": goalAgentSessions,
   "0012_critical_action_claims": criticalActionClaims,
   "0013_critical_action_told": criticalActionTold,
+  "0014_auto_loop": autoLoop,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

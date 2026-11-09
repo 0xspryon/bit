@@ -769,6 +769,17 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: `The main agent steered attempt ${text(event.payload, "attemptId")} (intent ${text(event.payload, "intentId")}); the harness took it: ${text(event.payload, "message")}`,
         outcome: null,
       };
+    // A stray worker the round's main agent stopped (slice 6c): an event in the round's
+    // stream, never stage output. Its reason, not its message — the message is on the
+    // attempt ("Stop message to the worker").
+    case "plan.attempt.stopped":
+      return {
+        ...base,
+        kind: "plan.attempt.stopped",
+        headline: "Worker stopped by the planner",
+        body: `The main agent stopped attempt ${text(event.payload, "attemptId")} (intent ${text(event.payload, "intentId")}): ${text(event.payload, "reason")}. ${event.payload !== null && (event.payload as { messageDelivered?: unknown }).messageDelivered === false ? "Its stop message could not be delivered first; " : "Its stop message was delivered first; "}the chain moves on to the next worker with it.`,
+        outcome: null,
+      };
     // A goal paused or resumed, and a save of the target's goal defaults (goal-loop slice
     // 2): records an operator reads, with no item kind of their own, so `record.other`
     // with words rather than the raw kind.

@@ -90,6 +90,7 @@ import {
   type RecordObservationInput,
   type RoundDisposition,
   type RoundStatus,
+  type RoundTrigger,
   RoundSteerState,
   SteerNotDeliveredReason,
 } from "@bit/contracts";
@@ -121,6 +122,11 @@ import {
   makeWorkerChainOperations,
   type WorkerChainOperations,
 } from "./workerChainStore";
+import {
+  isInFlight,
+  makeGoalLoopOperations,
+  type GoalLoopOperations,
+} from "./goalLoopStore";
 import {
   makeGoalSessionOperations,
   type GoalSessionOperations,
@@ -789,6 +795,8 @@ export interface SeedInput {
    * is sent. Absent: the chain worker's, else bit's `worker`.
    */
   readonly definitionId?: string | undefined;
+  /** The goal loop started it by itself (goal-loop slice 6c, automatic dispatch). */
+  readonly startedAutomatically?: boolean | undefined;
 }
 
 /**
@@ -1146,7 +1154,12 @@ export interface OpenRoundInput {
    * The planner notes this round's briefing listed (goal-loop slice 4b): those still
    * waiting become the round's set, in this transaction. Absent takes every note waiting.
    */
-  readonly notes?: readonly string[] | undefined;
+  readonly notes?: readonly string[] | undefined;  /**
+   * What started it (goal-loop slice 6c), and the intents whose outcome did. Absent records
+   * nothing, as a round from before.
+   */
+  readonly startedBy?: RoundTrigger | undefined;
+  readonly startedFor?: readonly string[] | undefined;
 }
 
 /**
@@ -1248,8 +1261,17 @@ export interface StoredRound {
   readonly nothingNew: boolean | null;
   /** Nothing-new rounds in a row, ending with this one. */
   readonly nothingNewStreak: number;
+  /**
+   * It found nothing new while work was in flight (goal-loop slice 6c): it neither counted
+   * nor reset the streak, which {@link nothingNewStreak} carries on.
+   */
+  readonly nothingNewInFlight: boolean;
   /** The graph sequence when it settled. */
   readonly endedAtSequence: number | null;
+  /** What started it (slice 6c), or null for a round from before. */
+  readonly startedBy: RoundTrigger | null;
+  /** The intents whose outcome started it. */
+  readonly startedFor: readonly string[];
 }
 
 /**
@@ -1863,6 +1885,14 @@ const AttemptRow = Schema.Struct({
    * and model: Resume in another worker… may run a chain worker as another definition.
    */
   definition_id: Schema.NullOr(Schema.String),
+  /** The goal loop started it by itself (goal-loop slice 6c, migration 0014): 0 or 1. */
+  started_automatically: Schema.Int,
+  /** Who stopped it (0014): `operator`, `planner`, or null when nobody did. */
+  stopped_by: Schema.NullOr(Schema.String),
+  /** The planner's stop message to the worker (0014), for a planner's stop only. */
+  stop_message: Schema.NullOr(Schema.String),
+  stop_round_id: Schema.NullOr(Schema.String),
+  stop_message_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -1928,7 +1958,32 @@ const RoundRow = Schema.Struct({
   nothing_new: Schema.NullOr(Schema.Int),
   nothing_new_streak: Schema.Int,
   ended_at_sequence: Schema.NullOr(Schema.Int),
+  /** What started it (goal-loop slice 6c, migration 0014); null before. */
+  started_by: Schema.NullOr(
+    Schema.Literals([
+      "plan_next",
+      "goal_agent",
+      "heartbeat",
+      "intent_completed",
+    ] as const satisfies readonly RoundTrigger[]),
+  ),
+  /** The intents whose outcome started it, JSON. */
+  started_for: Schema.NullOr(Schema.String),
+  nothing_new_in_flight: Schema.Int,
 });
+
+/** A round's `started_for`, read leniently: anything but a list of strings is none. */
+const startedForOf = (raw: string | null): readonly string[] => {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+};
 
 /** Derived like {@link attemptColumns}, and for the same reason. */
 const roundColumns = Object.keys(RoundRow.fields).join(", ");
@@ -1949,7 +2004,10 @@ const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
     row.chain === null ? null : Option.getOrNull(decodeRoundChain(row.chain)),
   nothingNew: row.nothing_new === null ? null : row.nothing_new === 1,
   nothingNewStreak: row.nothing_new_streak,
+  nothingNewInFlight: row.nothing_new_in_flight === 1,
   endedAtSequence: row.ended_at_sequence,
+  startedBy: row.started_by,
+  startedFor: startedForOf(row.started_for),
   disposition: row.disposition,
   dispositionRationale: row.disposition_rationale,
   startedAt: row.started_at,
@@ -2411,7 +2469,8 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
-              chain_run, chain_index, worker, resumed_from, definition_id)
+              chain_run, chain_index, worker, resumed_from, definition_id,
+              started_automatically)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -2420,7 +2479,7 @@ const makeStore = Effect.fnUntraced(function* () {
                     'running', ${now}, 0,
                     ${input.chain?.run ?? null}, ${input.chain?.index ?? null},
                     ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
-                    ${definitionId})
+                    ${definitionId}, ${input.startedAutomatically === true ? 1 : 0})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -2443,6 +2502,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 modelOptions,
                 harnessSessionId: input.harnessSessionId,
                 replacesAttemptId: null,
+                startedAutomatically: input.startedAutomatically === true,
               },
               recordedAt: now,
             });
@@ -2654,6 +2714,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const goalSessionOperations = yield* makeGoalSessionOperations({
     appendEvent,
   });
+  /** What the goal loop reads and the planner's stops (`goalLoopStore.ts`, slice 6c). */
+  const goalLoopOperations = yield* makeGoalLoopOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -7057,12 +7119,14 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
               write_fence, harness_session_id, harness_instance_id, provider_id,
               model_id, started_at_sequence, budget, disposition, started_at, ended_at,
-              chain)
+              chain, started_by, started_for)
             VALUES (${input.roundId}, ${input.goalId}, ${host.targetId}, 'running',
                     0, ${input.harnessSessionId}, ${input.harnessInstanceId},
                     ${input.providerId}, ${input.modelId}, ${startedAtSequence},
                     ${input.budget}, NULL, ${now}, NULL,
-                    ${chain === null ? null : encodeRoundChain(chain)})`.pipe(
+                    ${chain === null ? null : encodeRoundChain(chain)},
+                    ${input.startedBy ?? null},
+                    ${input.startedFor === undefined || input.startedFor.length === 0 ? null : JSON.stringify(input.startedFor)})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // The chain is fixed here, with the row: a settings change applies from the next
@@ -7090,6 +7154,8 @@ const makeStore = Effect.fnUntraced(function* () {
               providerId: input.providerId,
               modelId: input.modelId,
               budget: input.budget,
+              startedBy: input.startedBy ?? null,
+              startedFor: input.startedFor ?? [],
               // Provenance, and said to be provenance: see
               // {@link RoundAuthority.startedAtSequence}. A reader must not take it for
               // the state the round saw.
@@ -7232,7 +7298,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Effect.gen(function* () {
       const sequence = yield* sequenceNamed(SEQUENCE_NAME);
       if (before.chain === null)
-        return { nothingNew: null, streak: 0, sequence };
+        return { nothingNew: null, streak: 0, inFlight: false, sequence };
       const drafts = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
             FROM round_drafts WHERE round_id = ${before.id}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
@@ -7249,7 +7315,10 @@ const makeStore = Effect.fnUntraced(function* () {
         before.disposition === "no_useful_next_action" &&
         (drafts[0]?.count ?? 0) === 0 &&
         promoted.added === 0;
-      if (!base) return { nothingNew: false, streak: 0, sequence };
+      if (!base)
+        return { nothingNew: false, streak: 0, inFlight: false, sequence };
+      // The last round that counted (goal-loop slice 6c): a round that found nothing new
+      // while work was in flight is passed over, neither counting nor resetting.
       const previous = yield* sql<{
         nothing_new: number | null;
         nothing_new_streak: number;
@@ -7257,27 +7326,45 @@ const makeStore = Effect.fnUntraced(function* () {
       }>`SELECT nothing_new, nothing_new_streak, ended_at_sequence
             FROM planner_rounds
            WHERE goal_id = ${before.goal_id} AND id <> ${before.id}
-             AND status <> 'running'
+             AND status <> 'running' AND nothing_new_in_flight = 0
              AND (started_at < ${before.started_at}
                   OR (started_at = ${before.started_at} AND id < ${before.id}))
            ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
       const prior = previous[0];
-      if (prior === undefined || prior.nothing_new !== 1)
-        return { nothingNew: true, streak: 1, sequence };
-      const arrived = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+      const arrived =
+        prior === undefined || prior.nothing_new !== 1
+          ? 0
+          : ((yield* sql<{ count: number }>`SELECT COUNT(*) AS count
             FROM observations
             INNER JOIN intents ON intents.id = observations.intent_id
            WHERE intents.goal_id = ${before.goal_id}
              AND observations.sequence > ${prior.ended_at_sequence ?? 0}`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
-      if ((arrived[0]?.count ?? 0) > 0)
-        return { nothingNew: false, streak: 0, sequence };
+              Effect.mapError(asDatabaseError("transaction")),
+            ))[0]?.count ?? 0);
+      // Nothing new, but an attempt runs, writes its handoff, or an open intent waits to
+      // run (decision 2): the round neither counts nor resets. It carries the streak it
+      // found, for the Planner tab to show.
+      const work = yield* goalLoopOperations.workInFlight(before.goal_id);
+      if (isInFlight(work))
+        return {
+          nothingNew: true,
+          streak:
+            prior !== undefined && prior.nothing_new === 1 && arrived === 0
+              ? prior.nothing_new_streak
+              : 0,
+          inFlight: true,
+          sequence,
+        };
+      if (prior === undefined || prior.nothing_new !== 1)
+        return { nothingNew: true, streak: 1, inFlight: false, sequence };
+      if (arrived > 0)
+        return { nothingNew: false, streak: 0, inFlight: false, sequence };
       return {
         nothingNew: true,
         streak: prior.nothing_new_streak + 1,
+        inFlight: false,
         sequence,
       };
     });
@@ -7290,10 +7377,18 @@ const makeStore = Effect.fnUntraced(function* () {
    */
   const finishGoalIfNotMet = (
     before: typeof RoundRow.Type,
-    verdict: { readonly nothingNew: boolean | null; readonly streak: number },
+    verdict: {
+      readonly nothingNew: boolean | null;
+      readonly streak: number;
+      readonly inFlight: boolean;
+    },
   ) =>
     Effect.gen(function* () {
-      if (before.chain === null || verdict.nothingNew !== true)
+      if (
+        before.chain === null ||
+        verdict.nothingNew !== true ||
+        verdict.inFlight
+      )
         return undefined;
       const chain = Option.getOrUndefined(decodeRoundChain(before.chain));
       if (chain === undefined || verdict.streak < chain.endAsNotMetAfter)
@@ -7366,6 +7461,7 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`UPDATE planner_rounds
               SET nothing_new = ${verdict.nothingNew === null ? null : verdict.nothingNew ? 1 : 0},
                   nothing_new_streak = ${verdict.streak},
+                  nothing_new_in_flight = ${verdict.inFlight ? 1 : 0},
                   ended_at_sequence = ${verdict.sequence}
             WHERE id = ${roundId}`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
@@ -7393,6 +7489,7 @@ const makeStore = Effect.fnUntraced(function* () {
               disposition: before.disposition,
               nothingNew: verdict.nothingNew,
               nothingNewStreak: verdict.streak,
+              nothingNewInFlight: verdict.inFlight,
             },
             recordedAt: endedAt,
           });
@@ -10266,6 +10363,7 @@ const makeStore = Effect.fnUntraced(function* () {
     roundNotes: channelOperations.roundNotes,
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
+    ...goalLoopOperations,
     ...goalSessionOperations,
     closeDraft,
     reopenIntent,
@@ -10426,6 +10524,7 @@ export class ObservationStore extends Context.Service<
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &
+    GoalLoopOperations &
     GoalSessionOperations & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice

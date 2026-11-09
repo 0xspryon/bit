@@ -375,6 +375,24 @@ const BIT_PROMPT_REVISION_SALT = entry<string, true>({
   bitOnly: true,
 });
 
+/**
+ * A test seam: the goal loop's heartbeat, in milliseconds (goal-loop slice 6c).
+ *
+ * With "Plan automatically" on, a running goal starts a planner round ten minutes after its
+ * last round ended. Ten minutes is the operator's decision and a constant; this exists only
+ * so a live check can watch a heartbeat round in a minute rather than ten. Unset in every
+ * real run, and — like every entry here — never handed to a harness child.
+ */
+const BIT_ROUND_HEARTBEAT_MS = entry<number, true>({
+  name: "BIT_ROUND_HEARTBEAT_MS",
+  type: positiveInteger,
+  default: 600_000,
+  description:
+    "Test seam: the goal loop's heartbeat in milliseconds (ten minutes). Leave unset.",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -455,6 +473,7 @@ export const CATALOGUE = {
   plannerRoundBudget: PLANNER_ROUND_BUDGET,
   goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
   promptRevisionSalt: BIT_PROMPT_REVISION_SALT,
+  roundHeartbeatMs: BIT_ROUND_HEARTBEAT_MS,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

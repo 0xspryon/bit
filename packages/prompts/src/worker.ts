@@ -155,6 +155,7 @@ export type HandoffAttemptOutcome =
   | "with no result recorded"
   | "in an error"
   | "when the operator stopped it"
+  | "when the planner stopped it"
   | "with its outcome uncertain";
 
 /** What the "Next-worker handoff" brief is built from. */
@@ -200,7 +201,7 @@ export const HANDOFF_BRIEF_SPEC: TemplateSpec = {
       name: "attempt_outcome",
       required: false,
       description:
-        "negative · inconclusive · with no result recorded · in an error · when the operator stopped it · with its outcome uncertain",
+        "negative · inconclusive · with no result recorded · in an error · when the operator stopped it · when the planner stopped it · with its outcome uncertain",
       mock: "inconclusive",
     },
     {
@@ -327,7 +328,24 @@ export const attemptSteerText = (message: string): string =>
     "The planner of this goal is speaking into the attempt you are already working.",
     "Everything you were told at the start still holds: the same intent, the same scope and",
     "the same way of recording what you observe. Take its message into account in the work",
-    "you have left. It cannot stop you; finish your attempt as usual.",
+    "you have left, and finish your attempt as usual.",
+    "",
+    "The planner's message:",
+    "",
+    message,
+  ].join("\n");
+
+/**
+ * The planner's stop message into the attempt it is stopping (goal-loop slice 6c,
+ * `stop_attempt`): bit's framing round the main agent's words. Delivered first, then the
+ * attempt is stopped; the worker has no turn left to act on it, so it says only what
+ * happens next.
+ */
+export const attemptStopText = (reason: string, message: string): string =>
+  [
+    `The planner of this goal is stopping this attempt now (${reason}). Do not start anything`,
+    "new: bit ends your session right after this message. What you recorded stays, and the",
+    "next worker on this intent is given the planner's message below.",
     "",
     "The planner's message:",
     "",

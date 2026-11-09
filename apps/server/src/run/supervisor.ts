@@ -148,6 +148,7 @@ import type { HandoffRecord } from "../persistence/workerChainStore";
 import {
   ROLE_PERMISSIONS,
   attemptSteerMessage,
+  attemptStopMessage,
   goalAgentWorkerMessage,
   handoffMessage,
   renderScopeBlock,
@@ -161,8 +162,13 @@ import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
   AttemptSettlements,
   AttemptSteerRefused,
+  AttemptStopRefused,
+  LoopSignals,
+  announce,
   type AttemptSteerInput,
   type AttemptSteered,
+  type AttemptStopInput,
+  type AttemptStopped,
   type GoalWorkerMessageInput,
 } from "./steering";
 
@@ -366,6 +372,11 @@ export interface RunInput {
   readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
   /** Shown as the session's title in the harness's own UI. */
   readonly title: string;
+  /**
+   * The goal loop started it by itself (goal-loop slice 6c, automatic dispatch): recorded on
+   * the attempt — "Started automatically" — and otherwise exactly Run this intent.
+   */
+  readonly startedAutomatically?: boolean | undefined;
 }
 
 /**
@@ -703,6 +714,22 @@ export class RunSupervisor extends Context.Service<
     readonly resumeChains: (
       targets: readonly ({ readonly targetId: string } & Placement)[],
     ) => Effect.Effect<number>;
+    /**
+     * A planner round's main agent stops a stray worker of its own goal (goal-loop slice 6c,
+     * `stop_attempt`): the stop message is delivered first, if the harness still takes it,
+     * then the stop is recorded — "Stopped by planner", with the reason, the message and the
+     * round — and the attempt is interrupted on the same path as an operator's stop. Its
+     * chain then moves on to the next worker, the stop message as its handoff note.
+     */
+    readonly plannerStop: (
+      input: AttemptStopInput,
+    ) => Effect.Effect<AttemptStopped, AttemptStopRefused>;
+    /**
+     * Every attempt this process holds for a goal, from its start until its chain lets the
+     * folder go (goal-loop slice 6c): what automatic dispatch counts against "Run at most".
+     * A starting attempt counts, and so does one writing its handoff summary.
+     */
+    readonly active: Effect.Effect<readonly ActiveRun[]>;
   }
 >()("bit/run/RunSupervisor") {
   /**
@@ -823,8 +850,24 @@ export class RunSupervisor extends Context.Service<
           }),
         ),
       resumeChains: () => Effect.succeed(0),
+      plannerStop: (input) =>
+        Effect.fail(
+          new AttemptStopRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      active: Effect.succeed([]),
     }),
   );
+}
+
+/** One attempt a goal has in flight in this process (goal-loop slice 6c). */
+export interface ActiveRun {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly intentId: string;
+  readonly attemptId: string;
 }
 
 /**
@@ -925,6 +968,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const credentials = yield* McpCredentials;
   /** Where each settled attempt is announced (slice 6a fix 1), when the process has it. */
   const settlementsHub = yield* Effect.serviceOption(AttemptSettlements);
+  /** The goal loop's signals (slice 6c), when the process runs one. */
+  const signals = yield* Effect.serviceOption(LoopSignals);
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
@@ -965,7 +1010,20 @@ const make = Effect.fnUntraced(function* (options?: {
    * Stop worker… on one still starting, before it is in {@link supervised}, says whose it
    * was rather than answering for nothing.
    */
-  const startingRuns = new Map<string, { readonly targetId: string }>();
+  const startingRuns = new Map<
+    string,
+    {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly intentId: string;
+    }
+  >();
+  /**
+   * A planner's stop waiting for its attempt to settle (slice 6c): answered by the run's
+   * finalizer once the row is settled, so `stop_attempt` answers with the settlement
+   * without waiting out the chain's next start.
+   */
+  const settledAnswers = new Map<string, Deferred.Deferred<string>>();
   /**
    * Why a start was stopped before it ran (5a review 4, L1 and nit 2): the operator's own
    * Stop worker… on it, with the reason they gave, or the chain step it was started from
@@ -1264,6 +1322,7 @@ const make = Effect.fnUntraced(function* (options?: {
             // Its place in the intent's worker chain (goal-loop slice 5a).
             chain: input.chain,
             definitionId: input.definitionId,
+            startedAutomatically: input.startedAutomatically === true,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1725,11 +1784,18 @@ const make = Effect.fnUntraced(function* (options?: {
       attemptNumber: number === 0 ? attempts.length : number,
       worker: attempt.chain_index === null ? null : attempt.chain_index + 1,
       outcome: handoffOutcomeOf(attempt, outcomes),
-      summary: attempt.handoff_summary ?? undefined,
+      // A planner's stop (slice 6c): its message to the stopped worker is the next one's
+      // handoff note, in place of a summary nobody asked for.
+      summary:
+        attempt.stopped_by === "planner" && attempt.stop_message !== null
+          ? plannerStopNote(attempt.stop_reason, attempt.stop_message)
+          : (attempt.handoff_summary ?? undefined),
       summaryMissing:
-        attempt.handoff_summary === null
-          ? (attempt.handoff_reason ?? "none was written")
-          : undefined,
+        attempt.stopped_by === "planner" && attempt.stop_message !== null
+          ? undefined
+          : attempt.handoff_summary === null
+            ? (attempt.handoff_reason ?? "none was written")
+            : undefined,
       lastRequests,
     } satisfies HandoffSource;
   });
@@ -1904,7 +1970,11 @@ const make = Effect.fnUntraced(function* (options?: {
     let chained = false;
     // Why a start that was supervised but never prompted ended, for its answer.
     let startRefusal: RunRefused | undefined;
-    startingRuns.set(ids.attemptId, { targetId: input.targetId });
+    startingRuns.set(ids.attemptId, {
+      targetId: input.targetId,
+      goalId: ids.goalId,
+      intentId: ids.intentId,
+    });
     return Effect.scoped(
       Effect.gen(function* () {
         /*
@@ -1981,6 +2051,9 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
             });
             remember(ids.attemptId, settled);
+            const waitingStop = settledAnswers.get(ids.attemptId);
+            if (waitingStop !== undefined)
+              yield* Deferred.succeed(waitingStop, settled.status);
             // Whoever waits on this attempt running hears it settled (slice 6a fix 1: a
             // critical action about it is withdrawn at once).
             if (Option.isSome(settlementsHub))
@@ -2220,7 +2293,10 @@ const make = Effect.fnUntraced(function* (options?: {
             : Effect.void,
         ),
       ),
-      // Last: the folder, the entry and the activity of a run that started.
+      // Last: the folder, the entry and the activity of a run that started — then the goal
+      // loop hears that a run let its folder go (slice 6c): a dispatch check. Only a run
+      // that started says so, so a refused start is retried on the next check rather than
+      // in a loop.
       Effect.ensuring(
         Effect.suspend(() =>
           started
@@ -2229,8 +2305,18 @@ const make = Effect.fnUntraced(function* (options?: {
                   supervised.delete(ids.attemptId);
                 }),
                 Effect.andThen(
-                  activity.end(ids.attemptId),
-                  releaseWorkspace(input.workspace, ids.attemptId),
+                  Effect.andThen(
+                    activity.end(ids.attemptId),
+                    releaseWorkspace(input.workspace, ids.attemptId),
+                  ),
+                  closing
+                    ? Effect.void
+                    : announce(signals, {
+                        _tag: "runEnded",
+                        targetId: input.targetId,
+                        goalId: ids.goalId,
+                        intentId: ids.intentId,
+                      }),
                 ),
               )
             : Effect.void,
@@ -2739,11 +2825,17 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
+        // 2a. A planner round stopped it (slice 6c): no summary is asked, and the chain
+        //     moves on — to the next worker, which is handed the stop message, or, after the
+        //     last, to the intent's outcome under the usual rules.
+        const plannerStopped =
+          attempt.stopped_at !== null && attempt.stopped_by === "planner";
         // 2. A stop, or an attempt nobody can say finished, does not advance the chain.
         if (
-          attempt.stopped_at !== null ||
-          attempt.status === "interrupted" ||
-          attempt.status === "uncertain"
+          !plannerStopped &&
+          (attempt.stopped_at !== null ||
+            attempt.status === "interrupted" ||
+            attempt.status === "uncertain")
         ) {
           const why =
             attempt.stopped_at !== null
@@ -2771,21 +2863,32 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
-        // 3. The last worker ended.
-        const next = (attempt.chain_index ?? 0) + 1;
-        if (next >= chain.length) {
+        if (plannerStopped && attempt.handoff_state === null) {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
-            reason: "it was the intent's last worker",
+            reason: `stopped by the planner (${attempt.stop_reason ?? "no reason"}); the next worker is given its stop message`,
           });
+        }
+
+        // 3. The last worker ended.
+        const next = (attempt.chain_index ?? 0) + 1;
+        if (next >= chain.length) {
+          if (!plannerStopped)
+            yield* store.recordHandoff(attempt.id, {
+              state: "not_asked",
+              summary: null,
+              reason: "it was the intent's last worker",
+            });
           yield* endAttemptSession(attempt);
           yield* finish(store, intent, attempt.id, attempt.chain_run);
           return;
         }
 
         // 4. The handoff, then the next worker.
-        if (attempt.status === "failed") {
+        if (plannerStopped) {
+          // Recorded above: the stop message is the handoff.
+        } else if (attempt.status === "failed") {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
@@ -3175,6 +3278,14 @@ const make = Effect.fnUntraced(function* (options?: {
     }
     yield* endIntentSessions(store, intent.intentId);
     yield* Effect.logInfo("an intent completed", {
+      intentId: intent.intentId,
+      outcome: status,
+    });
+    // An intent reaching an outcome is a round trigger for its goal's loop (slice 6c).
+    yield* announce(signals, {
+      _tag: "intentCompleted",
+      targetId: intent.targetId,
+      goalId: intent.goalId,
       intentId: intent.intentId,
       outcome: status,
     });
@@ -3670,6 +3781,160 @@ const make = Effect.fnUntraced(function* (options?: {
     } satisfies RunStopped;
   });
 
+  const plannerStop: RunSupervisor["Service"]["plannerStop"] = Effect.fn(
+    "RunSupervisor.plannerStop",
+  )(function* (input) {
+    const held = supervised.get(input.attemptId);
+    if (held === undefined || held.targetId !== input.targetId) {
+      return yield* new AttemptStopRefused({
+        reason: "not_running",
+        detail: `attempt ${input.attemptId} is not running, so there is nothing to stop; nothing was sent or recorded`,
+      });
+    }
+    if (held.goalId !== input.goalId) {
+      return yield* new AttemptStopRefused({
+        reason: "other_goal",
+        detail: `attempt ${input.attemptId} works another goal's intent; a round stops only its own goal's workers, and nothing was sent or recorded`,
+      });
+    }
+    const fiber = yield* FiberMap.get(fibers, input.attemptId);
+    if (Option.isNone(fiber)) {
+      return yield* new AttemptStopRefused({
+        reason: "not_running",
+        detail: `attempt ${input.attemptId} is not running in this process; nothing was sent or recorded`,
+      });
+    }
+    // Under the attempt's lock, like a steer: the stop reaches a run still waiting on its
+    // session, or finds it finishing and is refused.
+    const recorded = yield* held.lock.withPermit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (held.ending || held.stopRequested) {
+            return yield* new AttemptStopRefused({
+              reason: "not_running",
+              detail: `attempt ${input.attemptId} is finishing or already being stopped, so the planner's stop could not reach it; nothing was sent or recorded`,
+            });
+          }
+          const store = yield* stores.open(input.targetId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new AttemptStopRefused({
+                  reason: "not_recorded",
+                  detail: `the target's database could not be opened: ${failure.message}; nothing was stopped`,
+                }),
+            ),
+          );
+          const row = yield* store
+            .loadAttempt(input.attemptId, input.targetId)
+            .pipe(
+              Effect.mapError(
+                (failure) =>
+                  new AttemptStopRefused({
+                    reason: "not_recorded",
+                    detail: `the attempt could not be read: ${failure.message}; nothing was stopped`,
+                  }),
+              ),
+            );
+          if (row !== undefined && row.stopped_at !== null) {
+            return yield* new AttemptStopRefused({
+              reason: "already_stopped",
+              detail: `attempt ${input.attemptId} was already stopped${row.stopped_by === "planner" ? " by the planner" : " by the operator"}; nothing more was sent`,
+            });
+          }
+          // 1. The message first, if the harness still takes it: preemptive, so it lands at
+          //    the worker's next step boundary, right before the stop ends its session.
+          const delivered = yield* Effect.result(
+            held.harness
+              .prompt(
+                held.harnessSessionId,
+                attemptStopMessage(input.reason, input.message),
+                {
+                  _tag: "steer",
+                  urgency: "preemptive",
+                  messageId: input.messageId,
+                },
+              )
+              .pipe(Effect.timeout(askTimeout)),
+          );
+          if (delivered._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a harness would not take a planner's stop message; the attempt is stopped anyway",
+              {
+                attemptId: input.attemptId,
+                detail: String(delivered.failure),
+              },
+            );
+          }
+          // 2. Recorded before the interrupt, so the settlement and the chain after it read
+          //    "Stopped by planner" and move on rather than pause.
+          const at = yield* store
+            .recordPlannerStop({
+              attemptId: input.attemptId,
+              intentId: held.intentId,
+              goalId: input.goalId,
+              targetId: input.targetId,
+              roundId: input.roundId,
+              callerScope: input.callerScope,
+              operationId: input.operationId,
+              messageId: input.messageId,
+              reason: input.reason,
+              message: input.message,
+              messageDelivered: delivered._tag === "Success",
+            })
+            .pipe(
+              Effect.mapError((failure) =>
+                failure._tag === "PlannerStopRefused"
+                  ? new AttemptStopRefused({
+                      reason:
+                        failure.reason === "already_stopped"
+                          ? "already_stopped"
+                          : "not_running",
+                      detail: `${failure.detail}; nothing was stopped`,
+                    })
+                  : new AttemptStopRefused({
+                      reason: "not_recorded",
+                      detail: `the stop could not be recorded: ${failure.message}; nothing was stopped`,
+                    }),
+              ),
+            );
+          return { at, delivered: delivered._tag === "Success" };
+        }),
+      ),
+    );
+    // 3. The stop itself, on the operator's path: the run's fiber is interrupted, its
+    //    session asked to stop, the row settled, the grants revoked — and its chain moves
+    //    on in that fiber. Answered once the row is settled, not once the next worker
+    //    started.
+    const settledAnswer = Deferred.makeUnsafe<string>();
+    settledAnswers.set(input.attemptId, settledAnswer);
+    yield* Effect.forkDetach(Fiber.interrupt(fiber.value));
+    const status = yield* Deferred.await(settledAnswer).pipe(
+      Effect.timeout(askTimeout),
+      Effect.map((settled): string | null => settled),
+      Effect.orElseSucceed(() => null),
+      Effect.ensuring(
+        Effect.sync(() => {
+          settledAnswers.delete(input.attemptId);
+        }),
+      ),
+    );
+    yield* Effect.logInfo("a planner round stopped a worker attempt", {
+      attemptId: input.attemptId,
+      roundId: input.roundId,
+      reason: input.reason,
+      messageDelivered: recorded.delivered,
+      status,
+    });
+    return {
+      attemptId: input.attemptId,
+      intentId: held.intentId,
+      messageId: input.messageId,
+      stoppedAt: recorded.at,
+      messageDelivered: recorded.delivered,
+      status,
+    } satisfies AttemptStopped;
+  });
+
   return RunSupervisor.of({
     start,
     continueAttempt,
@@ -3678,6 +3943,26 @@ const make = Effect.fnUntraced(function* (options?: {
     steer,
     goalMessage,
     resumeChains,
+    plannerStop,
+    active: Effect.sync(() => {
+      const runs = new Map<string, ActiveRun>();
+      for (const held of supervised.values())
+        runs.set(held.attemptId, {
+          targetId: held.targetId,
+          goalId: held.goalId,
+          intentId: held.intentId,
+          attemptId: held.attemptId,
+        });
+      for (const [attemptId, starting] of startingRuns)
+        if (!runs.has(attemptId))
+          runs.set(attemptId, {
+            targetId: starting.targetId,
+            goalId: starting.goalId,
+            intentId: starting.intentId,
+            attemptId,
+          });
+      return [...runs.values()];
+    }),
     running: Effect.sync(() =>
       [...supervised.values()].map((held): RunningAttempt => ({
         attemptId: held.attemptId,
@@ -3689,6 +3974,16 @@ const make = Effect.fnUntraced(function* (options?: {
     ),
   });
 });
+
+/**
+ * The handoff note a planner's stop leaves the next worker (slice 6c): the stop's reason and
+ * the message the main agent wrote, in bit's words round them.
+ */
+export const plannerStopNote = (
+  reason: string | null,
+  message: string,
+): string =>
+  `The planner stopped this attempt${reason === null || reason.trim() === "" ? "" : ` (${reason})`} and left you this note:\n\n${message}`;
 
 /** Why Run or Resume is refused while an intent's chain moves to its next worker. */
 const handoverDetail = (intentId: string): string =>

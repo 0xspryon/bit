@@ -274,6 +274,12 @@ export const LIVE_ITEM_KINDS = [
    * body carries the message, which is the main agent's words.
    */
   "plan.attempt.steered",
+  /**
+   * A running worker attempt the round's main agent stopped with `stop_attempt` (goal-loop
+   * slice 6c): written once the attempt was stopped, under the round. An event in the
+   * round's stream, never stage output; the body names the reason, not the message.
+   */
+  "plan.attempt.stopped",
   "plan.question.asked",
   "plan.question.answered",
   "plan.question.reopened",

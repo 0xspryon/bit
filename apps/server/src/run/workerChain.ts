@@ -54,10 +54,14 @@ export const effectiveChain = (
 
 /** How a settled attempt is told to the next worker (A10 T4's `attempt_outcome`). */
 export const handoffOutcomeOf = (
-  attempt: Pick<AttemptRow, "status" | "stopped_at">,
+  attempt: Pick<AttemptRow, "status" | "stopped_at"> &
+    Partial<Pick<AttemptRow, "stopped_by">>,
   outcomes: readonly string[],
 ): HandoffAttemptOutcome => {
-  if (attempt.stopped_at !== null) return "when the operator stopped it";
+  if (attempt.stopped_at !== null)
+    return attempt.stopped_by === "planner"
+      ? "when the planner stopped it"
+      : "when the operator stopped it";
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
@@ -88,6 +92,9 @@ const BIT_MESSAGE_WORDS: Readonly<Record<BitMessageKind, string>> = {
   // Another worker's instruction: only that one arrived (slice 6a, as for steers).
   "goal-agent-message": "a message from the goal agent",
   "critical-action-answer": "an answer to a goal agent's critical action",
+  // The planner's stop message (slice 6c): a later worker sees that it was stopped and why
+  // on the attempt itself, never the message.
+  "attempt-stop": "a stop message from the planner",
 };
 
 /** The most a handoff brief quotes of the last worker's requests. */

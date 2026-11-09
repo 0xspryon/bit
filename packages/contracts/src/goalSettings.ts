@@ -120,9 +120,13 @@ const GoalSettingsFields = Schema.Struct({
   endAsNotMetAfter: Schema.Finite,
   defaultWorker: WorkerChoice,
   briefing: BriefingSettings,
-  /** Start the next planner round when running intents settle. */
+  /**
+   * The goal loop runs by itself (goal-loop slice 6c): a planner round starts every ten
+   * minutes after the last one ended and when an intent reaches an outcome, and open intents
+   * start their first worker by themselves, at most {@link maxConcurrent} at once.
+   */
   planAutomatically: Schema.Boolean,
-  /** Run at most this many intents at once. */
+  /** Run at most this many of the goal's intents at once, when the loop starts them. */
   maxConcurrent: Schema.Finite,
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
@@ -643,7 +647,7 @@ export const newChallenger = (
  * The built-in defaults: the main agent alone on the server's default harness and model.
  *
  * Every value describes what this build does when nothing is configured: intents arrive
- * `open` (no approval step), nothing plans on its own, and one run goes at a time. Five
+ * `open` (no approval step), the loop plans and runs by itself, and one run goes at a time. Five
  * intents per round is the planner's own default budget (`DEFAULT_ROUND_BUDGET`); two
  * empty rounds in a row is the operator's default for "End as not met".
  *
@@ -667,7 +671,9 @@ export const builtInGoalSettings = (): GoalSettings => ({
     closedIntents: true,
     attemptSummaries: false,
   },
-  planAutomatically: false,
+  // On since goal-loop slice 6c (the operator's decision of 2026-11-09): a new goal runs
+  // its loop by itself. Goals that exist, and a target's saved defaults, keep their value.
+  planAutomatically: true,
   maxConcurrent: 1,
 });
 
