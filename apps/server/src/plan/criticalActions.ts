@@ -1057,15 +1057,34 @@ const make = Effect.fnUntraced(function* () {
             ),
           ),
     ).pipe(
-      // A defect is answered as what the row now says (fix 4, F1): the operator learns the
-      // outcome is uncertain. An interruption is the server stopping, and is passed on.
+      /*
+       * A defect is logged with its cause, then answered as what the row now says (fix 4,
+       * F1; slice 6b carry-over): if `onExit` above recorded the outcome uncertain, the
+       * operator learns that. A row that does not read so — its settle failed, or it was
+       * already settled otherwise — is not covered by the notice, so the defect is passed on
+       * as before. An interruption is the server stopping, and is passed on too.
+       */
       Effect.catchCause((cause) =>
         Cause.hasFails(cause) || Cause.hasInterrupts(cause)
           ? Effect.failCause(cause)
-          : Effect.succeed({
-              questionId: claimed.actionId,
-              settled: "answered" as const,
-              notice: uncertainNotice(kind, worker),
+          : Effect.gen(function* () {
+              yield* Effect.logError(
+                "a claimed critical action's answer died; its row is read to say what happened",
+                { actionId: claimed.actionId, cause },
+              );
+              const row = yield* onStore(claimed.targetId, (store) =>
+                store.criticalAction(claimed.actionId),
+              ).pipe(Effect.orElseSucceed(() => undefined));
+              if (
+                row?.state !== "approved" ||
+                row.outcome?.startsWith("uncertain") !== true
+              )
+                return yield* Effect.failCause(cause);
+              return {
+                questionId: claimed.actionId,
+                settled: "answered" as const,
+                notice: uncertainNotice(kind, worker),
+              };
             }),
       ),
     );

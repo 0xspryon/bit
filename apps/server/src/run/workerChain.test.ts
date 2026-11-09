@@ -147,6 +147,8 @@ const fakeHarness = () => {
     // Approve once can be held between its claim and its record.
     parkPrompt: Deferred.Deferred<void> | undefined;
     promptParked: Deferred.Deferred<void>;
+    // Slice 6b: a goal agent's message to a worker whose delivery dies (a bug in a seam).
+    diePrompt: boolean;
   } = {
     failCreate: false,
     failRegister: false,
@@ -159,6 +161,7 @@ const fakeHarness = () => {
     endParked: Deferred.makeUnsafe<void>(),
     parkPrompt: undefined,
     promptParked: Deferred.makeUnsafe<void>(),
+    diePrompt: false,
   };
   const outage = (operation: string) =>
     new HarnessTransportError({
@@ -242,6 +245,8 @@ const fakeHarness = () => {
             }),
           );
         }
+        if (knobs.diePrompt && text.includes('kind="goal-agent-message"'))
+          return Effect.die(new Error("the delivery seam broke"));
         const take = Effect.sync(() => {
           session(id).prompts.push({ text, delivery });
           return { delivered: true };
@@ -2890,6 +2895,40 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         intentViewsOf(store, intent === undefined ? [] : [intent]),
       ),
     ).then((views) => views[0]);
+
+  test("a delivery that dies after the claim is recorded uncertain, and the answer says so rather than dying (slice 6b, 6a review 5)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "dies-1",
+      });
+      if (asked._tag !== "Success") throw new Error("not asked");
+      const actionId = asked.success.action.actionId;
+      world.fake.knobs.diePrompt = true;
+      const approved = await answer(world, actionId, APPROVE_ONCE);
+      world.fake.knobs.diePrompt = false;
+      // The row reads uncertain, so the notice stands for it.
+      const row = await actionOf(world, actionId);
+      expect(row?.state).toBe("approved");
+      expect(row?.outcome?.startsWith("uncertain")).toBe(true);
+      expect(row?.outcome).toContain("the delivery seam broke");
+      expect(approved._tag).toBe("Success");
+      if (approved._tag === "Success")
+        expect(approved.success.notice).toBe(
+          "bit could not confirm the message reached Worker 1. It may have. Check the worker before approving it again.",
+        );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
 
   test("an approval whose delivery is uncertain is said to the operator: the answer's notice, the card and the history (fix 4, F1)", async () => {
     told.length = 0;
