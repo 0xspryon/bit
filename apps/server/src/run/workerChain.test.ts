@@ -1192,6 +1192,19 @@ describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
         .find((each) => each?.text.startsWith("The chain stopped"));
       expect(line?.text).toContain("could not be reached");
       expect(line?.text).toContain("Resume in another worker");
+      // Worker 2 never ran, so the handoff line does not promise it (fix 2).
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (each) =>
+          intentViewsOf(store, each === undefined ? [] : [each]),
+        ),
+      );
+      const lines = views[0]?.history.map((entry) => entry.text) ?? [];
+      expect(
+        lines.find((entry) => entry.startsWith("Worker 1 ended")),
+      ).not.toContain("the next worker");
+      expect(
+        lines.find((entry) => entry.startsWith("Worker 2 could not start:")),
+      ).toContain("connection refused");
       // Worker 2's row never ran: it is failed, and its history says it could not start.
       const rows = await attemptsOf(world, intentId);
       expect(

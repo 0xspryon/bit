@@ -330,7 +330,10 @@ const intentViewOf = (
      * is the chain stopping, not an attempt starting. Its line then ends at the summary.
      */
     const stoppedAfter = (at: number): boolean => {
-      const nextStart = attempts.find((row) => row.started_at >= at);
+      // A row whose start failed is not a worker that continued (fix 2, M-1).
+      const nextStart = attempts.find(
+        (row) => row.started_at >= at && row.start_refusal === null,
+      );
       const nextStop = events.find(
         (other) =>
           other.recordedAt >= at &&
