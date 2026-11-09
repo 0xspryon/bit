@@ -142,6 +142,7 @@ import {
 import { narratesOnSharedBus, RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GoalConversations } from "./goalConversation";
+import { GoalCriticalActions } from "./criticalActions";
 
 /**
  * The server's ceiling on intents per round. A goal round's limit is its settings'
@@ -636,6 +637,8 @@ const make = Effect.fnUntraced(function* (options?: {
    * that never opens a conversation need not build the service.
    */
   const conversations = yield* Effect.serviceOption(GoalConversations);
+  /** The goal agents' critical actions, withdrawn when the planner finishes a goal. */
+  const criticalActions = yield* Effect.serviceOption(GoalCriticalActions);
 
   /** One entry per running round, owned by this layer's scope. See `run/supervisor.ts`. */
   const fibers = yield* FiberMap.make<string, void, unknown>();
@@ -1416,6 +1419,13 @@ const make = Effect.fnUntraced(function* (options?: {
       (goal._tag === "Success" &&
         goal.success !== undefined &&
         goal.success.endedRoundId === roundId);
+    // Its pending critical actions are withdrawn too (slice 6a fix 1): nothing is sent or
+    // stopped for a goal that has ended.
+    if (finished && Option.isSome(criticalActions))
+      yield* criticalActions.value.withdrawForGoal(
+        input.targetId,
+        input.goalId,
+      );
     if (finished && Option.isSome(conversations)) {
       yield* conversations.value.closeGoal(input.goalId);
       yield* Effect.logInfo(

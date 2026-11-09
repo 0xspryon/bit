@@ -479,8 +479,17 @@ const bitAndOperatorEntries = (
  * the second paragraph of the framing (`criticalActionAnswerMessage`), as bit's line.
  */
 const criticalAnswerLine = (framing: string): string => {
-  const said = framing.split("\n\n")[1]?.trim() ?? "";
-  return said === ""
-    ? "bit told the goal agent what you chose on its critical action."
-    : `bit told the goal agent: ${said}`;
+  const paragraphs = framing.split("\n\n");
+  const said = paragraphs[1]?.trim() ?? "";
+  // The operator's own words, when they answered in them (fix 1), as the framing quoted
+  // them — already neutralised there.
+  const own =
+    paragraphs[2]?.trim() === "The operator's own words:"
+      ? paragraphs.slice(3).join("\n\n").trim()
+      : "";
+  const line =
+    said === ""
+      ? "bit told the goal agent what you chose on its critical action."
+      : `bit told the goal agent: ${said}`;
+  return own === "" ? line : `${line} Your words: “${own}”`;
 };

@@ -147,7 +147,7 @@ import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
-import { WorkerSteering } from "./run/steering";
+import { AttemptSettlements, WorkerSteering } from "./run/steering";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -621,6 +621,16 @@ const withoutHarness = Layer.mergeAll(
  * recovery can reach an implementation to branch on it: the supervisor is handed one
  * `AgentHarness` per run and the recovery adapter one per attempt.
  */
+/**
+ * The goal agents' critical actions (slice 6a), as one layer value: the plan supervisor and
+ * the shared graph both take it, and a layer is memoised by reference, so there is exactly
+ * one instance — one set of permits, one subscriber to settled attempts.
+ */
+const goalCriticalActionsLayer = GoalCriticalActions.layer.pipe(
+  Layer.provide(GoalConversations.layer),
+  Layer.provide(RunSupervisor.layer),
+);
+
 const agent =
   configured.length === 0
     ? Layer.effectDiscard(
@@ -647,6 +657,9 @@ const agent =
         // value as the one merged below, so the build memoises one instance.
         PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
           Layer.provide(GoalConversations.layer),
+          // The same instance as the one merged below: a goal the planner finishes has its
+          // pending critical actions withdrawn (slice 6a fix 1).
+          Layer.provide(goalCriticalActionsLayer),
         ),
         // The goal conversations, in this graph rather than inside the listener's, for the
         // reason the plan supervisor is here: it holds every live goal session and each
@@ -658,10 +671,7 @@ const agent =
         // Critical actions (slice 6a): over this graph's run supervisor and goal
         // conversations, so an Approve once delivers through the supervisor that runs the
         // worker and the answer reaches the session this process holds.
-        GoalCriticalActions.layer.pipe(
-          Layer.provide(GoalConversations.layer),
-          Layer.provide(RunSupervisor.layer),
-        ),
+        goalCriticalActionsLayer,
         // Opens a round from a target and a goal, which is all the goal agent's tool has.
         // `provideMerge` below puts it in this graph's context so it can be handed across
         // the listener's memo-map boundary as a value.
@@ -690,6 +700,9 @@ const agent =
         // writes it, a round's briefing reads it for "Running now". One instance, in this
         // graph, so both supervisors see the same one.
         Layer.provideMerge(WorkerActivity.layer),
+        // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
+        // the critical actions withdraw what waited on it. One hub, so both see it.
+        Layer.provideMerge(AttemptSettlements.layer),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.

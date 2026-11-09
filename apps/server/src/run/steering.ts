@@ -7,7 +7,7 @@
  * endpoints: a cycle. The composition root hands the supervisor's `steer` over as
  * {@link WorkerSteering}.
  */
-import { Context, Schema, type Effect } from "effect";
+import { Context, Effect, Layer, PubSub, Schema } from "effect";
 
 /** A steer into a running attempt (goal-loop slice 5a, decision 4). */
 export interface AttemptSteerInput {
@@ -98,3 +98,31 @@ export class GoalWorkerMessaging extends Context.Service<
     ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
   }
 >()("bit/run/GoalWorkerMessaging") {}
+
+/** One attempt that just settled, as {@link AttemptSettlements} carries it. */
+export interface AttemptSettled {
+  readonly targetId: string;
+  readonly attemptId: string;
+  /** Its terminal status: `succeeded`, `failed`, `interrupted`, `uncertain`. */
+  readonly status: string;
+}
+
+/**
+ * Every attempt this process settles, as it settles (goal-loop slice 6a, fix 1): what lets
+ * a pending critical action about a worker that is no longer running be withdrawn at once.
+ * Its own service, not a call into `plan/`, for {@link WorkerSteering}'s reason: the
+ * critical actions depend on the supervisor, so the supervisor cannot depend on them.
+ */
+export class AttemptSettlements extends Context.Service<
+  AttemptSettlements,
+  {
+    readonly published: PubSub.PubSub<AttemptSettled>;
+  }
+>()("bit/run/AttemptSettlements") {
+  static readonly layer: Layer.Layer<AttemptSettlements> = Layer.effect(
+    AttemptSettlements,
+    Effect.map(PubSub.unbounded<AttemptSettled>(), (published) =>
+      AttemptSettlements.of({ published }),
+    ),
+  );
+}

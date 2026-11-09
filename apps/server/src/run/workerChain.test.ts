@@ -43,6 +43,7 @@ import { roundChainOf } from "../persistence/chainStore";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
+import { AttemptSettlements } from "./steering";
 import { GoalConversations } from "../plan/goalConversation";
 import {
   CriticalActionRefused,
@@ -359,6 +360,8 @@ const newWorld = (root?: string) => {
     Layer.provideMerge(stores),
     Layer.provideMerge(McpCredentials.layer),
     Layer.provideMerge(RunNarrations.layer),
+    // Settled attempts announced (slice 6a fix 1), as the server wires it.
+    Layer.provideMerge(AttemptSettlements.layer),
     Layer.provideMerge(
       Layer.succeed(
         WorkerEndpoints,
@@ -1526,6 +1529,8 @@ describe("message_worker's delivery (slice 6a): deliver, then record, with the s
 describe("critical actions: a critical message waits for Approve once, a stop for the operator's yes", () => {
   /** What bit told each goal-agent session, in order (its bit-only answers). */
   const told: { goalSessionId: string; text: string }[] = [];
+  /** The goal-agent sessions this process holds, as the stub answers `live`. */
+  const held = new Set(["gas_one", "gas_two"]);
   const unused = () => Effect.die(new Error("not used by these tests"));
   /** The goal conversations, as far as critical actions use them: two held sessions. */
   const conversations = Layer.succeed(
@@ -1552,7 +1557,7 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
           };
         }),
       live: (goalSessionId) =>
-        goalSessionId === "gas_one" || goalSessionId === "gas_two"
+        held.has(goalSessionId)
           ? { sessionId: `ses_${goalSessionId}`, model: "m", goalId: "goal-1" }
           : undefined,
       liveForGoal: () => [],
@@ -1571,6 +1576,31 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
   const criticalLayer = GoalCriticalActions.layer.pipe(
     Layer.provide(conversations),
   );
+  /**
+   * One critical-action service for a whole test, beside the world's supervisor: what
+   * hears attempts settle and shares one set of permits across concurrent answers.
+   */
+  const lasting = async (world: World) => {
+    const context = await world.runtime.runPromise(
+      Effect.context<
+        TargetStores | RunSupervisor | RunNarrations | AttemptSettlements
+      >(),
+    );
+    const runtime = ManagedRuntime.make(
+      criticalLayer.pipe(Layer.provide(Layer.succeedContext(context))),
+    );
+    const run = <A, E>(
+      use: (actions: GoalCriticalActions["Service"]) => Effect.Effect<A, E>,
+    ) =>
+      runtime.runPromise(
+        Effect.result(Effect.flatMap(GoalCriticalActions, use)),
+      );
+    // Built now, so it listens before anything settles.
+    await runtime.runPromise(
+      Effect.flatMap(GoalCriticalActions, () => Effect.void),
+    );
+    return { runtime, run };
+  };
   const critical = <A, E>(
     world: World,
     use: (actions: GoalCriticalActions["Service"]) => Effect.Effect<A, E>,
@@ -1924,6 +1954,223 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         "Change account B's memo.",
       ]);
     } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an attempt that settles withdraws its pending action at once, and says so once (fix 1, Q3)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await service.run((actions) =>
+        actions.request({
+          caller: caller("gas_one"),
+          kind: "message",
+          attemptId: started.attemptId,
+          message: "Change account B's memo.",
+          why: "it writes to another account's data",
+          operationId: "op-q3",
+        }),
+      );
+      if (asked._tag !== "Success") throw new Error("not asked");
+      await release(world, started.harnessSessionId);
+      const withdrawn = await until(
+        () =>
+          onStore(world, (store) =>
+            store.criticalAction(asked.success.action.actionId),
+          ),
+        (action) => action?.state === "withdrawn",
+      );
+      expect(withdrawn?.outcome).toContain("attempt settled");
+      expect(
+        (await onStore(world, (store) => store.loadGoal("goal-1")))?.attention
+          .reasons ?? [],
+      ).not.toContain("critical_actions");
+      await until(
+        async () => told.length,
+        (count) => count > 0,
+      );
+      expect(
+        told.filter((each) => each.text.includes("was withdrawn")),
+      ).toHaveLength(1);
+      expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(0);
+    } finally {
+      await service.runtime.dispose();
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the goal ending withdraws its actions; an Approve once after it delivers nothing (fix 1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const ask = (operationId: string) =>
+        service.run((actions) =>
+          actions.request({
+            caller: caller("gas_one"),
+            kind: "message",
+            attemptId: started.attemptId,
+            message: "Change account B's memo.",
+            why: "it writes to another account's data",
+            operationId,
+          }),
+        );
+      const first = await ask("op-end-1");
+      if (first._tag !== "Success") throw new Error("not asked");
+      const withdrawn = await service.run((actions) =>
+        actions.withdrawForGoal(TARGET, "goal-1"),
+      );
+      expect(withdrawn._tag === "Success" && withdrawn.success).toBe(1);
+      // An Approve once after the goal's end: refused, nothing sent.
+      const second = await ask("op-end-2");
+      if (second._tag !== "Success") throw new Error("not asked");
+      await onStore(world, (store) =>
+        store.endGoal(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          {
+            operationId: "op-end-goal",
+            goalId: "goal-1",
+            status: "ended",
+            endedBy: "operator",
+            reason: "enough",
+          },
+        ),
+      );
+      for (const actionId of [
+        first.success.action.actionId,
+        second.success.action.actionId,
+      ]) {
+        const approved = await service.run((actions) =>
+          actions.answer({
+            targetId: TARGET,
+            goalId: "goal-1",
+            actionId,
+            answers: { [CRITICAL_FIELD_KEY]: [APPROVE_ONCE] },
+          }),
+        );
+        expect(approved._tag).toBe("Failure");
+      }
+      expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(0);
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.criticalAction(second.success.action.actionId),
+          )
+        )?.state,
+      ).toBe("withdrawn");
+    } finally {
+      await service.runtime.dispose();
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an answer is never sent into a session this process does not hold: the record keeps it (fix 1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await service.run((actions) =>
+        actions.request({
+          caller: caller("gas_two"),
+          kind: "message",
+          attemptId: started.attemptId,
+          message: "Change account B's memo.",
+          why: "it writes to another account's data",
+          operationId: "op-cold",
+        }),
+      );
+      if (asked._tag !== "Success") throw new Error("not asked");
+      held.delete("gas_two");
+      try {
+        const answered = await service.run((actions) =>
+          actions.answer({
+            targetId: TARGET,
+            goalId: "goal-1",
+            actionId: asked.success.action.actionId,
+            answers: { [CRITICAL_FIELD_KEY]: [READ_ONLY_INSTEAD] },
+          }),
+        );
+        expect(answered._tag).toBe("Success");
+        expect(told).toEqual([]);
+        expect(
+          (
+            await onStore(world, (store) =>
+              store.criticalAction(asked.success.action.actionId),
+            )
+          )?.state,
+        ).toBe("read_only");
+      } finally {
+        held.add("gas_two");
+      }
+    } finally {
+      await service.runtime.dispose();
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an invalid answer racing two Approves sends one message and tells the agent once (fix 1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await service.run((actions) =>
+        actions.request({
+          caller: caller("gas_one"),
+          kind: "message",
+          attemptId: started.attemptId,
+          message: "Change account B's memo.",
+          why: "it writes to another account's data",
+          operationId: "op-race",
+        }),
+      );
+      if (asked._tag !== "Success") throw new Error("not asked");
+      const answer = (choice: readonly string[]) =>
+        service.run((actions) =>
+          actions.answer({
+            targetId: TARGET,
+            goalId: "goal-1",
+            actionId: asked.success.action.actionId,
+            answers: { [CRITICAL_FIELD_KEY]: choice },
+          }),
+        );
+      const outcomes = await Promise.all([
+        answer([]),
+        answer([APPROVE_ONCE]),
+        answer([APPROVE_ONCE]),
+      ]);
+      expect(outcomes.map((outcome) => outcome._tag).sort()).toEqual([
+        "Failure",
+        "Failure",
+        "Success",
+      ]);
+      expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(1);
+      expect(
+        told.filter((each) => each.text.includes("They chose Approve once")),
+      ).toHaveLength(1);
+    } finally {
+      await service.runtime.dispose();
       await world.runtime.dispose();
     }
   });

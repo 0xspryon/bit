@@ -104,6 +104,7 @@ import {
   FiberMap,
   Layer,
   Option,
+  PubSub,
   Redacted,
   Semaphore,
   Stream,
@@ -157,6 +158,7 @@ import { briefText, workerOpeningText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
+  AttemptSettlements,
   AttemptSteerRefused,
   type AttemptSteerInput,
   type AttemptSteered,
@@ -920,6 +922,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const resolver = yield* HarnessResolver;
   const stores = yield* TargetStores;
   const credentials = yield* McpCredentials;
+  /** Where each settled attempt is announced (slice 6a fix 1), when the process has it. */
+  const settlementsHub = yield* Effect.serviceOption(AttemptSettlements);
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
@@ -1974,6 +1978,14 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
             });
             remember(ids.attemptId, settled);
+            // Whoever waits on this attempt running hears it settled (slice 6a fix 1: a
+            // critical action about it is withdrawn at once).
+            if (Option.isSome(settlementsHub))
+              yield* PubSub.publish(settlementsHub.value.published, {
+                targetId: input.targetId,
+                attemptId: ids.attemptId,
+                status: settled.status,
+              });
             if (!started) {
               // Supervised but never prompted (fix 3, F1): a refused prompt, or a stop in the
               // moment before it. The claim goes back, then the start is answered.

@@ -31,13 +31,22 @@
  */
 import {
   QuestionRefused,
+  goalIsOpen,
   type CriticalActionKind,
   type PendingQuestion,
   type QuestionAnswers,
   type QuestionSettled,
 } from "@bit/contracts";
 import { criticalActionAnswerMessage } from "@bit/prompts";
-import { Context, Effect, Layer, Schema, Semaphore } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Option,
+  PubSub,
+  Schema,
+  Semaphore,
+} from "effect";
 
 import { derivedMessageId } from "../harness/messageId";
 import { newCriticalActionId } from "../persistence/identifier";
@@ -46,6 +55,7 @@ import { callerScopeOf, type GoalCaller } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { RunSupervisor } from "../run/supervisor";
+import { AttemptSettlements, type AttemptSettled } from "../run/steering";
 import { GoalConversations } from "./goalConversation";
 import {
   APPROVE_ONCE,
@@ -119,6 +129,14 @@ export class GoalCriticalActions extends Context.Service<
       readonly actionId: string;
       readonly answers: QuestionAnswers;
     }) => Effect.Effect<QuestionSettled, QuestionRefused>;
+    /**
+     * The goal ended (fix 1): every pending critical action of it is withdrawn — the docks
+     * close and nothing is sent or stopped. Answers how many.
+     */
+    readonly withdrawForGoal: (
+      targetId: string,
+      goalId: string,
+    ) => Effect.Effect<number>;
     /** Put away unanswered (Esc, ×): nothing is sent or stopped, and the agent is told. */
     readonly dismiss: (input: {
       readonly targetId: string;
@@ -154,6 +172,7 @@ export class GoalCriticalActions extends Context.Service<
       pendingQuestion: () => Effect.succeed(undefined),
       answer: (input) => Effect.fail(settledRefusal(input.actionId)),
       dismiss: (input) => Effect.fail(settledRefusal(input.actionId)),
+      withdrawForGoal: () => Effect.succeed(0),
     }),
   );
 }
@@ -173,15 +192,37 @@ const make = Effect.fnUntraced(function* () {
   const conversations = yield* GoalConversations;
   const narrations = yield* RunNarrations;
 
-  /** One permit per action, made on demand and dropped once settled. */
-  const permits = new Map<string, Semaphore.Semaphore>();
-  const permitOf = (actionId: string): Semaphore.Semaphore => {
-    const held = permits.get(actionId);
-    if (held !== undefined) return held;
-    const made = Semaphore.makeUnsafe(1);
-    permits.set(actionId, made);
-    return made;
-  };
+  /**
+   * One permit per action, held by every answer, dismissal and withdrawal of it, so two of
+   * them never run at once (fix 1). Reference-counted and dropped at zero: deleting an
+   * entry a waiter still held would let a third caller make a fresh permit and run beside
+   * it — two Approves telling the agent "approved" twice.
+   */
+  const permits = new Map<
+    string,
+    { readonly lock: Semaphore.Semaphore; holders: number }
+  >();
+  const withPermit = <A, E, R>(
+    actionId: string,
+    body: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const held = permits.get(actionId) ?? {
+          lock: Semaphore.makeUnsafe(1),
+          holders: 0,
+        };
+        held.holders += 1;
+        permits.set(actionId, held);
+        return held;
+      }),
+      (held) => Semaphore.withPermit(held.lock)(body),
+      (held) =>
+        Effect.sync(() => {
+          held.holders -= 1;
+          if (held.holders === 0) permits.delete(actionId);
+        }),
+    );
 
   const onStore = <A, E>(
     targetId: string,
@@ -263,34 +304,44 @@ const make = Effect.fnUntraced(function* () {
       });
     });
 
-  /** Tells the session what came of its action: a bit-only message, queued. */
+  /**
+   * Tells the session what came of its action: a bit-only message, queued — **only into a
+   * session this process holds** (fix 1). A dormant or closed session is never reopened by
+   * bit on its own: the answer is dropped, and the action's row (its state and outcome, and
+   * the `intent.critical_action.settled` event) is the record of it.
+   */
   const tell = (
     action: StoredCriticalAction,
     words: string,
     operatorWords?: string,
   ) =>
-    conversations
-      .send({
-        targetId: action.targetId,
-        goalId: action.goalId,
-        goalSessionId: action.goalSessionId,
-        text: criticalActionAnswerMessage({
-          actionId: action.actionId,
-          words,
-          operatorWords,
-        }),
-        urgency: "queued",
-        bitMessage: true,
-      })
-      .pipe(
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.logWarning(
-            "a critical action was settled and its goal-agent session could not be told; the record holds the answer",
-            { actionId: action.actionId, cause },
-          ),
-        ),
-      );
+    conversations.live(action.goalSessionId) === undefined
+      ? Effect.logInfo(
+          "a critical action was settled while its goal-agent session is not held; the session is not reopened to be told, and the record holds the answer",
+          { actionId: action.actionId, goalSessionId: action.goalSessionId },
+        )
+      : conversations
+          .send({
+            targetId: action.targetId,
+            goalId: action.goalId,
+            goalSessionId: action.goalSessionId,
+            text: criticalActionAnswerMessage({
+              actionId: action.actionId,
+              words,
+              operatorWords,
+            }),
+            urgency: "queued",
+            bitMessage: true,
+          })
+          .pipe(
+            Effect.asVoid,
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "a critical action was settled and its goal-agent session could not be told; the record holds the answer",
+                { actionId: action.actionId, cause },
+              ),
+            ),
+          );
 
   const settle = (
     action: StoredCriticalAction,
@@ -469,163 +520,259 @@ const make = Effect.fnUntraced(function* () {
         );
       if (action.state !== "pending")
         return yield* settledRefusal(input.actionId);
+      // An ended goal acts on nothing (fix 1): what its end did not withdraw yet, this does.
+      const goal = yield* onStore(input.targetId, (store) =>
+        store.loadGoal(action.goalId),
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      if (goal === undefined || !goalIsOpen(goal.status)) {
+        yield* settle(
+          action,
+          "withdrawn",
+          "withdrawn: the goal ended before the operator answered; nothing was sent or stopped",
+        ).pipe(Effect.ignore);
+        yield* publish(action, { _tag: "settled", settled: "withdrawn" });
+        return yield* settledRefusal(
+          input.actionId,
+          "This goal has ended, so its critical actions were withdrawn: nothing was sent or stopped.",
+        );
+      }
       return action;
+    });
+
+  /** An attempt's status now, in its row's words. */
+  const attemptStatus = (action: StoredCriticalAction) =>
+    onStore(action.targetId, (store) =>
+      store.loadAttempt(action.attemptId, action.targetId),
+    ).pipe(
+      Effect.map((row) => row?.status ?? "not found"),
+      Effect.orElseSucceed(() => "unknown"),
+    );
+
+  /**
+   * Withdraws every pending critical action about one attempt once it has settled (fix 1,
+   * Q3): the dock closes, Needs your attention clears, and the session gets one bit line
+   * saying nothing was sent or stopped. Under each action's permit, so an answer in flight
+   * finishes first.
+   */
+  const withdrawForAttempt = (settled: AttemptSettled) =>
+    Effect.gen(function* () {
+      const pending = yield* onStore(settled.targetId, (store) =>
+        store.pendingCriticalActions({ targetId: settled.targetId }),
+      ).pipe(Effect.orElseSucceed(() => []));
+      for (const action of pending.filter(
+        (candidate) => candidate.attemptId === settled.attemptId,
+      )) {
+        yield* withPermit(
+          action.actionId,
+          Effect.gen(function* () {
+            const outcome = `withdrawn: the worker's attempt settled (${settled.status}) before the operator answered; nothing was sent or stopped`;
+            const done = yield* settle(action, "withdrawn", outcome).pipe(
+              Effect.orElseSucceed(() => undefined),
+            );
+            if (done === undefined) return;
+            yield* publish(action, { _tag: "settled", settled: "withdrawn" });
+            const place = yield* placeOf(action.targetId, action);
+            yield* tell(
+              action,
+              `Before the operator answered, ${workerWords(place)}'s attempt ended (${settled.status}), so your ${action.kind === "stop" ? "request to stop it" : "critical message"} was withdrawn: nothing was ${action.kind === "stop" ? "stopped" : "sent"}.`,
+            );
+          }),
+        );
+      }
+    });
+
+  // Listen for settled attempts for as long as this service lives.
+  const hub = yield* Effect.serviceOption(AttemptSettlements);
+  if (Option.isSome(hub)) {
+    const subscription = yield* PubSub.subscribe(hub.value.published);
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.flatMap(PubSub.take(subscription), (settled) =>
+          withdrawForAttempt(settled).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "pending critical actions of a settled attempt could not be withdrawn",
+                { attemptId: settled.attemptId, cause },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Withdraws every pending critical action of one goal (fix 1): its end. The docks close;
+   * nothing is sent or stopped, and an answer after it is refused.
+   */
+  const withdrawForGoal: GoalCriticalActions["Service"]["withdrawForGoal"] = (
+    targetId,
+    goalId,
+  ) =>
+    Effect.gen(function* () {
+      const pending = yield* onStore(targetId, (store) =>
+        store.pendingCriticalActions({ goalId }),
+      ).pipe(Effect.orElseSucceed(() => []));
+      for (const action of pending)
+        yield* withPermit(
+          action.actionId,
+          Effect.gen(function* () {
+            const done = yield* settle(
+              action,
+              "withdrawn",
+              "withdrawn: the goal ended before the operator answered; nothing was sent or stopped",
+            ).pipe(Effect.orElseSucceed(() => undefined));
+            if (done !== undefined)
+              yield* publish(action, { _tag: "settled", settled: "withdrawn" });
+          }),
+        );
+      return pending.length;
     });
 
   const answer: GoalCriticalActions["Service"]["answer"] = Effect.fn(
     "GoalCriticalActions.answer",
   )(function* (input) {
-    return yield* permitOf(input.actionId)
-      .withPermit(
-        Effect.gen(function* () {
-          const action = yield* pendingFor(input);
-          const keys = Object.keys(input.answers);
-          const given = (input.answers[CRITICAL_FIELD_KEY] ?? [])
-            .map((value) => value.trim())
-            .filter((value) => value !== "");
-          if (
-            keys.some((key) => key !== CRITICAL_FIELD_KEY) ||
-            given.length !== 1
-          ) {
-            return yield* new QuestionRefused({
+    return yield* withPermit(
+      input.actionId,
+      Effect.gen(function* () {
+        const action = yield* pendingFor(input);
+        const keys = Object.keys(input.answers);
+        const given = (input.answers[CRITICAL_FIELD_KEY] ?? [])
+          .map((value) => value.trim())
+          .filter((value) => value !== "");
+        if (
+          keys.some((key) => key !== CRITICAL_FIELD_KEY) ||
+          given.length !== 1
+        ) {
+          return yield* new QuestionRefused({
+            questionId: input.actionId,
+            reason: "invalid",
+            detail:
+              "A critical action takes one answer: one of its choices, or your own words.",
+          });
+        }
+        const choice = given[0] ?? "";
+        const place = yield* placeOf(action.targetId, action);
+        const worker = workerWords(place);
+
+        if (action.kind === "stop") {
+          if (choice !== STOP_WORKER) {
+            const own = choice === DONT_STOP ? undefined : choice;
+            const settled = yield* settle(
+              action,
+              "denied",
+              own ?? "the operator chose not to stop it",
+            );
+            if (settled === undefined)
+              return yield* settledRefusal(input.actionId);
+            yield* publish(action, { _tag: "settled", settled: "answered" });
+            yield* tell(
+              action,
+              `They did not stop ${worker}: nothing was stopped, and it carries on.`,
+              own,
+            );
+            return {
               questionId: input.actionId,
-              reason: "invalid",
-              detail:
-                "A critical action takes one answer: one of its choices, or your own words.",
-            });
+              settled: "answered" as const,
+            };
           }
-          const choice = given[0] ?? "";
-          const place = yield* placeOf(action.targetId, action);
-          const worker = workerWords(place);
-
-          if (action.kind === "stop") {
-            if (choice !== STOP_WORKER) {
-              const own = choice === DONT_STOP ? undefined : choice;
-              const settled = yield* settle(
-                action,
-                "denied",
-                own ?? "the operator chose not to stop it",
-              );
-              if (settled === undefined)
-                return yield* settledRefusal(input.actionId);
-              yield* publish(action, { _tag: "settled", settled: "answered" });
-              yield* tell(
-                action,
-                `They did not stop ${worker}: nothing was stopped, and it carries on.`,
-                own,
-              );
-              return {
-                questionId: input.actionId,
-                settled: "answered" as const,
-              };
-            }
-            const stopped = yield* Effect.result(
-              supervisor.stop(
-                action.attemptId,
-                goalAgentStopReason(action.why),
-              ),
-            );
-            if (stopped._tag === "Failure") {
-              const why = `${worker} was no longer running (${stopped.failure.detail}), so nothing was stopped`;
-              yield* settle(action, "withdrawn", why);
-              yield* publish(action, { _tag: "settled", settled: "withdrawn" });
-              yield* tell(action, `They chose Stop worker, but ${why}.`);
-              return yield* settledRefusal(
-                input.actionId,
-                `${why}. The request was withdrawn.`,
-              );
-            }
-            yield* settle(
-              action,
-              "approved",
-              `stopped (${stopped.success.status})`,
-            );
-            yield* publish(action, { _tag: "settled", settled: "answered" });
-            yield* tell(
-              action,
-              `They chose Stop worker: ${worker} was stopped, recorded as "${goalAgentStopReason(action.why)}". Its intent goes back to open; only the operator resumes it.`,
-            );
-            return { questionId: input.actionId, settled: "answered" as const };
-          }
-
-          // A message.
-          if (choice === APPROVE_ONCE) {
-            const delivered = yield* Effect.result(
-              supervisor.goalMessage({
-                targetId: action.targetId,
-                goalId: action.goalId,
-                goalSessionId: action.goalSessionId,
-                attemptId: action.attemptId,
-                message: action.message ?? "",
-                why: action.why,
-                actionId: action.actionId,
-                callerScope: action.callerScope,
-                operationId: action.operationId,
-                messageId: derivedMessageId(
-                  action.callerScope,
-                  `${action.operationId}:${action.actionId}`,
-                ),
-              }),
-            );
-            if (delivered._tag === "Failure") {
-              const why = `the message could not reach ${worker} (${delivered.failure.detail})`;
-              yield* settle(action, "withdrawn", why);
-              yield* publish(action, { _tag: "settled", settled: "withdrawn" });
-              yield* tell(
-                action,
-                `They chose Approve once, but ${why}. Nothing was sent.`,
-              );
-              return yield* settledRefusal(
-                input.actionId,
-                `${why}. Nothing was sent, and the request was withdrawn.`,
-              );
-            }
-            yield* settle(action, "approved", "delivered");
-            yield* publish(action, { _tag: "settled", settled: "answered" });
-            yield* tell(
-              action,
-              `They chose Approve once: your message was delivered to ${worker} and recorded on its attempt with their approval. The approval covered that one message; a further critical message asks again.`,
-            );
-            return { questionId: input.actionId, settled: "answered" as const };
-          }
-          const state = choice === READ_ONLY_INSTEAD ? "read_only" : "denied";
-          const own =
-            choice === READ_ONLY_INSTEAD || choice === DENY
-              ? undefined
-              : choice;
-          const settled = yield* settle(
-            action,
-            state,
-            state === "read_only"
-              ? "the operator chose read-only instead"
-              : (own ?? "the operator denied it"),
+          const stopped = yield* Effect.result(
+            supervisor.stop(action.attemptId, goalAgentStopReason(action.why)),
           );
-          if (settled === undefined)
-            return yield* settledRefusal(input.actionId);
+          if (stopped._tag === "Failure") {
+            // The attempt's own state, not the supervisor's restart wording (fix 1).
+            const status = yield* attemptStatus(action);
+            const why = `${worker} was no longer running (its attempt is ${status}), so nothing was stopped`;
+            yield* settle(action, "withdrawn", why);
+            yield* publish(action, { _tag: "settled", settled: "withdrawn" });
+            yield* tell(action, `They chose Stop worker, but ${why}.`);
+            return yield* settledRefusal(
+              input.actionId,
+              `${why}. The request was withdrawn.`,
+            );
+          }
+          yield* settle(
+            action,
+            "approved",
+            `stopped (${stopped.success.status})`,
+          );
           yield* publish(action, { _tag: "settled", settled: "answered" });
           yield* tell(
             action,
-            state === "read_only"
-              ? `They chose Read-only instead: nothing was sent to ${worker}. You must not ask the worker for a write. Ask it for a read only, or tell the operator what reading alone can establish.`
-              : `They did not approve it: nothing was sent to ${worker}. Tell them what you will do instead.`,
-            own,
+            `They chose Stop worker: ${worker} was stopped, recorded as "${goalAgentStopReason(action.why)}". Its intent goes back to open; only the operator resumes it.`,
           );
           return { questionId: input.actionId, settled: "answered" as const };
-        }),
-      )
-      .pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            permits.delete(input.actionId);
-          }),
-        ),
-      );
+        }
+
+        // A message.
+        if (choice === APPROVE_ONCE) {
+          const delivered = yield* Effect.result(
+            supervisor.goalMessage({
+              targetId: action.targetId,
+              goalId: action.goalId,
+              goalSessionId: action.goalSessionId,
+              attemptId: action.attemptId,
+              message: action.message ?? "",
+              why: action.why,
+              actionId: action.actionId,
+              callerScope: action.callerScope,
+              operationId: action.operationId,
+              messageId: derivedMessageId(
+                action.callerScope,
+                `${action.operationId}:${action.actionId}`,
+              ),
+            }),
+          );
+          if (delivered._tag === "Failure") {
+            const why = `the message could not reach ${worker} (${delivered.failure.detail})`;
+            yield* settle(action, "withdrawn", why);
+            yield* publish(action, { _tag: "settled", settled: "withdrawn" });
+            yield* tell(
+              action,
+              `They chose Approve once, but ${why}. Nothing was sent.`,
+            );
+            return yield* settledRefusal(
+              input.actionId,
+              `${why}. Nothing was sent, and the request was withdrawn.`,
+            );
+          }
+          yield* settle(action, "approved", "delivered");
+          yield* publish(action, { _tag: "settled", settled: "answered" });
+          yield* tell(
+            action,
+            `They chose Approve once: your message was delivered to ${worker} and recorded on its attempt with their approval. The approval covered that one message; a further critical message asks again.`,
+          );
+          return { questionId: input.actionId, settled: "answered" as const };
+        }
+        const state = choice === READ_ONLY_INSTEAD ? "read_only" : "denied";
+        const own =
+          choice === READ_ONLY_INSTEAD || choice === DENY ? undefined : choice;
+        const settled = yield* settle(
+          action,
+          state,
+          state === "read_only"
+            ? "the operator chose read-only instead"
+            : (own ?? "the operator denied it"),
+        );
+        if (settled === undefined) return yield* settledRefusal(input.actionId);
+        yield* publish(action, { _tag: "settled", settled: "answered" });
+        yield* tell(
+          action,
+          state === "read_only"
+            ? `They chose Read-only instead: nothing was sent to ${worker}. You must not ask the worker for a write. Ask it for a read only, or tell the operator what reading alone can establish.`
+            : `They did not approve it: nothing was sent to ${worker}. Tell them what you will do instead.`,
+          own,
+        );
+        return { questionId: input.actionId, settled: "answered" as const };
+      }),
+    );
   });
 
   const dismiss: GoalCriticalActions["Service"]["dismiss"] = Effect.fn(
     "GoalCriticalActions.dismiss",
   )(function* (input) {
-    return yield* permitOf(input.actionId).withPermit(
+    return yield* withPermit(
+      input.actionId,
       Effect.gen(function* () {
         const action = yield* pendingFor(input);
         const settled = yield* settle(
@@ -652,6 +799,7 @@ const make = Effect.fnUntraced(function* () {
     pendingQuestion,
     answer,
     dismiss,
+    withdrawForGoal,
   });
 });
 

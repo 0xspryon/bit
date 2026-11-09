@@ -3567,6 +3567,9 @@ const fleetHandlers = HttpApiBuilder.group(
           );
         }
         // Idempotent, never fails, and a goal with no session held here closes nothing.
+        // Its pending critical actions are withdrawn (slice 6a fix 1): nothing is sent or
+        // stopped for an ended goal, and an answer after it is refused.
+        yield* critical.withdrawForGoal(row.targetId, params.goalId);
         yield* conversations.closeGoal(params.goalId);
         return goalView(ended);
       }),
