@@ -3637,7 +3637,9 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
 
   test("a link's session is the one read, and the place carries it", async () => {
     const [app, fake] = await onGoal(() => {}, "gas_2");
-    const read = fake.calls.filter((call) => call.method === "goalConversation");
+    const read = fake.calls.filter(
+      (call) => call.method === "goalConversation",
+    );
     expect(read.at(-1)?.args[3]).toBe("gas_2");
     expect(app.goalChatSession).toBe("gas_2");
     expect(app.goalChatSessionView?.state).toBe("needs_attention");

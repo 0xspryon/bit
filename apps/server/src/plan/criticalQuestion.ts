@@ -24,6 +24,9 @@ export const DONT_STOP = "Don't stop";
 export const isCriticalActionId = (questionId: string): boolean =>
   questionId.startsWith("cra_");
 
+/** How much of the intent's question the dock quotes. */
+export const INTENT_QUOTED_CHARS = 100;
+
 /** "Worker 2", or "attempt 3" for an attempt outside a chain. */
 export const workerWords = (input: {
   readonly workerNumber: number | null;
@@ -42,12 +45,18 @@ export const criticalActionField = (input: {
   readonly attemptNumber: number | null;
 }): QuestionField => {
   const worker = workerWords(input);
-  const intent = input.intentQuestion.trim();
+  // The intent named, not quoted whole: the dock has the message and the reason to show.
+  const question = input.intentQuestion.trim().replace(/\s+/gu, " ");
+  const intent =
+    question.length > INTENT_QUOTED_CHARS
+      ? `${question.slice(0, INTENT_QUOTED_CHARS - 1).trimEnd()}…`
+      : question;
   const on = intent === "" ? "" : ` on “${intent}”`;
   if (input.action.kind === "stop") {
     return {
       key: CRITICAL_FIELD_KEY,
-      header: "Critical action",
+      // The dock tags it Critical action itself (`PendingQuestion.tag`).
+      header: null,
       question: `Stop ${worker}${on}? — ${input.action.why}`,
       kind: "one",
       options: [

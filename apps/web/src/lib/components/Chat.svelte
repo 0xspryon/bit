@@ -44,7 +44,7 @@
    * The separator is rendered whatever the prose did, which is what makes a reloaded
    * conversation still legible — decision 16, and why a refresh degrades rather than blanks.
    */
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
   import ChatItem from "./ChatItem.svelte";
   import ToolRun from "./ToolRun.svelte";
@@ -317,6 +317,15 @@
   $effect(() => {
     if (float && composerResting && composerHeight > 0)
       restHeight = composerHeight;
+  });
+  /*
+   * The resting padding is measured after the first rows are drawn, so a view that was
+   * following is short of the bottom by it once it lands: follow again while pinned.
+   */
+  $effect(() => {
+    const rest = restHeight;
+    if (!float || rest === 0 || list == null) return;
+    if (untrack(() => pinned)) follow();
   });
 
   /** "↓ Latest" (H2c): back to the newest message, following again. */
@@ -717,7 +726,10 @@
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
+    /* Never taller than the log less a strip of it: a long dock scrolls inside. */
+    max-height: calc(100% - 72px);
     padding-top: 10px;
+    overflow-y: auto;
     background: var(--bg-base);
   }
   /* Messages running on under the box dissolve just above its top edge. */

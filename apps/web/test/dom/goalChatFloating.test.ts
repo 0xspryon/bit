@@ -126,9 +126,9 @@ describe("the floating composer (A9 H2c/H2d)", () => {
     expect(geometry.top).toBe(before);
     // The log's bottom padding is the resting height, unchanged by the dock.
     expect(
-      (target.querySelector(".floating-stage") as HTMLElement).style.getPropertyValue(
-        "--rest",
-      ),
+      (
+        target.querySelector(".floating-stage") as HTMLElement
+      ).style.getPropertyValue("--rest"),
     ).toBe(padding);
   });
 });
