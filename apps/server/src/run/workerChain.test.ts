@@ -2790,6 +2790,15 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       expect(
         told.filter((each) => each.text.includes("could not confirm")),
       ).toHaveLength(1);
+      // A stopping server loses a queued tell, so it is not counted as told (fix 4, L1):
+      // the session's resume note names it.
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.criticalActionsUntold("gas_one"),
+          )
+        ).map((each) => each.actionId),
+      ).toContain(actionId);
     } finally {
       await world.runtime.dispose();
     }

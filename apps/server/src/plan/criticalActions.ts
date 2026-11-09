@@ -484,6 +484,12 @@ const make = Effect.fnUntraced(function* () {
           readonly operatorWords?: string | undefined;
         }
       | { readonly outcome: "withdrawn"; readonly because: string },
+    /**
+     * Whether an accepted send counts as told. Not when the server itself is stopping
+     * (fix 4, L1, live): the session takes the message into its queue and the stop loses
+     * it, so the resume note must still name the action.
+     */
+    markTold = true,
   ) =>
     conversations.live(action.goalSessionId) === undefined
       ? Effect.logInfo(
@@ -511,9 +517,11 @@ const make = Effect.fnUntraced(function* () {
         ).pipe(
           // Told (fix 4, L1): the resume note names only what never reached the session.
           Effect.andThen(
-            onStore(action.targetId, (store) =>
-              store.markCriticalActionsTold([action.actionId]),
-            ).pipe(Effect.ignore),
+            markTold
+              ? onStore(action.targetId, (store) =>
+                  store.markCriticalActionsTold([action.actionId]),
+                ).pipe(Effect.ignore)
+              : Effect.void,
           ),
           Effect.asVoid,
           Effect.catchCause((cause) =>
@@ -1029,13 +1037,17 @@ const make = Effect.fnUntraced(function* () {
               { actionId: claimed.actionId, outcome },
             );
             yield* closed(done, "answered");
-            yield* tell(done, {
-              outcome: "answered",
-              said:
-                kind === "approving"
-                  ? `They chose Approve once, but bit could not confirm that your message reached ${worker}: ${why}. It may have; nothing records that it did. Do not send it again without asking.`
-                  : `They chose Stop worker, but bit could not confirm that ${worker} was stopped: ${why}. Read its attempt before you rely on it.`,
-            });
+            yield* tell(
+              done,
+              {
+                outcome: "answered",
+                said:
+                  kind === "approving"
+                    ? `They chose Approve once, but bit could not confirm that your message reached ${worker}: ${why}. It may have; nothing records that it did. Do not send it again without asking.`
+                    : `They chose Stop worker, but bit could not confirm that ${worker} was stopped: ${why}. Read its attempt before you rely on it.`,
+              },
+              !Cause.hasInterrupts(exit.cause),
+            );
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logError(
