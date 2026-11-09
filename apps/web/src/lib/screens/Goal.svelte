@@ -132,6 +132,7 @@
         "panel",
         tab === "settings" && "settings",
         tab === "planner" && "flush",
+        tab === "chat" && "chat",
       ]}
       role="tabpanel"
       aria-labelledby="goal-tab-{tab}"
@@ -139,7 +140,8 @@
       {#if tab === "overview"}
         <GoalOverview {app} />
       {:else if tab === "chat"}
-        <div class="narrow"><GoalAgentChat {app} /></div>
+        <!-- The chat fills the tab; its transcript scrolls under the composer (H2c). -->
+        <div class="narrow chat-column"><GoalAgentChat {app} /></div>
       {:else if tab === "planner"}
         <PlannerTab {app} />
       {:else if tab === "intents"}
@@ -266,6 +268,20 @@
   }
   .narrow {
     max-width: 760px;
+  }
+  /* The Chat tab (slice 6a): its own scroller, the composer floating at its foot. */
+  .panel.chat {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 16px;
+    overflow: hidden;
+  }
+  .chat-column {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    width: 100%;
   }
   .stack {
     display: flex;

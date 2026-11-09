@@ -1658,6 +1658,11 @@ const goalProseFor = (
 /** What the goal conversation is assembled from. */
 export interface GoalChatInput {
   readonly goalId: string;
+  /**
+   * The goal-agent session on screen (slice 6a): only its live items are drawn. Present and
+   * `undefined` is New session, which has none yet; absent draws every one of the goal's.
+   */
+  readonly goalSessionId?: string | undefined;
   /** The target's live feed, in arrival order. Filtered to this goal here. */
   readonly items: readonly LiveItem[];
   readonly conversation: GoalConversationView | undefined;
@@ -1722,8 +1727,15 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
   // V2(chat): the goal chat drops a carry rather than drawing its turn as answered with the
   // next message, as the importer's does; a goal has no Send now yet, so only a replay of
   // two stored messages in a row can carry one here.
+  // One of the goal's several sessions (slice 6a): an item naming none is the goal's first
+  // session's, whose id is the goal's own. No session (New session) shows no live item.
   const mine = input.items.filter(
-    (item) => item.goalId === input.goalId && drawnAsRow(item),
+    (item) =>
+      item.goalId === input.goalId &&
+      (input.goalSessionId === undefined
+        ? !("goalSessionId" in input)
+        : (item.goalSessionId ?? item.goalId) === input.goalSessionId) &&
+      drawnAsRow(item),
   );
   const live = mine.filter((item) => {
     const order = activityOrder(item);
@@ -1868,11 +1880,13 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
 export const usageScope = (
   usage: Pick<
     LiveUsage | LiveConnection,
-    "attemptId" | "roundId" | "goalId" | "importId"
+    "attemptId" | "roundId" | "goalId" | "importId" | "goalSessionId"
   >,
 ): string | undefined => {
   if (usage.roundId !== null) return `round:${usage.roundId}`;
-  if (usage.goalId !== null) return `goal:${usage.goalId}`;
+  // One goal-agent session's (slice 6a); a goal's first session's id is the goal's own.
+  if (usage.goalId !== null)
+    return `goal:${usage.goalSessionId ?? usage.goalId}`;
   // Kept, though no importer pane draws a meter yet: dropping the frame would make the
   // importer's model calls the one agent on a page whose figures vanish unexplained.
   if (usage.importId !== null) return `import:${usage.importId}`;
@@ -1900,7 +1914,8 @@ export const connectionNote = (
 /** The key a pane asks the usage map for. See {@link usageScope}. */
 export const roundUsageScope = (roundId: string): string => `round:${roundId}`;
 /** The key a pane asks the usage map for. See {@link usageScope}. */
-export const goalUsageScope = (goalId: string): string => `goal:${goalId}`;
+export const goalUsageScope = (goalSessionId: string): string =>
+  `goal:${goalSessionId}`;
 
 /**
  * A figure with thousands separators, so 13753 reads as 13,753.

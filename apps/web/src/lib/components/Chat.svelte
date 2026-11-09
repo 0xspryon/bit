@@ -73,6 +73,8 @@
     detail = "",
     empty,
     layout = "panel",
+    floating = false,
+    composerResting = true,
     subagent,
     questionLive,
   }: {
@@ -168,6 +170,20 @@
      * the style block for what each does.
      */
     layout?: "panel" | "thread";
+    /**
+     * The composer floats over the transcript (A9 H2c/H2d, goal-loop slice 6a): it sits on
+     * a solid surface at the bottom of a log that fills the space, the log keeps a bottom
+     * padding equal to the composer's **resting** height, and growing — the question dock,
+     * a draft of several lines — covers more of the log and never moves a message. The view
+     * follows new messages only while it is at the bottom; scrolled up, "↓ Latest" brings it
+     * back. Panel layout only.
+     */
+    floating?: boolean;
+    /**
+     * Whether the composer is at rest now (no dock, a short draft): only a resting height is
+     * taken as the log's bottom padding. Floating only; `true` when absent.
+     */
+    composerResting?: boolean;
     /**
      * Draws a sub-agent's row in place of {@link ChatItem}'s entry (A7-S's cards, E7).
      *
@@ -293,10 +309,30 @@
 
   let anything = $derived(groups.length > 0);
   let thread = $derived(layout === "thread");
+  let float = $derived(floating && !thread);
+
+  /** The composer's height now, and at rest: the log's bottom padding (H2c). */
+  let composerHeight = $state(0);
+  let restHeight = $state(0);
+  $effect(() => {
+    if (float && composerResting && composerHeight > 0)
+      restHeight = composerHeight;
+  });
+
+  /** "↓ Latest" (H2c): back to the newest message, following again. */
+  function toLatest(): void {
+    pinned = true;
+    follow();
+  }
 </script>
 
 <section
-  class={["chat", thread && "thread", thread && !anything && "idle"]}
+  class={[
+    "chat",
+    thread && "thread",
+    thread && !anything && "idle",
+    float && "floating",
+  ]}
   aria-label={label}
 >
   {#if !thread}
@@ -338,6 +374,12 @@
     is what this list is. What it must not do is read the payloads out, which is why every
     tool argument and result is in a collapsed `<details>` inside {@link ChatItem}.
   -->
+  {#if float}
+    <!-- Floating (H2c): the footnote goes above the log, which runs under the composer. -->
+    <p class="footnote">{@render footnote()}</p>
+  {/if}
+
+  <div class={["stage", float && "floating-stage"]} style:--rest="{restHeight}px">
   <ol
     bind:this={list}
     onscroll={trackPinned}
@@ -460,20 +502,43 @@
     <p class="empty" role="status">{empty}</p>
   {/if}
 
+  {#if float}
+    {#if !pinned && anything}
+      <!-- Centred just above the composer, or the dock when it is open (H2c). -->
+      <button
+        type="button"
+        class="latest"
+        style:bottom="{composerHeight + 10}px"
+        onclick={toLatest}>↓ Latest</button
+      >
+    {/if}
+    {#if (!readonly && composer !== undefined) || controls !== undefined}
+      <div class="composer floating-composer" bind:clientHeight={composerHeight}>
+        {#if controls !== undefined}
+          <div class="controls">{@render controls()}</div>
+        {/if}
+        {#if !readonly && composer !== undefined}
+          {@render composer()}
+        {/if}
+      </div>
+    {/if}
+  {/if}
+  </div>
+
   <!--
     Under the composer on a page, where it reads as a footnote to the whole thread; above it
     in a panel, where the composer is the last thing. The same sentence either way, and
     required either way.
   -->
-  {#if !thread}
+  {#if !thread && !float}
     <p class="footnote">{@render footnote()}</p>
   {/if}
 
-  {#if controls !== undefined}
+  {#if controls !== undefined && !float}
     <div class="controls">{@render controls()}</div>
   {/if}
 
-  {#if !readonly && composer !== undefined}
+  {#if !readonly && composer !== undefined && !float}
     <div class="composer">{@render composer()}</div>
   {/if}
 
@@ -605,6 +670,76 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+  }
+  /* Not a box of its own outside the floating layout: the log and composer as before. */
+  .stage {
+    display: contents;
+  }
+
+  /*
+   * ── The floating composer (A9 H2c/H2d, goal-loop slice 6a) ─────────────────────
+   *
+   * The log fills the space and scrolls; the composer sits over its bottom edge on a solid
+   * surface. The log's bottom padding is the composer's resting height, so at the bottom
+   * the last message rests just above the box, and a box that grows — the dock, a long
+   * draft — covers more of the log instead of moving it.
+   */
+  .chat.floating {
+    flex: 1;
+    min-height: 0;
+  }
+  .floating-stage {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .floating .groups {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    padding-bottom: calc(var(--rest, 0px) + 12px);
+  }
+  .floating-composer {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-top: 10px;
+    background: var(--bg-base);
+  }
+  /* Messages running on under the box dissolve just above its top edge. */
+  .floating-composer::before {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    left: 0;
+    height: 24px;
+    background: linear-gradient(to bottom, transparent, var(--bg-base));
+    pointer-events: none;
+  }
+  .latest {
+    position: absolute;
+    left: 50%;
+    z-index: 1;
+    transform: translateX(-50%);
+    padding: 4px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 999px;
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+    font: 500 12px/18px var(--font-sans);
+    cursor: pointer;
+  }
+  .latest:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
   }
 
   /*

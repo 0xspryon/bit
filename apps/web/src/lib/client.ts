@@ -288,6 +288,9 @@ export const REFUSAL_TAGS = new Set([
   // unactionable. Reading the conversation declares no error at all: a conversation nobody
   // has started, and one the harness has deleted, are both a `200` that says which.
   "GoalConversationRefused",
+  // Ending a goal-agent session from the picker (slice 6a): a session the goal does not
+  // record, or a store that would not record the end. A sentence the picker prints.
+  "GoalSessionRefused",
   // A message's files (A6 F9), on the importer's and a goal's message endpoints: a HEIC
   // image, a file over its cap, too many, too much together. Each names the file and the
   // figure, and nothing was stored or sent — the F2 error modal prints it.
@@ -428,6 +431,10 @@ const messageBody = <S extends Schema.Top>(
  * {@link run} for a message that may carry files: the listener's empty `413` becomes a
  * {@link RequestTooLarge} refusal naming what was sent.
  */
+/** The `?session=` of a goal conversation route (slice 6a), or none. */
+const sessionQuery = (goalSessionId: string | undefined) =>
+  goalSessionId === undefined ? {} : { session: goalSessionId };
+
 const runMessage = <A, E>(
   effect: Effect.Effect<A, E, never>,
   files: readonly File[] | undefined,
@@ -1172,10 +1179,61 @@ export const server = {
    * that has not said anything yet (`pending`), and a client that treated an empty list as
    * a fault would report four different facts as one.
    */
-  goalConversation: (baseUrl: string, targetId: string, goalId: string) =>
+  goalConversation: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    /** The goal-agent session (slice 6a); absent: the goal's most recently active one. */
+    goalSessionId?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalConversation({ params: { targetId, goalId } }),
+        api.fleet.goalConversation({
+          params: { targetId, goalId },
+          query: sessionQuery(goalSessionId),
+        }),
+      ),
+    ),
+
+  /** A goal's goal-agent sessions, newest first (slice 6a, A9 H2b). */
+  goalSessions: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSessions({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /** New session (A9 H2b): a fresh goal-agent session opened with this first message. */
+  newGoalSession: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    text: string,
+    files?: readonly File[],
+  ) =>
+    runMessage(
+      Effect.flatMap(messageBody(GoalMessageDraft, { text }, files), (payload) =>
+        Effect.flatMap(client(baseUrl), (api) =>
+          payload instanceof FormData
+            ? api.fleet.newGoalSession({ params: { targetId, goalId }, payload })
+            : api.fleet.newGoalSession({ params: { targetId, goalId }, payload }),
+        ),
+      ),
+      files,
+    ),
+
+  /** Ends one goal-agent session from the picker: its credential is revoked (slice 6a). */
+  endGoalSession: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.endGoalSession({
+          params: { targetId, goalId, goalSessionId },
+        }),
       ),
     ),
 
@@ -1196,6 +1254,8 @@ export const server = {
     urgency?: SteerUrgency,
     /** The files the message carries (A6 U13), in the same request. */
     files?: readonly File[],
+    /** The goal-agent session (slice 6a); absent: the goal's most recently active one. */
+    goalSessionId?: string,
   ) =>
     runMessage(
       Effect.flatMap(
@@ -1209,10 +1269,12 @@ export const server = {
             payload instanceof FormData
               ? api.fleet.sendGoalMessage({
                   params: { targetId, goalId },
+                  query: sessionQuery(goalSessionId),
                   payload,
                 })
               : api.fleet.sendGoalMessage({
                   params: { targetId, goalId },
+                  query: sessionQuery(goalSessionId),
                   payload,
                 }),
           ),
@@ -1226,10 +1288,18 @@ export const server = {
    * A conversation with nothing running, or none held by the server, is a success that
    * says so (`outcome`); a harness that would not acknowledge the stop is a refusal.
    */
-  stopGoalTurn: (baseUrl: string, targetId: string, goalId: string) =>
+  stopGoalTurn: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.stopGoalTurn({ params: { targetId, goalId } }),
+        api.fleet.stopGoalTurn({
+          params: { targetId, goalId },
+          query: sessionQuery(goalSessionId),
+        }),
       ),
     ),
 
@@ -1493,8 +1563,9 @@ export const server = {
     ),
 
   /**
-   * Answer on a planner question: the goal agent is sent the question in the goal chat
-   * (opened if none is), and records the answer the operator confirms. Answers with the turn.
+   * Answer on a planner question: a NEW goal-agent session is opened with the question
+   * (slice 6a), and records the answer the operator confirms. Answers with the turn, whose
+   * `goalSessionId` is the new session's.
    */
   answerPlannerQuestion: (
     baseUrl: string,
@@ -1532,11 +1603,13 @@ export const server = {
     goalId: string,
     questionId: string,
     answers: QuestionAnswers,
+    goalSessionId?: string,
   ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.answerGoalQuestion({
           params: { targetId, goalId, questionId },
+          query: sessionQuery(goalSessionId),
           payload: { answers },
         }),
       ),
@@ -1548,11 +1621,13 @@ export const server = {
     targetId: string,
     goalId: string,
     questionId: string,
+    goalSessionId?: string,
   ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.dismissGoalQuestion({
           params: { targetId, goalId, questionId },
+          query: sessionQuery(goalSessionId),
         }),
       ),
     ),

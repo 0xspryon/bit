@@ -105,6 +105,8 @@ const attempt = (
   resumedFrom: null,
   startRefusal: null,
   steers: [],
+  goalMessages: [],
+  criticalRequests: [],
   ...over,
 });
 

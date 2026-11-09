@@ -39,6 +39,7 @@ import {
   type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
+  type GoalSessionView,
   type GoalObservationView,
   type GoalView,
   type GoalPlannerChannelsView,
@@ -1148,6 +1149,68 @@ export class App {
    */
   readonly goalFiles = new ComposerFiles();
 
+  /* ── Several goal-agent sessions per goal (goal-loop slice 6a, A9 H2b) ───── */
+  /**
+   * The goal-agent session the operator picked, which the URL carries
+   * (`…/chat?session=<id>`). `undefined` while none was picked: the chat then shows the
+   * goal's most recently active session, as the server's read defaults to.
+   */
+  goalSessionId = $state<string | undefined>(undefined);
+  /** New session: the chat is empty and the next message opens a fresh session. */
+  goalNewSession = $state(false);
+  /** The goal's sessions for the picker, most recently active first. */
+  goalSessions = $state<readonly GoalSessionView[]>([]);
+  goalSessionsGoalId = $state("");
+  /** Why the session list could not be read, in the server's words. */
+  goalSessionsDetail = $state("");
+  /** The session whose End is in flight. */
+  goalSessionEnding = $state("");
+  /** Why an End session was refused. */
+  goalSessionEndDetail = $state("");
+
+  /**
+   * The session the chat shows: the one picked, else the one the last read was of, else the
+   * newest listed — or the goal's own id, which is its first session's (`undefined` in New
+   * session, where there is none yet).
+   */
+  goalChatSession = $derived.by((): string | undefined => {
+    if (this.goalNewSession) return undefined;
+    if (this.goalSessionId !== undefined) return this.goalSessionId;
+    const read =
+      this.goalConversationGoalId === this.openGoalId
+        ? this.goalConversation?.goalSessionId
+        : undefined;
+    if (read !== undefined && read !== null) return read;
+    const newest =
+      this.goalSessionsGoalId === this.openGoalId
+        ? this.goalSessions[0]?.goalSessionId
+        : undefined;
+    if (newest !== undefined) return newest;
+    return this.openGoalId === "" ? undefined : this.openGoalId;
+  });
+
+  /** The open session's own row, when the list has it. */
+  goalChatSessionView = $derived(
+    this.goalSessions.find(
+      (session) => session.goalSessionId === this.goalChatSession,
+    ),
+  );
+
+  /**
+   * Whether a live frame is the open chat's: its goal, and its goal-agent session. A frame
+   * naming no session is the goal's first session's, whose id is the goal's own.
+   */
+  isOpenGoalChat(frame: {
+    readonly goalId: string | null;
+    readonly goalSessionId?: string | null | undefined;
+  }): boolean {
+    return (
+      frame.goalId !== null &&
+      frame.goalId === this.openGoalId &&
+      (frame.goalSessionId ?? frame.goalId) === this.goalChatSession
+    );
+  }
+
   /** True while a round's stop is in flight, so the control spins exactly once. */
   roundStopping = $state("");
   /** Why a stop was refused, in the server's words, beside the control. */
@@ -1706,14 +1769,14 @@ export class App {
     if (last === undefined) return false;
     return !this.liveItems.some(
       (item) =>
-        item.goalId === this.openGoalId &&
-        (activityOrder(item) ?? -1) > last.after,
+        this.isOpenGoalChat(item) && (activityOrder(item) ?? -1) > last.after,
     );
   });
 
   goalConversationChat = $derived(
     buildGoalConversation({
       goalId: this.openGoalId,
+      goalSessionId: this.goalChatSession,
       items: this.liveTargetId === this.viewTargetId ? this.liveItems : [],
       conversation:
         this.goalConversationGoalId === this.openGoalId
@@ -1736,7 +1799,11 @@ export class App {
   goalContextMeter: ContextMeter | undefined = $derived.by(() =>
     this.openGoalId === ""
       ? undefined
-      : contextMeter(this.liveUsage[goalUsageScope(this.openGoalId)]),
+      : contextMeter(
+          this.liveUsage[
+            goalUsageScope(this.goalChatSession ?? this.openGoalId)
+          ],
+        ),
   );
 
   /**
@@ -2681,6 +2748,23 @@ export class App {
    * being installed over the next one's. See that field for the navigation that needs it.
    */
   #clearGoalConversation() {
+    this.#clearGoalChat();
+    this.goalSessionId = undefined;
+    this.goalNewSession = false;
+    this.goalSessions = [];
+    this.goalSessionsGoalId = "";
+    this.goalSessionsDetail = "";
+    this.goalSessionEnding = "";
+    this.goalSessionEndDetail = "";
+    this.plannerChannels = undefined;
+    this.plannerChannelsDetail = "";
+    this.plannerQuestionDetail = {};
+    this.plannerQuestionBusy = [];
+    this.plannerQuestionAnswered = "";
+  }
+
+  /** The chat's own half: what one session's transcript and composer hold (slice 6a). */
+  #clearGoalChat() {
     this.#goalConversationVisit += 1;
     this.goalConversation = undefined;
     this.goalConversationGoalId = "";
@@ -2698,11 +2782,6 @@ export class App {
     this.goalQuestion = undefined;
     this.goalQuestionBusy = false;
     this.goalQuestionRefusal = undefined;
-    this.plannerChannels = undefined;
-    this.plannerChannelsDetail = "";
-    this.plannerQuestionDetail = {};
-    this.plannerQuestionBusy = [];
-    this.plannerQuestionAnswered = "";
   }
 
   /** Puts every goal-briefing field back where a fresh goal leaves it. */
@@ -3249,7 +3328,12 @@ export class App {
    * same goal a moment ago; the read then replaces it, because a run that finished since
    * the list was loaded has changed the numbers under it.
    */
-  openGoal(goalId: string, tab: GoalTab = DEFAULT_GOAL_TAB) {
+  openGoal(
+    goalId: string,
+    tab: GoalTab = DEFAULT_GOAL_TAB,
+    /** The goal-agent session a link names (slice 6a), for the Chat tab. */
+    session?: string,
+  ) {
     this.#retireArrivalNote();
     this.openGoalId = goalId;
     this.openGoalTab = tab;
@@ -3263,6 +3347,7 @@ export class App {
     this.#clearGoalBriefing();
     this.#clearPlanRounds();
     this.#clearGoalConversation();
+    this.goalSessionId = session;
     void this.refreshGoal(goalId);
     // The Settings tab's record, and the strip's defaults version with it. Asked for before
     // the harness-backed replays below: those can hold a connection for seconds, and a
@@ -3277,6 +3362,7 @@ export class App {
     // And the other agent's half of the page, for the same reason: a reloaded tab has no
     // conversation of its own, and the harness is the only other place it exists.
     void this.loadGoalConversation(goalId);
+    void this.loadGoalSessions(goalId);
     // What the *process* is driving, which the rows cannot answer. Read on opening a goal
     // so a reloaded tab knows at once whether a round is in flight rather than finding out
     // when the button is refused.
@@ -3697,6 +3783,103 @@ export class App {
   showGoalTab(tab: GoalTab) {
     if (this.openGoalId === "") return;
     this.openGoalTab = tab;
+  }
+
+  /** Reads the open goal's goal-agent sessions for the picker (slice 6a, A9 H2b). */
+  async loadGoalSessions(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const call = await this.client.goalSessions(
+      this.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      this.goalSessions = call.value.sessions;
+      this.goalSessionsGoalId = goalId;
+      this.goalSessionsDetail = "";
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalSessionsDetail =
+      call._tag === "Unreachable"
+        ? "No server answered at this address, so this goal's sessions could not be listed."
+        : this.#refusalText(call.error, "This goal's sessions could not be listed.");
+  }
+
+  /**
+   * Opens one of the goal's sessions in the Chat tab (H2b). The session left is not ended:
+   * it keeps its harness session and its credential, and a message to it later carries it on.
+   */
+  openGoalSession(goalSessionId: string) {
+    const goalId = this.openGoalId;
+    if (goalId === "") return;
+    if (!this.goalNewSession && this.goalChatSession === goalSessionId) {
+      this.goalSessionId = goalSessionId;
+      return;
+    }
+    this.#clearGoalChat();
+    this.goalNewSession = false;
+    this.goalSessionId = goalSessionId;
+    this.goalSessionEndDetail = "";
+    void this.loadGoalConversation(goalId);
+  }
+
+  /**
+   * New session (H2b): an empty chat whose first message opens a fresh goal-agent session on
+   * the goal's goal-agent pill. The goal's other sessions are not touched.
+   */
+  startNewGoalSession() {
+    if (this.openGoalId === "") return;
+    this.#clearGoalChat();
+    this.goalSessionId = undefined;
+    this.goalNewSession = true;
+    this.goalSessionEndDetail = "";
+    this.goalConversationGoalId = this.openGoalId;
+    this.goalConversationState = "ready";
+  }
+
+  /**
+   * Ends one goal-agent session from the picker (slice 6a): the server revokes its
+   * credential and ends its harness session; critical actions it had waiting are withdrawn.
+   */
+  async endGoalSession(goalSessionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "" || this.goalSessionEnding !== "")
+      return;
+    this.goalSessionEnding = goalSessionId;
+    this.goalSessionEndDetail = "";
+    const call = await this.client.endGoalSession(
+      this.serverUrl,
+      targetId,
+      goalId,
+      goalSessionId,
+    );
+    this.goalSessionEnding = "";
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      void this.loadGoalSessions(goalId);
+      void this.refreshGoal(goalId);
+      if (this.goalChatSession === goalSessionId) {
+        this.goalQuestion = undefined;
+        void this.loadGoalConversation(goalId);
+      }
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalSessionEndDetail =
+      call._tag === "Unreachable"
+        ? "No server answered at this address, so the session was not ended."
+        : this.#refusalText(call.error, "The session was not ended.");
   }
 
   /** Shows one planner note on Overview (goal-loop slice 4b): its entry is scrolled to. */
@@ -4122,6 +4305,8 @@ export class App {
   async loadGoalConversation(goalId: string) {
     const targetId = this.viewTargetId;
     if (targetId === "" || this.openGoalId !== goalId) return;
+    // New session (slice 6a): nothing to read until its first message opens it.
+    if (this.goalNewSession) return;
     if (this.goalConversationGoalId !== goalId) {
       this.goalConversation = undefined;
       this.goalConversationGoalId = goalId;
@@ -4141,6 +4326,7 @@ export class App {
       this.serverUrl,
       targetId,
       goalId,
+      this.goalSessionId,
     );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     /*
@@ -4327,6 +4513,11 @@ export class App {
       void this.loadPlannerChannels(goalId);
       return;
     }
+    // Answer opens a NEW goal-agent session (slice 6a): the chat moves onto it.
+    this.#clearGoalChat();
+    this.goalNewSession = false;
+    this.goalSessionId = call.value.goalSessionId;
+    void this.loadGoalSessions(goalId);
     // The click, in this tab's chat, as **bit's** line (fix 1, M2): bit sent the brief, not
     // the operator. The same words the replay draws for the stored brief.
     this.goalTurns = [
@@ -4434,12 +4625,14 @@ export class App {
             goalId,
             question.questionId,
             answers ?? {},
+            this.goalChatSession,
           )
         : await this.client.dismissGoalQuestion(
             this.serverUrl,
             targetId,
             goalId,
             question.questionId,
+            this.goalChatSession,
           );
     this.goalQuestionBusy = false;
     this.#agentSessionsMoved(targetId);
@@ -4447,6 +4640,12 @@ export class App {
     if (call._tag === "Ok") {
       if (this.goalQuestion?.questionId === question.questionId)
         this.goalQuestion = undefined;
+      // A critical action answered (slice 6a): Needs your attention and the picker's dot
+      // move with it.
+      if (question.tag === "critical") {
+        void this.loadGoalSessions(goalId);
+        void this.refreshGoal(goalId);
+      }
       const edit =
         how === "answer" ? noteToEdit(question, answers ?? {}) : undefined;
       if (edit !== undefined && this.goalMessage.trim() === "")
@@ -4536,14 +4735,28 @@ export class App {
     // the operator did not type here.
     const visit = this.#goalConversationVisit;
 
-    const call = await this.client.sendGoalMessage(
-      this.serverUrl,
-      targetId,
-      goalId,
-      text,
-      undefined,
-      sending.map((item) => item.file),
-    );
+    // New session (slice 6a) opens a fresh one; otherwise the session on screen.
+    const fresh = this.goalNewSession;
+    const call = fresh
+      ? await this.client.newGoalSession(
+          this.serverUrl,
+          targetId,
+          goalId,
+          text,
+          sending.map((item) => item.file),
+        )
+      : await this.client.sendGoalMessage(
+          this.serverUrl,
+          targetId,
+          goalId,
+          text,
+          undefined,
+          sending.map((item) => item.file),
+          this.goalSessionId ??
+            (this.goalConversation?.goalSessionId === null
+              ? undefined
+              : this.goalConversation?.goalSessionId),
+        );
     this.#agentSessionsMoved(targetId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     if (visit !== this.#goalConversationVisit) return;
@@ -4585,6 +4798,10 @@ export class App {
     ];
     this.goalMessage = "";
     this.goalFiles.drop(sending.map((item) => item.id));
+    // The session it landed in is the one on screen, and the URL's (slice 6a).
+    if (fresh) this.goalNewSession = false;
+    this.goalSessionId = call.value.goalSessionId;
+    void this.loadGoalSessions(goalId);
     // Not on a `continued` turn, which changes nothing the operator can see. On an
     // `opened` *or* a `resumed` one it does: both mean this process was not holding the
     // session when the message arrived, and the note is the sentence saying which happened.
@@ -6603,12 +6820,18 @@ export class App {
       // A session's turn ended: its row has gone from running to idle, which no item says
       // when the turn's last entry renders nothing (`LiveTurnEnded`, A7 U8b review).
       this.#agentSessionsStale(targetId);
-      if (frame.goalId !== null && frame.goalId === this.#goalRereadAtTurnEnd) {
+      if (
+        frame.goalId !== null &&
+        (frame.goalSessionId ?? frame.goalId) === this.#goalRereadAtTurnEnd
+      ) {
         this.#goalRereadAtTurnEnd = undefined;
-        if (frame.goalId === this.openGoalId) {
+        if (this.isOpenGoalChat(frame)) {
           void this.loadGoalConversation(frame.goalId);
         }
       }
+      // The picker's states (slice 6a): a session went idle.
+      if (frame.goalId !== null && frame.goalId === this.openGoalId)
+        void this.loadGoalSessions(frame.goalId);
       return;
     }
     if (frame._tag === "connection") {
@@ -6642,9 +6865,9 @@ export class App {
       if (
         frame.state === "restored" &&
         frame.goalId !== null &&
-        frame.goalId === this.openGoalId
+        this.isOpenGoalChat(frame)
       ) {
-        this.#goalRereadAtTurnEnd = frame.goalId;
+        this.#goalRereadAtTurnEnd = frame.goalSessionId ?? frame.goalId;
         void this.loadGoalConversation(frame.goalId);
       }
       return;
@@ -6656,10 +6879,16 @@ export class App {
       this.importer.noteQuestion(frame);
       // The goal chat's dock (slice 4b): a question its agent asked, or one it stopped
       // waiting on.
-      if (frame.goalId !== null && frame.goalId === this.openGoalId) {
+      if (frame.goalId !== null && this.isOpenGoalChat(frame)) {
         if (frame.question !== null) this.goalQuestion = frame.question;
         else if (this.goalQuestion?.questionId === frame.questionId)
           this.goalQuestion = undefined;
+      }
+      // A session's dock moved (a critical action asked or answered, slice 6a): the
+      // picker's dot and the goal's Needs your attention follow.
+      if (frame.goalId !== null && frame.goalId === this.openGoalId) {
+        void this.loadGoalSessions(frame.goalId);
+        void this.refreshGoal(frame.goalId);
       }
       this.#agentSessionsMoved(targetId);
       return;

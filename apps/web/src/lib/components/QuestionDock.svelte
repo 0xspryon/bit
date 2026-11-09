@@ -509,12 +509,21 @@
 
   <div class="current" role="group" aria-labelledby="{uid}-q-{index}">
     <div class="tags">
+      {#if question.pending.tag === "critical"}
+        <!-- A critical action the goal agent must have your yes for (A9 H2, slice 6a). -->
+        <span class="tag critical">Critical action</span>
+      {/if}
       <span class="tag">{kindTag(field.kind)}</span>
       <span class="requirement">{requirementLabel(field, draft)}</span>
       {#if field.header !== null}<span class="header-name">{field.header}</span
         >{/if}
     </div>
-    <p class="title" id="{uid}-q-{index}">{field.question}</p>
+    <p
+      class={["title", question.pending.tag === "critical" && "lines"]}
+      id="{uid}-q-{index}"
+    >
+      {field.question}
+    </p>
 
     {#if field.kind === "text"}
       <textarea
@@ -928,6 +937,15 @@
     font: 500 10px/18px var(--font-mono);
     letter-spacing: 0.04em;
     text-transform: uppercase;
+  }
+  .tag.critical {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  /* A critical action's question quotes the message and the reason on lines of their own. */
+  .title.lines {
+    white-space: pre-line;
   }
   .header-name {
     min-width: 0;
