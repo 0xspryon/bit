@@ -276,12 +276,6 @@
         >
         <span class="crumb-place">{session.surface.place}</span>
       </span>
-      {#if session.fullPermissions}
-        <!-- Goal-loop slice 6b: this agent may run any tool without asking. -->
-        <span class="full-permissions" title={FULL_PERMISSIONS_TITLE}
-          >Full permissions</span
-        >
-      {/if}
       {#if harness.strandedOn !== undefined}
         <!-- Marked, not hidden: the harness this was minted on is not one this server runs,
              so nothing here can act on the session, though it may be alive there. -->
@@ -300,11 +294,20 @@
   </span>
   <!-- The agent definition the session runs as (goal-loop slice 3), by its label; the
        kind's own name (the Agent filter's words) is its title. -->
-  <span class="agent" title={AGENT_SESSION_AGENT_LABEL[session.kind]}>
-    <span class="agent-glyph"><AgentGlyph width="13" height="13" /></span>
-    {session.definition === ""
-      ? AGENT_SESSION_AGENT_LABEL[session.kind]
-      : session.definition}
+  <span class="agent">
+    <span class="agent-name" title={AGENT_SESSION_AGENT_LABEL[session.kind]}>
+      <span class="agent-glyph"><AgentGlyph width="13" height="13" /></span>
+      {session.definition === ""
+        ? AGENT_SESSION_AGENT_LABEL[session.kind]
+        : session.definition}
+    </span>
+    {#if session.fullPermissions}
+      <!-- Goal-loop slice 6b: this agent may run any tool without asking. Under the
+           agent's name, so the session's name and breadcrumb keep their room at 1024. -->
+      <span class="full-permissions" title={FULL_PERMISSIONS_TITLE}
+        >Full permissions</span
+      >
+    {/if}
   </span>
   <span class="model mono" title={session.model ?? "model not recorded"}
     >{session.model ?? "—"}</span
@@ -965,12 +968,19 @@
   }
   .agent {
     display: inline-flex;
-    align-items: center;
-    gap: 7px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
     min-width: 0;
     color: var(--text-base);
     font-size: 12px;
     white-space: nowrap;
+  }
+  .agent-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
   }
   .agent-glyph {
     display: inline-flex;
@@ -1016,12 +1026,12 @@
     display: none;
   }
   .full-permissions {
-    flex: none;
-    padding: 0 7px;
+    padding: 0 6px;
     border: 1px solid var(--state-border-warning);
     border-radius: var(--radius-sm);
     color: var(--state-fg-warning);
-    font-size: 11px;
+    font-size: 10px;
+    line-height: 15px;
     white-space: nowrap;
   }
   .stranded {
