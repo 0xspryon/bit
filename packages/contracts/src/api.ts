@@ -964,6 +964,11 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * does not interrupt a run already going; the detail names the goal's status.
        */
       "goal_not_active",
+      /**
+       * The operator stopped the attempt while it was still starting (slice 5a fix 3, F1):
+       * its row, if one was written, is settled `interrupted` and its folder is free.
+       */
+      "stopped",
     ]),
     detail: Schema.String,
   },

@@ -215,7 +215,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
           harnessSessionId: entry.attempt.harness_session_id ?? "",
           outboxId: undefined,
           chain: true,
-          detail: `attempt ${attemptId} belongs to its intent's worker chain, which carries it on (Resume in another worker…); nothing is continued under it here`,
+          detail: `attempt ${attemptId} belongs to its intent's worker chain and is not continued automatically; its intent waits for Resume in another worker…`,
         });
         continue;
       }

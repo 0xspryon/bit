@@ -269,6 +269,45 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * A chain's next worker could not start (fix 3, F2): the claim goes straight back to the
+   * attempt that held it, so the intent is never open between two workers of a running
+   * chain. Only a claim the refused start still holds moves.
+   */
+  const handBackClaim = Effect.fn("ObservationStore.handBackClaim")(function* (
+    intentId: string,
+    from: string,
+    to: string,
+  ) {
+    yield* query(sql`UPDATE intents SET claimed_by_attempt_id = ${to}
+      WHERE id = ${intentId} AND status = 'claimed'
+        AND claimed_by_attempt_id = ${from}`);
+  });
+
+  /**
+   * An operator's start that was refused after it claimed (fix 3, F2): the intent goes back
+   * to open exactly as it was — a "Run this intent" gives back the chain run it took, so a
+   * refused Run changes nothing about the chain. Only a claim the refused start still holds
+   * is undone.
+   */
+  const undoClaim = Effect.fn("ObservationStore.undoClaim")(function* (
+    intentId: string,
+    attemptId: string,
+    newRun: boolean,
+  ) {
+    yield* query(
+      newRun
+        ? sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
+              chain_next = NULL, chain_run = MAX(chain_run - 1, 0)
+            WHERE id = ${intentId} AND status = 'claimed'
+              AND claimed_by_attempt_id = ${attemptId}`
+        : sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
+              chain_next = NULL
+            WHERE id = ${intentId} AND status = 'claimed'
+              AND claimed_by_attempt_id = ${attemptId}`,
+    );
+  });
+
+  /**
    * Marks an attempt as one that never ran (fix 2, M-1): its start failed after its row was
    * written. The caller settles it `failed` first; this says why, on the row and as its
    * failure.
@@ -594,6 +633,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     recordAttemptStop,
     recordAttemptFailure,
     recordStartRefusal,
+    handBackClaim,
+    undoClaim,
     endChain,
     recordChainEvent,
     chainsWaiting,
