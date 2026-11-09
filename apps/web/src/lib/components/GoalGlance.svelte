@@ -14,11 +14,7 @@
    */
   import { GLANCE_STATUSES, type IntentStatus } from "@bit/contracts";
 
-  import {
-    intentOutcomeGlyph,
-    intentStatusLabel,
-    whenText,
-  } from "../goalFormat";
+  import { intentStatusLabel, whenText } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -65,6 +61,29 @@
       tab: "intents",
     }),
   );
+  /** One intent on the Intents tab, so a new tab lands on it (slice 5b fix 1, L7). */
+  const intentHref = (intentId: string): string =>
+    pathOf({
+      kind: "goal",
+      targetId: app.viewTargetId,
+      goalId: app.openGoalId,
+      tab: "intents",
+      intent: intentId,
+    });
+  /**
+   * H1's plain mark for a status (fix 1, H1 nit): a small glyph before the word, never a
+   * pill. Decoration only — the word says it.
+   */
+  const MARK: Readonly<Record<IntentStatus, string>> = {
+    proposed: "◌",
+    open: "○",
+    claimed: "●",
+    completed_positive: "+",
+    completed_inconclusive: "?",
+    completed_negative: "−",
+    closed_by_planner: "⊘",
+    rejected: "×",
+  };
   const plural = (count: number, one: string, many: string): string =>
     count === 1 ? one : many;
 </script>
@@ -105,7 +124,7 @@
       onclick={(event) => {
         if (!routedInApp(event)) return;
         event.preventDefault();
-        app.showGoalTab("intents");
+        app.showAllIntents();
       }}>All intents</a
     >
   </div>
@@ -117,22 +136,18 @@
         <li>
           <a
             class="change"
-            href={intentsHref}
+            href={intentHref(change.intentId)}
             onclick={(event) => {
               if (!routedInApp(event)) return;
               event.preventDefault();
               app.showIntent(change.intentId);
             }}
           >
-            <span class={["chip", change.status]}>
-              {#if change.status === "claimed"}<span
-                  class="pulse"
-                  aria-hidden="true"
-                ></span>{/if}
-              {#if intentOutcomeGlyph(change.status) !== ""}<span
-                  class="glyph"
-                  aria-hidden="true">{intentOutcomeGlyph(change.status)}</span
-                >{/if}
+            <span class={["status", change.status]}>
+              <span
+                class={["mark", change.status === "claimed" && "pulse"]}
+                aria-hidden="true">{MARK[change.status]}</span
+              >
               {intentStatusLabel(change.status)}
             </span>
             <span class="question">{change.question}</span>
@@ -293,25 +308,37 @@
     font: 400 11px/16px var(--font-mono);
     white-space: nowrap;
   }
-  .chip {
+  .status {
     display: inline-flex;
-    align-items: center;
-    justify-self: start;
-    gap: 5px;
-    padding: 1px 8px;
-    border: 1px solid var(--border-base);
-    border-radius: 99px;
-    font: 530 11px/var(--lh-compact) var(--font-sans);
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-base);
+    font: 500 12px/18px var(--font-sans);
     white-space: nowrap;
   }
-  .glyph {
-    font-weight: 700;
+  .mark {
+    display: inline-block;
+    width: 12px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+  .status.claimed .mark {
+    color: var(--state-fg-info);
+  }
+  .status.completed_positive .mark {
+    color: var(--state-fg-success);
+  }
+  .status.completed_inconclusive .mark {
+    color: var(--state-fg-warning);
+  }
+  .status.proposed,
+  .status.closed_by_planner,
+  .status.rejected,
+  .status.completed_negative {
+    color: var(--text-muted);
   }
   .pulse {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
     animation: pulse 1.6s ease-in-out infinite;
   }
   @keyframes pulse {
@@ -323,27 +350,5 @@
     .pulse {
       animation: none;
     }
-  }
-  .chip.claimed {
-    border-color: var(--state-border-info);
-    background: var(--state-bg-info);
-    color: var(--state-fg-info);
-  }
-  .chip.completed_positive {
-    border-color: var(--state-border-success);
-    background: var(--state-bg-success);
-    color: var(--state-fg-success);
-  }
-  .chip.completed_inconclusive {
-    border-color: var(--state-border-warning);
-    background: var(--state-bg-warning);
-    color: var(--state-fg-warning);
-  }
-  .chip.completed_negative,
-  .chip.rejected,
-  .chip.closed_by_planner,
-  .chip.proposed {
-    background: var(--bg-layer-02);
-    color: var(--text-muted);
   }
 </style>

@@ -92,6 +92,7 @@ const attempt = (
   status: "succeeded",
   chainIndex: 0,
   pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+  definitionId: "worker",
   harnessSessionId: "ses_1",
   startedAt: AT,
   endedAt: AT + 60_000,
@@ -931,5 +932,41 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
       workerIndex: 0,
       definitionId: "worker-race",
     });
+  });
+});
+
+describe("the definition an attempt ran as (slice 5b fix 1, M1)", () => {
+  test("Resume's Runs as shows on the card, with the chain worker's own as planned", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a")],
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            stop: { reason: null, at: AT + 30_000 },
+            result: null,
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            definitionId: "worker-idor",
+            resumedFrom: "att-1",
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const cards = [
+      ...document.querySelectorAll("#intent-details-i-1 .attempt"),
+    ].map((card) => text(card.querySelector(".line")));
+    // Newest first.
+    expect(cards[0]).toContain("Worker 1 · worker-idor planned: worker ·");
+    expect(cards[0]).toContain("resumed from attempt 1");
+    // Ran as its own (bit's): no definition named, no planned.
+    expect(cards[1]).not.toContain("planned");
+    expect(cards[1]).not.toContain("worker-");
   });
 });

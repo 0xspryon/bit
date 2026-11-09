@@ -152,6 +152,12 @@ export type Place =
       readonly goalId: string;
       /** Which of the goal page's tabs is showing. */
       readonly tab: GoalTab;
+      /**
+       * On the Intents tab, the intent whose details are open (slice 5b fix 1, L7), in the
+       * query string: a link from Overview's Recent intent changes lands on it, and opening
+       * another row replaces the entry rather than adding one.
+       */
+      readonly intent?: string | undefined;
     }
   /** Target settings, on one of its pages (A10). */
   | {
@@ -214,6 +220,9 @@ const ATTEMPTS = "attempts";
 
 /** The query parameter the estate's scope filter travels in. */
 const FILTER_PARAM = "filter";
+
+/** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
+const INTENT_PARAM = "intent";
 
 const ESTATE_FILTERS: readonly EstateFilter[] = [
   "all",
@@ -280,6 +289,9 @@ export const placeOf = (app: App): Place => {
           targetId,
           goalId: app.openGoalId,
           tab: app.openGoalTab,
+          ...(app.openGoalTab === "intents" && app.intentExpanded !== ""
+            ? { intent: app.intentExpanded }
+            : {}),
         };
   }
 
@@ -364,7 +376,13 @@ export const pathOf = (place: Place): string => {
     case "goal":
       return place.tab === DEFAULT_GOAL_TAB
         ? `${target}/goals/${segment(place.goalId)}`
-        : `${target}/goals/${segment(place.goalId)}/${place.tab}`;
+        : `${target}/goals/${segment(place.goalId)}/${place.tab}${
+            place.tab === "intents" &&
+            place.intent !== undefined &&
+            place.intent !== ""
+              ? `?${INTENT_PARAM}=${encodeURIComponent(place.intent)}`
+              : ""
+          }`;
     case "targetSettings":
       return place.item === ""
         ? `${target}/${SETTINGS}/${place.page}`
@@ -423,7 +441,17 @@ export const parsePath = (path: string): Place => {
     // A tab this app does not have is the goal on its landing tab: one level out.
     const tab =
       GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
-    return { kind: "goal", targetId, goalId: third, tab };
+    const intent =
+      tab === "intents"
+        ? (new URLSearchParams(query).get(INTENT_PARAM) ?? "")
+        : "";
+    return {
+      kind: "goal",
+      targetId,
+      goalId: third,
+      tab,
+      ...(intent === "" ? {} : { intent }),
+    };
   }
 
   if (second === "assets") {
@@ -560,10 +588,14 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       // Back between two tabs of one goal must not do.
       if (app.navItem === "goals" && app.openGoalId === place.goalId) {
         app.openGoalTab = place.tab;
+        if (place.intent !== undefined && app.intentExpanded !== place.intent)
+          app.showIntent(place.intent);
         return SETTLED;
       }
       app.toSection("goals");
       app.openGoal(place.goalId, place.tab);
+      // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
+      if (place.intent !== undefined) app.showIntent(place.intent);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

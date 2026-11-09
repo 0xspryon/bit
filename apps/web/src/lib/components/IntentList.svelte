@@ -119,6 +119,18 @@
       app.intentShown = null;
       return;
     }
+    // All intents (fix 1, L6): the first row once the list is read, else the heading.
+    if (want.intentId === "") {
+      if (app.intentsState !== "ready" && app.intents.length === 0) return;
+      void tick().then(() => {
+        const first = document.querySelector<HTMLElement>(
+          "tr[data-intent] button.expand",
+        );
+        (first ?? document.getElementById("intents-heading"))?.focus();
+        if (app.intentShown === want) app.intentShown = null;
+      });
+      return;
+    }
     if (!app.intents.some((each) => each.intentId === want.intentId)) return;
     void tick().then(() => {
       const row = document.querySelector<HTMLElement>(
@@ -206,7 +218,7 @@
 
 <section aria-labelledby="intents-heading" class="intents">
   <div class="head">
-    <h2 id="intents-heading">Intents</h2>
+    <h2 id="intents-heading" tabindex="-1">Intents</h2>
     <!-- No add button here: the page header's New intent opens this list's form. -->
   </div>
 

@@ -21,8 +21,9 @@
     customPrefix,
     definitionSlugProblem,
     type CustomDefinitionRole,
+    type PromptTemplate,
   } from "@bit/contracts";
-  import { builtInDefinition, roleSpec } from "@bit/prompts";
+  import { builtInDefinition, roleSpec, templateChars } from "@bit/prompts";
   import { tick } from "svelte";
 
   import ArchiveDefinitionDialog from "../components/ArchiveDefinitionDialog.svelte";
@@ -81,6 +82,38 @@
       (row) => row.role === role && !row.archived && row.state !== "unreadable",
     ),
   );
+  /**
+   * The opening the copy starts from (A10 T9's preview, slice 5b fix 1, L9): the source's as
+   * this target has it — an edit or a custom's own — read when the source changes.
+   */
+  let sourceOpening = $state<PromptTemplate | undefined>(undefined);
+  $effect(() => {
+    if (!creating) return;
+    const from = copyFrom;
+    const target = app.viewTargetId;
+    let current = true;
+    sourceOpening = undefined;
+    void app.client
+      .agentDefinition(app.serverUrl, target, from)
+      .then((call) => {
+        if (!current) return;
+        sourceOpening =
+          call._tag === "Ok"
+            ? (call.value.moments.opening ?? [])
+            : (builtInDefinition(from)?.moments.find(
+                (moment) => moment.moment === "opening",
+              )?.builtIn ?? []);
+      });
+    return () => {
+      current = false;
+    };
+  });
+  /** The preview's words: the text parts, a block as its name. */
+  const openingText = (template: PromptTemplate): string =>
+    template
+      .map((part) => (part.kind === "text" ? part.text : `[${part.block}]`))
+      .join("\n");
+
   /** Another role card: copy from that role's built-in. */
   const chooseRole = (next: CustomDefinitionRole): void => {
     role = next;
@@ -372,7 +405,14 @@
                     {/if}
                   </span>
                 {/if}
-                {#if row.state === "unreadable"}
+                {#if row.state === "unreadable" && row.custom}
+                  <!-- A custom has no built-in text to reset to (slice 5b fix 1, L4). -->
+                  <span class="state-note"
+                    >This target's stored text for it can't be read by this
+                    build, so its messages are refused. Open it and save its
+                    text again, or archive it.</span
+                  >
+                {:else if row.state === "unreadable"}
                   <span class="state-note"
                     >This target's stored text for it can't be read by this
                     build, so its messages are refused. Reset puts bit's text
@@ -437,7 +477,11 @@
 </div>
 
 {#if creating}
-  <Modal title="New agent definition" onclose={() => (creating = false)}>
+  <Modal
+    title="New agent definition"
+    maxHeight={860}
+    onclose={() => (creating = false)}
+  >
     {#snippet body()}
       <form
         class="dialog"
@@ -448,31 +492,40 @@
         }}
       >
         <p class="quiet">
-          Every new definition starts as a copy of a challenger or worker, so it
-          starts with every locked block and a prompt known to work. It opens in
-          the editor once created.
+          Every new definition starts as a copy of a challenger or worker. Opens
+          in the editor once created.
         </p>
+        <!-- A10 T9: the two cards side by side, the role's tools in one line under them. -->
         <fieldset class="field roles">
           <legend class="label">Duplicate</legend>
-          {#each ["challenger", "worker"] as const as each (each)}
-            <label class={["role-card", role === each && "on"]}>
-              <input
-                type="radio"
-                name="new-definition-role"
-                value={each}
-                checked={role === each}
-                onchange={() => chooseRole(each)}
-              />
-              <span
-                ><strong>{roleSpec(each).label}</strong>
-                <span class="quiet"
-                  >tools: {roleSpec(each).tools.join(", ")}</span
-                ></span
-              >
-            </label>
-          {/each}
-          <span class="quiet"
-            >The role sets the tools and can't be changed later.</span
+          <div class="cards">
+            {#each ["challenger", "worker"] as const as each (each)}
+              {@const builtIn = every.find((row) => row.id === each)}
+              <label class={["role-card", role === each && "on"]}>
+                <input
+                  type="radio"
+                  name="new-definition-role"
+                  value={each}
+                  checked={role === each}
+                  onchange={() => chooseRole(each)}
+                />
+                <span
+                  ><strong class="mono">{each}</strong>
+                  <span class="quiet"
+                    >Built-in {roleSpec(
+                      each,
+                    ).label.toLowerCase()}{builtIn?.editedAt == null
+                      ? ""
+                      : ` · edited ${dayLabel(builtIn.editedAt)}`}</span
+                  ></span
+                >
+              </label>
+            {/each}
+          </div>
+          <span class="quiet tools-line"
+            >The role sets the tools — <span class="mono"
+              >{roleSpec(role).tools.join(", ")}</span
+            > — and can't be changed later.</span
           >
         </fieldset>
         <label class="field">
@@ -521,6 +574,26 @@
               : "One line, in plain English. Shown under the name in lists and pickers."}</span
           >
         </label>
+        <!-- A10 T9: what the copy starts from — the source's opening, as this target has it. -->
+        <div class="field">
+          <span class="label">Opening message</span>
+          <div class="opening-preview" aria-live="polite">
+            {#if sourceOpening === undefined}
+              <p class="quiet">Reading {copyFrom}'s opening…</p>
+            {:else}
+              <p class="opening-text">{openingText(sourceOpening)}</p>
+              <p class="quiet mono">
+                {templateChars(sourceOpening).toLocaleString("en-US")} characters
+                ·
+                {sourceOpening.filter((part) => part.kind === "block").length} locked
+                block{sourceOpening.filter((part) => part.kind === "block")
+                  .length === 1
+                  ? ""
+                  : "s"} · copied, then yours to edit
+              </p>
+            {/if}
+          </div>
+        </div>
         {#if prompts.createRefusal !== undefined}
           <p class="bad" role="alert">{prompts.createRefusal.detail}</p>
         {/if}
@@ -802,6 +875,37 @@
     margin: 0;
     padding: 0;
     border: 0;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .tools-line {
+    overflow-wrap: anywhere;
+  }
+  .opening-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-layer-01);
+  }
+  .opening-preview p {
+    margin: 0;
+  }
+  /* The start of the copy, three lines of it: the editor shows the rest. */
+  .opening-text {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
+    white-space: pre-line;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
   .roles legend {
     padding: 0 0 4px;

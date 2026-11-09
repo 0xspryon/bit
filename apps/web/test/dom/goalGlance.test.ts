@@ -94,10 +94,16 @@ describe("Overview's At a glance (H1)", () => {
     expect(text(document.querySelector(".glance"))).not.toContain("finding");
     const rows = [...document.querySelectorAll(".recent .change")];
     expect(rows.map((row) => text(row))).toEqual([
-      "Claimed Can one account list another's invoices? 3 min",
-      "Open Which account wins when the header and the token disagree? 9 min",
+      "● Claimed Can one account list another's invoices? 3 min",
+      "○ Open Which account wins when the header and the token disagree? 9 min",
       "− Completed · Negative Can an export be guessed? 2 h",
     ]);
+    // H1's plain mark and word, not a pill (fix 1, H1 nit).
+    expect(document.querySelector(".recent .chip")).toBeNull();
+    // Each link names its intent, so a new tab lands on it (fix 1, L7).
+    expect(rows[0]?.getAttribute("href")).toBe(
+      "/t/acme-corp/goals/goal_1/intents?intent=i-claimed",
+    );
     // The exact time is the relative time's title.
     expect(rows[0]?.querySelector("time")?.getAttribute("title")).not.toBe("");
     expect(text(document.querySelector(".recent .all"))).toBe("All intents");
@@ -115,6 +121,27 @@ describe("Overview's At a glance (H1)", () => {
     expect(app.openGoalTab).toBe("intents");
     expect(app.intentStatusFilter as string).toBe("all");
     expect(app.intentExpanded).toBe("i-1");
+  });
+
+  test("All intents puts focus on the Intents tab's first row, never the page (fix 1, L6)", async () => {
+    const { app } = await openOverview(() => [
+      intentView({ intentId: "i-1", status: "open", statusChangedAt: NOW }),
+    ]);
+    click(document.querySelector<HTMLElement>(".recent .all") ?? document.body);
+    await settle();
+    await settle();
+    expect(app.openGoalTab).toBe("intents");
+    expect(
+      document.activeElement?.closest("tr")?.getAttribute("data-intent"),
+    ).toBe("i-1");
+  });
+
+  test("with no intent, All intents puts focus on the Intents heading (fix 1, L6)", async () => {
+    await openOverview(() => []);
+    click(document.querySelector<HTMLElement>(".recent .all") ?? document.body);
+    await settle();
+    await settle();
+    expect(document.activeElement?.id).toBe("intents-heading");
   });
 
   test("it follows the Intents list live: a re-read after a feed frame moves the counts", async () => {

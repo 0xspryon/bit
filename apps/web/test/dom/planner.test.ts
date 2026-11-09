@@ -478,6 +478,17 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
     worker.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     expect(text(document.querySelector(".prefix") ?? document)).toBe("worker-");
+    // The opening the copy starts from, and its size (A10 T9, fix 1 L9).
+    await settle();
+    expect(text(document.querySelector(".opening-text") ?? document)).toContain(
+      "You are a worker of bit",
+    );
+    expect(
+      text(document.querySelector(".opening-preview") ?? document),
+    ).toContain("0 locked blocks · copied, then yours to edit");
+    expect(text(document.querySelector(".tools-line") ?? document)).toContain(
+      "record_observation",
+    );
     // The copy sources are workers only.
     expect(
       [

@@ -4769,6 +4769,16 @@ export class App {
    * Opens one intent on the Intents tab (Recent intent changes, slice 5b): every status
    * shown, its details open, and its row scrolled to and focused once it is drawn.
    */
+  /**
+   * Overview's All intents (slice 5b fix 1, L6): the Intents tab, focus on its first row —
+   * or its heading when it has none — never the page.
+   */
+  showAllIntents() {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = "intents";
+    this.intentShown = { intentId: "", at: Date.now() };
+  }
+
   showIntent(intentId: string) {
     if (this.openGoalId === "") return;
     this.openGoalTab = "intents";

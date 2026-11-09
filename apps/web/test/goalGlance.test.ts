@@ -27,6 +27,7 @@ describe("goalGlance", () => {
             status: "succeeded",
             chainIndex: 0,
             pill: { harness: null, model: null, thinking: null },
+            definitionId: "worker",
             harnessSessionId: null,
             startedAt: AT,
             endedAt: AT + 1,

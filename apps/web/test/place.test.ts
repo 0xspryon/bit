@@ -24,6 +24,7 @@ import {
   placeOf,
   type Place,
 } from "../src/lib/place";
+import { historyWrite } from "../src/lib/placeHistory";
 import { FakeCountdown } from "./fakeCountdown";
 import {
   FakeServer,
@@ -737,5 +738,37 @@ describe("replaying a place", () => {
     expect(app.screen).toBe("target");
     expect(app.viewTargetId).toBe(T);
     expect(app.navItem).toBe("events");
+  });
+});
+
+describe("an intent on the Intents tab (slice 5b fix 1, L7)", () => {
+  test("travels in the query, round trips, and is dropped on every other tab", () => {
+    const path = "/t/acme/goals/goal_1/intents?intent=int_9";
+    expect(parsePath(path)).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "intents",
+      intent: "int_9",
+    });
+    expect(pathOf(parsePath(path))).toBe(path);
+    expect(parsePath("/t/acme/goals/goal_1/chat?intent=int_9")).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "chat",
+    });
+  });
+
+  test("opening another intent replaces the entry rather than adding one", () => {
+    expect(
+      historyWrite(
+        {
+          pathname: "/t/acme/goals/goal_1/intents",
+          search: "?intent=int_1",
+        },
+        "/t/acme/goals/goal_1/intents?intent=int_2",
+      ),
+    ).toBe("replace");
   });
 });

@@ -124,6 +124,20 @@
         (attempt) => attempt.attemptId === app.transcriptAttemptId,
       ),
   );
+
+  /**
+   * The chain worker's own definition, when the attempt ran as another one (slice 5b fix 1,
+   * M1: Resume in another worker… "Runs as"); `undefined` when it ran as its own.
+   */
+  const plannedDefinition = (
+    attempt: IntentView["attemptList"][number],
+  ): string | undefined => {
+    const own =
+      attempt.chainIndex === null
+        ? undefined
+        : intent.chain[attempt.chainIndex]?.definitionId;
+    return own === undefined || own === attempt.definitionId ? undefined : own;
+  };
 </script>
 
 <div class="details" {id}>
@@ -230,6 +244,18 @@
                 {attempt.chainIndex === null
                   ? "Worker"
                   : `Worker ${String(attempt.chainIndex + 1)}`} ·
+                {#if attempt.definitionId !== "worker" || plannedDefinition(attempt) !== undefined}
+                  <!-- The definition it actually ran as (slice 5b fix 1, M1), with the chain
+                       worker's own when Resume ran it as another. -->
+                  <span class="mono definition-ran">{attempt.definitionId}</span
+                  >
+                  {#if plannedDefinition(attempt) !== undefined}
+                    <span class="planned mono"
+                      >planned: {plannedDefinition(attempt)}</span
+                    >
+                  {/if}
+                  ·
+                {/if}
                 <span class="mono">{pillWords(attempt.pill)}</span>
                 · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
                 {#if attempt.resumedFrom !== null}
@@ -464,6 +490,10 @@
   }
   .planned {
     color: var(--text-faint);
+    font-size: 11px;
+  }
+  .definition-ran {
+    color: var(--text-base);
     font-size: 11px;
   }
   .definition {
