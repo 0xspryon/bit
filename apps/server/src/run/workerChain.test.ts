@@ -113,6 +113,9 @@ const fakeHarness = () => {
     dieCreate: boolean;
     parkCreate: Deferred.Deferred<void> | undefined;
     createParked: Deferred.Deferred<void>;
+    // 5a review 4, L3: a session end that parks, as a slow harness's would.
+    parkEnd: Deferred.Deferred<void> | undefined;
+    endParked: Deferred.Deferred<void>;
   } = {
     failCreate: false,
     failRegister: false,
@@ -121,6 +124,8 @@ const fakeHarness = () => {
     dieCreate: false,
     parkCreate: undefined,
     createParked: Deferred.makeUnsafe<void>(),
+    parkEnd: undefined,
+    endParked: Deferred.makeUnsafe<void>(),
   };
   const outage = (operation: string) =>
     new HarnessTransportError({
@@ -257,10 +262,21 @@ const fakeHarness = () => {
         session(id).outcome = "interrupted";
         return true;
       }),
-    endSession: (ref) =>
-      Effect.sync(() => {
+    endSession: (ref) => {
+      const park = knobs.parkEnd;
+      const end = Effect.sync(() => {
         ended.push(ref.id);
-      }),
+      });
+      if (park === undefined) return end;
+      knobs.parkEnd = undefined;
+      return Effect.andThen(
+        Effect.andThen(
+          Deferred.succeed(knobs.endParked, undefined),
+          Deferred.await(park),
+        ),
+        end,
+      );
+    },
     sessionEvents: () => Stream.never,
   });
   return {
@@ -1366,6 +1382,43 @@ describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
   });
 });
 
+describe("a chain whose worker failed (5a review 4, nit 4)", () => {
+  test("says how many of its workers ran, naming the one that failed", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const first = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(first.harnessSessionId).outcome = "failed";
+      await release(world, first.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (all) => all.length === 2 && all[1]?.harness_session_id !== null,
+      );
+      const second = rows[1];
+      if (second === undefined) throw new Error("no second attempt");
+      await observe(world, second.id, "positive");
+      await release(world, second.harness_session_id ?? "");
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_positive",
+      );
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      const line = events
+        .map((event) => historyLine(event, () => null))
+        .find((each) => each?.text.startsWith("Completed"));
+      expect(line?.text).toStartWith(
+        "Completed · Positive — 1 of 2 workers ran; worker 1 failed",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
 describe("every refusal a start can answer skips the worker or pauses the chain (fix 2)", () => {
   test("only harness_not_ready skips; every other reason pauses", () => {
     const reasons = (
@@ -1518,11 +1571,65 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
       expect(after[0]?.start_refusal).toBe(
         "stopped by the operator while it started",
       );
+      // The operator's reason is kept on a stop during a start (5a review 4, L1).
+      expect(after[0]?.stop_reason).toBe("stop during start");
+      expect(after[0]?.stopped_at).not.toBeNull();
       const intent = await intentOf(world, intentId);
       expect(intent?.status).toBe("open");
       // A refused Run gives back the chain run it took.
       expect(intent?.chainRun).toBe(0);
       expect(await runningOf(world)).toEqual([]);
+      expect((await startsIn(world, other))._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Stop during a start is answered once settled, revoked and given back; the folder is freed only after the session is ended (5a review 4, L3)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const other = await seed(world, 0, "goal-2");
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = startsIn(world, intentId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      const rows = await attemptsOf(world, intentId);
+      // The session end parks, as a slow OpenCode's would (up to its timeouts).
+      const endPark = Deferred.makeUnsafe<void>();
+      world.fake.knobs.endParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkEnd = endPark;
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(rows[0]?.id ?? "", "too slow")),
+        ),
+      );
+      // Answered while the session end is still parked.
+      expect(stopped._tag).toBe("Success");
+      if (stopped._tag === "Success") {
+        expect(stopped.success.status).toBe("interrupted");
+        // Parked in session create: no credential was minted yet.
+        expect(stopped.success.credentialsRevoked).toBe(0);
+      }
+      await Effect.runPromise(Deferred.await(world.fake.knobs.endParked));
+      const settled = await attemptsOf(world, intentId);
+      expect(
+        settled.map((row) => [row.status, row.stop_reason, row.start_refusal]),
+      ).toEqual([
+        ["interrupted", "too slow", "stopped by the operator while it started"],
+      ]);
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      // The folder is still held: the half-created session is not ended yet.
+      const busy = await startsIn(world, other);
+      expect(busy._tag).toBe("Failure");
+      if (busy._tag === "Failure")
+        expect(busy.failure.reason).toBe("workspace_busy");
+      // The release completes: session ended, then the folder free.
+      await Effect.runPromise(Deferred.succeed(endPark, undefined));
+      const answer = await starting;
+      expect(answer._tag).toBe("Failure");
+      expect(world.fake.ended).toContain(rows[0]?.harness_session_id ?? "");
       expect((await startsIn(world, other))._tag).toBe("Success");
     } finally {
       await world.runtime.dispose();
@@ -1597,8 +1704,17 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
           ]),
         ).toEqual([
           ["succeeded", "stored", null],
-          ["interrupted", null, "stopped by the operator while it started"],
+          [
+            "interrupted",
+            null,
+            // Worker 2's line says why it stopped (5a review 4, nit 2): the operator stopped
+            // worker 1, not it — so it is not "Stopped by you" either.
+            which === "worker 2"
+              ? "stopped by the operator while it started"
+              : "stopped while it started, because you stopped worker 1",
+          ],
         ]);
+        expect(after[1]?.stopped_at === null).toBe(which === "worker 1");
         await until(
           () => runningOf(world),
           (running) => running.length === 0,
@@ -1648,6 +1764,11 @@ describe("the claim never leaves a running chain (fix 3, F2)", () => {
           ),
         );
         expect(answer._tag).toBe("Failure");
+        // Both name the handover (5a review 4, nit 1).
+        if (answer._tag === "Failure")
+          expect(answer.failure.detail).toContain(
+            "moving from one worker to the next",
+          );
         const still = await intentOf(world, intentId);
         expect([
           still?.status,
