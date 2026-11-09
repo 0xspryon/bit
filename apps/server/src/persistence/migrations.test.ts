@@ -672,6 +672,74 @@ describe("0009: intent outcomes and the worker chain", () => {
   });
 });
 
+describe("0011: several goal-agent sessions per goal", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0011"),
+    ),
+  );
+
+  test("a goal's one session keeps its goal id as its session id, and a second can be added", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Accounts see only their own records', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-2', 't', 'A goal nobody talked to', 1)`;
+        yield* sql`INSERT INTO goal_sessions (goal_id, target_id, harness_session_id,
+            harness_instance_id, opened_at, model, model_options)
+          VALUES ('g-1', 't', 'ses_old', 'claude-code', 40, 'anthropic/claude-haiku-4-5',
+            '[{"id":"effort","value":"low"}]')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          goal_id: string;
+          harness_session_id: string;
+          model_options: string | null;
+          opened_at: number;
+          last_active_at: number;
+          ended_at: number | null;
+        }>`SELECT id, goal_id, harness_session_id, model_options, opened_at,
+            last_active_at, ended_at FROM goal_sessions ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        id: "g-1",
+        goal_id: "g-1",
+        harness_session_id: "ses_old",
+        model_options: '[{"id":"effort","value":"low"}]',
+        opened_at: 40,
+        last_active_at: 40,
+        ended_at: null,
+      },
+    ]);
+    // A second session of the same goal: the old primary key would have refused it.
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id,
+            harness_session_id, opened_at, last_active_at)
+          VALUES ('gas_2', 'g-1', 't', 'ses_new', 50, 50)`;
+        yield* sql`PRAGMA foreign_key_check`;
+      }),
+    );
+    const count = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_sessions WHERE goal_id = 'g-1'`,
+    );
+    expect(count[0]?.n).toBe(2);
+  });
+});
+
 describe("0010: the definition each attempt ran as", () => {
   const before = SqliteMigrator.fromRecord(
     Object.fromEntries(

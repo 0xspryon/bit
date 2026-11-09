@@ -229,6 +229,7 @@ export const unionAgentSessions = (
       definition: definitionLabel(GOAL_AGENT_DEFINITION_ID),
       kind: "goal",
       key: `goal:${goalSessionId}`,
+      goalSessionId,
       sessionId: goal.harnessSessionId,
       subject: goal.goalName,
       subjectId: goal.goalId,

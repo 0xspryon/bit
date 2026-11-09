@@ -1281,6 +1281,101 @@ describe("when a conversation may not be had", () => {
     await first.runtime.dispose();
   });
 
+  /**
+   * Goal-loop slice 6a: a goal has several sessions, each with its own grant, directory and
+   * registration. Ending one (the picker's End) revokes **its** grant first and ends its
+   * harness session; the goal's other session keeps its authority, and a message to the
+   * ended one is refused rather than reviving it.
+   */
+  test("several sessions per goal: each its own credential; ending one revokes its grant alone", async () => {
+    const { first, ready, root } = world();
+    await ready;
+    const one = await sending(first.runtime, "hello");
+    const two = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          newSession: true,
+          text: "a second conversation",
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+    // The first session keeps the goal's id; a new one mints its own, in its own directory.
+    expect(one.goalSessionId).toBe(GOAL);
+    expect(two.goalSessionId.startsWith("gas_")).toBe(true);
+    expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+    expect(first.recorder.created.map((entry) => entry.directory)).toEqual([
+      join(root, "targets", TARGET, "goal", GOAL),
+      join(root, "targets", TARGET, "goal", two.goalSessionId),
+    ]);
+    const [oneBearer, twoBearer] = first.recorder.registrations.map((entry) =>
+      entry.bearer.replace(/^Bearer /u, ""),
+    );
+
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const before = yield* credentials.size;
+        const ended = yield* conversations.endSession({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: two.goalSessionId,
+        });
+        const after = yield* credentials.size;
+        const oneGrant = yield* credentials.resolve(oneBearer ?? "");
+        const twoGrant = yield* credentials.resolve(twoBearer ?? "");
+        const listed = yield* conversations.sessions({
+          targetId: TARGET,
+          goalId: GOAL,
+        });
+        const again = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: two.goalSessionId,
+            text: "are you there?",
+          }),
+        );
+        return { before, after, ended, oneGrant, twoGrant, listed, again };
+      }),
+    );
+
+    expect(outcome.before).toBe(2);
+    expect(outcome.after).toBe(1);
+    expect(outcome.ended).toMatchObject({
+      goalSessionId: two.goalSessionId,
+      ended: true,
+      credentialsRevoked: 1,
+    });
+    // The ended session's bearer resolves to nothing; the other's still to its own session.
+    expect(outcome.twoGrant).toBeUndefined();
+    expect(outcome.oneGrant).toMatchObject({
+      _tag: "goal",
+      goalId: GOAL,
+      goalSessionId: GOAL,
+    });
+    // Its harness session was ended and its registration taken back; the other's was not.
+    expect(first.recorder.ended).toEqual([two.harnessSessionId]);
+    expect(first.recorder.unregistrations.map((entry) => entry.name)).toEqual([
+      `bit-${two.goalSessionId}`,
+    ]);
+    const stateOf = (id: string) =>
+      outcome.listed.sessions.find((session) => session.goalSessionId === id)
+        ?.state;
+    expect(stateOf(two.goalSessionId)).toBe("ended");
+    // The other is held and its scripted turn still runs: it is not ended.
+    expect(stateOf(GOAL)).toBe("running");
+    // An ended session is not revived by a message.
+    expect(outcome.again._tag).toBe("Failure");
+    if (outcome.again._tag === "Failure")
+      expect(outcome.again.failure.reason).toBe("session_ended");
+
+    await first.runtime.dispose();
+  });
+
   test("the layer's own shutdown closes every conversation it was holding", async () => {
     const { first, ready } = world();
     await ready;

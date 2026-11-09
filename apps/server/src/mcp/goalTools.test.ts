@@ -56,6 +56,9 @@ const GOAL_TO_END = "goal-to-end";
 const ROUND = "rnd-1";
 /** The round the `openRound` stub answers with, which the store also holds a row for. */
 const OPENED_ROUND = "rnd-opened";
+/** A goal of the same target whose attempt the goal agent must not reach (slice 6a). */
+const GOAL_ELSEWHERE = "goal-elsewhere";
+const ATTEMPT_ELSEWHERE = "attempt-elsewhere";
 /** A third goal, whose objective alone renders a briefing over this suite's ceiling. */
 const GOAL_TOO_BIG = "goal-too-big";
 
@@ -325,6 +328,21 @@ class Seeded extends Context.Service<
         ATTEMPT,
         multiCaseInput({ operationId: "op-seed-observation" }),
       );
+      // Another goal's attempt (slice 6a): the goal agent may read and message only its own.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL_ELSEWHERE,
+        goal: "Another goal entirely.",
+        intentId: "intent-elsewhere",
+        question: "Another goal's question.",
+        attemptId: ATTEMPT_ELSEWHERE,
+        workerId: "worker-elsewhere",
+        harnessInstanceId: "opencode",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_elsewhere",
+      });
       yield* store.openGoal(HOST, {
         operationId: "op-open-endable",
         goalId: GOAL_TO_END,
@@ -1156,5 +1174,98 @@ describe("what the agent can read", () => {
     expect(rendered).toContain("rate limits");
     expect(outcome.data["size_chars"]).toBe(rendered.length);
     expect(outcome.data["objective"]).toContain("rate limits");
+  });
+});
+
+/* ── Workers (goal-loop slice 6a) ─────────────────────────────────────────────── */
+
+describe("the goal agent's worker tools", () => {
+  test("read_attempt reads its own goal's attempt and refuses another goal's", async () => {
+    const own = await callGoal("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(own.isError).toBe(false);
+    expect(
+      (own.data["attempt"] as Record<string, unknown> | undefined)?.[
+        "attempt_id"
+      ],
+    ).toBe(ATTEMPT.attemptId);
+
+    const other = await callGoal("read_attempt", {
+      attempt_id: ATTEMPT_ELSEWHERE,
+    });
+    expect(other.isError).toBe(true);
+    expect(other.text).toContain("not_yours");
+    expect(other.text).not.toContain("Another goal's question.");
+  });
+
+  test("read_graph reads its own goal only: another goal's attempt is not in it", async () => {
+    const graph = await callGoal("read_graph");
+    expect(graph.isError).toBe(false);
+    expect(graph.data["goal_id"]).toBe(GOAL);
+    const attempts = graph.data["attempts"] as Array<Record<string, unknown>>;
+    expect(attempts.map((attempt) => attempt["attempt_id"])).toEqual([
+      ATTEMPT.attemptId,
+    ]);
+    expect(JSON.stringify(graph.data)).not.toContain(ATTEMPT_ELSEWHERE);
+    expect(graph.data["size_chars"]).toBeGreaterThan(0);
+  });
+
+  test("a critical message is never handed to delivery: it becomes a request for the operator", async () => {
+    workerCalls.messages.length = 0;
+    workerCalls.critical.length = 0;
+    const asked = await callGoal("message_worker", {
+      operation_id: "op-critical-1",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Change the memo on account B's invoice.",
+      critical: true,
+      why: "it writes to another account's data",
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data["status"]).toBe("awaiting_operator");
+    expect(asked.data["delivered"]).toBe(false);
+    expect(workerCalls.messages).toEqual([]);
+    expect(workerCalls.critical).toEqual([
+      {
+        kind: "message",
+        attemptId: ATTEMPT.attemptId,
+        message: "Change the memo on account B's invoice.",
+        goalSessionId: GOAL,
+      },
+    ]);
+  });
+
+  test("a message not marked critical is delivered at once, with the sending session", async () => {
+    workerCalls.messages.length = 0;
+    workerCalls.critical.length = 0;
+    const sent = await callGoal("message_worker", {
+      operation_id: "op-plain-1",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Also read the export route.",
+      critical: false,
+      why: "the operator asked",
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.data["status"]).toBe("delivered");
+    expect(workerCalls.critical).toEqual([]);
+    expect(workerCalls.messages.map((message) => message.goalSessionId)).toEqual(
+      [GOAL],
+    );
+    expect(workerCalls.messages[0]?.actionId).toBeNull();
+    expect(workerCalls.messages[0]?.callerScope).toBe(
+      `${TARGET}/goal/${GOAL}/${GOAL}`,
+    );
+  });
+
+  test("request_worker_stop only asks: it is never a stop", async () => {
+    workerCalls.critical.length = 0;
+    const asked = await callGoal("request_worker_stop", {
+      operation_id: "op-stop-1",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "it is hammering the login endpoint",
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data["status"]).toBe("awaiting_operator");
+    expect(workerCalls.critical.map((call) => call.kind)).toEqual(["stop"]);
   });
 });
