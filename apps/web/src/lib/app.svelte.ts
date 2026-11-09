@@ -32,6 +32,7 @@ import {
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
+  type RunStopped,
   type AttemptTranscript,
   LIVE_SILENCE_LIMIT_SECONDS,
   type GoalOperatorEndStatus,
@@ -118,7 +119,7 @@ import {
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
-import { resumeWorkerIndex } from "./goalFormat";
+import { resumeWorkerIndex, whenText } from "./goalFormat";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -5375,8 +5376,17 @@ export class App {
         if (dialog.kind === "reject" && this.runIntentId === dialog.intentId)
           this.runIntentId = "";
       } else {
-        if (dialog.kind === "stop")
+        if (dialog.kind === "stop") {
           this.stopFocus = { intentId: dialog.intentId, at: Date.now() };
+          // The goal agent's approved stop got there first (slice 6a fix 4, L4): said
+          // against the intent's row, since the dialog closes.
+          const first = (call.value as RunStopped)
+            .alreadyStoppedAtGoalAgentRequest;
+          if (first !== undefined) {
+            this.intentMoveDetail = alreadyStoppedSentence(first);
+            this.intentMoveDetailId = dialog.intentId;
+          }
+        }
         if (dialog.kind === "resume") {
           const started = call.value as { readonly attemptId: string };
           this.intentExpanded = dialog.intentId;
@@ -6454,6 +6464,9 @@ export class App {
         await this.loadRuns();
         return;
       }
+      // The goal agent's approved stop got there first (slice 6a fix 4, L4).
+      const first = call.value.alreadyStoppedAtGoalAgentRequest;
+      if (first !== undefined) this.runDetail = alreadyStoppedSentence(first);
       await this.loadRuns();
       await this.refreshTarget(running.targetId);
     } finally {
@@ -7685,3 +7698,10 @@ export const scenarios: Scenario[] = [
     },
   })),
 ];
+
+/**
+ * What the operator's own Stop says when the goal agent's stop request, which they approved,
+ * stopped the worker first (slice 6a fix 4, L4): their stop and its reason were not recorded.
+ */
+const alreadyStoppedSentence = (approvedAt: number): string =>
+  `Already stopped at the goal agent's request (your approval at ${whenText(approvedAt)}). Your own stop and its reason were not recorded.`;

@@ -45,6 +45,11 @@
       case "pending":
         return "waiting on you";
       case "approved":
+        // An approval bit could not confirm says so (slice 6a fix 4, F1).
+        if (request.outcome?.startsWith("uncertain") === true)
+          return stop
+            ? "stop uncertain: bit could not confirm it was stopped"
+            : "delivery uncertain: bit could not confirm it reached the worker. It may have; check the worker before approving it again";
         return stop ? "stopped by you" : "approved by you";
       case "read_only":
         return "you chose read-only instead; nothing was sent";
@@ -298,13 +303,23 @@
               <p class="quiet">Conditions: {attempt.conditions}</p>
             {/if}
             {#if attempt.stop !== null}
-              <p class="quiet">
-                Stopped by you{attempt.stop.reason === null
-                  ? ""
-                  : ` — “${attempt.stop.reason}”`}, {whenText(attempt.stop.at)}.
+              <p class="quiet stop-line">
+                Stopped by you{attempt.stop.atGoalAgentRequest === true
+                  ? " at the goal agent's request"
+                  : attempt.stop.reason === null
+                    ? ""
+                    : ` — “${attempt.stop.reason}”`}, {whenText(
+                  attempt.stop.at,
+                )}.
                 <!-- A start that never ran has no transcript (5a review 4, L2). -->
                 {#if attempt.startRefusal === null}Its transcript stays.{/if}
               </p>
+              {#if attempt.stop.atGoalAgentRequest === true && (attempt.stop.goalAgentReason ?? "") !== ""}
+                <!-- The goal agent's reason, on its own line (slice 6a fix 4, L5). -->
+                <p class="quiet stop-reason">
+                  Its reason: {attempt.stop.goalAgentReason}
+                </p>
+              {/if}
             {/if}
             {#if attempt.startRefusal !== null}
               <p class="quiet">Could not start: {attempt.startRefusal}</p>
@@ -384,7 +399,9 @@
                     <span class="quiet"
                       >{request.kind === "stop"
                         ? "Stop requested by the goal agent"
-                        : "Critical message asked by the goal agent"} (session {request.sessionTitle ??
+                        : request.state === "approved"
+                          ? "Message from the goal agent: delivery uncertain"
+                          : "Critical message asked by the goal agent"} (session {request.sessionTitle ??
                         request.goalSessionId}) · {whenText(
                         request.requestedAt,
                       )} · {criticalOutcome(request)}</span

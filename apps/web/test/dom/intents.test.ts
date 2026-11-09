@@ -972,3 +972,69 @@ describe("the definition an attempt ran as (slice 5b fix 1, M1)", () => {
     expect(cards[1]).not.toContain("worker-");
   });
 });
+
+describe("slice 6a fix 4", () => {
+  test("F1 and L5: an uncertain approval on the card and in the history; an agent-requested stop with its reason on its own line", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-u",
+        status: "open",
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            stop: {
+              reason: null,
+              at: AT + 30_000,
+              atGoalAgentRequest: true,
+              goalAgentReason: "it loops on the same request",
+            },
+            criticalRequests: [
+              {
+                actionId: "cra_u",
+                kind: "message",
+                goalSessionId: "gas_1",
+                sessionTitle: null,
+                message: "Change the memo on invoice B to paid.",
+                why: "it writes to another account",
+                state: "approved",
+                outcome:
+                  "uncertain: the operator approved it, but bit could not confirm delivery — the harness answered with an error; it may have reached the worker",
+                requestedAt: AT + 10_000,
+                settledAt: AT + 20_000,
+              },
+            ],
+          }),
+        ],
+        history: [
+          {
+            at: AT + 20_000,
+            who: "you",
+            text: "Approved the goal agent's critical message to Worker 1, once — delivery uncertain: bit could not confirm the message reached the worker. It may have; check the worker before approving it again.",
+          },
+        ],
+      }),
+    ]);
+    click(row("i-u").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-u");
+    const words = text(details);
+    expect(words).toContain("Message from the goal agent: delivery uncertain");
+    expect(words).toContain(
+      "delivery uncertain: bit could not confirm it reached the worker. It may have; check the worker before approving it again",
+    );
+    expect(words).toContain(
+      "Approved the goal agent's critical message to Worker 1, once — delivery uncertain",
+    );
+    // L5: the stop line says whose request it was; the reason stands on its own line, and
+    // no action id is shown.
+    expect(
+      text(details?.querySelector(".stop-line") ?? null).startsWith(
+        "Stopped by you at the goal agent's request,",
+      ),
+    ).toBe(true);
+    expect(text(details?.querySelector(".stop-reason") ?? null)).toBe(
+      "Its reason: it loops on the same request",
+    );
+    expect(words).not.toContain("cra_u");
+  });
+});
