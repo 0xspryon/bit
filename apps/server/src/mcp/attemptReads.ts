@@ -103,6 +103,17 @@ export const ReadAttemptOutcome = Schema.Struct({
   steers: Schema.Array(
     Schema.Struct({ message: Schema.String, delivered_at: Schema.String }),
   ),
+  /**
+   * Messages goal-agent sessions delivered into it (slice 6a). A worker sees only that one
+   * arrived; the goal agent and a main agent read the text, neutralised.
+   */
+  goal_messages: Schema.Array(
+    Schema.Struct({
+      message: Schema.String,
+      delivered_at: Schema.String,
+      critical: Schema.Boolean,
+    }),
+  ),
   /** The transcript as bit could read it, newest part kept. Empty when it could not. */
   transcript: Schema.String,
   /** Why there is no transcript, when there is none. */
@@ -120,8 +131,9 @@ export const READ_ATTEMPT_DESCRIPTION = [
   "steers it received, and its transcript as far as bit can read it (if the transcript",
   "is gone from disk this says so). Read-only.",
   "",
-  "A worker may read the attempts of its own intent; a planner main agent the attempts",
-  "of its own goal. Any other attempt is refused with reason 'not_yours'.",
+  "A worker may read the attempts of its own intent; a planner main agent or the goal",
+  "agent the attempts of its own goal. Any other attempt is refused with reason",
+  "'not_yours'.",
 ].join("\n");
 
 export const ListAttempts = Tool.make("list_attempts", {
@@ -197,6 +209,9 @@ export const attemptWire = (
   resumed_from: row.resumed_from,
 });
 
+/** What a worker reads in place of a goal agent's message to another worker (slice 6a). */
+export const GOAL_MESSAGE_WITHHELD = "[bit sent: a message from the goal agent]";
+
 /** What a worker reads in place of a steer another worker received (slice 5b review 2). */
 export const STEER_WITHHELD = "[bit sent: a steer from the planner]";
 
@@ -234,7 +249,8 @@ const readScope = Effect.fnUntraced(function* () {
       scope: { _tag: "intent", intentId: caller.intentId } as ReadScope,
     };
   }
-  if (caller._tag === "round") {
+  if (caller._tag === "round" || caller._tag === "goal") {
+    // A main agent's, or the goal agent's (slice 6a): its own goal's attempts.
     return {
       targetId: caller.targetId,
       scope: { _tag: "goal", goalId: caller.goalId } as ReadScope,
@@ -243,7 +259,7 @@ const readScope = Effect.fnUntraced(function* () {
   return yield* new AttemptReadRefused({
     reason: "unauthorized",
     detail:
-      "attempts are read by a worker (its own intent's) or a planner round's main agent (its own goal's); nothing was read",
+      "attempts are read by a worker (its own intent's), a planner round's main agent or the goal agent (its own goal's); nothing was read",
   });
 });
 
@@ -362,12 +378,16 @@ export const attemptReads = (
           const steers = (yield* store.attemptSteersForIntent(
             row.intent_id,
           )).filter((steer) => steer.attemptId === row.id);
+          const goalMessages = (yield* store.attemptGoalMessagesForIntent(
+            row.intent_id,
+          )).filter((message) => message.attemptId === row.id);
           return {
             row,
             number: all.findIndex((candidate) => candidate.id === row.id) + 1,
             question: intent?.question ?? "",
             observations,
             steers,
+            goalMessages,
           };
         }),
       ).pipe(
@@ -387,7 +407,7 @@ export const attemptReads = (
           detail:
             scope._tag === "intent"
               ? `attempt ${input.attempt_id} belongs to another intent; a worker reads only its own intent's attempts, and nothing was read`
-              : `attempt ${input.attempt_id} belongs to another goal; a round reads only its own goal's attempts, and nothing was read`,
+              : `attempt ${input.attempt_id} belongs to another goal; only this goal's attempts are read, and nothing was read`,
         });
       }
       const transcript = yield* transcriptOf(found.row, resolver);
@@ -402,6 +422,14 @@ export const attemptReads = (
           conditions: neutraliseTag(observationConditions(observation)),
         })),
         steers: found.steers.map((steer) => steerWire(steer, scope)),
+        goal_messages: found.goalMessages.map((message) => ({
+          ...steerWire(message, scope),
+          message:
+            scope._tag === "intent"
+              ? GOAL_MESSAGE_WITHHELD
+              : neutraliseTag(message.message),
+          critical: message.critical,
+        })),
         transcript: transcript.transcript,
         transcript_note: transcript.note,
       };

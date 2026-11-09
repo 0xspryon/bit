@@ -269,6 +269,7 @@ export const callerOf = (grant: Grant): CallerContext => {
         callerScope: grant.callerScope,
         targetId: grant.targetId,
         goalId: grant.goalId,
+        goalSessionId: grant.goalSessionId,
       };
     case "importer":
       return {
@@ -430,6 +431,12 @@ export class McpCredentials extends Context.Service<
      */
     readonly revokeGoal: (goalId: string) => Effect.Effect<number>;
     /**
+     * Revokes the grants of **one goal-agent session** (goal-loop slice 6a), answering how
+     * many there were. A goal has several sessions, each with its own grant; ending one must
+     * leave the others their authority, so this never touches another session's.
+     */
+    readonly revokeGoalSession: (goalSessionId: string) => Effect.Effect<number>;
+    /**
      * Revokes every live grant bound to one scope import, returning how many there were.
      *
      * **This is what stopping an import actually does to its authority.** The session is
@@ -569,6 +576,14 @@ export class McpCredentials extends Context.Service<
         (grant) => grant._tag === "goal" && grant.goalId === goalId,
       );
 
+    const revokeGoalSession: McpCredentials["Service"]["revokeGoalSession"] = (
+      goalSessionId: string,
+    ) =>
+      revokeMatching(
+        (grant) =>
+          grant._tag === "goal" && grant.goalSessionId === goalSessionId,
+      );
+
     const revokeImport: McpCredentials["Service"]["revokeImport"] = (
       importId: string,
     ) =>
@@ -604,6 +619,7 @@ export class McpCredentials extends Context.Service<
       revokeRound,
       revokeStage,
       revokeGoal,
+      revokeGoalSession,
       revokeImport,
       size: Effect.sync(() => grants.size),
     });

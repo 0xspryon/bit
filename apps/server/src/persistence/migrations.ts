@@ -1641,6 +1641,92 @@ const attemptDefinition = statements(
 );
 
 /**
+ * `0011` — several goal-agent sessions per goal (goal-loop slice 6a).
+ *
+ * - **`goal_sessions` is rebuilt keyed by its own `id`**, a goal-agent session id, where it
+ *   was keyed by `goal_id` (one session per goal). A goal now has several, each its own
+ *   harness session, credential and directory. The one row a goal had keeps the goal's id as
+ *   its session id, so its directory (`goal/<goalId>/`) and its harness session go on
+ *   resuming; new sessions mint `gas_…`. `last_active_at` orders the picker; `ended_at` and
+ *   `ended_reason` record a session ended from the picker (or with its goal). Nothing
+ *   references the old table, so it is dropped and the new one renamed in its place.
+ * - **`goal_critical_actions`**: what a goal-agent session asked the operator to approve —
+ *   a critical message to a worker or a worker stop — and what came of it. A `pending` row
+ *   puts "Needs your attention" on the goal until it is answered.
+ * - **`attempt_goal_messages`**: a message a goal-agent session delivered into a running
+ *   attempt (`message_worker`), written only once the harness took it, with the session and,
+ *   for a critical one, the approval it was sent under.
+ */
+const goalAgentSessions = statements(
+  `CREATE TABLE goal_sessions_rebuilt (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     harness_session_id TEXT NOT NULL,
+     harness_instance_id TEXT,
+     model TEXT,
+     model_options TEXT,
+     opened_at INTEGER NOT NULL,
+     last_active_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')),
+     CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+   )`,
+  `INSERT INTO goal_sessions_rebuilt (id, goal_id, target_id, harness_session_id,
+       harness_instance_id, model, model_options, opened_at, last_active_at)
+     SELECT goal_id, goal_id, target_id, harness_session_id, harness_instance_id, model,
+       model_options, opened_at, opened_at
+     FROM goal_sessions`,
+  `DROP TABLE goal_sessions`,
+  `ALTER TABLE goal_sessions_rebuilt RENAME TO goal_sessions`,
+  `CREATE INDEX goal_sessions_goal_idx ON goal_sessions(goal_id, last_active_at)`,
+  `CREATE INDEX goal_sessions_target_idx ON goal_sessions(target_id, last_active_at)`,
+  `CREATE TABLE goal_critical_actions (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id),
+     kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')),
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT,
+     why TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'pending'
+       CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed',
+                        'withdrawn')),
+     outcome TEXT,
+     requested_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     CHECK ((kind = 'message') = (message IS NOT NULL)),
+     CHECK ((state = 'pending') = (settled_at IS NULL)),
+     UNIQUE (caller_scope, operation_id)
+   )`,
+  `CREATE INDEX goal_critical_actions_goal_idx
+     ON goal_critical_actions(goal_id, state)`,
+  `CREATE INDEX goal_critical_actions_attempt_idx
+     ON goal_critical_actions(attempt_id, requested_at)`,
+  `CREATE TABLE attempt_goal_messages (
+     message_id TEXT PRIMARY KEY,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT NOT NULL CHECK (length(message) > 0),
+     why TEXT NOT NULL,
+     critical INTEGER NOT NULL CHECK (critical IN (0, 1)),
+     action_id TEXT REFERENCES goal_critical_actions(id),
+     delivered_at INTEGER NOT NULL,
+     CHECK ((critical = 1) = (action_id IS NOT NULL))
+   )`,
+  `CREATE INDEX attempt_goal_messages_attempt_idx
+     ON attempt_goal_messages(attempt_id, delivered_at)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1669,6 +1755,7 @@ export const MIGRATIONS: Record<
   "0008_planner_channels": plannerChannels,
   "0009_worker_chain": workerChain,
   "0010_attempt_definition": attemptDefinition,
+  "0011_goal_agent_sessions": goalAgentSessions,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

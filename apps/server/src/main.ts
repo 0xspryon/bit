@@ -136,6 +136,7 @@ import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses, plannerHarnessesOf } from "./mcp/plannerTools";
 import { GoalConversations } from "./plan/goalConversation";
+import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
@@ -562,6 +563,8 @@ const withoutHarness = Layer.mergeAll(
   // previous conversation can still be reported as absent or as forgotten without one,
   // which is why this variant reads the store rather than refusing both operations.
   GoalConversations.unavailable.pipe(Layer.provide(targetStores)),
+  // No harness, so no worker runs and no critical action can be asked (slice 6a).
+  GoalCriticalActions.unavailable,
   HarnessSessionStatus.fromAnswers({}),
   // And once more: a process with no harness still creates targets, and a target created
   // with program links still has to be told why nothing read them. `start` refuses with a
@@ -652,6 +655,13 @@ const agent =
         // failure recorded on `endpoint` below, which was observed once already for
         // workers.
         GoalConversations.layer,
+        // Critical actions (slice 6a): over this graph's run supervisor and goal
+        // conversations, so an Approve once delivers through the supervisor that runs the
+        // worker and the answer reaches the session this process holds.
+        GoalCriticalActions.layer.pipe(
+          Layer.provide(GoalConversations.layer),
+          Layer.provide(RunSupervisor.layer),
+        ),
         // Opens a round from a target and a goal, which is all the goal agent's tool has.
         // `provideMerge` below puts it in this graph's context so it can be handed across
         // the listener's memo-map boundary as a value.
@@ -743,6 +753,9 @@ const endpoint = Layer.unwrap(
       // composer has to talk to the *same* service whose goal credentials the MCP endpoint
       // accepts, and whose sessions this process's shutdown closes.
       | GoalConversations
+      // The critical actions (slice 6a), for the same reason: the dock's answer and the
+      // goal agent's tool must reach the one instance whose pending rows they settle.
+      | GoalCriticalActions
       // The round opener, so the goal agent's `wake_planner` and the browser's "Plan next"
       // assemble one answer to where planning happens.
       | RoundOpener
@@ -803,6 +816,11 @@ const endpoint = Layer.unwrap(
           GoalPlanning.of({
             steer: Context.get(shared, PlanSupervisor).steer,
             openRound: Context.get(shared, RoundOpener).open,
+            // The goal agent's worker tools (slice 6a): a message sent at once goes through
+            // this graph's run supervisor; a critical one through this graph's critical
+            // actions, which hold it for the operator.
+            messageWorker: Context.get(shared, RunSupervisor).goalMessage,
+            requestCritical: Context.get(shared, GoalCriticalActions).request,
           }),
         ),
         /**

@@ -197,7 +197,7 @@ describe("a sub-agent at work (A7 U8b review)", () => {
 
   test("the store names it from what it was narrated", () => {
     const store = new SessionActivities();
-    const subject = { _tag: "goal", goalId: "g" } as const;
+    const subject = { _tag: "goal", goalId: "g", goalSessionId: "g" } as const;
     store.record(subject, subagent(1, "a", "running", "Explore"));
     store.record(subject, subagent(2, "b", "running", "Plan"));
     store.record(subject, subagent(3, "b", "finished", "Plan"));
@@ -246,12 +246,12 @@ describe("the store", () => {
   test("keeps each subject apart and drops the one narrated longest ago past its bound", () => {
     const store = new SessionActivities(2);
     store.record({ _tag: "import", importId: "a" }, call(1, "Read"));
-    store.record({ _tag: "goal", goalId: "a" }, call(2, "Bash"));
+    store.record({ _tag: "goal", goalId: "a", goalSessionId: "a" }, call(2, "Bash"));
     store.record({ _tag: "import", importId: "a" }, call(3, "Grep"));
     store.record({ _tag: "attempt", attemptId: "x" }, call(4, "Edit"));
     expect(store.size).toBe(2);
     // The goal was narrated longest ago; the import, touched again at 3, was kept.
-    expect(store.get({ _tag: "goal", goalId: "a" })).toBeUndefined();
+    expect(store.get({ _tag: "goal", goalId: "a", goalSessionId: "a" })).toBeUndefined();
     expect(store.get({ _tag: "import", importId: "a" })).toMatchObject({
       calls: 2,
       lastTool: "Grep",

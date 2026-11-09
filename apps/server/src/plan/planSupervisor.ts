@@ -491,6 +491,11 @@ export class PlanSupervisor extends Context.Service<
        * queue (fix 2). Defaults to `messageId`.
        */
       readonly operationId?: string | undefined;
+      /**
+       * The goal-agent session that steers (slice 6a): a queued steer is recorded under its
+       * caller scope. Defaults to the goal's own id, the session a goal had before 0011.
+       */
+      readonly goalSessionId?: string | undefined;
     }) => Effect.Effect<SteerAttempt, PlanRefused>;
     /** The rounds this process is supervising right now, from the fiber map itself. */
     readonly running: Effect.Effect<readonly RunningRound[]>;
@@ -1412,7 +1417,7 @@ const make = Effect.fnUntraced(function* (options?: {
         goal.success !== undefined &&
         goal.success.endedRoundId === roundId);
     if (finished && Option.isSome(conversations)) {
-      yield* conversations.value.close(input.goalId);
+      yield* conversations.value.closeGoal(input.goalId);
       yield* Effect.logInfo(
         "the planner finished a goal; its goal-agent sessions were closed",
         { roundId, goalId: input.goalId },
@@ -1857,9 +1862,11 @@ const make = Effect.fnUntraced(function* (options?: {
                   _tag: "goal",
                   targetId: live.targetId,
                   goalId: input.goalId,
+                  goalSessionId: input.goalSessionId ?? input.goalId,
                 }),
                 targetId: live.targetId,
                 goalId: input.goalId,
+                goalSessionId: input.goalSessionId ?? input.goalId,
               },
               {
                 operationId: input.operationId ?? input.messageId,

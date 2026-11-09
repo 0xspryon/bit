@@ -1536,7 +1536,7 @@ describe("switching a goal conversation's model", () => {
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
           store.recordGoalSessionModel({
-            goalId: GOAL,
+            goalSessionId: GOAL,
             harnessSessionId: before.harnessSessionId,
             model: "scripted/retired",
             modelOptions: undefined,

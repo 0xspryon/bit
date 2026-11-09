@@ -88,6 +88,7 @@ import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
   goalIdFromScope,
+  goalSessionIdFromScope,
   importIdFromScope,
   roundIdFromScope,
 } from "../persistence/store";
@@ -355,6 +356,8 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
      * thing that says so.
      */
     goalId: goalIdFromScope(event.callerScope) ?? null,
+    /** The goal-agent session that wrote it (slice 6a), from the same scope. */
+    ...goalSessionOf(event.callerScope),
     /**
      * Which import's **conversation** this item belongs to, from the caller scope only —
      * `goalId`'s rule above, for the same reason.
@@ -732,7 +735,12 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.chain.none_ran":
     case "intent.closed_by_planner":
     case "intent.reopened":
-    case "intent.approved": {
+    case "intent.approved":
+    // The goal agent's worker messages and critical actions (slice 6a): the goal chat
+    // shows the agent's own as records, and the Intents tab re-reads on each.
+    case "intent.goal_message":
+    case "intent.critical_action.requested":
+    case "intent.critical_action.settled": {
       const line = historyLine(
         {
           kind: event.kind,
@@ -795,6 +803,14 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
   }
 };
 
+/** The goal-agent session a record's caller scope names, as an optional field (slice 6a). */
+const goalSessionOf = (
+  callerScope: string | null,
+): { readonly goalSessionId?: string } => {
+  const goalSessionId = goalSessionIdFromScope(callerScope);
+  return goalSessionId === undefined ? {} : { goalSessionId };
+};
+
 /* ── Projecting live activity ────────────────────────────────────────────────── */
 
 /** The one id a narration subject carries, whichever kind it is. */
@@ -805,7 +821,7 @@ const subjectKey = (subject: NarrationSubject): string => {
     case "round":
       return subject.roundId;
     case "goal":
-      return subject.goalId;
+      return subject.goalSessionId;
     case "import":
       return subject.importId;
   }
@@ -821,6 +837,9 @@ const subjectIds = (subject: NarrationSubject) => ({
   attemptId: subject._tag === "attempt" ? subject.attemptId : null,
   roundId: subject._tag === "round" ? subject.roundId : null,
   goalId: subject._tag === "goal" ? subject.goalId : null,
+  // Which of the goal's several conversations (slice 6a): beside the goal, never instead.
+  // Only on a goal's frames: every other subject's frames are as they were.
+  ...(subject._tag === "goal" ? { goalSessionId: subject.goalSessionId } : {}),
   importId: subject._tag === "import" ? subject.importId : null,
 });
 
@@ -1442,6 +1461,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
         attemptId: base.attemptId,
         roundId: base.roundId,
         goalId: base.goalId,
+        ...(base.goalSessionId === undefined || base.goalSessionId === null
+          ? {}
+          : { goalSessionId: base.goalSessionId }),
         importId: base.importId,
         at: base.at,
       };
@@ -1455,6 +1477,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
         attemptId: base.attemptId,
         roundId: base.roundId,
         goalId: base.goalId,
+        ...(base.goalSessionId === undefined || base.goalSessionId === null
+          ? {}
+          : { goalSessionId: base.goalSessionId }),
         importId: base.importId,
         at: base.at,
       };

@@ -118,7 +118,15 @@ export type NarrationSubject =
    * turn — and the chat groups by the conversation rather than by the turn for the same
    * reason: there is no durable record of a turn boundary to corroborate one.
    */
-  | { readonly _tag: "goal"; readonly goalId: string }
+  | {
+      readonly _tag: "goal";
+      readonly goalId: string;
+      /**
+       * Which of the goal's goal-agent sessions (slice 6a): a goal has several, and a chat
+       * shows one. The goal stays beside it for the filters that ask for a whole goal.
+       */
+      readonly goalSessionId: string;
+    }
   /**
    * A scope importer's session: the conversation an operator has on a target's Auto-load
    * page.

@@ -85,6 +85,9 @@ const BIT_MESSAGE_WORDS: Readonly<Record<BitMessageKind, string>> = {
   "worker-handoff": "worker opening and next-worker handoff",
   "handoff-summary-request": "handoff summary request",
   "attempt-steer": "a steer from the planner",
+  // Another worker's instruction: only that one arrived (slice 6a, as for steers).
+  "goal-agent-message": "a message from the goal agent",
+  "critical-action-answer": "an answer to a goal agent's critical action",
 };
 
 /** The most a handoff brief quotes of the last worker's requests. */

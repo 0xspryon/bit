@@ -366,6 +366,7 @@ const world = (options: WorldOptions = {}) =>
               _tag: "goal",
               targetId: period.targetId,
               goalId: period.ownerId,
+              goalSessionId: period.ownerId,
             })
             .pipe(
               Effect.tap((credential) =>
@@ -394,7 +395,7 @@ const world = (options: WorldOptions = {}) =>
       },
       ownerOf: () => OWNER,
       // A non-importer subject: the frames say `goalId`, which is the period id here.
-      subject: (id) => ({ _tag: "goal", goalId: id }),
+      subject: (id) => ({ _tag: "goal", goalId: id, goalSessionId: id }),
       questionSubject: (id) => ({
         attemptId: null,
         roundId: null,
@@ -738,7 +739,7 @@ describe("the conversation core through a non-importer owner", () => {
     const closed = result.listened.find(
       (item) => item.entry.type === "bit.connection.closed",
     );
-    expect(closed?.subject).toEqual({ _tag: "goal", goalId: "prb_1" });
+    expect(closed?.subject).toEqual({ _tag: "goal", goalId: "prb_1", goalSessionId: "prb_1" });
   });
 
   test("ending one of an owner's periods revokes its credential only; the other keeps its authority", async () => {
@@ -768,10 +769,10 @@ describe("the conversation core through a non-importer owner", () => {
     );
     expect(result.ids).toEqual(["prb_1", "prb_2"]);
     // Both grants are the owner's, under its own id, not either period's.
-    expect(result.before.first).toMatchObject({ _tag: "goal", goalId: OWNER });
-    expect(result.before.second).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before.first).toMatchObject({ _tag: "goal", goalId: OWNER, goalSessionId: OWNER });
+    expect(result.before.second).toMatchObject({ _tag: "goal", goalId: OWNER, goalSessionId: OWNER });
     expect(result.first).toBeUndefined();
-    expect(result.second).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.second).toMatchObject({ _tag: "goal", goalId: OWNER, goalSessionId: OWNER });
     expect(result.live).toBe(true);
   });
 
@@ -804,7 +805,7 @@ describe("the conversation core through a non-importer owner", () => {
         }),
       { gateEnds: true },
     );
-    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER, goalSessionId: OWNER });
     expect(result.atEnd).toBeUndefined();
     expect(result.whileClosing).toBeUndefined();
     expect(result.revokes[0]).toBe("prb_1");
@@ -848,7 +849,7 @@ describe("the conversation core through a non-importer owner", () => {
         }),
       { gateRegistrations: true },
     );
-    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER, goalSessionId: OWNER });
     // Refused by the end itself, named by the open in flight, before the open was cut.
     expect(result.atEnd).toBeUndefined();
     expect(result.stillEnding).toBe(true);

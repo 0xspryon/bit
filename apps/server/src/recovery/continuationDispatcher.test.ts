@@ -524,7 +524,11 @@ describe("the conversations a restart interrupted", () => {
     expect(outcome.queued).toBe(0);
   });
 
-  test("an abandoned goal conversation is continued", async () => {
+  /**
+   * Goal-loop slice 6a: a goal-agent session is dormant after a restart, and the operator's
+   * next message reopens it. bit starts no turn in it on its own.
+   */
+  test("an abandoned goal-agent session is not continued: it stays dormant", async () => {
     const path = newDatabasePath();
     const outcome = await boot({
       path,
@@ -536,6 +540,7 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
             harnessInstanceId: "opencode",
@@ -544,11 +549,8 @@ describe("the conversations a restart interrupted", () => {
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
-    // The attempt has no session (`unbound`), so the goal conversation is the only thing
-    // owed a turn.
-    expect(outcome.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: GOAL },
-    ]);
+    // The attempt has no session (`unbound`), and the goal-agent session is dormant.
+    expect(outcome).toEqual([]);
   });
 
   test("a goal that has ended is not continued", async () => {
@@ -562,6 +564,7 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
             harnessInstanceId: "opencode",
@@ -593,7 +596,7 @@ describe("the conversations a restart interrupted", () => {
    * conversation whose turn was cut off twenty-five conversations ago is not something to
    * prompt a model about now without being asked.
    */
-  test("only the newest conversations are asked about, and the rest are reported", async () => {
+  test("no goal-agent session is continued, however many were cut off (slice 6a)", async () => {
     const path = newDatabasePath();
     const total = CONTINUATION_SESSIONS_ASKED + 3;
     const double = recordingRouting();
@@ -622,6 +625,7 @@ describe("the conversations a restart interrupted", () => {
               title: `Objective ${String(at)}.`,
             });
             yield* store.recordGoalSession({
+              goalSessionId: goalId,
               goalId,
               targetId: TARGET,
               harnessSessionId: `ses_goal_${String(at)}`,
@@ -633,16 +637,8 @@ describe("the conversations a restart interrupted", () => {
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
 
-    expect(outcome).toHaveLength(CONTINUATION_SESSIONS_ASKED);
-    expect(double.delivered).toHaveLength(CONTINUATION_SESSIONS_ASKED);
-    // The newest, not the first written: both conversation indexes answer newest first, so
-    // the bound reads as "the conversations nobody has touched for longest fall outside it".
-    expect(double.delivered.map((entry) => entry.subject)).toContain(
-      `goal_${String(total - 1).padStart(3, "0")}`,
-    );
-    expect(double.delivered.map((entry) => entry.subject)).not.toContain(
-      "goal_000",
-    );
+    expect(outcome).toHaveLength(0);
+    expect(double.delivered).toHaveLength(0);
   });
 });
 
@@ -820,7 +816,7 @@ describe("what a continued worker is handed", () => {
    * their real history back by resuming, so reading a transcript for them would be paying
    * for something the agent is about to be given anyway.
    */
-  test("the dead attempt's summary is in the instruction, and a conversation gets a message instead", async () => {
+  test("the dead attempt's summary is in the instruction, and a goal-agent session gets nothing (slice 6a)", async () => {
     const path = newDatabasePath();
     const double = recordingRouting({ summary: "It got as far as /login." });
     const dispatched = await boot({
@@ -832,6 +828,7 @@ describe("what a continued worker is handed", () => {
           yield* seedAttempt(store, "ats_1");
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal",
             harnessInstanceId: "opencode",
@@ -840,19 +837,15 @@ describe("what a continued worker is handed", () => {
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
-    expect(dispatched.map((entry) => entry.status)).toEqual([
-      "succeeded",
-      "succeeded",
-    ]);
+    expect(dispatched.map((entry) => entry.status)).toEqual(["succeeded"]);
 
     const worker = double.delivered.find((entry) => entry.subject === "ats_1");
     expect(worker?.instruction).toContain("CARRYING ON FROM AN INTERRUPTED");
     expect(worker?.instruction).toContain("It got as far as /login.");
 
-    // The goal's is the synthetic message, marked as this server speaking, and it carries
-    // no transcript: a resumed conversation has its own history above it.
-    const goal = double.delivered.find((entry) => entry.subject === GOAL);
-    expect(goal?.instruction.startsWith("[bit] ")).toBe(true);
-    expect(goal?.instruction).not.toContain("It got as far as /login.");
+    // The goal-agent session is dormant: the operator's next message reopens it.
+    expect(
+      double.delivered.find((entry) => entry.subject === GOAL),
+    ).toBeUndefined();
   });
 });

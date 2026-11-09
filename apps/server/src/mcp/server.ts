@@ -513,6 +513,8 @@ export const mcpApplicationLayer = (options?: {
         Layer.provide(GoalToolkitLayer),
         Layer.provide(options?.planning ?? GoalPlanning.unavailable),
         Layer.provide(options?.briefingCeiling ?? GoalBriefingCeiling.default),
+        // `read_attempt`'s transcript (slice 6a), through the resolver the workers' tools use.
+        Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),
     /**

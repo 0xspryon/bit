@@ -325,6 +325,7 @@ describe("a fresh database", () => {
       "asset_imports",
       "asset_scope_labels",
       "assets",
+      "attempt_goal_messages",
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
@@ -333,6 +334,7 @@ describe("a fresh database", () => {
       "draft_suggestions",
       "effect_sql_migrations",
       "events",
+      "goal_critical_actions",
       "goal_defaults",
       "goal_sessions",
       "goals",
@@ -487,6 +489,7 @@ describe("0007: steers queued for a round's main agent", () => {
           callerScope: "t/goal/g-1",
           targetId: "t",
           goalId: "g-1",
+          goalSessionId: "g-1",
         };
         const queued = yield* store.queueRoundSteer(goalAgent, {
           operationId: "op-1",
@@ -757,6 +760,7 @@ describe("0008: the planner channels", () => {
           callerScope: "t/goal/g-1",
           targetId: "t",
           goalId: "g-1",
+          goalSessionId: "g-1",
         };
         const goalBefore = yield* store.loadGoal("g-1");
         const sent = yield* store.sendNote(goalAgent, {

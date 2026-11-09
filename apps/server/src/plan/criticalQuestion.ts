@@ -1,0 +1,115 @@
+/**
+ * A critical action as the question dock draws it (goal-loop slice 6a, A9 H2): one question
+ * tagged "Critical action", naming the worker, the intent, what would be sent or stopped, and
+ * the agent's reason — with Approve once / Read-only instead / Deny for a message, and Stop
+ * worker / Don't stop for a stop request, plus the operator's own words.
+ *
+ * Pure, and its own module, so the goal conversation's replay and the critical-action service
+ * both build it without importing each other.
+ */
+import type { PendingQuestion, QuestionField } from "@bit/contracts";
+
+import type { StoredCriticalAction } from "../persistence/goalSessionStore";
+
+/** The one field's key: what an answer comes back under. */
+export const CRITICAL_FIELD_KEY = "critical_action";
+
+export const APPROVE_ONCE = "Approve once";
+export const READ_ONLY_INSTEAD = "Read-only instead";
+export const DENY = "Deny";
+export const STOP_WORKER = "Stop worker";
+export const DONT_STOP = "Don't stop";
+
+/** A critical action's question id is its own id (`cra_…`), which no harness mints. */
+export const isCriticalActionId = (questionId: string): boolean =>
+  questionId.startsWith("cra_");
+
+/** "Worker 2", or "attempt 3" for an attempt outside a chain. */
+export const workerWords = (input: {
+  readonly workerNumber: number | null;
+  readonly attemptNumber: number | null;
+}): string =>
+  input.workerNumber !== null
+    ? `Worker ${String(input.workerNumber)}`
+    : input.attemptNumber !== null
+      ? `the worker of attempt ${String(input.attemptNumber)}`
+      : "the worker";
+
+export const criticalActionField = (input: {
+  readonly action: StoredCriticalAction;
+  readonly intentQuestion: string;
+  readonly workerNumber: number | null;
+  readonly attemptNumber: number | null;
+}): QuestionField => {
+  const worker = workerWords(input);
+  const intent = input.intentQuestion.trim();
+  const on = intent === "" ? "" : ` on “${intent}”`;
+  if (input.action.kind === "stop") {
+    return {
+      key: CRITICAL_FIELD_KEY,
+      header: "Critical action",
+      question: `Stop ${worker}${on}? — ${input.action.why}`,
+      kind: "one",
+      options: [
+        {
+          label: STOP_WORKER,
+          description:
+            "Stop it now, as Stop worker… does. The intent goes back to open and offers Resume in another worker.",
+        },
+        {
+          label: DONT_STOP,
+          description: "Nothing is stopped. The goal agent is told.",
+        },
+      ],
+      custom: true,
+      required: true,
+    };
+  }
+  return {
+    key: CRITICAL_FIELD_KEY,
+    header: "Critical action",
+    question: `Send this message to ${worker}${on}?\n\n“${input.action.message ?? ""}”\n\n${input.action.why}`,
+    kind: "one",
+    options: [
+      {
+        label: APPROVE_ONCE,
+        description:
+          "Send this one message. The next critical action asks again.",
+      },
+      {
+        label: READ_ONLY_INSTEAD,
+        description:
+          "Nothing is sent. The goal agent is told to ask the worker to read only; the answer may stay inconclusive.",
+      },
+      {
+        label: DENY,
+        description:
+          "No message is sent. The goal agent tells you what it will do instead.",
+      },
+    ],
+    custom: true,
+    required: true,
+  };
+};
+
+/** One pending critical action as the dock's question, in its session. */
+export const criticalActionQuestion = (input: {
+  readonly action: StoredCriticalAction;
+  /** The session's harness session now, or "" when it is not held. */
+  readonly harnessSessionId: string;
+  readonly intentQuestion: string;
+  readonly workerNumber: number | null;
+  readonly attemptNumber: number | null;
+}): PendingQuestion => ({
+  questionId: input.action.actionId,
+  harnessSessionId: input.harnessSessionId,
+  fields: [criticalActionField(input)],
+  askedAt: input.action.requestedAt,
+  answerability: "live",
+  tag: "critical",
+  attemptId: null,
+  roundId: null,
+  goalId: input.action.goalId,
+  goalSessionId: input.action.goalSessionId,
+  importId: null,
+});

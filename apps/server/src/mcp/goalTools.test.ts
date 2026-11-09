@@ -41,6 +41,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./goalTools";
+import type { GoalWorkerMessageInput } from "../run/steering";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 
@@ -150,6 +151,68 @@ const script: {
 const deliveredIds = new Set<string>();
 
 /**
+ * The goal agent's worker operations (slice 6a), stubbed and recorded: what reached the
+ * run supervisor (a message sent at once) and what reached the critical actions (a message
+ * the operator must approve, or a stop request). The boundary is that a critical message
+ * never reaches `message`.
+ */
+const workerCalls: {
+  messages: GoalWorkerMessageInput[];
+  critical: {
+    kind: string;
+    attemptId: string;
+    message: string | null;
+    goalSessionId: string;
+  }[];
+} = { messages: [], critical: [] };
+
+const GOAL_WORKERS = {
+  message: (input: GoalWorkerMessageInput) =>
+    Effect.sync(() => {
+      workerCalls.messages.push(input);
+      return {
+        attemptId: input.attemptId,
+        intentId: "intent-1",
+        messageId: input.messageId,
+        deliveredAt: 1,
+        delivered: true,
+      };
+    }),
+  critical: (
+    input: Parameters<GoalPlanning["Service"]["requestCritical"]>[0],
+  ) =>
+    Effect.sync(() => {
+      workerCalls.critical.push({
+        kind: input.kind,
+        attemptId: input.attemptId,
+        message: input.message,
+        goalSessionId: input.caller.goalSessionId,
+      });
+      return {
+        action: {
+          actionId: "cra_test",
+          goalId: input.caller.goalId,
+          targetId: input.caller.targetId,
+          goalSessionId: input.caller.goalSessionId,
+          kind: input.kind,
+          attemptId: input.attemptId,
+          intentId: "intent-1",
+          callerScope: input.caller.callerScope,
+          operationId: input.operationId,
+          message: input.message,
+          why: input.why,
+          state: "pending" as const,
+          outcome: null,
+          requestedAt: 1,
+          settledAt: null,
+        },
+        replayed: false,
+        worker: "Worker 1",
+      };
+    }),
+};
+
+/**
  * The two planning operations, stubbed and recorded.
  *
  * `GoalPlanning` is the whole of what the goal agent may do to planning — two function
@@ -159,6 +222,8 @@ const deliveredIds = new Set<string>();
 const planning = Layer.succeed(
   GoalPlanning,
   GoalPlanning.of({
+    messageWorker: (input) => GOAL_WORKERS.message(input),
+    requestCritical: (input) => GOAL_WORKERS.critical(input),
     steer: (input) =>
       Effect.sync(() => {
         if (!script.live) return { _tag: "noLiveRound" as const };
@@ -308,16 +373,19 @@ class Seeded extends Context.Service<
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL,
+        goalSessionId: GOAL,
       });
       const endable = yield* credentials.issueWithoutExpiry({
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL_TO_END,
+        goalSessionId: GOAL_TO_END,
       });
       const oversized = yield* credentials.issueWithoutExpiry({
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL_TOO_BIG,
+        goalSessionId: GOAL_TOO_BIG,
       });
       const round = yield* credentials.issue({
         _tag: "round",
@@ -505,7 +573,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered its nine tools and neither write the other roles have", async () => {
+  test("it is offered exactly its thirteen tools and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -514,10 +582,18 @@ describe("the goal agent's tool surface", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "message_worker",
+      "read_attempt",
+      "read_graph",
+      "request_worker_stop",
       "send_planner_note",
       "steer_planner",
       "wake_planner",
     ]);
+    // Slice 6a: it messages a worker and asks the operator to stop one, but never steers
+    // an attempt as a round does, and has no tool that stops a worker itself.
+    expect(names).not.toContain("steer_attempt");
+    expect(names).not.toContain("stop_worker");
     // The planner channels (slice 4b): a note is the goal agent's; resolving one and asking
     // the operator are the main agent's.
     expect(names).not.toContain("resolve_planner_note");
@@ -606,8 +682,8 @@ describe("steering the planner", () => {
     const event = steered[0];
     expect(event?.subjectId).toBe(ROUND);
     // The goal agent's own scope, which is what puts the item in the goal's conversation
-    // as well as under the round.
-    expect(event?.callerScope).toBe(`${TARGET}/goal/${GOAL}`);
+    // as well as under the round — and names the goal-agent session that steered (6a).
+    expect(event?.callerScope).toBe(`${TARGET}/goal/${GOAL}/${GOAL}`);
     /*
      * The directive is **not** in the record, and this is the assertion that keeps it out.
      *

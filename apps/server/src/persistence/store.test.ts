@@ -4705,9 +4705,15 @@ describe("telling three kinds of caller apart", () => {
 
   const goalCaller = (goalId = "goal-1"): CallerContext => ({
     _tag: "goal",
-    callerScope: callerScopeOf({ _tag: "goal", targetId: "target-1", goalId }),
+    callerScope: callerScopeOf({
+      _tag: "goal",
+      targetId: "target-1",
+      goalId,
+      goalSessionId: goalId,
+    }),
     targetId: "target-1",
     goalId,
+    goalSessionId: goalId,
   });
 
   const withRound = <A, E>(use: (store: Store) => Effect.Effect<A, E>) =>
@@ -4998,6 +5004,7 @@ describe("telling three kinds of caller apart", () => {
           callerScope: "target-2/goal/goal-1",
           targetId: "target-2",
           goalId: "goal-1",
+          goalSessionId: "goal-1",
         }),
       ),
     );
@@ -5029,6 +5036,7 @@ describe("telling three kinds of caller apart", () => {
         _tag: "goal",
         targetId,
         goalId: identifier.newGoalId(),
+        goalSessionId: identifier.newGoalSessionId(),
       }),
       operatorScope(targetId),
     ]);
@@ -5038,7 +5046,10 @@ describe("telling three kinds of caller apart", () => {
     // out of the database can be attributed to a kind of caller by eye.
     expect(scopes[0]).toMatch(/^target-1\/att_[0-9a-zA-Z]+$/);
     expect(scopes[1]).toMatch(/^target-1\/round\/rnd_[0-9a-zA-Z]+$/);
-    expect(scopes[2]).toMatch(/^target-1\/goal\/goal_[0-9a-zA-Z]+$/);
+    // A goal agent's scope names its goal-agent session after the goal (slice 6a).
+    expect(scopes[2]).toMatch(
+      /^target-1\/goal\/goal_[0-9a-zA-Z]+\/gas_[0-9a-zA-Z]+$/,
+    );
     expect(scopes[3]).toBe("target-1/operator");
     // The two reserved segments cannot be mistaken for an attempt id: a minted attempt
     // id is `att_…` and contains no `/`, so an attempt scope is always two segments.
@@ -5071,6 +5082,7 @@ describe("telling three kinds of caller apart", () => {
         _tag: "goal",
         targetId: "target-1",
         goalId: identifier.newGoalId(),
+        goalSessionId: identifier.newGoalId(),
       }),
       operatorScope("target-1"),
       null,

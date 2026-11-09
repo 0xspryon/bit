@@ -1687,6 +1687,7 @@ describe("a planner round a process left running", () => {
       callerScope: `${TARGET}/goal/goal-1`,
       targetId: TARGET,
       goalId: "goal-1",
+      goalSessionId: "goal-1",
     };
     // The process dies with the steer queued: no finalizer ran, so the row says `queued`.
     await withRecovery(path, {}, (store) =>
@@ -2248,6 +2249,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
     callerScope: `${TARGET}/goal/${goalId}`,
     targetId: TARGET,
     goalId,
+    goalSessionId: goalId,
   });
   const openChainRound = (
     store: ObservationStore["Service"],

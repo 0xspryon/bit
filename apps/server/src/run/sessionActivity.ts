@@ -61,7 +61,7 @@ export const activityKey = (subject: NarrationSubject): string => {
     case "round":
       return `round:${subject.roundId}`;
     case "goal":
-      return `goal:${subject.goalId}`;
+      return `goal:${subject.goalSessionId}`;
     case "import":
       return `import:${subject.importId}`;
   }

@@ -67,3 +67,34 @@ export class WorkerSteering extends Context.Service<
     ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
   }
 >()("bit/run/WorkerSteering") {}
+
+/**
+ * A message from a goal-agent session into a running attempt of its own goal (goal-loop
+ * slice 6a, `message_worker`): delivered preemptively with the attempt steer's mechanism,
+ * then recorded with the session — never the other way round.
+ */
+export interface GoalWorkerMessageInput {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly goalSessionId: string;
+  readonly attemptId: string;
+  readonly message: string;
+  readonly why: string;
+  /** The critical action the operator approved for it, or null for a message sent at once. */
+  readonly actionId: string | null;
+  /** Who sends it, for the record: the session's caller scope. */
+  readonly callerScope: string;
+  readonly operationId: string;
+  /** Deterministic per message (`derivedMessageId`), so a retry is not delivered twice. */
+  readonly messageId: string;
+}
+
+/** What delivers a goal agent's worker message: the run supervisor's `goalMessage`. */
+export class GoalWorkerMessaging extends Context.Service<
+  GoalWorkerMessaging,
+  {
+    readonly message: (
+      input: GoalWorkerMessageInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+  }
+>()("bit/run/GoalWorkerMessaging") {}

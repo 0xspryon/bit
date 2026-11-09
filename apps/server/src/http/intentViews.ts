@@ -93,6 +93,8 @@ export const historyLine = (
    * so the line does not promise a next worker that never ran.
    */
   chainStoppedAfter = false,
+  /** "Worker 2" for an attempt (slice 6a's lines), or null when it is not known. */
+  workerOf: (attemptId: string) => string | null = () => null,
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -221,6 +223,73 @@ export const historyLine = (
         who: "loop",
         text: "A restart found its claim held by an attempt that had not finished; it is open again.",
       };
+    /* ── The goal agent's (slice 6a) ── */
+    case "intent.goal_message": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      return {
+        at,
+        who: "goal_agent",
+        text: `Messaged ${worker} from goal-agent session ${text(field(payload, "goalSessionId")) ?? "?"}${field(payload, "critical") === true ? ", with your approval" : ""}.`,
+      };
+    }
+    case "intent.critical_action.requested": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const why = text(field(payload, "why")) ?? "";
+      return {
+        at,
+        who: "goal_agent",
+        text:
+          field(payload, "kind") === "stop"
+            ? `Asked you to stop ${worker}: ${why}`
+            : `Asked you to approve a critical message to ${worker}: ${why}`,
+      };
+    }
+    case "intent.critical_action.settled": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const stop = field(payload, "kind") === "stop";
+      const outcome = text(field(payload, "outcome"));
+      switch (field(payload, "state")) {
+        case "approved":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Stopped ${worker} at the goal agent's request.`
+              : `Approved the goal agent's critical message to ${worker}, once.`,
+          };
+        case "read_only":
+          return {
+            at,
+            who: "you",
+            text: `Chose read-only instead of the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        case "denied":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Did not stop ${worker}${outcome === null ? "" : `: ${outcome}`}.`
+              : `Did not approve the goal agent's critical message to ${worker}${outcome === null ? "" : `: ${outcome}`}; nothing was sent.`,
+          };
+        case "dismissed":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Put away the goal agent's request to stop ${worker}; nothing was stopped.`
+              : `Put away the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        default:
+          return {
+            at,
+            who: "loop",
+            text: `The goal agent's ${stop ? "request to stop" : "critical message to"} ${worker} was withdrawn${outcome === null ? "" : ` (${outcome})`}.`,
+          };
+      }
+    }
     default:
       return undefined;
   }
@@ -335,6 +404,12 @@ const intentViewOf = (
     const attempts = yield* store.attemptsForIntent(intent.intentId);
     const observations = yield* store.observationsForIntent(intent.intentId);
     const steers = yield* store.attemptSteersForIntent(intent.intentId);
+    const goalMessages = yield* store.attemptGoalMessagesForIntent(
+      intent.intentId,
+    );
+    const criticalActions = yield* store.criticalActionsForIntent(
+      intent.intentId,
+    );
     const events = yield* store.intentEvents(intent.intentId);
     const chain =
       goal.defaultWorker === undefined
@@ -397,6 +472,46 @@ const intentViewOf = (
             message: steer.message,
             deliveredAt: steer.deliveredAt,
           })),
+        goalMessages: goalMessages
+          .filter((message) => message.attemptId === row.id)
+          .map((message) => {
+            const approval =
+              message.actionId === null
+                ? undefined
+                : criticalActions.find(
+                    (action) => action.actionId === message.actionId,
+                  );
+            return {
+              messageId: message.messageId,
+              goalSessionId: message.goalSessionId,
+              sessionTitle: null,
+              message: message.message,
+              why: message.why,
+              critical: message.critical,
+              approvedActionId: message.actionId,
+              approvedAt: approval?.settledAt ?? null,
+              deliveredAt: message.deliveredAt,
+            };
+          }),
+        // An approved message shows as its delivered message, with the approval.
+        criticalRequests: criticalActions
+          .filter(
+            (action) =>
+              action.attemptId === row.id &&
+              !(action.kind === "message" && action.state === "approved"),
+          )
+          .map((action) => ({
+            actionId: action.actionId,
+            kind: action.kind,
+            goalSessionId: action.goalSessionId,
+            sessionTitle: null,
+            message: action.message,
+            why: action.why,
+            state: action.state,
+            outcome: action.outcome,
+            requestedAt: action.requestedAt,
+            settledAt: action.settledAt,
+          })),
       };
     });
 
@@ -431,6 +546,14 @@ const intentViewOf = (
           event,
           goal.roundNumber,
           event.kind === "intent.handoff" && stoppedAfter(event.recordedAt),
+          (attemptId) => {
+            const at = attempts.findIndex((row) => row.id === attemptId);
+            const row = attempts[at];
+            if (row === undefined) return null;
+            return row.chain_index === null
+              ? `the worker of attempt ${String(at + 1)}`
+              : `Worker ${String(row.chain_index + 1)}`;
+          },
         );
         return line === undefined ? [] : [line];
       }),

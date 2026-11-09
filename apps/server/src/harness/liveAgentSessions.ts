@@ -512,6 +512,8 @@ export const SHUTDOWN_CLOSE_CONCURRENCY = 8;
 export interface LiveAgentSessions<Meta> {
   /** The entry for one id, preambled or not. For reads that only need the session id. */
   readonly get: (id: string) => LiveAgentSession<Meta> | undefined;
+  /** Every id with an entry now, preambled or not (a goal's several sessions, slice 6a). */
+  readonly ids: () => readonly string[];
   /**
    * The entry for one id **only if it has had its opening prompt**: the outside-the-permit
    * fast path. An unpreambled entry reads as absent, so its caller falls through to
@@ -1477,6 +1479,7 @@ export const makeLiveAgentSessions = <Meta>(
 
     return {
       get: (id) => live.get(id),
+      ids: () => [...live.keys()],
       ready,
       open,
       closeSession,
