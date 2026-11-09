@@ -1844,7 +1844,6 @@ const make = Effect.fnUntraced(function* () {
         detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}; nothing was ended or revoked`,
       });
     }
-    const held = heldOf(input);
     const revoked = yield* credentials.revokeGoalSession(input.goalSessionId);
     const recorded = yield* endRecorded(stores, input);
     yield* sessions.close(input.goalSessionId, "operator");
