@@ -1158,6 +1158,8 @@ export class App {
   goalSessionId = $state<string | undefined>(undefined);
   /** New session: the chat is empty and the next message opens a fresh session. */
   goalNewSession = $state(false);
+  /** The session the server last answered a message or an Answer with: it exists. */
+  goalSessionAccepted = $state("");
   /** The goal's sessions for the picker, most recently active first. */
   goalSessions = $state<readonly GoalSessionView[]>([]);
   goalSessionsGoalId = $state("");
@@ -1196,6 +1198,7 @@ export class App {
   goalSessionMissing = $derived(
     !this.goalNewSession &&
       this.goalSessionId !== undefined &&
+      this.goalSessionId !== this.goalSessionAccepted &&
       this.goalSessionsGoalId === this.openGoalId &&
       this.goalSessionsDetail === "" &&
       !this.goalSessions.some(
@@ -2764,6 +2767,7 @@ export class App {
   #clearGoalConversation() {
     this.#clearGoalChat();
     this.goalSessionId = undefined;
+    this.goalSessionAccepted = "";
     this.goalNewSession = false;
     this.goalSessions = [];
     this.goalSessionsGoalId = "";
@@ -4534,6 +4538,7 @@ export class App {
     this.#clearGoalChat();
     this.goalNewSession = false;
     this.goalSessionId = call.value.goalSessionId;
+    this.goalSessionAccepted = call.value.goalSessionId;
     void this.loadGoalSessions(goalId);
     // The click, in this tab's chat, as **bit's** line (fix 1, M2): bit sent the brief, not
     // the operator. The same words the replay draws for the stored brief.
@@ -4818,6 +4823,7 @@ export class App {
     // The session it landed in is the one on screen, and the URL's (slice 6a).
     if (fresh) this.goalNewSession = false;
     this.goalSessionId = call.value.goalSessionId;
+    this.goalSessionAccepted = call.value.goalSessionId;
     void this.loadGoalSessions(goalId);
     // Not on a `continued` turn, which changes nothing the operator can see. On an
     // `opened` *or* a `resumed` one it does: both mean this process was not holding the
