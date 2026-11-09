@@ -1867,6 +1867,67 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
     }
   });
 
+  test("an operation id replays only its own request: another message, kind or attempt is a conflict (fix 1, M1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await seed(world, 0, "goal-2");
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const request = (over: {
+        readonly kind?: "message" | "stop";
+        readonly message?: string | null;
+        readonly attemptId?: string;
+      }) =>
+        critical(world, (actions) =>
+          actions.request({
+            caller: caller("gas_one"),
+            kind: over.kind ?? "message",
+            attemptId: over.attemptId ?? started.attemptId,
+            message:
+              over.message === undefined
+                ? "Change account B's memo."
+                : over.message,
+            why: "it writes to another account's data",
+            operationId: "op-same",
+          }),
+        );
+      const first = await request({});
+      expect(first._tag).toBe("Success");
+      const replay = await request({});
+      expect(replay._tag).toBe("Success");
+      if (first._tag === "Success" && replay._tag === "Success") {
+        expect(replay.success.replayed).toBe(true);
+        expect(replay.success.action.actionId).toBe(
+          first.success.action.actionId,
+        );
+      }
+      for (const over of [
+        { message: "Delete account B's invoices." },
+        { kind: "stop" as const, message: null },
+        { attemptId: "attempt-elsewhere" },
+      ]) {
+        const crossed = await request(over);
+        expect(crossed._tag).toBe("Failure");
+        if (crossed._tag === "Failure")
+          expect((crossed.failure as CriticalActionRefused).reason).toBe(
+            "conflict",
+          );
+      }
+      // Nothing new docked: one action, with the first message.
+      const pending = await onStore(world, (store) =>
+        store.pendingCriticalActions({ goalId: "goal-1" }),
+      );
+      expect(pending.map((action) => action.message)).toEqual([
+        "Change account B's memo.",
+      ]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("an attempt of another goal, or one not running, is refused in words: nothing is asked", async () => {
     const world = newWorld();
     try {

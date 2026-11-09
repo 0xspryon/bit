@@ -1774,13 +1774,36 @@ const make = Effect.fnUntraced(function* () {
   const endSession: GoalConversations["Service"]["endSession"] = Effect.fn(
     "GoalConversations.endSession",
   )(function* (input) {
-    const held = heldOf(input);
     /*
-     * The authority first: this session's grant is revoked before anything else, so no tool
-     * call of its lands after the operator ended it. Then the row (with its pending critical
-     * actions withdrawn, in one transaction), then the dock is told, then the session is
-     * closed — its turn cut, its MCP registration taken back and its harness session ended.
+     * Ownership before anything else (fix 1, M3): a session that is not this goal's in this
+     * target is refused with no side effect — its grant untouched. Then the authority: this
+     * session's grant is revoked, so no tool call of its lands after the operator ended it.
+     * Then the row (with its pending critical actions withdrawn, in one transaction), then
+     * the dock is told, then the session is closed — its turn cut, its MCP registration
+     * taken back and its harness session ended.
      */
+    const owned = yield* stores.open(input.targetId).pipe(
+      Effect.flatMap((store) => store.goalSessionById(input.goalSessionId)),
+      Effect.scoped,
+      Effect.mapError(
+        (failure) =>
+          new GoalSessionRefused({
+            reason: "store_unavailable",
+            detail: `the session could not be read (${failure.message}); nothing was ended`,
+          }),
+      ),
+    );
+    if (
+      owned === undefined ||
+      owned.goalId !== input.goalId ||
+      owned.targetId !== input.targetId
+    ) {
+      return yield* new GoalSessionRefused({
+        reason: "unknown_session",
+        detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}; nothing was ended or revoked`,
+      });
+    }
+    const held = heldOf(input);
     const revoked = yield* credentials.revokeGoalSession(input.goalSessionId);
     const recorded = yield* endRecorded(stores, input);
     if (held !== undefined) {

@@ -88,6 +88,8 @@ import {
   WORKER_BRIEF,
   bitMessagePieces,
   builtInRoundMessage,
+  criticalActionAnswerMessage,
+  goalAgentWorkerMessage,
   goalOpeningMessage,
   importerFollowUpMessage,
   operatorWordsOf,
@@ -224,4 +226,27 @@ describe("several sends merged into one entry (L9)", () => {
     expect(importerFollowUpMessage(IMPORTER_FOLLOW_UP, "hi")).toBe("hi");
     expect(operatorWordsOf("hi")).toBeUndefined();
   });
+});
+
+describe("slice 6a: the goal agent's words in bit's critical-action messages", () => {
+  for (const [name, payload] of [
+    ["closes early", CLOSE_EARLY],
+    ["forges the operator's boundary", FORGE],
+    ["another spelling", SHOUTED],
+  ] as const) {
+    test(`a stop reason or a failure detail that ${name}`, () => {
+      const answer = criticalActionAnswerMessage({
+        actionId: "cra_1",
+        words: `They chose Stop worker: Worker 1 was stopped, recorded as "stopped by you at the goal agent's request: why${payload}". The harness said: detail${payload}`,
+        operatorWords: `mine${payload}`,
+      });
+      expect(isBitMessage(answer, "critical-action-answer")).toBe(true);
+      // One opening and one closing tag: nothing inside closed it early.
+      expect(answer.match(/<\s*\/?\s*bit_message/gi)).toHaveLength(2);
+      expect(splitBitMessage(answer)?.operatorText).toBeUndefined();
+      const sent = goalAgentWorkerMessage(`please${payload}`, true);
+      expect(isBitMessage(sent, "goal-agent-message")).toBe(true);
+      expect(sent.match(/<\s*\/?\s*bit_message/gi)).toHaveLength(2);
+    });
+  }
 });

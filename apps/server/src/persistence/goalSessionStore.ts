@@ -462,6 +462,18 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /** The critical action one caller scope recorded under one operation id, if any. */
+  const criticalActionByOperation = Effect.fn(
+    "ObservationStore.criticalActionByOperation",
+  )(function* (callerScope: string, operationId: string) {
+    const rows = yield* query(
+      actionsWhere(
+        sql`caller_scope = ${callerScope} AND operation_id = ${operationId}`,
+      ),
+    );
+    return rows[0] === undefined ? undefined : toAction(rows[0]);
+  });
+
   /** A goal's (or one session's) critical actions waiting on the operator, oldest first. */
   const pendingCriticalActions = Effect.fn(
     "ObservationStore.pendingCriticalActions",
@@ -519,8 +531,24 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
             sql`caller_scope = ${input.callerScope} AND operation_id = ${input.operationId}`,
           ),
         );
-        if (prior[0] !== undefined)
-          return { action: toAction(prior[0]), replayed: true };
+        const before = prior[0];
+        if (before !== undefined) {
+          // A retry replays only the same request (fix 1, M1): the same operation id with
+          // another kind, attempt, message or reason is a conflict, as every receipt in
+          // bit is, and nothing new is asked.
+          if (
+            before.kind !== input.kind ||
+            before.attempt_id !== input.attemptId ||
+            before.message !== input.message ||
+            before.why !== input.why
+          ) {
+            return yield* new GoalSessionWriteRefused({
+              reason: "conflict",
+              detail: `operation ${input.operationId} was already used for another request (${before.kind === "stop" ? "a stop request" : "a critical message"} about attempt ${before.attempt_id}, ${before.id}); nothing new was asked. Use a new operation id for a new request.`,
+            });
+          }
+          return { action: toAction(before), replayed: true };
+        }
         yield* inTx(sql`INSERT INTO goal_critical_actions (id, goal_id, target_id,
               goal_session_id, kind, attempt_id, intent_id, caller_scope, operation_id,
               message, why, requested_at)
@@ -776,6 +804,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     recordGoalSessionModel,
     endGoalSession,
     criticalAction,
+    criticalActionByOperation,
     pendingCriticalActions,
     criticalActionsForIntent,
     requestCriticalAction,

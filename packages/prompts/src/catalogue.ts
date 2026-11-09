@@ -812,10 +812,12 @@ export const criticalActionAnswerMessage = (input: {
 }): string =>
   wrapBitMessage({
     kind: "critical-action-answer",
+    // Every value is neutralised (fix 1, M2): `words` quotes the goal agent's own reason
+    // and harness failure details, either of which could hold bit's closing tag.
     framing: [
-      `The operator answered your critical action ${input.actionId}.`,
+      `The operator answered your critical action ${neutraliseTag(input.actionId)}.`,
       "",
-      input.words,
+      neutraliseTag(input.words),
       ...(input.operatorWords === undefined || input.operatorWords.trim() === ""
         ? []
         : [

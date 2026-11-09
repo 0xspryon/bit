@@ -1376,6 +1376,59 @@ describe("when a conversation may not be had", () => {
     await first.runtime.dispose();
   });
 
+  /** Fix 1, M3: a refused End has no side effect — another goal's session keeps its grant. */
+  test("End session naming another goal's session is refused and revokes nothing", async () => {
+    const { first, ready } = world();
+    await ready;
+    const OTHER = "goal_2";
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (targets) =>
+        withTargetStore(targets, TARGET, (store) =>
+          store.openGoal(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            { operationId: "op_goal_2", goalId: OTHER, title: "Another goal." },
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    const others = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: OTHER, text: "hello" }),
+      ).pipe(Effect.orDie),
+    );
+    const bearer = (first.recorder.registrations.at(-1)?.bearer ?? "").replace(
+      /^Bearer /u,
+      "",
+    );
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const refused = yield* Effect.result(
+          conversations.endSession({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: others.goalSessionId,
+          }),
+        );
+        const grant = yield* credentials.resolve(bearer);
+        return { refused, grant };
+      }),
+    );
+    expect(outcome.refused._tag).toBe("Failure");
+    if (outcome.refused._tag === "Failure")
+      expect(outcome.refused.failure.reason).toBe("unknown_session");
+    // The other goal's session still holds its credential, and nothing of it was ended.
+    expect(outcome.grant).toMatchObject({
+      _tag: "goal",
+      goalId: OTHER,
+      goalSessionId: others.goalSessionId,
+    });
+    expect(first.recorder.ended).toEqual([]);
+
+    await first.runtime.dispose();
+  });
+
   test("the layer's own shutdown closes every conversation it was holding", async () => {
     const { first, ready } = world();
     await ready;

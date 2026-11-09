@@ -157,7 +157,8 @@ export class GoalPlanning extends Context.Service<
           | "other_goal"
           | "not_running"
           | "session_not_held"
-          | "unavailable";
+          | "unavailable"
+          | "conflict";
         readonly detail: string;
       }
     >;
@@ -1101,6 +1102,8 @@ const criticalRefusal = (failure: {
       return refused("not_running", failure.detail);
     case "session_not_held":
       return refused("harness_unavailable", failure.detail);
+    case "conflict":
+      return refused("conflict", failure.detail);
     default:
       return refused("unavailable", failure.detail);
   }

@@ -68,6 +68,7 @@ export class CriticalActionRefused extends Schema.TaggedError<CriticalActionRefu
       "not_running",
       "session_not_held",
       "unavailable",
+      "conflict",
     ]),
     detail: Schema.String,
   },
@@ -318,6 +319,29 @@ const make = Effect.fnUntraced(function* () {
         reason: "unavailable",
         detail: `the target's database could not be read (${failure.message}); nothing was asked`,
       });
+    /*
+     * The receipt first (fix 1, M1): a retry of the same request answers the action it
+     * recorded, whatever has happened since; the same operation id with another request
+     * is a conflict, and nothing new is asked.
+     */
+    const prior = yield* onStore(caller.targetId, (store) =>
+      store.criticalActionByOperation(caller.callerScope, input.operationId),
+    ).pipe(Effect.mapError(unavailable));
+    if (prior !== undefined) {
+      if (
+        prior.kind !== input.kind ||
+        prior.attemptId !== input.attemptId ||
+        prior.message !== input.message ||
+        prior.why !== input.why
+      ) {
+        return yield* new CriticalActionRefused({
+          reason: "conflict",
+          detail: `operation ${input.operationId} was already used for another request (${prior.kind === "stop" ? "a stop request" : "a critical message"} about attempt ${prior.attemptId}, ${prior.actionId}, now ${prior.state}); nothing new was asked. Use a new operation id for a new request.`,
+        });
+      }
+      const place = yield* placeOf(caller.targetId, prior);
+      return { action: prior, replayed: true, worker: workerWords(place) };
+    }
     const found = yield* onStore(caller.targetId, (store) =>
       Effect.gen(function* () {
         const row = yield* store.loadAttempt(input.attemptId, caller.targetId);
@@ -370,7 +394,17 @@ const make = Effect.fnUntraced(function* () {
         message: input.message,
         why: input.why,
       }),
-    ).pipe(Effect.mapError(unavailable));
+    ).pipe(
+      Effect.mapError((failure) =>
+        failure._tag === "GoalSessionWriteRefused" &&
+        failure.reason === "conflict"
+          ? new CriticalActionRefused({
+              reason: "conflict",
+              detail: failure.detail,
+            })
+          : unavailable(failure),
+      ),
+    );
     const place = yield* placeOf(caller.targetId, recorded.action);
     if (!recorded.replayed && recorded.action.state === "pending") {
       yield* publish(recorded.action, {
