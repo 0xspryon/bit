@@ -97,6 +97,7 @@ import {
   type TargetCounts,
   type TargetSummary,
   customPrefix,
+  goalGlance,
 } from "@bit/contracts";
 import {
   Context,
@@ -3603,6 +3604,34 @@ const fleetHandlers = HttpApiBuilder.group(
           );
         }
         return goalView(goal);
+      }),
+
+      /**
+       * Overview's At a glance (goal-loop slice 5b, A9 H1): `goalGlance` over the very intent
+       * views the `intents` route answers, so the two read the same.
+       */
+      goalGlance: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const goal = yield* store.loadGoal(params.goalId);
+            if (goal === undefined || goal.targetId !== row.targetId) {
+              return undefined;
+            }
+            return yield* intentViewsOf(
+              store,
+              yield* store.intentsForGoal(params.goalId),
+            );
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return goalGlance(params.goalId, found);
       }),
 
       /** The intents under one goal. A goal another target holds is not found here. */

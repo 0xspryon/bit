@@ -108,6 +108,30 @@
     });
   });
 
+  /**
+   * An intent opened from Overview's Recent intent changes (slice 5b): once its row is
+   * drawn, it is scrolled to and its question button focused — never the page.
+   */
+  $effect(() => {
+    const want = app.intentShown;
+    if (want === null) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.intentShown = null;
+      return;
+    }
+    if (!app.intents.some((each) => each.intentId === want.intentId)) return;
+    void tick().then(() => {
+      const row = document.querySelector<HTMLElement>(
+        `tr[data-intent="${CSS.escape(want.intentId)}"]`,
+      );
+      const button = row?.querySelector<HTMLElement>("button.expand");
+      if (button === null || button === undefined) return;
+      row?.scrollIntoView?.({ block: "start" });
+      button.focus();
+      if (app.intentShown === want) app.intentShown = null;
+    });
+  });
+
   /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
   const act = async (intent: IntentView, action: IntentAction) => {
     switch (action) {

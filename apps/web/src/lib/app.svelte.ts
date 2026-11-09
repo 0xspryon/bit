@@ -57,6 +57,8 @@ import {
   type IntentView,
   type ModelPill,
   type AgentDefinitionView,
+  type GoalGlanceView,
+  goalGlance,
   WORKER_DEFINITION_ID,
   type LiveConnection,
   type LiveFrame,
@@ -1229,6 +1231,21 @@ export class App {
   intentDialogDetail = $state("");
   /** Which intent's details are open in the table (H4), or `""`. */
   intentExpanded = $state("");
+  /**
+   * Overview's At a glance and Recent intent changes for the open goal (goal-loop slice 5b,
+   * A9 H1): the server's read on opening, then `goalGlance` over the Intents tab's own list
+   * each time that list is read again — the live feed's re-reads included — so the two never
+   * disagree. `undefined` until the first answer.
+   */
+  goalGlanceView = $state<GoalGlanceView | undefined>(undefined);
+  /** Each glance source is numbered as it is asked for; an older answer never wins. */
+  #glanceAsked = 0;
+  #glanceShown = 0;
+  /** An intent Overview's Recent intent changes opened on the Intents tab, to show. */
+  intentShown = $state<{
+    readonly intentId: string;
+    readonly at: number;
+  } | null>(null);
   /**
    * An attempt that just started from Resume in another worker… or Start run, for its
    * intent's details to take focus once the attempt is listed (slice 5a fix 1, L5): the
@@ -2702,6 +2719,8 @@ export class App {
   #clearIntents() {
     this.intents = [];
     this.intentsGoalId = "";
+    this.goalGlanceView = undefined;
+    this.intentShown = null;
     this.intentsState = "idle";
     this.intentsDetail = "";
     this.intentFormOpen = false;
@@ -3250,6 +3269,7 @@ export class App {
     // browser allows six per origin, so a read sent after them waits behind them.
     void this.goalSettings.loadGoal(this.viewTargetId, goalId);
     void this.goalSettings.loadBriefingCeiling();
+    void this.loadGlance(goalId);
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
@@ -4692,6 +4712,7 @@ export class App {
     }
     this.intentsState = "loading";
     this.intentsDetail = "";
+    const asked = ++this.#glanceAsked;
 
     const call = await this.client.intents(this.serverUrl, targetId, goalId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
@@ -4715,6 +4736,45 @@ export class App {
     }
     this.intents = call.value.intents.map((intent) => ({ ...intent }));
     this.intentsState = "ready";
+    // At a glance follows the list it summarises (slice 5b): the same derivation over it.
+    this.#showGlance(asked, goalGlance(goalId, this.intents));
+  }
+
+  /**
+   * Reads Overview's At a glance from the server (goal-loop slice 5b). A failed read leaves
+   * what is shown: the Intents list's next read fills it as well.
+   */
+  async loadGlance(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const asked = ++this.#glanceAsked;
+    const call = await this.client.goalGlance(this.serverUrl, targetId, goalId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    if (call._tag !== "Ok") return;
+    this.#showGlance(asked, call.value);
+  }
+
+  /** Shows a glance unless one asked for later is already shown. */
+  #showGlance(asked: number, view: GoalGlanceView) {
+    if (asked < this.#glanceShown) return;
+    this.#glanceShown = asked;
+    this.goalGlanceView = view;
+  }
+
+  /**
+   * Opens one intent on the Intents tab (Recent intent changes, slice 5b): every status
+   * shown, its details open, and its row scrolled to and focused once it is drawn.
+   */
+  showIntent(intentId: string) {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = "intents";
+    this.intentStatusFilter = "all";
+    this.intentExpanded = intentId;
+    this.intentShown = { intentId, at: Date.now() };
   }
 
   /**
@@ -7116,6 +7176,7 @@ export const scenarios: Scenario[] = [
           attemptList: [],
           history: [],
           completedAt: null,
+          statusChangedAt: 1_700_000_000_000,
         },
       ];
       a.intentsGoalId = "goal_preview_open";

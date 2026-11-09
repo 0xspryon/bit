@@ -33,6 +33,7 @@ import {
   bareToolName,
   bitMcpServerName,
   builtInGoalSettings,
+  goalGlance,
   claudeCodeToolName,
   openCodeToolName,
 } from "@bit/contracts";
@@ -832,6 +833,7 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   attemptList: [],
   history: [],
   completedAt: null,
+  statusChangedAt: over.createdAt ?? AT,
   ...over,
 });
 
@@ -1340,6 +1342,21 @@ export class FakeServer implements ServerClient {
     targetId: string,
     goalId: string,
   ) => Answer<"intents"> = () => ok({ intents: [] });
+
+  /**
+   * Overview's At a glance (slice 5b): by default the one derivation over what
+   * {@link onIntents} answers, as the server's route is over its own intents read.
+   */
+  onGoalGlance: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+  ) => Answer<"goalGlance"> = (baseUrl, targetId, goalId) => {
+    const read = this.onIntents(baseUrl, targetId, goalId);
+    return read._tag === "Ok"
+      ? ok(goalGlance(goalId, read.value.intents))
+      : ok(goalGlance(goalId, []));
+  };
 
   onGoalObservations: (
     baseUrl: string,
@@ -2115,6 +2132,11 @@ export class FakeServer implements ServerClient {
   intents = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("intents", [baseUrl, targetId, goalId], () =>
       this.onIntents(baseUrl, targetId, goalId),
+    );
+
+  goalGlance = (baseUrl: string, targetId: string, goalId: string) =>
+    this.record("goalGlance", [baseUrl, targetId, goalId], () =>
+      this.onGoalGlance(baseUrl, targetId, goalId),
     );
 
   goalObservations = (baseUrl: string, targetId: string, goalId: string) =>

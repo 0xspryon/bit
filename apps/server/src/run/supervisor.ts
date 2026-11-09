@@ -2883,16 +2883,28 @@ const make = Effect.fnUntraced(function* (options?: {
     const settings = yield* store.goalSettings(intent.goalId);
     const chain = effectiveChain(intent, settings.settings.defaultWorker);
     const attempts = yield* store.attemptsForIntent(intent.intentId);
-    const ran = new Set(
-      attempts
-        .filter(
-          (row) =>
-            row.chain_run === intent.chainRun &&
-            row.chain_index !== null &&
-            row.start_refusal === null,
-        )
-        .map((row) => row.chain_index),
-    ).size;
+    const runRows = attempts.filter(
+      (row) =>
+        row.chain_run === intent.chainRun &&
+        row.chain_index !== null &&
+        row.start_refusal === null,
+    );
+    const ran = new Set(runRows.map((row) => row.chain_index)).size;
+    // Workers every attempt of which failed in this chain run (5a review 4, nit 4): not a
+    // result, so the completed line counts them out, as it does skipped ones.
+    const failed = [...new Set(runRows.map((row) => row.chain_index))]
+      .filter((index): index is number => index !== null)
+      .filter((index) =>
+        runRows
+          .filter((row) => row.chain_index === index)
+          .every((row) => row.status === "failed"),
+      )
+      .map((index) => ({
+        index,
+        reason:
+          runRows.filter((row) => row.chain_index === index).at(-1)?.failure ??
+          null,
+      }));
     const events = yield* store.intentEvents(intent.intentId);
     const skipped = events.flatMap((event) => {
       if (event.kind !== "intent.worker_skipped") return [];
@@ -2951,9 +2963,10 @@ const make = Effect.fnUntraced(function* (options?: {
       return;
     }
     yield* complete(store, intent, heldBy, status, {
-      ran,
+      ran: ran - failed.length,
       of: chain.length,
       skipped,
+      failed,
     });
   });
 
@@ -2968,6 +2981,11 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly ran: number;
       readonly of: number;
       readonly skipped: readonly {
+        readonly index: number;
+        readonly reason: string | null;
+      }[];
+      /** Workers that started and failed (nit 4): counted out of `ran`. */
+      readonly failed?: readonly {
         readonly index: number;
         readonly reason: string | null;
       }[];

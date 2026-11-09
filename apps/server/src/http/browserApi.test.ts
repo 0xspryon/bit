@@ -37,6 +37,8 @@ import { join } from "node:path";
 import {
   IMPORTER_MESSAGE_MAX_CHARS,
   builtInGoalSettings,
+  goalGlance,
+  type IntentView,
   LIVE_HEARTBEAT_SECONDS,
   LIVE_SILENCE_LIMIT_SECONDS,
   RunRefused,
@@ -4540,6 +4542,70 @@ describe("a goal's intents", () => {
     } finally {
       database.close();
     }
+  });
+
+  test("At a glance (slice 5b) is the one derivation over the intents the Intents tab reads, newest change first", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const ids: string[] = [];
+    for (const question of [
+      "Does the limiter reset on a new window?",
+      "Does the limiter key on the forwarded address?",
+      "Does a second session share the window?",
+    ]) {
+      const created = await read(
+        await addIntent(targetId, goalId, draft({ question })),
+      );
+      ids.push(String(created.body["intentId"]));
+    }
+    // One rejected, one claimed by a run: two status changes after the three adds.
+    await Bun.sleep(5);
+    await signedIn(`/targets/${targetId}/intents/${ids[0] ?? ""}/reject`, {
+      method: "POST",
+      body: { reason: "Out of scope." },
+    });
+    await Bun.sleep(5);
+    await withHunt(targetId, (store) =>
+      store.claimIntent(
+        { callerScope: `${targetId}/operator`, targetId },
+        ids[2] ?? "",
+        "att_glance",
+      ),
+    );
+    const glance = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/glance`),
+    );
+    expect(glance.status).toBe(200);
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    // The same derivation over the same views: the two can never disagree.
+    expect(glance.body).toEqual(
+      goalGlance(goalId, listed.body["intents"] as IntentView[]) as never,
+    );
+    expect(glance.body["counts"]).toEqual({
+      proposed: 0,
+      open: 1,
+      claimed: 1,
+      completed_positive: 0,
+      completed_inconclusive: 0,
+      completed_negative: 0,
+      closed_by_planner: 0,
+      rejected: 1,
+    });
+    const recent = glance.body["recent"] as ReadonlyArray<{
+      intentId: string;
+      status: string;
+    }>;
+    // The reject came after every add; the claim's time is its attempt's start, and a
+    // claim with no attempt row yet leaves the intent at its add.
+    expect(recent[0]).toMatchObject({ intentId: ids[0], status: "rejected" });
+    expect(recent).toHaveLength(3);
+
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/goals/goal_nobody/glance`),
+    );
+    expect(unknown.status).toBe(404);
   });
 
   test("Suggest a worker… appends to the chain after the goal's default worker, as the operator's", async () => {

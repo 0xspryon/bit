@@ -423,8 +423,112 @@ export const IntentView = Schema.Struct({
   history: Schema.Array(IntentHistoryEntry),
   /** When it reached its current outcome, for a completed intent. */
   completedAt: Schema.NullOr(EpochMillis),
+  /**
+   * When its status last changed (goal-loop slice 5b): added, approved, claimed by a run,
+   * completed, rejected, closed by the planner, reopened, or open again after a chain
+   * stopped. Overview's Recent intent changes orders by it.
+   */
+  statusChangedAt: EpochMillis,
 });
 export type IntentView = typeof IntentView.Type;
+
+/* ── Overview's At a glance (goal-loop slice 5b, A9 H1) ─────────────────────── */
+
+/**
+ * The statuses At a glance counts, in the order it shows them: every intent status that
+ * exists today. "Waiting for quota" arrives with quotas (slice 7), and "finding" with
+ * findings; neither is counted until it exists.
+ */
+export const GLANCE_STATUSES = [
+  "proposed",
+  "open",
+  "claimed",
+  "completed_positive",
+  "completed_inconclusive",
+  "completed_negative",
+  "closed_by_planner",
+  "rejected",
+] as const satisfies readonly IntentStatus[];
+
+/** One intent whose status changed recently, as Recent intent changes lists it. */
+export const GlanceChange = Schema.Struct({
+  intentId: Schema.String,
+  question: Schema.String,
+  status: IntentStatus,
+  changedAt: EpochMillis,
+});
+export type GlanceChange = typeof GlanceChange.Type;
+
+/** Overview's At a glance and Recent intent changes for one goal (A9 H1). */
+export const GoalGlanceView = Schema.Struct({
+  goalId: Schema.String,
+  /** How many of the goal's intents have each status; every status is present. */
+  counts: Schema.Struct({
+    proposed: Schema.Int,
+    open: Schema.Int,
+    claimed: Schema.Int,
+    completed_positive: Schema.Int,
+    completed_inconclusive: Schema.Int,
+    completed_negative: Schema.Int,
+    closed_by_planner: Schema.Int,
+    rejected: Schema.Int,
+  }),
+  /** Every attempt against the goal's intents, as the Intents tab's Attempts column adds up. */
+  attempts: Schema.Int,
+  /** Every observation recorded under them. */
+  observations: Schema.Int,
+  /** The intents whose status changed last, newest first. */
+  recent: Schema.Array(GlanceChange),
+});
+export type GoalGlanceView = typeof GoalGlanceView.Type;
+
+/** How many changes Recent intent changes lists. */
+export const GLANCE_RECENT = 5;
+
+/**
+ * **The one derivation** of At a glance (goal-loop slice 5b): from the goal's intents exactly
+ * as the Intents tab reads them. The server answers Overview's read with it over the views
+ * its Intents route answers, and the browser applies it to the Intents tab's own list as that
+ * list moves live — so the two can never disagree.
+ */
+export const goalGlance = (
+  goalId: string,
+  intents: readonly IntentView[],
+  limit: number = GLANCE_RECENT,
+): GoalGlanceView => {
+  const counts = {
+    proposed: 0,
+    open: 0,
+    claimed: 0,
+    completed_positive: 0,
+    completed_inconclusive: 0,
+    completed_negative: 0,
+    closed_by_planner: 0,
+    rejected: 0,
+  };
+  let attempts = 0;
+  let observations = 0;
+  for (const intent of intents) {
+    counts[intent.status] += 1;
+    attempts += intent.attempts;
+    for (const attempt of intent.attemptList)
+      observations += attempt.observationCount;
+  }
+  const recent = [...intents]
+    .sort(
+      (a, b) =>
+        b.statusChangedAt - a.statusChangedAt ||
+        b.intentId.localeCompare(a.intentId),
+    )
+    .slice(0, limit)
+    .map((intent) => ({
+      intentId: intent.intentId,
+      question: intent.question,
+      status: intent.status,
+      changedAt: intent.statusChangedAt,
+    }));
+  return { goalId, counts, attempts, observations, recent };
+};
 
 /**
  * What the add-intent form submits.

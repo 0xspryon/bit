@@ -3,8 +3,8 @@
    * A goal's Overview tab (A9 H1, H1b): the goal's full title with Copy, then **Goal
    * actions** — Pause or Resume, Mark as complete, End goal…, and Archive and Delete drawn
    * disabled — or, once the goal is over, the record of how it finished; then the planner's
-   * questions and the notes sent to it (slice 4b). At a glance and recent changes are a
-   * later slice's.
+   * questions and the notes sent to it (slice 4b); then At a glance and Recent intent
+   * changes (slice 5b, `GoalGlance`).
    *
    * **Pause, this slice:** no new planner rounds and no new attempts; nothing running is
    * stopped. The 5-minute wind-down is slice 6's.
@@ -18,6 +18,7 @@
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
   import Modal from "./Modal.svelte";
+  import GoalGlance from "./GoalGlance.svelte";
   import PlannerChannels from "./PlannerChannels.svelte";
   import {
     IconArchive,
@@ -175,6 +176,9 @@
 
     <!-- Questions from the planner and Notes to the planner (goal-loop slice 4b, H1). -->
     <PlannerChannels {app} />
+
+    <!-- At a glance and Recent intent changes (goal-loop slice 5b, H1). -->
+    <GoalGlance {app} />
   </div>
 
   {#if app.goalEndOpen && open}

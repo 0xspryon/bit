@@ -727,6 +727,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.chain.paused":
     case "intent.chain.no_result":
     case "intent.chain.start_refused":
+    // A chain that ran no worker and a planner's closure move the status too (slice 5b):
+    // the Intents tab and Overview's At a glance re-read on them.
+    case "intent.chain.none_ran":
+    case "intent.closed_by_planner":
     case "intent.reopened":
     case "intent.approved": {
       const line = historyLine(

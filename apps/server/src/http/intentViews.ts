@@ -47,18 +47,30 @@ const field = (payload: unknown, key: string): unknown =>
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
 
-/** A chain event's skipped workers, each as "worker N was skipped: why". */
+/**
+ * A chain event's skipped workers, each as "worker N was skipped: why" — and, from the
+ * completed event, its failed ones as "worker N failed: why" (5a review 4, nit 4) — in
+ * worker order.
+ */
 const skippedOf = (payload: unknown): string[] => {
-  const list = field(payload, "skipped");
-  if (!Array.isArray(list)) return [];
-  return list.flatMap((entry: unknown) => {
-    const index = field(entry, "index");
-    if (typeof index !== "number") return [];
-    const reason = text(field(entry, "reason"));
-    return [
-      `worker ${String(index + 1)} was skipped${reason === null ? "" : `: ${reason}`}`,
-    ];
-  });
+  const entries = (key: "skipped" | "failed", verb: string) => {
+    const list = field(payload, key);
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((entry: unknown) => {
+      const index = field(entry, "index");
+      if (typeof index !== "number") return [];
+      const reason = text(field(entry, "reason"));
+      return [
+        {
+          index,
+          line: `worker ${String(index + 1)} ${verb}${reason === null ? "" : `: ${reason}`}`,
+        },
+      ];
+    });
+  };
+  return [...entries("failed", "failed"), ...entries("skipped", "was skipped")]
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.line);
 };
 
 /** One `intent.*` event as a history line, or `undefined` for one the tab does not show. */
@@ -208,6 +220,52 @@ export const historyLine = (
   }
 };
 
+/** The `intent.*` events that move an intent's status (goal-loop slice 5b). */
+const STATUS_EVENTS: ReadonlySet<string> = new Set([
+  "intent.added",
+  "intent.approved",
+  "intent.rejected",
+  "intent.reopened",
+  "intent.reopened_without_outcome",
+  "intent.abandoned",
+  "intent.closed_by_planner",
+  "intent.completed",
+  "intent.released",
+  "intent.chain.paused",
+  "intent.chain.no_result",
+  "intent.chain.none_ran",
+  "intent.chain.start_refused",
+]);
+
+/**
+ * When an intent's status last changed (goal-loop slice 5b, Recent intent changes): its
+ * creation, its last status-moving event, or a claim — the first attempt of each chain run,
+ * or an attempt outside a chain. A later worker of a running chain is not a change: the
+ * intent was claimed already.
+ */
+const statusChangedAt = (
+  intent: StoredIntent,
+  events: readonly { readonly kind: string; readonly recordedAt: number }[],
+  attempts: readonly {
+    readonly started_at: number;
+    readonly chain_run: number | null;
+  }[],
+): number => {
+  let latest = intent.createdAt;
+  for (const event of events)
+    if (STATUS_EVENTS.has(event.kind) && event.recordedAt > latest)
+      latest = event.recordedAt;
+  const seenRuns = new Set<number>();
+  for (const row of [...attempts].sort((a, b) => a.started_at - b.started_at)) {
+    if (row.chain_run !== null) {
+      if (seenRuns.has(row.chain_run)) continue;
+      seenRuns.add(row.chain_run);
+    }
+    if (row.started_at > latest) latest = row.started_at;
+  }
+  return latest;
+};
+
 /** An attempt's own result: the derivation over its observations, as one outcome. */
 const resultOf = (
   observations: readonly Observation[],
@@ -346,6 +404,11 @@ const intentViewOf = (
         (nextStart === undefined || nextStop.recordedAt <= nextStart.started_at)
       );
     };
+    /** "attempt N", as the attempt list counts them (5a review 4, nit 3), or the id. */
+    const resumedFromWords = (attemptId: string): string => {
+      const at = attempts.findIndex((row) => row.id === attemptId);
+      return at === -1 ? attemptId : `attempt ${String(at + 1)}`;
+    };
     const history: IntentHistoryEntry[] = [
       ...events.flatMap((event) => {
         const line = historyLine(
@@ -366,7 +429,7 @@ const intentViewOf = (
           // A row whose start failed never ran (fix 2, M-1).
           text:
             row.start_refusal === null
-              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${row.resumed_from}`}.`
+              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}.`
               : `${worker} could not start: ${row.start_refusal}`,
         };
       }),
@@ -396,5 +459,6 @@ const intentViewOf = (
       attemptList,
       history,
       completedAt: intent.completedAt,
+      statusChangedAt: statusChangedAt(intent, events, attempts),
     } satisfies IntentView;
   });
