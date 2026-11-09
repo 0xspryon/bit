@@ -117,6 +117,7 @@ import {
   challengerOpeningText,
   definitionText,
 } from "../agent/promptTexts";
+import { WorkerActivity } from "../run/workerActivity";
 import { thinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
 import { FleetStore } from "../persistence/fleet";
@@ -612,6 +613,12 @@ const make = Effect.fnUntraced(function* (options?: {
   const ceiling = options?.budget ?? DEFAULT_ROUND_BUDGET;
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
   const resolver = yield* HarnessResolver;
+  /**
+   * What each running worker has done so far (goal-loop slice 5a), for the round briefing's
+   * "Running now". Taken here, from the layer, because a round's briefing is built in the
+   * caller's fiber — an HTTP request's, whose context does not carry it.
+   */
+  const activity = yield* Effect.serviceOption(WorkerActivity);
   const stores = yield* TargetStores;
   const fleet = yield* FleetStore;
   const credentials = yield* McpCredentials;
@@ -1689,7 +1696,11 @@ const make = Effect.fnUntraced(function* (options?: {
           buildGoalBriefing(
             input.goalId,
             input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-          ).pipe(Effect.provideService(ObservationStore, store)),
+          ).pipe(Effect.provideService(ObservationStore, store), (built) =>
+            Option.isSome(activity)
+              ? Effect.provideService(built, WorkerActivity, activity.value)
+              : built,
+          ),
         ),
         Effect.scoped,
       ),

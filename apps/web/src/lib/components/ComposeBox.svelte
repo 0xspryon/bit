@@ -77,7 +77,7 @@
   import Button from "./Button.svelte";
   import HarnessPicker from "./HarnessPicker.svelte";
   import { IconArrowUp, IconPlus } from "../icons";
-  import { notRunnableBecause, suggestionText } from "../goalFormat";
+  import { notRunnableBecause, pillWords, suggestionText } from "../goalFormat";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -133,6 +133,7 @@
   let harnessReady = $derived(app.pickedInstance?.ready === true);
   /** The intent being aimed at, with the status the server last gave it. */
   let intent = $derived(app.runIntent);
+
   /**
    * Why this intent cannot be run right now, or `null`.
    *
@@ -228,6 +229,17 @@
         <div class="prompt">
           <span class="prompt-label">Run this intent</span>
           <blockquote class="question">{intent.question}</blockquote>
+          {#if intent.chain[0] !== undefined && app.pickedInstanceId === "" && app.pickedModel === ""}
+            <!-- What runs when nothing is picked below (goal-loop slice 5a): the chain's
+                 first worker, not the picker's display default. -->
+            <p class="note">
+              Runs its chain from worker 1 —
+              <strong>{pillWords(intent.chain[0].pill)}</strong>{intent.chain
+                .length > 1
+                ? `, then ${String(intent.chain.length - 1)} more, one after another`
+                : ""} — unless you pick a harness or model below.
+            </p>
+          {/if}
           {#if suggested !== null}
             <p class="note">
               This intent suggests <strong>{suggested}</strong>. Unless you pick

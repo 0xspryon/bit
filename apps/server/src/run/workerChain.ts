@@ -52,11 +52,11 @@ export const handoffOutcomeOf = (
   attempt: Pick<AttemptRow, "status" | "stopped_at">,
   outcomes: readonly string[],
 ): HandoffAttemptOutcome => {
-  if (attempt.stopped_at !== null) return "stopped by the operator";
-  if (attempt.status === "failed") return "error";
+  if (attempt.stopped_at !== null) return "when the operator stopped it";
+  if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
-    return "uncertain";
-  if (outcomes.length === 0) return "no result recorded";
+    return "with its outcome uncertain";
+  if (outcomes.length === 0) return "with no result recorded";
   if (outcomes.includes("inconclusive")) return "inconclusive";
   return "negative";
 };

@@ -370,7 +370,7 @@ export const briefScenarios = (
         detail: "You stopped worker 1; no summary was asked of it.",
         values: handoffBriefValues({
           ...base,
-          outcome: "stopped by the operator",
+          outcome: "when the operator stopped it",
           summaryMissing: "the attempt was stopped by the operator",
         }),
       },

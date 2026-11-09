@@ -4861,15 +4861,23 @@ export class App {
 
   /**
    * Opens one of the Intents tab's dialogs (goal-loop slice 5a). Suggest a worker… starts
-   * from the goal's default pill; Resume in another worker… from the chain's next worker
-   * after the attempt it resumes, or that same worker when it was the last.
+   * from the chain's last worker's pill; Resume in another worker… from the chain's next
+   * worker after the attempt it resumes, or that same worker when it was the last.
    */
   openIntentDialog(dialog: NonNullable<App["intentDialog"]>) {
     if (this.intentDialogBusy) return;
     this.intentDialog = dialog;
     this.intentDialogText = "";
     this.intentDialogDetail = "";
-    this.intentDialogPill = { harness: null, model: null, thinking: null };
+    // Suggest a worker… starts from the chain's last worker, the likeliest starting point
+    // for "another model"; the pill is the operator's to change.
+    const last = this.intents
+      .find((entry) => entry.intentId === dialog.intentId)
+      ?.chain.at(-1)?.pill;
+    this.intentDialogPill =
+      dialog.kind === "suggest" && last !== undefined
+        ? { ...last }
+        : { harness: null, model: null, thinking: null };
     if (dialog.kind === "resume") {
       const intent = this.intents.find(
         (entry) => entry.intentId === dialog.intentId,

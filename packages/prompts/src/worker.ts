@@ -113,16 +113,17 @@ export const workerBriefValues = (input: WorkerBriefInput) => ({
 /* ── The worker chain (goal-loop slice 5a, A10 T2b) ─────────────────────────── */
 
 /**
- * How an attempt ended, as the next worker is told (A10 T4's `attempt_outcome`): negative,
- * inconclusive, no result, error, stopped by the operator.
+ * How an attempt ended, as the next worker is told (A10 T4's `attempt_outcome`), worded to
+ * follow "ended": negative, inconclusive, with no result recorded, in an error, when the
+ * operator stopped it, with its outcome uncertain.
  */
 export type HandoffAttemptOutcome =
   | "negative"
   | "inconclusive"
-  | "no result recorded"
-  | "error"
-  | "stopped by the operator"
-  | "uncertain";
+  | "with no result recorded"
+  | "in an error"
+  | "when the operator stopped it"
+  | "with its outcome uncertain";
 
 /** What the "Next-worker handoff" brief is built from. */
 export interface HandoffBriefInput {
@@ -167,7 +168,7 @@ export const HANDOFF_BRIEF_SPEC: TemplateSpec = {
       name: "attempt_outcome",
       required: false,
       description:
-        "negative · inconclusive · no result recorded · error · stopped by the operator",
+        "negative · inconclusive · with no result recorded · in an error · when the operator stopped it · with its outcome uncertain",
       mock: "inconclusive",
     },
     {

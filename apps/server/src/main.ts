@@ -762,6 +762,9 @@ const endpoint = Layer.unwrap(
       // records calls into it and the browser API reads them out. One instance, or the
       // panel is a receipt for writes it cannot see.
       | ScopeImportProgress
+      // What running workers have done (goal-loop slice 5a): the browser's briefing panel
+      // shows "Running now" from the one registry the run supervisor writes.
+      | WorkerActivity
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({

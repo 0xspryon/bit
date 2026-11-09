@@ -419,7 +419,7 @@ describe("the chain's pure parts", () => {
   test("how an attempt that ended is told to the next worker", () => {
     expect(
       handoffOutcomeOf({ status: "succeeded", stopped_at: null }, []),
-    ).toBe("no result recorded");
+    ).toBe("with no result recorded");
     expect(
       handoffOutcomeOf({ status: "succeeded", stopped_at: null }, [
         "negative",
@@ -427,10 +427,10 @@ describe("the chain's pure parts", () => {
       ]),
     ).toBe("inconclusive");
     expect(handoffOutcomeOf({ status: "interrupted", stopped_at: 1 }, [])).toBe(
-      "stopped by the operator",
+      "when the operator stopped it",
     );
     expect(handoffOutcomeOf({ status: "failed", stopped_at: null }, [])).toBe(
-      "error",
+      "in an error",
     );
   });
 
@@ -618,7 +618,7 @@ describe("an intent's workers run one after another", () => {
       );
       expect(
         world.fake.session(both[1]!.harness_session_id ?? "").prompts[0]?.text,
-      ).toContain("ended error");
+      ).toContain("ended in an error");
       await release(world, both[1]!.harness_session_id ?? "");
     } finally {
       await world.runtime.dispose();
@@ -676,7 +676,7 @@ describe("Stop worker… and Resume in another worker…", () => {
       const brief =
         world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "";
       expect(brief).toContain('kind="worker-handoff"');
-      expect(brief).toContain("stopped by the operator");
+      expect(brief).toContain("ended when the operator stopped it");
       expect(brief).toContain(`read_attempt("${started.attemptId}")`);
       await release(world, resumed.harnessSessionId);
     } finally {
