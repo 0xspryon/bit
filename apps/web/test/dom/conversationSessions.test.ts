@@ -133,8 +133,6 @@ const world = (
     readonly leaveOut?: readonly (keyof ConversationEndpoints<ProbeTurn>)[];
     /** The owner says nothing can be sent at all, as the importer does with no model. */
     readonly unavailable?: () => boolean;
-    /** What an answer's settling says the operator must know (slice 6a fix 4, F1). */
-    readonly answerNotice?: string;
   } = {},
 ) => {
   const calls: string[] = [];
@@ -198,15 +196,7 @@ const world = (
       Promise.resolve(ok({ conversationId: id, turn, background: false })),
     answerQuestion: (id, questionId) => {
       calls.push(`answer ${id} ${questionId}`);
-      return Promise.resolve(
-        ok({
-          questionId,
-          settled: "answered" as const,
-          ...(options.answerNotice === undefined
-            ? {}
-            : { notice: options.answerNotice }),
-        }),
-      );
+      return Promise.resolve(ok({ questionId, settled: "answered" as const }));
     },
     dismissQuestion: (id, questionId) => {
       calls.push(`dismiss ${id} ${questionId}`);
@@ -604,31 +594,6 @@ describe("the generic chat state through a goal-shaped owner", () => {
     expect(probe.state.question?.tag).toBe("critical");
     await probe.state.answerQuestion({ "Change production?": ["Deny"] });
     expect(probe.calls).toContain("answer gper_1 q_1");
-  });
-
-  test("an answer settled with a notice closes the dock and keeps the notice above the box (fix 4, F1)", async () => {
-    const notice =
-      "bit could not confirm the message reached Worker 1. It may have. Check the worker before approving it again.";
-    const probe = world({ answerNotice: notice });
-    probe.state.begin([listed("ses_1", "gper_1", AT)], probe.server);
-    probe.state.open("ses_1");
-    await settle();
-    probe.state.noteQuestion(asked());
-    expect(probe.state.question?.questionId).toBe("q_1");
-    await probe.state.answerQuestion({
-      "Change production?": ["Approve once"],
-    });
-    expect(probe.state.question).toBeUndefined();
-    expect(probe.state.notice).toBe(notice);
-    expect(probe.state.refused).toBe(true);
-    // Without one, nothing is said.
-    const quiet = world();
-    quiet.state.begin([listed("ses_1", "gper_1", AT)], quiet.server);
-    quiet.state.open("ses_1");
-    await settle();
-    quiet.state.noteQuestion(asked());
-    await quiet.state.answerQuestion({ "Change production?": ["Deny"] });
-    expect(quiet.state.notice).toBe("");
   });
 
   test("an owner that cannot answer has no dock: the box stays, and nothing is sent", async () => {

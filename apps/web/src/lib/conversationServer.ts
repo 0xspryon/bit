@@ -193,10 +193,7 @@ export const conversationServer = <Turn>(
     fallback: string,
   ): ConversationQuestionAnswer => {
     app.moved();
-    if (call._tag === "Ok")
-      return call.value.notice === undefined
-        ? { _tag: "settled" }
-        : { _tag: "settled", notice: call.value.notice };
+    if (call._tag === "Ok") return { _tag: "settled" };
     if (call._tag === "Refused") {
       refusedOf(call.error);
       const reason =

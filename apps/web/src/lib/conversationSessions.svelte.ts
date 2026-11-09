@@ -272,14 +272,7 @@ export interface ConversationActivityState {
 
 /** What the server did with an answer or a dismissal (A7-Q). */
 export type ConversationQuestionAnswer =
-  | {
-      readonly _tag: "settled";
-      /**
-       * What the operator must know about how it settled (slice 6a fix 4, F1): an Approve
-       * once whose delivery bit could not confirm. Kept above the box once the dock closes.
-       */
-      readonly notice?: string;
-    }
+  | { readonly _tag: "settled" }
   | {
       readonly _tag: "refused";
       /** `QuestionRefused.reason`, or `other` for any other refusal. */
@@ -2872,12 +2865,6 @@ export class ConversationSessions<
       );
     if (answer._tag === "settled") {
       putAway();
-      // An outcome the operator must see (fix 4, F1): the dock is gone, so the line above
-      // the box says it, as a refusal does, until the next message or another session.
-      if (answer.notice !== undefined) {
-        this.notice = answer.notice;
-        this.refused = true;
-      }
       return;
     }
     /*

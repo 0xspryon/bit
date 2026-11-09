@@ -620,6 +620,26 @@ describe("the goal chat (H2e)", () => {
     expect(box?.value).toBe("Test the export route's account header.");
   });
 
+  test("an answer settled with a notice shows it under the box once the dock is gone (slice 6a fix 4, F1)", async () => {
+    const { app, fake } = await openGoal("chat", {
+      conversation: { live: true, question: DOCKED },
+    });
+    const notice =
+      "bit could not confirm the message reached Worker 1. It may have. Check the worker before approving it again.";
+    fake.onAnswerGoalQuestion = (_baseUrl, _targetId, _goalId, questionId) =>
+      ok({ questionId, settled: "answered", notice });
+    await app.answerGoalQuestion({
+      "Send this note to the planner?": ["Send note"],
+    });
+    await settle();
+    expect(document.querySelector(".question-dock")).toBeNull();
+    expect(
+      [...document.querySelectorAll('[role="alert"]')]
+        .map((each) => text(each))
+        .filter((line) => line.includes("could not confirm")),
+    ).toEqual([notice]);
+  });
+
   test("Send note does not touch the box", async () => {
     const { app } = await openGoal("chat", {
       conversation: { live: true, question: DOCKED },

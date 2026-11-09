@@ -4663,6 +4663,11 @@ export class App {
     if (call._tag === "Ok") {
       if (this.goalQuestion?.questionId === question.questionId)
         this.goalQuestion = undefined;
+      // An outcome the operator must see (slice 6a fix 4, F1): an approval whose delivery
+      // bit could not confirm. The dock is gone, so the line under the box says it, until
+      // the next message.
+      if (call.value.notice !== undefined)
+        this.goalSendDetail = call.value.notice;
       // A critical action answered (slice 6a): Needs your attention and the picker's dot
       // move with it.
       if (question.tag === "critical") {
