@@ -853,14 +853,16 @@ describe("a worker that cannot start (fix 1, H2)", () => {
         const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
         await onStore(world, (store) =>
           how === "paused"
-            ? store.setGoalPaused(host, "goal-1", true)
-            : store.endGoal(host, {
-                operationId: "op-end",
-                goalId: "goal-1",
-                status: "ended",
-                endedBy: "operator",
-                reason: "",
-              }),
+            ? Effect.asVoid(store.setGoalPaused(host, "goal-1", true))
+            : Effect.asVoid(
+                store.endGoal(host, {
+                  operationId: "op-end",
+                  goalId: "goal-1",
+                  status: "ended",
+                  endedBy: "operator",
+                  reason: "",
+                }),
+              ),
         );
         // The summary times out (two seconds in this world), then the next start is refused.
         const done = await until(

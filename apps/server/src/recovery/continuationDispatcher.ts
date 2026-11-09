@@ -197,6 +197,22 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
         });
         continue;
       }
+      /*
+       * An attempt of a worker chain (goal-loop slice 5a) is not continued here: its chain
+       * keeps the intent's claim, so a continuation could only be refused, and the chain's
+       * own startup step (`RunSupervisor.resumeChains`) already decides what follows — the
+       * intent back to open with Resume in another worker… offered. Retired for them rather
+       * than left to fail in the outbox (slice 5a fix 1, L4).
+       */
+      if (entry.attempt.chain_run !== null) {
+        decided.push({
+          subject,
+          harnessSessionId: entry.attempt.harness_session_id ?? "",
+          outboxId: undefined,
+          detail: `attempt ${attemptId} belongs to its intent's worker chain, which carries it on (Resume in another worker…); nothing is continued under it here`,
+        });
+        continue;
+      }
       if (replaced.has(attemptId)) {
         decided.push({
           subject,

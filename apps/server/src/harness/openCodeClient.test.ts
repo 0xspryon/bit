@@ -341,6 +341,61 @@ describe("cancellation", () => {
   }, 20_000);
 });
 
+describe("a wait the server cuts (slice 5a fix 1)", () => {
+  /** The wait route fails like a dropped connection `cuts` times, then answers. */
+  const cutting = (cuts: number, active: readonly string[]) => {
+    let waits = 0;
+    let statuses = 0;
+    const { layer } = clientWith((url) => {
+      if (url.includes("/wait")) {
+        waits += 1;
+        return waits <= cuts
+          ? Promise.reject(new TypeError("socket connection was closed"))
+          : Promise.resolve(new Response(null, { status: 204 }));
+      }
+      statuses += 1;
+      return statusStub({ active, session: {} })(url);
+    });
+    return { layer, counts: () => ({ waits, statuses }) };
+  };
+
+  test("a dropped wait on a session that still runs is waited on again", async () => {
+    const { layer, counts } = cutting(2, ["ses_1"]);
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.provide(
+          Effect.result(
+            Effect.flatMap(AgentHarness, (client) =>
+              client.waitForIdle("ses_1"),
+            ),
+          ),
+          layer,
+        ),
+      ),
+    );
+    expect(result._tag).toBe("Success");
+    expect(counts().waits).toBe(3);
+  });
+
+  test("a dropped wait on a session that is idle answers that it is", async () => {
+    const { layer, counts } = cutting(5, []);
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.provide(
+          Effect.result(
+            Effect.flatMap(AgentHarness, (client) =>
+              client.waitForIdle("ses_1"),
+            ),
+          ),
+          layer,
+        ),
+      ),
+    );
+    expect(result._tag).toBe("Success");
+    expect(counts().waits).toBe(1);
+  });
+});
+
 describe("typed decoding", () => {
   test("a 200 with an unexpected body is a HarnessDecodeError, not a defect", async () => {
     // The parent's probe: a stub answering HTTP 200 `{unexpected:true}` to

@@ -93,7 +93,7 @@ import {
   Schema,
   Semaphore,
   Stream,
-  type Duration,
+  Duration,
 } from "effect";
 import { Filter } from "effect";
 import {
@@ -2853,14 +2853,49 @@ export const openCodeHarness = (
        * harness (DECISIONS.md §15 "Recovery"). Callers must reconcile against
        * `sessionStatus` and must never resubmit the prompt.
        */
+      /*
+       * **The long poll can be cut by the server, and is waited on again** (slice 5a fix 1).
+       * Measured on opencode 2.2.6: `session.wait` fails with a dropped connection at about
+       * 356 s whatever the session is doing — its HTTP server is `node:http` on Bun, whose
+       * request and connection timeouts (300 s, checked every 30 s or so) close a response
+       * that has not finished. That is OpenCode's, not ours, and it says nothing about the
+       * session. So a wait that loses its connection asks the session's real state: idle is
+       * the answer the wait was for; still running is waited on again, within our own
+       * bound ({@link ClientTimeouts.wait}), which stays the only deadline.
+       */
       const waitForIdle: AgentHarness["Service"]["waitForIdle"] = Effect.fn(
         "openCodeHarness.waitForIdle",
       )(function* (sessionId) {
-        yield* bounded(
-          "session.wait",
-          timeouts.wait,
-          api.experimental.session.wait({ sessionID: sessionId as Session.ID }),
-        );
+        const deadline = Date.now() + Duration.toMillis(timeouts.wait);
+        for (;;) {
+          const left = Math.max(1, deadline - Date.now());
+          const waited = yield* Effect.result(
+            bounded(
+              "session.wait",
+              Duration.millis(left),
+              api.experimental.session.wait({
+                sessionID: sessionId as Session.ID,
+              }),
+            ),
+          );
+          if (waited._tag === "Success") return;
+          const failure = waited.failure;
+          // Our own bound, or an answer we could not read: not a dropped connection.
+          if (
+            failure._tag !== "HarnessTransportError" ||
+            failure.tag === "TimeoutError" ||
+            failure.status !== undefined ||
+            Date.now() >= deadline
+          )
+            return yield* failure;
+          const now = yield* Effect.result(sessionStatus(sessionId));
+          if (now._tag === "Failure") return yield* failure;
+          if (now.success.activity === "idle") return;
+          yield* Effect.logInfo(
+            "OpenCode dropped a session wait while the session still runs; waiting again",
+            { sessionId, detail: failure.detail },
+          );
+        }
       });
 
       /**
