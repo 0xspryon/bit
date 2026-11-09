@@ -622,10 +622,8 @@
               app.openTargetSettings("briefs", "worker-attempt");
             }}>Worker attempt brief</a
           >
-          — or the Next-worker handoff when it continues an intent's chain. The role
-          sets its tools, whatever this text says: {roleSpec(
-            "worker",
-          ).tools.join(", ")}.
+          — or the Next-worker handoff when it continues an intent's chain. Its tools
+          are its role's, whatever this text says.
         </p>
       {/if}
       {#if item.kind === "definition"}

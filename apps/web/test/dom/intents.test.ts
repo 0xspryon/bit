@@ -858,6 +858,10 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     expect(entries.join(" | ")).toContain("Sends each request twice at once.");
     // Archived: never offered anywhere new.
     expect(entries.join(" | ")).not.toContain("worker-old");
+    // Placed against the viewport, so a dialog's scrolling body never clips it.
+    expect(
+      document.querySelector('[role="menu"]')?.classList.contains("fixed"),
+    ).toBe(true);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
         (each) => text(each).startsWith("worker-race"),

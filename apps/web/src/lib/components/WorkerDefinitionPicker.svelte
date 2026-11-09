@@ -54,6 +54,7 @@
     .filter(Boolean)
     .join(" ")}
   {disabled}
+  fixed
   width={320}
   items={[
     ...workers.map((entry) => ({

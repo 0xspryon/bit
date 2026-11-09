@@ -421,7 +421,6 @@
         <p>
           Used only when the main agent does not choose a worker for an intent.
         </p>
-        {@render later()}
       </div>
       <div class="control pills">
         <!-- The worker definition it runs as (slice 5b): bit's or a custom worker. -->

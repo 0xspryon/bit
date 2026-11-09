@@ -605,6 +605,9 @@ describe("the definition editor (A10 T3)", () => {
   test("the worker's opening (slice 5b): sent before its brief, its tools the role's", async () => {
     await open("agents", "worker");
     expect(text()).toContain("Sent first in a worker's first message");
+    expect(text()).toContain(
+      "Its tools are its role's, whatever this text says.",
+    );
     expect(text()).toContain("list_attempts");
     expect(text()).toContain("record_observation");
     expect(text()).toContain("You are a worker of bit");
