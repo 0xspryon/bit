@@ -563,8 +563,9 @@ const withoutHarness = Layer.mergeAll(
   // previous conversation can still be reported as absent or as forgotten without one,
   // which is why this variant reads the store rather than refusing both operations.
   GoalConversations.unavailable.pipe(Layer.provide(targetStores)),
-  // No harness, so no worker runs and no critical action can be asked (slice 6a).
-  GoalCriticalActions.unavailable,
+  // No harness, so no worker runs and no critical action can be asked (slice 6a). It still
+  // sweeps what a process with one left pending, so it reads the store.
+  GoalCriticalActions.unavailable.pipe(Layer.provide(targetStores)),
   HarnessSessionStatus.fromAnswers({}),
   // And once more: a process with no harness still creates targets, and a target created
   // with program links still has to be told why nothing read them. `start` refuses with a
@@ -832,7 +833,10 @@ const endpoint = Layer.unwrap(
             // The goal agent's worker tools (slice 6a): a message sent at once goes through
             // this graph's run supervisor; a critical one through this graph's critical
             // actions, which hold it for the operator.
-            messageWorker: Context.get(shared, RunSupervisor).goalMessage,
+            // Both go through the critical actions (fix 2, F1): one receipt per operation id
+            // across both tables, so a message sent at once and a critical one can never
+            // share one.
+            messageWorker: Context.get(shared, GoalCriticalActions).messageNow,
             requestCritical: Context.get(shared, GoalCriticalActions).request,
           }),
         ),
@@ -960,6 +964,7 @@ const reconcile = Effect.gen(function* () {
   }
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
+  const critical = yield* GoalCriticalActions;
   const rows = yield* registry.targets();
   // And never a round this process is driving, whatever its start time.
   const driving = new Set(
@@ -997,6 +1002,21 @@ const reconcile = Effect.gen(function* () {
       );
       continue;
     }
+    // The critical actions a stopped server left pending (slice 6a), through the service
+    // that answers them (fix 2, F2): each under its permit, and never one this process's
+    // Approve once already claimed.
+    const settledCritical = yield* critical.sweep(
+      row.targetId,
+      PROCESS_STARTED_AT,
+    );
+    for (const actionId of settledCritical.withdrawn)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action pending->withdrawn`,
+      );
+    for (const actionId of settledCritical.cut)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action claimed->approved (cut by the stop)`,
+      );
     swept += 1;
     attempts += outcome.success.attempts.length;
     rounds += outcome.success.rounds.length;

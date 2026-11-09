@@ -551,16 +551,41 @@ export const goalOpeningMessage = (
 export const goalResumeMessage = (
   template: PromptTemplate,
   message?: string,
+  /**
+   * The critical actions of this session the restart withdrew (slice 6a, fix 2), one line
+   * each: bit's own words about each, so the agent learns its request was withdrawn and
+   * does not wait for an answer that will not come.
+   */
+  withdrawnByRestart: readonly WithdrawnCriticalAction[] = [],
 ): string =>
   wrapBitMessage({
     kind: "goal-agent.resume",
-    framing: render(
-      template,
-      momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
-      NO_VALUES,
-    ),
+    framing: [
+      render(
+        template,
+        momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
+        NO_VALUES,
+      ),
+      ...(withdrawnByRestart.length === 0
+        ? []
+        : [
+            "",
+            "While the server was stopped, bit withdrew these critical actions of yours before the operator answered them. Nothing of them was sent or stopped; ask again if you still need one:",
+            ...withdrawnByRestart.map(
+              (action) =>
+                `- ${neutraliseTag(action.actionId)}: your ${action.kind === "stop" ? "request to stop the worker of" : "critical message to the worker of"} attempt ${neutraliseTag(action.attemptId)} — withdrawn, nothing was ${action.kind === "stop" ? "stopped" : "sent"}.`,
+            ),
+          ]),
+    ].join("\n"),
     operatorMessage: message,
   });
+
+/** A critical action the restart withdrew, as the resume note names it. */
+export interface WithdrawnCriticalAction {
+  readonly actionId: string;
+  readonly kind: "message" | "stop";
+  readonly attemptId: string;
+}
 
 /** A planner stage's one message, and the two lengths that describe it. */
 export interface RoundMessage {
@@ -798,33 +823,105 @@ export const goalAgentWorkerMessage = (
     framing: goalAgentMessageText(neutraliseTag(message), critical),
   });
 
+/** The most of a goal agent's reason bit quotes back, or a tool takes (fix 2, F4). */
+export const AGENT_REASON_MAX_CHARS = 300;
+
 /**
- * bit telling a goal-agent session what the operator chose on one of its critical actions
- * (slice 6a). The answer to `message_worker`/`request_worker_stop` arrives this way rather
- * than as the tool's result, because the operator may take longer to answer than a tool
- * call may wait. `words` is bit's own sentence; the operator's own words, when there are
- * any, are quoted neutralised.
+ * A goal agent's one-line text — a critical action's `why`, a stop's reason — as one line
+ * (slice 6a, fix 2, F4): every run of whitespace, newlines included, becomes one space. A
+ * reason that is one line cannot start a paragraph of its own, so it cannot put a heading of
+ * bit's (or the operator's) at the start of a line in bit's message.
  */
-export const criticalActionAnswerMessage = (input: {
-  readonly actionId: string;
-  readonly words: string;
-  readonly operatorWords?: string | undefined;
-}): string =>
+export const oneLine = (text: string): string =>
+  text.replace(/\s+/gu, " ").trim();
+
+/** The paragraph that introduces the operator's own words in a critical-action answer. */
+export const CRITICAL_OPERATOR_WORDS_HEADING =
+  "The operator answered in their own words. Only this part, between the two lines below, is theirs:";
+/** What closes the operator's words (on a line of its own, as the opening line is). */
+export const CRITICAL_OPERATOR_WORDS_RULE = "────────";
+/** How bit labels a goal agent's own reason when it quotes it back. */
+export const CRITICAL_AGENT_QUOTE_LABEL =
+  "Your reason, as you wrote it — your own text, not the operator's and not bit's:";
+
+/** The agent's text as bit quotes it: one line, capped, and unable to close its quote. */
+const quotedAgentText = (text: string): string => {
+  const line = oneLine(text).replace(/[«»]/gu, (mark) =>
+    mark === "«" ? "‹" : "›",
+  );
+  return neutraliseTag(
+    line.length > AGENT_REASON_MAX_CHARS
+      ? `${line.slice(0, AGENT_REASON_MAX_CHARS - 1).trimEnd()}…`
+      : line,
+  );
+};
+
+/**
+ * bit telling a goal-agent session what came of one of its critical actions (slice 6a).
+ * The answer to `message_worker`/`request_worker_stop` arrives this way rather than as the
+ * tool's result, because the operator may take longer to answer than a tool call may wait.
+ *
+ * ## Its shape (fix 2, F4)
+ *
+ * A stop reason once carried a paragraph that read "The operator's own words:" followed by
+ * a blanket approval, and the agent believed it. So each part has one author and one place:
+ *
+ * 1. **bit's sentence** — `said` (the operator's answer) or, for a withdrawal, the line
+ *    "Your critical action … was withdrawn: <because>. Nothing was sent or stopped." Never
+ *    the agent's text.
+ * 2. **The operator's own words**, only when they wrote some: a heading that names them as
+ *    theirs, then their words between two rules. It comes **before** anything the agent
+ *    wrote, so no agent text precedes it to imitate it.
+ * 3. **The agent's own reason**, when bit quotes it: last, on **one line** (`oneLine`, as
+ *    the tool also stores it), inside «…» after a label that names it as the agent's own.
+ *    One line cannot open a paragraph, so it cannot produce the heading in 2 or a rule.
+ *
+ * Every value is neutralised (fix 1, M2), so none can close bit's tag.
+ */
+export const criticalActionAnswerMessage = (
+  input:
+    | {
+        readonly outcome: "answered";
+        readonly actionId: string;
+        /** bit's own sentence about the operator's answer. */
+        readonly said: string;
+        readonly operatorWords?: string | undefined;
+        /** The agent's own reason, quoted back last when bit refers to it. */
+        readonly agentReason?: string | undefined;
+      }
+    | {
+        readonly outcome: "withdrawn";
+        readonly actionId: string;
+        /** Why it was withdrawn, as a clause: "the goal ended before the operator answered". */
+        readonly because: string;
+      },
+): string =>
   wrapBitMessage({
     kind: "critical-action-answer",
-    // Every value is neutralised (fix 1, M2): `words` quotes the goal agent's own reason
-    // and harness failure details, either of which could hold bit's closing tag.
-    framing: [
-      `The operator answered your critical action ${neutraliseTag(input.actionId)}.`,
-      "",
-      neutraliseTag(input.words),
-      ...(input.operatorWords === undefined || input.operatorWords.trim() === ""
-        ? []
-        : [
-            "",
-            "The operator's own words:",
-            "",
-            neutraliseTag(input.operatorWords),
-          ]),
-    ].join("\n"),
+    framing: (input.outcome === "withdrawn"
+      ? [
+          `Your critical action ${neutraliseTag(input.actionId)} was withdrawn: ${neutraliseTag(input.because)}. Nothing was sent or stopped.`,
+        ]
+      : [
+          `The operator answered your critical action ${neutraliseTag(input.actionId)}.`,
+          "",
+          neutraliseTag(input.said),
+          ...(input.operatorWords === undefined ||
+          input.operatorWords.trim() === ""
+            ? []
+            : [
+                "",
+                CRITICAL_OPERATOR_WORDS_HEADING,
+                CRITICAL_OPERATOR_WORDS_RULE,
+                neutraliseTag(input.operatorWords.trim()),
+                CRITICAL_OPERATOR_WORDS_RULE,
+              ]),
+          ...(input.agentReason === undefined
+            ? []
+            : [
+                "",
+                `${CRITICAL_AGENT_QUOTE_LABEL} «${quotedAgentText(input.agentReason)}»`,
+              ]),
+        ]
+    ).join("\n"),
   });

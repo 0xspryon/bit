@@ -1727,6 +1727,28 @@ const goalAgentSessions = statements(
 );
 
 /**
+ * `0012`: **one claim per critical action** (slice 6a, fix 2). An Approve once or a Stop
+ * worker does harness work — it delivers a message or stops a worker — before the row can
+ * say what came of it, so it first *claims* the pending row: `claim` names what it is doing
+ * (`approving`, `stopping`) and `claimed_at` when. Every other settling — a denial, a
+ * dismissal, End session, the goal ending, the attempt settling, the startup sweep — moves
+ * only a `pending` row **with no claim**, and the claimer's own settling moves only the row
+ * it claimed. So a message approved once is delivered at most once, and a row never says
+ * "withdrawn, nothing was sent" about a message that was. A claim still on a pending row at
+ * startup was cut by the server stopping mid-act: the sweep records that outcome as
+ * uncertain rather than as withdrawn.
+ *
+ * Columns, not a new `state` value: `state`'s CHECK is on the table, and rebuilding a table
+ * `attempt_goal_messages` references needs the foreign keys off, which a migration's
+ * transaction cannot switch.
+ */
+const criticalActionClaims = statements(
+  `ALTER TABLE goal_critical_actions ADD COLUMN claim TEXT
+     CHECK (claim IS NULL OR claim IN ('approving', 'stopping'))`,
+  `ALTER TABLE goal_critical_actions ADD COLUMN claimed_at INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1756,6 +1778,7 @@ export const MIGRATIONS: Record<
   "0009_worker_chain": workerChain,
   "0010_attempt_definition": attemptDefinition,
   "0011_goal_agent_sessions": goalAgentSessions,
+  "0012_critical_action_claims": criticalActionClaims,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

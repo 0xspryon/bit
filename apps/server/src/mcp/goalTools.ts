@@ -109,7 +109,7 @@ import {
   ReadAttempt,
   type AttemptWire,
 } from "./attemptReads";
-import { neutraliseTag } from "@bit/prompts";
+import { AGENT_REASON_MAX_CHARS, neutraliseTag, oneLine } from "@bit/prompts";
 
 /**
  * The two planning operations the goal agent's tools reach, and nothing else.
@@ -135,9 +135,10 @@ export class GoalPlanning extends Context.Service<
     readonly steer: PlanSupervisor["Service"]["steer"];
     readonly openRound: RoundOpener["Service"]["open"];
     /**
-     * A message into a running worker of the goal, sent at once (slice 6a): the run
-     * supervisor's `goalMessage`. Never reached for a critical message — that goes to
-     * {@link requestCritical} and waits for the operator.
+     * A message into a running worker of the goal, sent at once (slice 6a): the critical
+     * actions' `messageNow`, which checks the operation id's receipt in both tables (fix 2,
+     * F1) and then sends through the run supervisor. Never reached for a critical message —
+     * that goes to {@link requestCritical} and waits for the operator.
      */
     readonly messageWorker: (
       input: GoalWorkerMessageInput,
@@ -158,7 +159,8 @@ export class GoalPlanning extends Context.Service<
           | "not_running"
           | "session_not_held"
           | "unavailable"
-          | "conflict";
+          | "conflict"
+          | "ended";
         readonly detail: string;
       }
     >;
@@ -826,9 +828,11 @@ export const MessageWorkerArgs = Schema.Struct({
     description:
       "true when it would change data, touch another account, or go beyond the intent's conditions: the operator must approve it first.",
   }),
-  why: Schema.NonEmptyString.annotate({
+  why: Schema.NonEmptyString.check(
+    Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+  ).annotate({
     description:
-      "One line on why you send it; for a critical message, why it is critical. The operator reads it.",
+      "One line on why you send it; for a critical message, why it is critical. The operator reads it. Line breaks are joined into one line.",
   }),
 });
 
@@ -870,8 +874,11 @@ export const RequestWorkerStop = Tool.make("request_worker_stop", {
     attempt_id: Schema.NonEmptyString.annotate({
       description: "The running attempt, as list_attempts names it.",
     }),
-    reason: Schema.NonEmptyString.check(Schema.isMaxLength(1_000)).annotate({
-      description: "Why it should stop, in one line. The operator reads it.",
+    reason: Schema.NonEmptyString.check(
+      Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+    ).annotate({
+      description:
+        "Why it should stop, in one line. The operator reads it. Line breaks are joined into one line.",
     }),
   }),
   success: Schema.Struct({
@@ -1104,6 +1111,8 @@ const criticalRefusal = (failure: {
       return refused("harness_unavailable", failure.detail);
     case "conflict":
       return refused("conflict", failure.detail);
+    case "ended":
+      return refused("goal_ended", failure.detail);
     default:
       return refused("unavailable", failure.detail);
   }
@@ -1675,6 +1684,9 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
          */
         message_worker: Effect.fn("message_worker")(function* (input) {
           const caller = yield* goalCaller();
+          // One line, at the boundary (fix 2, F4): the agent's reason is stored, shown and
+          // quoted back as one line, so it can never open a paragraph of bit's.
+          const why = oneLine(input.why);
           if (input.critical) {
             const asked = yield* planning
               .requestCritical({
@@ -1682,7 +1694,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 kind: "message",
                 attemptId: input.attempt_id,
                 message: input.message,
-                why: input.why,
+                why,
                 operationId: input.operation_id,
               })
               .pipe(Effect.mapError(criticalRefusal));
@@ -1708,7 +1720,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               goalSessionId: caller.goalSessionId,
               attemptId: input.attempt_id,
               message: input.message,
-              why: input.why,
+              why,
               actionId: null,
               callerScope: caller.callerScope,
               operationId: input.operation_id,
@@ -1736,7 +1748,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 kind: "stop",
                 attemptId: input.attempt_id,
                 message: null,
-                why: input.reason,
+                // One line, at the boundary (fix 2, F4).
+                why: oneLine(input.reason),
                 operationId: input.operation_id,
               })
               .pipe(Effect.mapError(criticalRefusal));

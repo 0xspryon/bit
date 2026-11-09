@@ -24,6 +24,13 @@ export const DONT_STOP = "Don't stop";
 export const isCriticalActionId = (questionId: string): boolean =>
   questionId.startsWith("cra_");
 
+/**
+ * The outcome the startup sweep records on an action a stopped server left pending. The
+ * session's resume note looks for it (fix 2), so the agent learns what was withdrawn.
+ */
+export const RESTART_WITHDRAWN_OUTCOME =
+  "withdrawn: the server restarted before the operator answered; nothing was sent or stopped";
+
 /** How much of the intent's question the dock quotes. */
 export const INTENT_QUOTED_CHARS = 60;
 

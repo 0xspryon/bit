@@ -3567,10 +3567,11 @@ const fleetHandlers = HttpApiBuilder.group(
           );
         }
         // Idempotent, never fails, and a goal with no session held here closes nothing.
-        // Its pending critical actions are withdrawn (slice 6a fix 1): nothing is sent or
-        // stopped for an ended goal, and an answer after it is refused.
-        yield* critical.withdrawForGoal(row.targetId, params.goalId);
         yield* conversations.closeGoal(params.goalId);
+        // Its pending critical actions are withdrawn (slice 6a fix 1) — after its end is
+        // recorded, which refuses any new one (fix 2) — and nothing is sent or stopped for
+        // an ended goal; an answer after it is refused.
+        yield* critical.withdrawForGoal(row.targetId, params.goalId);
         return goalView(ended);
       }),
 
@@ -4206,11 +4207,18 @@ const fleetHandlers = HttpApiBuilder.group(
       endGoalSession: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
-        return yield* conversations.endSession({
+        const ended = yield* conversations.endSession({
           targetId: row.targetId,
           goalId: params.goalId,
           goalSessionId: params.goalSessionId,
         });
+        // Its pending critical actions, after its end is recorded (fix 2, F2): each under
+        // its permit, and never one an Approve once or a Stop worker already claimed.
+        const withdrawn = yield* critical.withdrawForSession(
+          row.targetId,
+          params.goalSessionId,
+        );
+        return { ...ended, withdrawnCritical: withdrawn };
       }),
 
       /**

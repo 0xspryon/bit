@@ -49,6 +49,8 @@ export class AttemptSteerRefused extends Schema.TaggedError<AttemptSteerRefused>
       "other_goal",
       "already_steered",
       "not_delivered",
+      // An operation id that already named another request (slice 6a, fix 2, F1).
+      "conflict",
     ]),
     detail: Schema.String,
   },

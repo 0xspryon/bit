@@ -152,7 +152,7 @@ describe("a goal's goal-agent sessions (slice 6a)", () => {
 });
 
 describe("critical actions and goal-agent messages (slice 6a)", () => {
-  test("asked once per operation, settled once, withdrawn with its session, and counted for attention until then", async () => {
+  test("asked once per operation, settled once, and counted for attention until then", async () => {
     const outcome = await withStore((store) =>
       Effect.gen(function* () {
         yield* store.seedAttempt(seed);
@@ -184,12 +184,6 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
           state: "approved",
           outcome: "delivered",
         });
-        yield* ask("op-2", "cra_2");
-        const ended = yield* store.endGoalSession(GOAL, "operator");
-        yield* ask("op-3", "cra_3");
-        const swept = yield* store.withdrawAllPendingCriticalActions(
-          "withdrawn: the server restarted",
-        );
         const forIntent = yield* store.criticalActionsForIntent("intent-a");
         const events = yield* store.intentEvents("intent-a");
         const after = (yield* store.loadGoal(GOAL))?.attention;
@@ -199,8 +193,6 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
           attention,
           settled,
           settledTwice,
-          ended,
-          swept,
           forIntent,
           events,
           after,
@@ -213,26 +205,182 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
     expect(outcome.attention?.reasons).toContain("critical_actions");
     expect(outcome.settled?.state).toBe("read_only");
     expect(outcome.settledTwice).toBeUndefined();
-    expect(outcome.ended.withdrawn).toEqual(["cra_2"]);
-    expect(outcome.swept).toEqual(["cra_3"]);
     expect(
       outcome.forIntent.map((action) => [action.actionId, action.state]),
-    ).toEqual([
-      ["cra_1", "read_only"],
-      ["cra_2", "withdrawn"],
-      ["cra_3", "withdrawn"],
-    ]);
+    ).toEqual([["cra_1", "read_only"]]);
     expect(
       outcome.events.filter(
         (event) => event.kind === "intent.critical_action.requested",
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
     expect(
       outcome.events.filter(
         (event) => event.kind === "intent.critical_action.settled",
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
     expect(outcome.after?.reasons ?? []).not.toContain("critical_actions");
+  });
+
+  test("one claim per action (fix 2, F2): a claimed row is settled only under its claim, and never also withdrawn", async () => {
+    const outcome = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed);
+        yield* session(store, GOAL, "ses-1");
+        const ask = (operationId: string, actionId: string) =>
+          store.requestCriticalAction({
+            actionId,
+            goalId: GOAL,
+            targetId: TARGET,
+            goalSessionId: GOAL,
+            kind: "message",
+            attemptId: "attempt-a",
+            intentId: "intent-a",
+            callerScope: writer(GOAL).callerScope,
+            operationId,
+            message: "Change account B's memo.",
+            why: "it writes to another account",
+          });
+        yield* ask("op-1", "cra_1");
+        yield* ask("op-2", "cra_2");
+        // Approve once claims cra_1; End session's withdrawal comes after it.
+        const claimed = yield* store.claimCriticalAction("cra_1", "approving");
+        const claimedAgain = yield* store.claimCriticalAction(
+          "cra_1",
+          "stopping",
+        );
+        const withdrawLost = yield* store.settleCriticalAction({
+          actionId: "cra_1",
+          state: "withdrawn",
+          outcome: "withdrawn: the operator ended this goal-agent session",
+        });
+        const wrongClaim = yield* store.settleCriticalAction({
+          actionId: "cra_1",
+          state: "approved",
+          outcome: "stopped",
+          claim: "stopping",
+        });
+        const delivered = yield* store.settleCriticalAction({
+          actionId: "cra_1",
+          state: "approved",
+          outcome: "delivered",
+          claim: "approving",
+        });
+        // The other way round: a withdrawal first, then Approve's claim loses.
+        const withdrawn = yield* store.settleCriticalAction({
+          actionId: "cra_2",
+          state: "withdrawn",
+          outcome: "withdrawn: the operator ended this goal-agent session",
+        });
+        const claimLost = yield* store.claimCriticalAction(
+          "cra_2",
+          "approving",
+        );
+        const rows = yield* store.criticalActionsForIntent("intent-a");
+        const settledEvents = (yield* store.intentEvents("intent-a")).filter(
+          (event) => event.kind === "intent.critical_action.settled",
+        );
+        return {
+          claimed,
+          claimedAgain,
+          withdrawLost,
+          wrongClaim,
+          delivered,
+          withdrawn,
+          claimLost,
+          rows,
+          settledEvents,
+        };
+      }),
+    );
+    expect(outcome.claimed?.claim).toBe("approving");
+    expect(outcome.claimed?.state).toBe("pending");
+    expect(outcome.claimedAgain).toBeUndefined();
+    expect(outcome.withdrawLost).toBeUndefined();
+    expect(outcome.wrongClaim).toBeUndefined();
+    expect(outcome.delivered?.state).toBe("approved");
+    expect(outcome.withdrawn?.state).toBe("withdrawn");
+    expect(outcome.claimLost).toBeUndefined();
+    expect(
+      outcome.rows.map((row) => [
+        row.actionId,
+        row.state,
+        row.outcome,
+        row.claim,
+      ]),
+    ).toEqual([
+      ["cra_1", "approved", "delivered", "approving"],
+      [
+        "cra_2",
+        "withdrawn",
+        "withdrawn: the operator ended this goal-agent session",
+        null,
+      ],
+    ]);
+    // Each settled once: one event apiece, never "withdrawn" after "approved".
+    expect(outcome.settledEvents).toHaveLength(2);
+  });
+
+  test("an ended session asks nothing, and an operation id that sent at once asks nothing either (fix 2)", async () => {
+    const outcome = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed);
+        yield* session(store, GOAL, "ses-1");
+        yield* session(store, "gas_2", "ses-2");
+        const ask = (
+          goalSessionId: string,
+          operationId: string,
+          actionId: string,
+        ) =>
+          Effect.result(
+            store.requestCriticalAction({
+              actionId,
+              goalId: GOAL,
+              targetId: TARGET,
+              goalSessionId,
+              kind: "message",
+              attemptId: "attempt-a",
+              intentId: "intent-a",
+              callerScope: writer(goalSessionId).callerScope,
+              operationId,
+              message: "Change account B's memo.",
+              why: "it writes to another account",
+            }),
+          );
+        yield* store.recordAttemptGoalMessage({
+          messageId: "m-at-once",
+          attemptId: "attempt-a",
+          intentId: "intent-a",
+          goalId: GOAL,
+          targetId: TARGET,
+          goalSessionId: GOAL,
+          callerScope: writer(GOAL).callerScope,
+          operationId: "op-sent",
+          message: "Change account B's memo.",
+          why: "it writes to another account",
+          actionId: null,
+        });
+        const afterSent = yield* ask(GOAL, "op-sent", "cra_sent");
+        const receipt = yield* store.operationReceipt(
+          writer(GOAL).callerScope,
+          "op-sent",
+        );
+        const ended = yield* store.endGoalSession("gas_2", "operator");
+        const inEnded = yield* ask("gas_2", "op-late", "cra_late");
+        const rows = yield* store.criticalActionsForIntent("intent-a");
+        return { afterSent, receipt, ended, inEnded, rows };
+      }),
+    );
+    expect(outcome.afterSent._tag).toBe("Failure");
+    expect(
+      outcome.afterSent._tag === "Failure" && outcome.afterSent.failure,
+    ).toMatchObject({ reason: "conflict" });
+    expect(outcome.receipt.action).toBeUndefined();
+    expect(outcome.receipt.message?.messageId).toBe("m-at-once");
+    expect(outcome.ended.ended).toBe(true);
+    expect(
+      outcome.inEnded._tag === "Failure" && outcome.inEnded.failure,
+    ).toMatchObject({ reason: "session_ended" });
+    expect(outcome.rows).toEqual([]);
   });
 
   test("a delivered message is recorded once under its message id, with its session", async () => {

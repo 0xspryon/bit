@@ -500,7 +500,8 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
         ? []
         : yield* Effect.forEach(running, reconcileRound);
     yield* abandonQueuedSteers(options.startedBefore);
-    yield* withdrawPendingCriticalActions(options.startedBefore);
+    // The critical actions a stopped server left pending are swept by their own service
+    // (`plan/criticalActions.ts`, slice 6a fix 2), under each action's permit and claim.
     return reconciled;
   },
 );
@@ -532,27 +533,6 @@ export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(function* (
         given.map((steer) => `${steer.roundId}:${steer.messageId}`).join(", "),
     );
   return given;
-});
-
-/**
- * Withdraws every critical action a stopped or killed server left pending (goal-loop slice
- * 6a): its goal-agent session is dormant and its tool call long answered, so nothing of it
- * is sent or stopped now, and the operator's dock and Needs your attention stop asking.
- * Only actions requested before this process started.
- */
-export const withdrawPendingCriticalActions = Effect.fn(
-  "withdrawPendingCriticalActions",
-)(function* (requestedBefore?: number) {
-  const store = yield* ObservationStore;
-  const withdrawn = yield* store.withdrawAllPendingCriticalActions(
-    "withdrawn: the server restarted before the operator answered; nothing was sent or stopped",
-    requestedBefore,
-  );
-  if (withdrawn.length > 0)
-    yield* Effect.logWarning(
-      `withdrew ${String(withdrawn.length)} pending critical action(s) left by a stopped server: ${withdrawn.join(", ")}`,
-    );
-  return withdrawn;
 });
 
 /** One line per reconciled round, in the register of {@link renderReconciliation}. */

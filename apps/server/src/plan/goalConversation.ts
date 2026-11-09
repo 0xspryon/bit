@@ -130,7 +130,10 @@ import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
-import { criticalActionQuestion } from "./criticalQuestion";
+import {
+  RESTART_WITHDRAWN_OUTCOME,
+  criticalActionQuestion,
+} from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
@@ -484,7 +487,8 @@ export class GoalConversations extends Context.Service<
               goalSessionId: input.goalSessionId,
               ended: ended.ended,
               credentialsRevoked: 0,
-              withdrawnCritical: ended.withdrawn.length,
+              // The critical-action service withdraws them, after this (fix 2).
+              withdrawnCritical: 0,
             })),
           ),
         closeGoal: () => Effect.void,
@@ -626,7 +630,7 @@ const listSessions = (
     ),
   );
 
-/** Records a session's end in the store: answers whether this ended it, and what it withdrew. */
+/** Records a session's end in the store: answers whether this ended it. */
 const endRecorded = (
   stores: TargetStores["Service"],
   input: {
@@ -634,10 +638,7 @@ const endRecorded = (
     readonly goalId: string;
     readonly goalSessionId: string;
   },
-): Effect.Effect<
-  { readonly ended: boolean; readonly withdrawn: readonly string[] },
-  GoalSessionRefused
-> =>
+): Effect.Effect<{ readonly ended: boolean }, GoalSessionRefused> =>
   stores.open(input.targetId).pipe(
     Effect.flatMap((store) =>
       Effect.gen(function* () {
@@ -1268,6 +1269,25 @@ const make = Effect.fnUntraced(function* () {
           reopen?.reopen._tag === "resume"
             ? reopen.reopen.sessionId
             : undefined;
+        /*
+         * What the restart withdrew while this session was dormant (fix 2): named in its
+         * resume note, one line each, so the agent learns its request will get no answer.
+         * Only those settled since the session was last active, so each is named once.
+         */
+        const withdrawnByRestart =
+          resume === undefined || recorded === undefined
+            ? []
+            : yield* stores.open(input.targetId).pipe(
+                Effect.flatMap((store) =>
+                  store.criticalActionsWithdrawnSince({
+                    goalSessionId,
+                    outcome: RESTART_WITHDRAWN_OUTCOME,
+                    since: recorded.lastActiveAt,
+                  }),
+                ),
+                Effect.scoped,
+                Effect.orElseSucceed(() => []),
+              );
         return {
           targetId: input.targetId,
           harness,
@@ -1331,7 +1351,11 @@ const make = Effect.fnUntraced(function* () {
                         targetName,
                         objective: goal.title,
                       })
-                    : goalResumeMessage(texts.success.resume)
+                    : goalResumeMessage(
+                        texts.success.resume,
+                        undefined,
+                        withdrawnByRestart,
+                      )
                 }\n\n${input.text}`
               : resume === undefined
                 ? goalOpeningMessage(texts.success.opening, {
@@ -1340,7 +1364,11 @@ const make = Effect.fnUntraced(function* () {
                     objective: goal.title,
                     message: input.text,
                   })
-                : goalResumeMessage(texts.success.resume, input.text),
+                : goalResumeMessage(
+                    texts.success.resume,
+                    input.text,
+                    withdrawnByRestart,
+                  ),
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,
@@ -1787,9 +1815,13 @@ const make = Effect.fnUntraced(function* () {
      * Ownership before anything else (fix 1, M3): a session that is not this goal's in this
      * target is refused with no side effect — its grant untouched. Then the authority: this
      * session's grant is revoked, so no tool call of its lands after the operator ended it.
-     * Then the row (with its pending critical actions withdrawn, in one transaction), then
-     * the dock is told, then the session is closed — its turn cut, its MCP registration
-     * taken back and its harness session ended.
+     * Then the row, then the session is closed — its turn cut, its MCP registration taken
+     * back and its harness session ended.
+     *
+     * Its pending critical actions are not withdrawn here (fix 2, F2): the caller asks the
+     * critical-action service to, after this, where each withdrawal takes the action's
+     * permit and loses to an Approve once already delivering. The ended row refuses any new
+     * action, so that withdrawal sees every one.
      */
     const owned = yield* stores.open(input.targetId).pipe(
       Effect.flatMap((store) => store.goalSessionById(input.goalSessionId)),
@@ -1815,42 +1847,17 @@ const make = Effect.fnUntraced(function* () {
     const held = heldOf(input);
     const revoked = yield* credentials.revokeGoalSession(input.goalSessionId);
     const recorded = yield* endRecorded(stores, input);
-    if (held !== undefined) {
-      for (const actionId of recorded.withdrawn) {
-        yield* narrations.publish({
-          targetId: input.targetId,
-          subject: {
-            _tag: "goal",
-            goalId: input.goalId,
-            goalSessionId: input.goalSessionId,
-          },
-          harnessSessionId: held.sessionId,
-          entry: {
-            type: "bit.critical_action",
-            sequence: undefined,
-            at: Date.now(),
-            outcome: undefined,
-            detail: {
-              _tag: "questionSettled",
-              questionId: actionId,
-              settled: "withdrawn",
-            },
-          },
-        });
-      }
-    }
     yield* sessions.close(input.goalSessionId, "operator");
     yield* Effect.logInfo("a goal-agent session was ended by the operator", {
       goalId: input.goalId,
       goalSessionId: input.goalSessionId,
       revoked,
-      withdrawnCritical: recorded.withdrawn.length,
     });
     return {
       goalSessionId: input.goalSessionId,
       ended: recorded.ended,
       credentialsRevoked: revoked,
-      withdrawnCritical: recorded.withdrawn.length,
+      withdrawnCritical: 0,
     } satisfies GoalSessionEnded;
   });
 

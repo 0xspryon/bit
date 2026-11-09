@@ -20,6 +20,17 @@
  * startup sweep. **A pending row is a fact the operator has to see**: it counts toward the
  * goal's Needs your attention (`store.ts`, `goalAttention`).
  *
+ * **One claim per action** (fix 2, migration `0012`). An answer that does harness work —
+ * Approve once delivers, Stop worker stops — first claims the pending row
+ * ({@link claimCriticalAction}), and only that claim settles it afterwards. Every other
+ * settling moves a pending row with no claim, so the two can never both happen: a message
+ * is delivered at most once, and no row says it was withdrawn when it was sent.
+ *
+ * **One receipt per operation id across both tables** (fix 2, F1): a goal-agent session's
+ * operation id names one request, whether it was a critical action
+ * (`goal_critical_actions`) or a message sent at once (`attempt_goal_messages`);
+ * {@link operationReceipt} reads both.
+ *
  * ## Worker messages
  *
  * `attempt_goal_messages` is a message the harness **took** (deliver, then record, as for
@@ -34,7 +45,10 @@ import type {
   CriticalActionState,
   ModelOptionSelection,
 } from "@bit/contracts";
-import { ModelOptionSelection as ModelOptionSelectionSchema } from "@bit/contracts";
+import {
+  ModelOptionSelection as ModelOptionSelectionSchema,
+  goalIsOpen,
+} from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema, type Statement } from "effect/sql";
 
@@ -70,6 +84,7 @@ export class GoalSessionWriteRefused extends Schema.TaggedError<GoalSessionWrite
       "session_ended",
       "unknown_action",
       "conflict",
+      "goal_ended",
     ]),
     detail: Schema.String,
   },
@@ -111,7 +126,13 @@ export interface StoredCriticalAction {
   readonly outcome: string | null;
   readonly requestedAt: number;
   readonly settledAt: number | null;
+  /** What claimed it while still pending (fix 2): an approval or a stop in progress. */
+  readonly claim: CriticalActionClaim | null;
+  readonly claimedAt: number | null;
 }
+
+/** What an answer that does harness work claims a pending action for (fix 2). */
+export type CriticalActionClaim = "approving" | "stopping";
 
 /** One message a goal-agent session delivered into an attempt, as stored. */
 export interface StoredAttemptGoalMessage {
@@ -194,6 +215,8 @@ const ActionRow = Schema.Struct({
   outcome: Schema.NullOr(Schema.String),
   requested_at: Schema.Finite,
   settled_at: Schema.NullOr(Schema.Finite),
+  claim: Schema.NullOr(Schema.Literals(["approving", "stopping"])),
+  claimed_at: Schema.NullOr(Schema.Finite),
 });
 
 const toAction = (row: typeof ActionRow.Type): StoredCriticalAction => ({
@@ -212,6 +235,8 @@ const toAction = (row: typeof ActionRow.Type): StoredCriticalAction => ({
   outcome: row.outcome,
   requestedAt: row.requested_at,
   settledAt: row.settled_at,
+  claim: row.claim,
+  claimedAt: row.claimed_at,
 });
 
 const MessageRow = Schema.Struct({
@@ -412,30 +437,24 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * Ends one session (the operator's End session, or its goal ending): `true` when this call
-   * ended it, `false` when it had already ended. The first end wins. Its pending critical
-   * actions are withdrawn in the same transaction, and their ids answered.
+   * ended it, `false` when it had already ended. The first end wins.
+   *
+   * Its pending critical actions are **not** withdrawn here (fix 2, F2): a withdrawal goes
+   * through the critical-action service under the action's permit and the row's claim, so an
+   * Approve once already delivering is never also recorded withdrawn. Once this row is ended
+   * no new action can be asked in the session ({@link requestCriticalAction} refuses), so the
+   * service's withdrawal after it sees every one there will be.
    */
   const endGoalSession = Effect.fn("ObservationStore.endGoalSession")(
     function* (goalSessionId: string, reason: "operator" | "goal_ended") {
       const now = yield* Clock.currentTimeMillis;
-      return yield* transaction(
-        Effect.gen(function* () {
-          const ended = yield* inTx(
-            sql<{ id: string }>`UPDATE goal_sessions
-                SET ended_at = ${now}, ended_reason = ${reason}
-                WHERE id = ${goalSessionId} AND ended_at IS NULL
-                RETURNING id`,
-          );
-          const withdrawn = yield* withdrawWhere(
-            { goalSessionId },
-            reason === "operator"
-              ? "withdrawn: the operator ended this goal-agent session before answering; nothing was sent or stopped"
-              : "withdrawn: the goal ended before the operator answered; nothing was sent or stopped",
-            now,
-          );
-          return { ended: ended.length > 0, withdrawn };
-        }),
+      const ended = yield* query(
+        sql<{ id: string }>`UPDATE goal_sessions
+            SET ended_at = ${now}, ended_reason = ${reason}
+            WHERE id = ${goalSessionId} AND ended_at IS NULL
+            RETURNING id`,
       );
+      return { ended: ended.length > 0 };
     },
   );
 
@@ -443,7 +462,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
 
   const ACTION_COLUMNS = `id, goal_id, target_id, goal_session_id, kind, attempt_id,
     intent_id, caller_scope, operation_id, message, why, state, outcome, requested_at,
-    settled_at`;
+    settled_at, claim, claimed_at`;
 
   const actionsWhere = (where: Statement.Fragment) =>
     SqlSchema.findAll({
@@ -473,6 +492,27 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     );
     return rows[0] === undefined ? undefined : toAction(rows[0]);
   });
+
+  /**
+   * What one caller scope's operation id already names (fix 2, F1), in **both** tables: the
+   * critical action recorded under it, and the message sent at once under it. A critical
+   * message's own delivery (`critical = 1`) is the action's, not a second request, so only a
+   * message sent at once counts here.
+   */
+  const operationReceipt = Effect.fn("ObservationStore.operationReceipt")(
+    function* (callerScope: string, operationId: string) {
+      const actions = yield* query(
+        actionsWhere(
+          sql`caller_scope = ${callerScope} AND operation_id = ${operationId}`,
+        ),
+      );
+      const messages = yield* query(sentAtOnce(callerScope, operationId));
+      return {
+        action: actions[0] === undefined ? undefined : toAction(actions[0]),
+        message: messages[0] === undefined ? undefined : toMessage(messages[0]),
+      };
+    },
+  );
 
   /** A goal's (or one session's) critical actions waiting on the operator, oldest first. */
   const pendingCriticalActions = Effect.fn(
@@ -549,6 +589,38 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
           }
           return { action: toAction(before), replayed: true };
         }
+        // The other table's receipt (fix 2, F1): an operation id that already sent a message
+        // at once is that request, and a critical one under it is a conflict.
+        const sent = yield* inTx(
+          sentAtOnce(input.callerScope, input.operationId),
+        );
+        if (sent[0] !== undefined) {
+          return yield* new GoalSessionWriteRefused({
+            reason: "conflict",
+            detail: `operation ${input.operationId} already sent a message to attempt ${sent[0].attempt_id} at once, without the operator's approval; nothing new was asked. Use a new operation id for a new request.`,
+          });
+        }
+        // Nothing is asked in an ended session or of an ended goal (fix 2, F2): checked in the
+        // transaction that writes the row, so End session and the goal's end — which withdraw
+        // what is pending after they record the end — never miss one asked in between.
+        const session = yield* inTx(selectSession(input.goalSessionId));
+        if (Option.isNone(session) || session.value.ended_at !== null) {
+          return yield* new GoalSessionWriteRefused({
+            reason: "session_ended",
+            detail: `goal-agent session ${input.goalSessionId} has ended, so nothing can be asked in it; nothing was asked`,
+          });
+        }
+        const goal = yield* inTx(
+          sql<{
+            status: string;
+          }>`SELECT status FROM goals WHERE id = ${input.goalId}`,
+        );
+        if (goal[0] === undefined || !goalIsOpen(goal[0].status as never)) {
+          return yield* new GoalSessionWriteRefused({
+            reason: "goal_ended",
+            detail: `goal ${input.goalId} has ended, so nothing can be asked for it; nothing was asked`,
+          });
+        }
         yield* inTx(sql`INSERT INTO goal_critical_actions (id, goal_id, target_id,
               goal_session_id, kind, attempt_id, intent_id, caller_scope, operation_id,
               message, why, requested_at)
@@ -591,31 +663,6 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
-  /** Settles every pending action matching, in the caller's transaction; answers the rows. */
-  const withdrawWhere = (
-    filter:
-      | { readonly goalSessionId: string }
-      | { readonly requestedBefore: number | undefined },
-    outcome: string,
-    at: number,
-  ) =>
-    Effect.gen(function* () {
-      const where =
-        "goalSessionId" in filter
-          ? sql`goal_session_id = ${filter.goalSessionId} AND state = 'pending'`
-          : filter.requestedBefore === undefined
-            ? sql`state = 'pending'`
-            : sql`state = 'pending' AND requested_at < ${filter.requestedBefore}`;
-      const pending = yield* inTx(actionsWhere(where));
-      for (const row of pending) {
-        yield* inTx(sql`UPDATE goal_critical_actions
-            SET state = 'withdrawn', outcome = ${outcome}, settled_at = ${at}
-            WHERE id = ${row.id} AND state = 'pending'`);
-        yield* inTx(settledEvent(toAction(row), "withdrawn", outcome, at));
-      }
-      return pending.map((row) => row.id);
-    });
-
   const settledEvent = (
     action: StoredCriticalAction,
     state: CriticalActionState,
@@ -646,8 +693,36 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     });
 
   /**
+   * Claims one pending, unclaimed action for an answer that does harness work (fix 2, F2):
+   * Approve once (`approving`) or Stop worker (`stopping`). Answers the claimed row, or
+   * `undefined` when another path got there first — then the caller does nothing.
+   */
+  const claimCriticalAction = Effect.fn("ObservationStore.claimCriticalAction")(
+    function* (actionId: string, claim: CriticalActionClaim) {
+      const at = yield* Clock.currentTimeMillis;
+      const claimed = yield* query(
+        SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: ActionRow,
+          execute: () =>
+            sql`UPDATE goal_critical_actions
+                SET claim = ${claim}, claimed_at = ${at}
+                WHERE id = ${actionId} AND state = 'pending' AND claim IS NULL
+                RETURNING ${sql.literal(ACTION_COLUMNS)}`,
+        })(undefined),
+      );
+      return claimed[0] === undefined ? undefined : toAction(claimed[0]);
+    },
+  );
+
+  /**
    * Settles one pending action, once: answers the settled row, or `undefined` when it was
-   * not pending any more (another tab, the session ending, the sweep got there first).
+   * not there to settle.
+   *
+   * Without `claim`, only a pending row **nobody claimed** moves: a denial, a dismissal or a
+   * withdrawal never settles a row an Approve once or a Stop worker is acting on. With
+   * `claim`, only the row under that claim moves — the claimer's own settling. The claim
+   * stays on the settled row as its record.
    */
   const settleCriticalAction = Effect.fn(
     "ObservationStore.settleCriticalAction",
@@ -655,15 +730,22 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     readonly actionId: string;
     readonly state: Exclude<CriticalActionState, "pending">;
     readonly outcome: string | null;
+    readonly claim?: CriticalActionClaim | undefined;
   }) {
     const at = yield* Clock.currentTimeMillis;
     return yield* transaction(
       Effect.gen(function* () {
         const updated = yield* inTx(
-          sql<{ id: string }>`UPDATE goal_critical_actions
-              SET state = ${input.state}, outcome = ${input.outcome}, settled_at = ${at}
-              WHERE id = ${input.actionId} AND state = 'pending'
-              RETURNING id`,
+          input.claim === undefined
+            ? sql<{ id: string }>`UPDATE goal_critical_actions
+                SET state = ${input.state}, outcome = ${input.outcome}, settled_at = ${at}
+                WHERE id = ${input.actionId} AND state = 'pending' AND claim IS NULL
+                RETURNING id`
+            : sql<{ id: string }>`UPDATE goal_critical_actions
+                SET state = ${input.state}, outcome = ${input.outcome}, settled_at = ${at}
+                WHERE id = ${input.actionId} AND state = 'pending'
+                  AND claim = ${input.claim}
+                RETURNING id`,
         );
         if (updated.length === 0) return undefined;
         const rows = yield* inTx(actionsWhere(sql`id = ${input.actionId}`));
@@ -677,17 +759,38 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * The startup sweep's half (slice 6a): every action still pending was asked of a session
-   * this process no longer holds, so it is withdrawn — nothing of it is sent or stopped.
+   * One session's actions the restart sweep withdrew after `since` (fix 2): what its resume
+   * note names, so the agent learns its request was withdrawn.
    */
-  const withdrawAllPendingCriticalActions = Effect.fn(
-    "ObservationStore.withdrawAllPendingCriticalActions",
-  )(function* (outcome: string, requestedBefore?: number) {
-    const at = yield* Clock.currentTimeMillis;
-    return yield* transaction(withdrawWhere({ requestedBefore }, outcome, at));
+  const criticalActionsWithdrawnSince = Effect.fn(
+    "ObservationStore.criticalActionsWithdrawnSince",
+  )(function* (input: {
+    readonly goalSessionId: string;
+    readonly outcome: string;
+    readonly since: number;
+  }) {
+    const rows = yield* query(
+      actionsWhere(
+        sql`goal_session_id = ${input.goalSessionId} AND state = 'withdrawn'
+            AND outcome = ${input.outcome} AND settled_at > ${input.since}`,
+      ),
+    );
+    return rows.map(toAction);
   });
 
   /* ── Worker messages ──────────────────────────────────────────────────── */
+
+  /** A message one caller scope sent at once under one operation id (not a critical one). */
+  const sentAtOnce = (callerScope: string, operationId: string) =>
+    SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: MessageRow,
+      execute: () =>
+        sql`SELECT ${sql.literal(MESSAGE_COLUMNS)} FROM attempt_goal_messages
+            WHERE caller_scope = ${callerScope} AND operation_id = ${operationId}
+              AND critical = 0
+            ORDER BY delivered_at, message_id`,
+    })(undefined);
 
   const MESSAGE_COLUMNS = `attempt_goal_messages.message_id AS message_id,
     attempt_goal_messages.attempt_id AS attempt_id,
@@ -805,11 +908,13 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     endGoalSession,
     criticalAction,
     criticalActionByOperation,
+    operationReceipt,
     pendingCriticalActions,
     criticalActionsForIntent,
     requestCriticalAction,
+    claimCriticalAction,
     settleCriticalAction,
-    withdrawAllPendingCriticalActions,
+    criticalActionsWithdrawnSince,
     attemptGoalMessagesForIntent,
     attemptGoalMessageById,
     recordAttemptGoalMessage,

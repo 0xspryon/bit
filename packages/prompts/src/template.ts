@@ -99,6 +99,13 @@ const TAG_SPELLING = /<(\s*\/?\s*bit_message)/gi;
 export const neutraliseTag = (value: string): string =>
   value.replace(TAG_SPELLING, "&lt;$1");
 
+/**
+ * {@link neutraliseTag} undone: the text as its author wrote it, for showing them (slice 6a,
+ * fix 2). Never for anything an agent reads.
+ */
+export const restoreTag = (value: string): string =>
+  value.replace(/&lt;(\s*\/?\s*bit_message)/gi, "<$1");
+
 /** Whether operator-written text spells bit's tag, which only the app may write. */
 export const spellsReservedTag = (value: string): boolean =>
   new RegExp(TAG_SPELLING.source, "i").test(value);

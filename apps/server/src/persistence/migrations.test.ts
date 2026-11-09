@@ -1670,3 +1670,55 @@ describe("a failing migration", () => {
     }
   });
 });
+
+describe("0012: one claim per critical action", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0012"),
+    ),
+  );
+
+  test("a pending action from before keeps no claim, and a claim outside the two words is refused", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'A question?', 1)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            harness_instance_id, provider_id, model_id, status, started_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'stub', 'p', 'm', 'running', 1)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id, harness_session_id,
+            opened_at, last_active_at)
+          VALUES ('g-1', 'g-1', 't', 'ses', 1, 1)`;
+        yield* sql`INSERT INTO goal_critical_actions (id, goal_id, target_id,
+            goal_session_id, kind, attempt_id, intent_id, caller_scope, operation_id,
+            message, why, requested_at)
+          VALUES ('cra_1', 'g-1', 't', 'g-1', 'message', 'a-1', 'i-1', 't/goal/g-1/g-1',
+            'op-1', 'Change it.', 'it writes', 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          state: string;
+          claim: string | null;
+          claimed_at: number | null;
+        }>`SELECT id, state, claim, claimed_at FROM goal_critical_actions`,
+    );
+    expect(rows).toEqual([
+      { id: "cra_1", state: "pending", claim: null, claimed_at: null },
+    ]);
+    const refused = await withSql(path, (sql) =>
+      Effect.result(
+        sql`UPDATE goal_critical_actions SET claim = 'sending' WHERE id = 'cra_1'`,
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
+  });
+});

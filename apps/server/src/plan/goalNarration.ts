@@ -64,6 +64,9 @@ import {
   bitMessagePieces,
   isBitOnlyKind,
   operatorWordsOf,
+  CRITICAL_OPERATOR_WORDS_HEADING,
+  CRITICAL_OPERATOR_WORDS_RULE,
+  restoreTag,
 } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import type { MessageEntry } from "../harness/agentHarness";
@@ -475,21 +478,39 @@ const bitAndOperatorEntries = (
 };
 
 /**
- * What a goal chat shows for bit's answer to a critical action (slice 6a): its own sentence,
- * the second paragraph of the framing (`criticalActionAnswerMessage`), as bit's line.
+ * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's own
+ * sentence as bit's line — the second paragraph of an answer, or the one line of a
+ * withdrawal (`criticalActionAnswerMessage`).
+ *
+ * The operator's own words are read **only** from between the rules under their heading
+ * (fix 2, F4), never from anything after: the agent's quoted reason comes last and is one
+ * line, so it can neither forge that part nor be shown as the operator's. They are shown
+ * as the operator wrote them — the escaping is for the agent's eyes (fix 2).
  */
 const criticalAnswerLine = (framing: string): string => {
-  const paragraphs = framing.split("\n\n");
-  const said = paragraphs[1]?.trim() ?? "";
-  // The operator's own words, when they answered in them (fix 1), as the framing quoted
-  // them — already neutralised there.
+  const lines = framing.split("\n");
+  const first = lines[0]?.trim() ?? "";
+  if (first.startsWith("Your critical action "))
+    return `bit told the goal agent: ${restoreTag(first)}`;
+  const said = framing.split("\n\n")[1]?.trim() ?? "";
+  const heading = lines.indexOf(CRITICAL_OPERATOR_WORDS_HEADING);
+  const open = heading < 0 ? -1 : heading + 1;
+  const close =
+    open < 0 || lines[open] !== CRITICAL_OPERATOR_WORDS_RULE
+      ? -1
+      : lines.lastIndexOf(CRITICAL_OPERATOR_WORDS_RULE);
   const own =
-    paragraphs[2]?.trim() === "The operator's own words:"
-      ? paragraphs.slice(3).join("\n\n").trim()
+    close > open
+      ? restoreTag(
+          lines
+            .slice(open + 1, close)
+            .join("\n")
+            .trim(),
+        )
       : "";
   const line =
     said === ""
       ? "bit told the goal agent what you chose on its critical action."
-      : `bit told the goal agent: ${said}`;
+      : `bit told the goal agent: ${restoreTag(said)}`;
   return own === "" ? line : `${line} Your words: “${own}”`;
 };
