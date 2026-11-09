@@ -104,6 +104,8 @@ interface Recorder {
     /** What the session was opened on: a reopen after a switch opens on the new model. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
+    /** What it may do beyond its bit tools (slice 6b). */
+    permissions: string | undefined;
   }[];
   /** Every `switchModel`, as the stub's `recordModelSwitches` records it (A6 F4). */
   readonly switches: readonly RecordedModelSwitch[];
@@ -230,6 +232,7 @@ const fakeHarness = (
           resumed: input.resume,
           model: input.model,
           options: input.options,
+          permissions: input.permissions,
         });
         return { id };
       }),
@@ -493,6 +496,8 @@ describe("the first message on a goal", () => {
     // Multi-turn, which is what keeps the session answerable from the operator's second
     // message. On Claude Code a session closed when it idled could not take one.
     expect(first.recorder.created[0]?.multiTurn).toBe(true);
+    // The goal agent runs with full permissions (slice 6b).
+    expect(first.recorder.created[0]?.permissions).toBe("full");
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL

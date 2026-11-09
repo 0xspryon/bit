@@ -128,7 +128,11 @@ import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
-import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
+import {
+  ROLE_PERMISSIONS,
+  goalOpeningMessage,
+  goalResumeMessage,
+} from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
@@ -689,6 +693,8 @@ const make = Effect.fnUntraced(function* () {
       // tool list is produced — which is what makes "no `add_intent`" a property of the
       // registration rather than of a filter.
       endpoint: (urls) => urls.goalMcp,
+      // Full permissions (slice 6b): the role list's one map decides.
+      permissions: ROLE_PERMISSIONS.goal,
       issue: (input) =>
         credentials.issueWithoutExpiry({
           // A goal agent, said rather than implied: the registry takes a tagged binding,

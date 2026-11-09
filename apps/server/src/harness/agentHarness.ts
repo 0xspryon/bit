@@ -90,6 +90,7 @@ import type {
   QuestionSettlement,
   SubagentView,
 } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   Context,
   type Effect,
@@ -1270,6 +1271,17 @@ export class AgentHarness extends Context.Service<
        * no permission there and the operator's `opencode.json` decides.
        */
       readonly fetchesPages?: boolean | undefined;
+      /**
+       * What the session may do beyond its bit tools: its role's entry in `@bit/prompts`'
+       * `ROLE_PERMISSIONS` (goal-loop slice 6b), which is the one place that decides it — a
+       * caller passes its role's entry and decides nothing itself. Absent is `preapproved`.
+       *
+       * **Claude Code**: `full` runs the session under `bypassPermissions`; `preapproved`
+       * under `dontAsk`, where only the operator's settings and bit's own tools allow a call
+       * (`claudeCodeClient.ts`). **OpenCode**: nothing, since bit sets no permission there
+       * and the operator's `opencode.json` decides for every role.
+       */
+      readonly permissions?: RolePermissions | undefined;
       /**
        * Continue this existing session of this harness instead of creating one.
        *

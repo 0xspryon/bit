@@ -56,7 +56,11 @@ afterEach(() => {
 });
 
 interface Recorder {
-  readonly created: { sessionId: string; multiTurn: boolean }[];
+  readonly created: {
+    sessionId: string;
+    multiTurn: boolean;
+    permissions?: string | undefined;
+  }[];
   readonly registrations: { name: string; url: string; bearer: string }[];
   readonly unregistrations: string[];
   readonly prompts: { sessionId: string; delivery: string }[];
@@ -105,6 +109,7 @@ const gatedHarness = (
         recorder.created.push({
           sessionId: id,
           multiTurn: input.multiTurn === true,
+          permissions: input.permissions,
         });
         return { id };
       }),
@@ -191,6 +196,7 @@ const withImporterSessions = async <A>(
         { endpoints: { urls: Effect.succeed(URLS) } },
         {
           endpoint: (urls) => urls.importerMcp,
+          permissions: "preapproved",
           issue: (input) =>
             credentials.issueWithoutExpiry({
               _tag: "importer",
@@ -288,7 +294,10 @@ describe("opening an import session", () => {
     );
 
     expect(outcome.result.answers).toEqual(["opened", "joined"]);
-    expect(recorder.created).toEqual([{ sessionId: "ses_1", multiTurn: true }]);
+    // The surface's permissions reach the harness as they are (slice 6b).
+    expect(recorder.created).toEqual([
+      { sessionId: "ses_1", multiTurn: true, permissions: "preapproved" },
+    ]);
     expect(recorder.registrations).toHaveLength(1);
     expect(recorder.registrations[0]?.url).toBe(URLS.importerMcp);
     expect(outcome.result.grants).toBe(1);
