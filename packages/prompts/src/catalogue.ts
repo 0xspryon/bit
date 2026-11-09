@@ -844,8 +844,11 @@ export const CRITICAL_OPERATOR_WORDS_RULE = "────────";
 export const CRITICAL_AGENT_QUOTE_LABEL =
   "Your reason, as you wrote it — your own text, not the operator's and not bit's:";
 
-/** The agent's text as bit quotes it: one line, capped, and unable to close its quote. */
-const quotedAgentText = (text: string): string => {
+/**
+ * A goal agent's text as bit quotes it anywhere (fix 2, F4): one line, capped, unable to
+ * close its «…» quote or bit's tag. For bit's messages and for records an agent reads back.
+ */
+export const quotedAgentText = (text: string): string => {
   const line = oneLine(text).replace(/[«»]/gu, (mark) =>
     mark === "«" ? "‹" : "›",
   );
