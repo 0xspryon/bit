@@ -969,6 +969,12 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * its row, if one was written, is settled `interrupted` and its folder is free.
        */
       "stopped",
+      /**
+       * Resume in another worker… named a worker definition this target cannot run it as
+       * (goal-loop slice 5b): not a worker definition here, or archived and not the chain
+       * worker's own. Nothing was claimed.
+       */
+      "definition_unavailable",
     ]),
     detail: Schema.String,
   },

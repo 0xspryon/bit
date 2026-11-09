@@ -89,6 +89,31 @@ export const WORKER_BRIEF = [
   { kind: "text", text: "{{ V.earlier_attempts }}\n{{ V.intent_question }}" },
 ] as const;
 
+/* ── The worker's definition (goal-loop slice 5b) ──────────────────────────── */
+
+/**
+ * The worker definition's opening: who the worker is and how it works, sent first in the
+ * session's first message — before the Worker attempt brief, or before the Next-worker
+ * handoff when it continues an intent's chain. The brief says *what* to test; the opening
+ * is the worker's own approach, which is what a custom worker (`worker-…`) changes.
+ *
+ * It names no variable and carries no block: the intent, the scope and the data rule are the
+ * brief's, so a custom worker's text can never drop them.
+ */
+export const WORKER_OPENING_SPEC: TemplateSpec = {
+  variables: [],
+  blocks: [],
+};
+
+export const WORKER_OPENING = [
+  text(`You are a worker of bit, a security-testing tool. You run one attempt on one intent:
+a question a bounded test can speak to, which the message below states. Test it against
+the target within the scope you are given, and record what you observe as you go with
+record_observation — one observation per narrow claim, with the cases you tested it
+under. When the intent is answered, or you cannot get further, stop and say in a few
+sentences what you found.`),
+] as const;
+
 /** What a worker's brief is built from. */
 export interface WorkerBriefInput {
   /** The intent's question, verbatim. */

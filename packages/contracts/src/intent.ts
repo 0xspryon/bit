@@ -478,6 +478,11 @@ export type StopWorkerDraft = typeof StopWorkerDraft.Type;
 export const ResumeIntentDraft = Schema.Struct({
   fromAttemptId: Schema.NonEmptyString,
   workerIndex: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /**
+   * The worker definition it runs as (goal-loop slice 5b), when not that chain worker's own:
+   * an active worker definition of the target. Absent: the chain worker's.
+   */
+  definitionId: Schema.optional(Schema.NonEmptyString),
 });
 export type ResumeIntentDraft = typeof ResumeIntentDraft.Type;
 

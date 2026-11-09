@@ -169,7 +169,7 @@ export const AgentDefinitionSummary = Schema.Struct({
   version: Schema.Int,
   /** Where each part's text comes from: "Use bit's new text" sends the `changed` ones. */
   parts: Schema.Array(PromptPartState),
-  /** A custom challenger (`challenger-…`): someone made it by duplicating one. */
+  /** A custom challenger or worker (`challenger-…`, `worker-…`): someone made it by duplicating one. */
   custom: Schema.Boolean,
   /** Hidden from pickers and new chains; it keeps running where it is already used. */
   archived: Schema.Boolean,
@@ -243,6 +243,17 @@ export type AgentDefinitionDraft = typeof AgentDefinitionDraft.Type;
 /** The prefix every custom challenger's name carries. */
 export const CHALLENGER_PREFIX = "challenger-";
 
+/** The prefix every custom worker's name carries (goal-loop slice 5b). */
+export const WORKER_PREFIX = "worker-";
+
+/** The roles a target can make custom definitions of (A10 T9): challengers and workers. */
+export const CustomDefinitionRole = Schema.Literals(["challenger", "worker"]);
+export type CustomDefinitionRole = typeof CustomDefinitionRole.Type;
+
+/** The fixed prefix of a custom definition of `role`: `challenger-` or `worker-`. */
+export const customPrefix = (role: CustomDefinitionRole): string =>
+  role === "worker" ? WORKER_PREFIX : CHALLENGER_PREFIX;
+
 /** A custom definition's slug: a–z, 0–9 and hyphens, no leading or trailing hyphen. */
 export const DEFINITION_SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
@@ -264,15 +275,16 @@ export const definitionSlugProblem = (slug: string): string | undefined => {
 };
 
 /**
- * What New agent definition submits (A10 T9). It always duplicates an existing challenger —
- * the built-in or a custom — so the copy starts with every locked block.
+ * What New agent definition submits (A10 T9). It always duplicates an existing definition of
+ * the same role — the built-in or a custom — so the copy starts with every locked block.
  */
 export const NewDefinitionDraft = Schema.Struct({
-  role: Schema.Literal("challenger"),
-  /** Typed after the fixed `challenger-` prefix. */
+  /** Challenger (slice 4a) or worker (slice 5b): fixes the prefix and the tools. */
+  role: CustomDefinitionRole,
+  /** Typed after the fixed `challenger-` or `worker-` prefix. */
   slug: Schema.String,
   description: Schema.String,
-  /** The definition whose text it copies: `challenger` or a custom challenger. */
+  /** The definition whose text it copies: the role's built-in or one of its customs. */
   copyFrom: Schema.String,
 });
 export type NewDefinitionDraft = typeof NewDefinitionDraft.Type;
@@ -284,15 +296,24 @@ export const DefinitionArchiveDraft = Schema.Struct({
 });
 export type DefinitionArchiveDraft = typeof DefinitionArchiveDraft.Type;
 
-/** One place a definition is used: Goal defaults' chain or one goal's. */
+/**
+ * One place a definition is used: Goal defaults' chain, one goal's settings, or (a worker,
+ * slice 5b) an open or claimed intent whose chain names it.
+ */
 export const DefinitionUse = Schema.Struct({
-  kind: Schema.Literals(["defaults", "goal"]),
+  kind: Schema.Literals(["defaults", "goal", "intent"]),
   goalId: Schema.NullOr(Schema.String),
   goalTitle: Schema.NullOr(Schema.String),
-  /** "Challenger 1", "Default worker". */
+  /** "Challenger 1", "Default worker", "Worker 2 of an open intent". */
   position: Schema.String,
-  /** A goal whose planner round is running now. */
+  /**
+   * A goal whose planner round is running now, or an intent a worker is running now. An
+   * archived definition keeps running there.
+   */
   running: Schema.Boolean,
+  /** The intent, for `kind: "intent"`: its id and its question. Absent otherwise. */
+  intentId: Schema.optionalKey(Schema.String),
+  question: Schema.optionalKey(Schema.String),
 });
 export type DefinitionUse = typeof DefinitionUse.Type;
 
