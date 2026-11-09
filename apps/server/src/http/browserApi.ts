@@ -2050,7 +2050,10 @@ const fleetHandlers = HttpApiBuilder.group(
                         ? refused
                         : new RunRefused({
                             reason: "unknown_attempt",
-                            detail: `This worker was already stopped at the goal agent's request, with your approval at ${new Date(approvedAt).toISOString().slice(11, 16)} UTC. Nothing more was stopped, and your reason was not recorded.`,
+                            // The time is the browser's to say, in its own zone.
+                            detail:
+                              "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+                            alreadyStoppedAtGoalAgentRequest: approvedAt,
                           }),
                     ),
                   ),

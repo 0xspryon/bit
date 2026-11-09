@@ -2845,6 +2845,13 @@ export class App {
    * for it first and this is only reached by the refusals that stay on the page.
    */
   #refusalText(error: object, fallback: string): string {
+    // A stop the goal agent's approved request got to first (slice 6a fix 4, L4): the
+    // approval's time, said here in the operator's own time zone (slice 6b).
+    if (
+      "alreadyStoppedAtGoalAgentRequest" in error &&
+      typeof error.alreadyStoppedAtGoalAgentRequest === "number"
+    )
+      return alreadyStoppedSentence(error.alreadyStoppedAtGoalAgentRequest);
     return "detail" in error && typeof error.detail === "string"
       ? error.detail
       : fallback;
@@ -6459,10 +6466,10 @@ export class App {
           this.signOut("expired");
           return;
         }
-        this.runDetail =
-          "detail" in error && typeof error.detail === "string"
-            ? error.detail
-            : "That run could not be stopped.";
+        this.runDetail = this.#refusalText(
+          error,
+          "That run could not be stopped.",
+        );
         // Refreshed anyway: the most likely refusal is `unknown_attempt`, which means
         // this tab was holding a run the server has already finished, and the honest
         // response is to stop showing it.

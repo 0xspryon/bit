@@ -987,6 +987,13 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
       "definition_unavailable",
     ]),
     detail: Schema.String,
+    /**
+     * On an `unknown_attempt` for a worker the goal agent's approved stop request had
+     * already stopped (slice 6a fix 4, L4): when the operator approved it, in epoch
+     * milliseconds, for the browser to say in its own time zone (slice 6b). The detail
+     * says the same without the time.
+     */
+    alreadyStoppedAtGoalAgentRequest: Schema.optionalKey(EpochMillis),
   },
   { httpApiStatus: 409 },
 ) {
