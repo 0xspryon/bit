@@ -1561,17 +1561,23 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
   const told: { goalSessionId: string; text: string }[] = [];
   /** The goal-agent sessions this process holds, as the stub answers `live`. */
   const held = new Set(["gas_one", "gas_two"]);
+  /**
+   * Whether the stub's sessions take a message into the conversation at once (slice 6b: bit's
+   * answer is told only when taken). Off where a stopping server loses it from the queue.
+   */
+  let takes = true;
   const unused = () => Effect.die(new Error("not used by these tests"));
   /** The goal conversations, as far as critical actions use them: two held sessions. */
   const conversations = Layer.succeed(
     GoalConversations,
     GoalConversations.of({
       send: (input) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           told.push({
             goalSessionId: input.goalSessionId ?? "",
             text: input.text,
           });
+          if (takes && input.onTaken !== undefined) yield* input.onTaken;
           return {
             targetId: input.targetId,
             goalId: input.goalId,
@@ -2767,6 +2773,7 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
 
   test("the service itself stopping mid-delivery leaves no claim behind: approved, uncertain, said why, and told (fix 3, M1)", async () => {
     told.length = 0;
+    takes = false;
     const world = newWorld();
     const service = await lasting(world);
     try {
@@ -2805,6 +2812,7 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         ).map((each) => each.actionId),
       ).toContain(actionId);
     } finally {
+      takes = true;
       await world.runtime.dispose();
     }
   });

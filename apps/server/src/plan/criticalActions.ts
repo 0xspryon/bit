@@ -469,6 +469,12 @@ const make = Effect.fnUntraced(function* () {
       askOldest(action.targetId, action.goalSessionId),
     );
 
+  /** Records that bit's answer about an action reached its session (fix 4, L1). */
+  const markToldNow = (action: StoredCriticalAction) =>
+    onStore(action.targetId, (store) =>
+      store.markCriticalActionsTold([action.actionId]),
+    ).pipe(Effect.ignore);
+
   /**
    * Tells the session what came of its action: a bit-only message, queued — **only into a
    * session this process holds** (fix 1). A dormant or closed session is never reopened by
@@ -485,9 +491,11 @@ const make = Effect.fnUntraced(function* () {
         }
       | { readonly outcome: "withdrawn"; readonly because: string },
     /**
-     * Whether an accepted send counts as told. Not when the server itself is stopping
-     * (fix 4, L1, live): the session takes the message into its queue and the stop loses
-     * it, so the resume note must still name the action.
+     * Whether a send that **opened** the session counts as told: the message is its opening
+     * prompt, so no `taken` will name it. Not when the server itself is stopping (fix 4,
+     * L1, live). A message delivered into an open session is marked told only when the
+     * harness takes it into the conversation (slice 6b), whatever this says: a stopping
+     * server that loses it from the queue never does.
      */
     markTold = true,
   ) =>
@@ -513,14 +521,15 @@ const make = Effect.fnUntraced(function* () {
             }),
             urgency: "queued",
             bitMessage: true,
+            // Told when the session takes it (slice 6b, 6a review 5): the resume note
+            // names only what never reached the transcript.
+            onTaken: markToldNow(action),
           }),
         ).pipe(
-          // Told (fix 4, L1): the resume note names only what never reached the session.
-          Effect.andThen(
-            markTold
-              ? onStore(action.targetId, (store) =>
-                  store.markCriticalActionsTold([action.actionId]),
-                ).pipe(Effect.ignore)
+          // A send that opened the session carried this as its opening prompt.
+          Effect.flatMap((accepted) =>
+            accepted.conversation !== "continued" && markTold
+              ? markToldNow(action)
               : Effect.void,
           ),
           Effect.asVoid,
