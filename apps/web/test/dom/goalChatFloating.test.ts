@@ -193,3 +193,184 @@ describe("a critical action in the dock (A9 H2)", () => {
     );
   });
 });
+
+/* ── Slice 6a fix 2 ─────────────────────────────────────────────────────────── */
+
+const criticalPending = (
+  questionId: string,
+  message = "“Change the memo.”",
+): PendingQuestion => ({
+  questionId,
+  harnessSessionId: "ses_goal",
+  fields: [
+    {
+      key: "critical_action",
+      header: "Critical action",
+      question: `Send this message to Worker 2?\n\n${message}\n\nIt writes to another account.`,
+      kind: "one",
+      options: [
+        { label: "Approve once", description: "Send this one message." },
+        { label: "Read-only instead", description: "Nothing is sent." },
+        { label: "Deny", description: "No message is sent." },
+      ],
+      custom: true,
+      required: true,
+    },
+  ],
+  askedAt: 1,
+  answerability: "live",
+  tag: "critical",
+  attemptId: null,
+  roundId: null,
+  goalId: "goal_1",
+  importId: null,
+});
+
+const docked = (pending: PendingQuestion) => {
+  const sent: string[] = [];
+  const target = document.body.appendChild(document.createElement("div"));
+  const dock = mount(QuestionDock, {
+    target,
+    props: {
+      question: {
+        pending,
+        asker: "The goal agent",
+        busy: false,
+        answer: (answers) => {
+          sent.push(JSON.stringify(answers));
+        },
+      },
+    },
+  });
+  const close = () => {
+    void unmount(dock);
+    target.remove();
+  };
+  cleanups.push(close);
+  flushSync();
+  const send = () =>
+    [...target.querySelectorAll<HTMLButtonElement>("button.primary")].at(-1);
+  const checked = () =>
+    [...target.querySelectorAll<HTMLInputElement>(".current input")]
+      .filter((input) => input.checked)
+      .map((input) => input.dataset["option"] ?? input.type);
+  return { target, sent, close, send, checked };
+};
+
+describe("a critical action asked again with the same words (fix 2, F3)", () => {
+  test("opens with nothing chosen, Send disabled, and Enter alone sends nothing", () => {
+    const first = docked(criticalPending("cra_1"));
+    (
+      first.target.querySelector(
+        '.current input[data-option="0"]',
+      ) as HTMLInputElement
+    ).click();
+    flushSync();
+    expect(first.checked()).toEqual(["0"]);
+    first.send()?.click();
+    flushSync();
+    expect(first.sent).toEqual(['{"critical_action":["Approve once"]}']);
+    first.close();
+
+    // The same words, a new action: nothing carried over from the first.
+    const second = docked(criticalPending("cra_2"));
+    expect(second.checked()).toEqual([]);
+    expect(second.send()?.disabled).toBe(true);
+    second.target
+      .querySelector(".dock, section, [tabindex='-1']")
+      ?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    flushSync();
+    expect(second.sent).toEqual([]);
+  });
+
+  test("a choice made and left unsent is not waiting on the next critical action either", () => {
+    const first = docked(criticalPending("cra_3"));
+    (
+      first.target.querySelector(
+        '.current input[data-option="0"]',
+      ) as HTMLInputElement
+    ).click();
+    flushSync();
+    first.close();
+    // The same action drawn again (a reload), and a new one with the same words.
+    for (const id of ["cra_3", "cra_4"]) {
+      const again = docked(criticalPending(id));
+      expect(again.checked()).toEqual([]);
+      expect(again.send()?.disabled).toBe(true);
+      again.close();
+    }
+  });
+});
+
+describe("a long critical message (fix 2)", () => {
+  test("its quote is capped with Show all, and the reason and the choices follow it", () => {
+    const long = `“${"A very long instruction line. ".repeat(50)}”`;
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollHeight",
+    );
+    // happy-dom does no layout: a capped quote reports more than it shows.
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("quoted") ? 600 : 0;
+      },
+    });
+    try {
+      const { target } = docked(criticalPending("cra_long", long));
+      const quote = target.querySelector(".title .quoted");
+      expect(quote?.className.includes("clamped")).toBe(true);
+      expect(quote?.textContent?.trim()).toBe(long);
+      expect(target.querySelector(".title .lead")?.textContent?.trim()).toBe(
+        "Send this message to Worker 2?",
+      );
+      expect(target.querySelector(".title .why")?.textContent?.trim()).toBe(
+        "It writes to another account.",
+      );
+      const toggle = target.querySelector<HTMLButtonElement>("button.show-all");
+      expect(toggle?.textContent?.trim()).toBe("Show all");
+      toggle?.click();
+      flushSync();
+      expect(
+        target.querySelector(".title .quoted")?.className.includes("clamped"),
+      ).toBe(false);
+      expect(
+        target.querySelector("button.show-all")?.getAttribute("aria-expanded"),
+      ).toBe("true");
+    } finally {
+      if (descriptor !== undefined)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "scrollHeight",
+          descriptor,
+        );
+      else
+        delete (HTMLElement.prototype as { scrollHeight?: number })
+          .scrollHeight;
+    }
+  });
+});
+
+describe("a docked question over the log (fix 2)", () => {
+  test("hides the heading and footnote it covers, and ↓ Latest", () => {
+    const { chat, target, box, geometry } = floating();
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    box.scrollTop = geometry.top - 300;
+    box.dispatchEvent(new Event("scroll"));
+    flushSync();
+    expect(target.querySelector("button.latest") !== null).toBe(true);
+    const section = target.querySelector("section.chat");
+    expect(section?.classList.contains("docked")).toBe(false);
+    chat.setDock(true);
+    flushSync();
+    expect(section?.classList.contains("docked")).toBe(true);
+    expect(target.querySelector("button.latest")).toBeNull();
+    chat.setDock(false);
+    flushSync();
+    expect(section?.classList.contains("docked")).toBe(false);
+    expect(target.querySelector("button.latest") !== null).toBe(true);
+  });
+});

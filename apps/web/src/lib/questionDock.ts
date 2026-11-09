@@ -136,13 +136,49 @@ export const fieldName = (field: QuestionField): string =>
 /**
  * What identifies one set of questions across its native request and its transcript copy:
  * a question withdrawn by a Stop comes back from the replay under another id (`call:<id>`)
- * with the same questions, and the operator's draft answers go with it.
+ * with the same questions, and the operator's draft answers go with it. Only that copy is
+ * looked up by it ({@link isTranscriptCopy}).
  */
 export const questionSignature = (pending: PendingQuestion): string =>
   JSON.stringify([
     pending.harnessSessionId,
     pending.fields.map((field) => [field.key, field.question]),
   ]);
+
+/**
+ * What a draft is kept under (slice 6a, fix 2, F3): the question's own id. Text is not an
+ * identity — the same question asked again is a new question, and an answer the operator
+ * gave the first one must not be waiting, chosen, on the second.
+ */
+export const draftKey = (pending: PendingQuestion): string =>
+  JSON.stringify([pending.harnessSessionId, pending.questionId]);
+
+/**
+ * Whether a question is the transcript's copy of one a Stop withdrew (`call:<id>`): the one
+ * case a draft is found by its questions rather than its id ({@link questionSignature}),
+ * because the copy carries another id than the request it copies.
+ */
+export const isTranscriptCopy = (pending: PendingQuestion): boolean =>
+  pending.questionId.startsWith("call:");
+
+/**
+ * A critical action's question split for the dock (fix 2): its first line, the quoted
+ * message (capped there, with Show all), and the agent's one-line reason. `undefined` for
+ * one that is not shaped so (a stop request is one paragraph).
+ */
+export const criticalParts = (
+  question: string,
+):
+  | { readonly lead: string; readonly quoted: string; readonly why: string }
+  | undefined => {
+  const paragraphs = question.split("\n\n");
+  if (paragraphs.length < 3) return undefined;
+  return {
+    lead: paragraphs[0] ?? "",
+    quoted: paragraphs.slice(1, -1).join("\n\n"),
+    why: paragraphs.at(-1) ?? "",
+  };
+};
 
 /** Toggles `label` in a choose-any's choices, or makes it a choose-one's only choice. */
 export const choose = (

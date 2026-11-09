@@ -355,6 +355,8 @@
     thread && "thread",
     thread && !anything && "idle",
     float && "floating",
+    // A question docked over the log (fix 2): the heading and footnote it covers are hidden.
+    float && !composerResting && "docked",
   ]}
   aria-label={label}
 >
@@ -532,8 +534,11 @@
     {/if}
 
     {#if float}
-      {#if !pinned && anything}
-        <!-- Centred just above the composer, or the dock when it is open (H2c). -->
+      {#if !pinned && anything && composerResting}
+        <!--
+          Centred just above the composer (H2c). Not while a question is docked (fix 2): the
+          dock covers the log, so there is nothing below it to bring into view.
+        -->
         <button
           type="button"
           class="latest"
@@ -761,6 +766,15 @@
   .floating-composer.grown {
     max-height: calc(100% + var(--above, 0px));
     padding-top: 0;
+  }
+  /*
+   * What a docked question covers is hidden, not left to peek out under its top edge
+   * (fix 2): the chat's heading and footnote. Still laid out, so the dock's reach
+   * (`--above`) is unchanged.
+   */
+  .chat.floating.docked > .head,
+  .chat.floating.docked > .footnote {
+    visibility: hidden;
   }
   /* A controls row with nothing in it takes no gap above the box or the dock. */
   .floating-composer > .controls:not(:has(*)) {
