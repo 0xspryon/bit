@@ -416,6 +416,9 @@ const goalGoneNote = (goalId: string): string =>
 const chatGoneNote = (): string =>
   "That importer session is no longer in the importer's own list, so there is nothing to open it on. The target's agent sessions are listed here.";
 
+/** How long a request to focus a just-started attempt waits for it to be listed. */
+export const ATTEMPT_FOCUS_MS = 10_000;
+
 export class App {
   /**
    * The control plane this instance talks to.
@@ -1214,6 +1217,17 @@ export class App {
   intentDialogDetail = $state("");
   /** Which intent's details are open in the table (H4), or `""`. */
   intentExpanded = $state("");
+  /**
+   * An attempt that just started from Resume in another worker… or Start run, for its
+   * intent's details to take focus once the attempt is listed (slice 5a fix 1, L5): the
+   * control pressed is gone by then, and focus must not fall to the page. A request older
+   * than {@link ATTEMPT_FOCUS_MS} is dropped, so a list read much later never steals focus.
+   */
+  attemptFocus = $state<{
+    readonly intentId: string;
+    readonly attemptId: string;
+    readonly at: number;
+  } | null>(null);
   /** The table's status filter (H4): every status, or one. */
   intentStatusFilter = $state<IntentStatus | "all">("all");
   /** The table's search text, matched against the question and the anchor. */
@@ -4986,6 +5000,15 @@ export class App {
         if (dialog.kind === "reject" && this.runIntentId === dialog.intentId)
           this.runIntentId = "";
       } else {
+        if (dialog.kind === "resume") {
+          const started = call.value as { readonly attemptId: string };
+          this.intentExpanded = dialog.intentId;
+          this.attemptFocus = {
+            intentId: dialog.intentId,
+            attemptId: started.attemptId,
+            at: Date.now(),
+          };
+        }
         void this.loadRuns();
         void this.loadIntents(goalId);
       }
@@ -5968,6 +5991,14 @@ export class App {
         return;
       }
       this.runIntentId = "";
+      // The Start run button is gone with the run box's intent: the new attempt in its
+      // intent's details takes focus once listed (fix 1, L5).
+      this.intentExpanded = call.value.intentId;
+      this.attemptFocus = {
+        intentId: call.value.intentId,
+        attemptId: call.value.attemptId,
+        at: Date.now(),
+      };
       this.runFallback =
         call.value.instanceFallback === null
           ? null

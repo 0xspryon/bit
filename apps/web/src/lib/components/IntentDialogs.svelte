@@ -152,6 +152,10 @@
                   Worker {index + 1} ·
                   <span class="mono">{pillWords(worker.pill)}</span>
                   <span class="quiet">{workerFromText(worker)}</span>
+                  {#if index === attempt?.chainIndex}
+                    <!-- The worker that ran the stopped attempt: choosing it runs it again. -->
+                    <span class="again">again</span>
+                  {/if}
                 </span>
               </label>
             {/each}
@@ -267,6 +271,14 @@
     align-items: flex-start;
     font-weight: 400;
     font-size: 13px;
+  }
+  .again {
+    margin-left: 4px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-layer-01);
+    color: var(--text-muted);
+    font-size: 11px;
   }
   .error {
     color: var(--state-fg-danger);

@@ -58,6 +58,36 @@
   );
 
   /**
+   * The run box's intent's first chain worker, while nothing is picked (goal-loop slice 5a
+   * fix 1): that worker is what runs, so the trigger names it rather than the server's
+   * default, matching the note above it. Picking anything takes this away.
+   */
+  let worker = $derived(
+    app.pickedInstanceId === "" && app.pickedModel === ""
+      ? app.runIntent?.chain[0]?.pill
+      : undefined,
+  );
+  let shown = $derived.by(() => {
+    if (
+      worker === undefined ||
+      (worker.harness === null && worker.model === null)
+    )
+      return undefined;
+    const instance =
+      worker.harness === null
+        ? active
+        : app.harnesses.find((entry) => entry.instanceId === worker.harness);
+    return {
+      harness:
+        instance === undefined
+          ? (worker.harness ?? "default harness")
+          : harnessShortName(instance.driver, instance.displayName),
+      model: worker.model ?? instance?.defaultModel ?? "default model",
+      thinking: worker.thinking ?? undefined,
+    };
+  });
+
+  /**
    * Tab wraps inside the panel; the arrows belong to the columns.
    *
    * The same wrap as `Modal.svelte`'s, for the same reason: a popover that let focus out
@@ -96,7 +126,16 @@
     aria-expanded={app.pickerOpen}
     onclick={() => app.togglePicker()}
   >
-    {#if active !== undefined}
+    {#if shown !== undefined}
+      <!-- Worker 1's pill: what runs while nothing is picked. -->
+      <span class="trigger-harness mono">{shown.harness}</span>
+      <span class="trigger-sep" aria-hidden="true">›</span>
+      <span class="trigger-model mono">{shown.model}</span>
+      {#if shown.thinking !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{shown.thinking}</span>
+      {/if}
+    {:else if active !== undefined}
       <!-- The model pill (A6): harness › model › thinking. -->
       <span class="trigger-harness mono"
         >{harnessShortName(active.driver, active.displayName)}</span

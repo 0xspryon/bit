@@ -34,12 +34,23 @@
    * the link would read a transcript into state that no screen could show. Empty means there
    * is nothing to ask about and nothing is drawn, which is the usual case on both.
    */
+  import { bitMessagePieces } from "@bit/prompts";
+
   import Button from "./Button.svelte";
   import MarkedText from "./MarkedText.svelte";
   import type { App } from "../app.svelte";
 
   let { app, attemptId }: { app: App; attemptId: string } = $props();
   /** Whether what is on screen is about that attempt, rather than a previous read. */
+  /**
+   * An entry's label (goal-loop slice 5a fix 1 nit): a user message bit wrote — a worker's
+   * brief, a handoff request, a planner steer, all in bit's tag — is bit's, not the user's.
+   */
+  const entryLabel = (entry: { type: string; text: string }): string =>
+    entry.type === "user" &&
+    bitMessagePieces(entry.text).some((piece) => piece.kind === "bit")
+      ? "bit"
+      : entry.type;
   let current = $derived(
     app.transcript !== undefined && app.transcriptAttemptId === attemptId,
   );
@@ -87,7 +98,7 @@
         <ol class="entries">
           {#each read.entries as entry (entry.index)}
             <li class="entry">
-              <span class="entry-type mono">{entry.type}</span>
+              <span class="entry-type mono">{entryLabel(entry)}</span>
               {#if entry.error !== undefined}
                 <span class="entry-error"
                   ><MarkedText text={entry.error} code /></span

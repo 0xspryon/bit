@@ -10,7 +10,14 @@ import type { IntentView } from "@bit/contracts";
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, intentView, ok } from "../fakeServer";
+import {
+  attemptTranscript,
+  FakeServer,
+  goalView,
+  intentView,
+  ok,
+  runStarted,
+} from "../fakeServer";
 import { click, mountInto, press, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -327,5 +334,220 @@ describe("Reject… from the menu (H4c)", () => {
     ).toEqual({ reason: "Out of scope." });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(text(row("i-open"))).toContain("Rejected");
+  });
+});
+
+describe("fix round 1", () => {
+  test("L5: after Resume in another worker… focus lands on the new attempt, never the page", async () => {
+    const stopped = attempt({
+      status: "interrupted",
+      stop: { reason: "Strayed.", at: AT + 30_000 },
+      result: null,
+    });
+    const { fake } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [stopped],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const resume = document.querySelector<HTMLElement>(
+      '[aria-label="Resume in another worker: attempt 1"]',
+    );
+    resume?.focus();
+    click(resume ?? document.body);
+    await settle();
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "i-1",
+            status: "claimed",
+            claimedByAttemptId: "attempt-resumed",
+            chain: [worker("default", "a"), worker("operator", "b")],
+            attemptList: [
+              stopped,
+              attempt({
+                attemptId: "attempt-resumed",
+                number: 2,
+                status: "running",
+                chainIndex: 1,
+                endedAt: null,
+                result: null,
+              }),
+            ],
+          }),
+        ],
+      });
+    (
+      document.getElementById("intent-dialog-form") as HTMLFormElement | null
+    )?.requestSubmit();
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(document.activeElement?.tagName).toBe("LI");
+    expect(document.activeElement?.getAttribute("data-attempt")).toBe(
+      "attempt-resumed",
+    );
+  });
+
+  test("L5: after Start run focus lands on the new attempt in its intent's details", async () => {
+    const { app, fake } = await openIntents([
+      intentView({ intentId: "i-run", status: "open" }),
+    ]);
+    fake.onStartRun = (_baseUrl, targetId, intentId) =>
+      ok(runStarted({ targetId, intentId, attemptId: "att-new" }));
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "i-run",
+            status: "claimed",
+            claimedByAttemptId: "att-new",
+            attemptList: [
+              attempt({
+                attemptId: "att-new",
+                status: "running",
+                endedAt: null,
+                result: null,
+              }),
+            ],
+          }),
+        ],
+      });
+    app.chooseRun("i-run");
+    await settle();
+    await app.startRun();
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(document.activeElement?.getAttribute("data-attempt")).toBe(
+      "att-new",
+    );
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  test("the Resume dialog marks the stopped worker 'again' when it was the last, and defaults to it", async () => {
+    const { app } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            chainIndex: 1,
+            status: "interrupted",
+            stop: { reason: null, at: AT + 30_000 },
+            result: null,
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    click(
+      document.querySelector<HTMLElement>(
+        '[aria-label="Resume in another worker: attempt 1"]',
+      ) ?? document.body,
+    );
+    await settle();
+    expect(app.intentDialogWorker).toBe(1);
+    const choices = [
+      ...document.querySelectorAll<HTMLElement>('[role="dialog"] .choice'),
+    ].map((each) => text(each));
+    expect(choices[0]).not.toContain("again");
+    expect(choices[1]).toContain("again");
+  });
+
+  test("a chain row shows the pill that ran, with the planned one when the Run override changed it", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "completed_inconclusive",
+        chain: [worker("default", "planned-model")],
+        attemptList: [
+          attempt({
+            pill: { harness: "claude-code", model: "haiku", thinking: null },
+            conditions: "notes.txt.",
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const words = text(document.getElementById("intent-details-i-1"));
+    expect(words).toContain(
+      "claude-code › haiku planned: opencode › planned-model",
+    );
+    // The status box's sentence ends once: no "notes.txt..".
+    expect(words).toContain("conditions tested: notes.txt.");
+    expect(words).not.toContain("..");
+  });
+
+  test("the transcript panel labels bit's messages 'bit', not user", async () => {
+    const { fake } = await openIntents([
+      intentView({
+        intentId: "i-run",
+        status: "claimed",
+        claimedByAttemptId: "att-1",
+        attemptList: [attempt({ status: "running", endedAt: null })],
+      }),
+    ]);
+    fake.onTranscript = (_baseUrl, targetId, attemptId) =>
+      ok(
+        attemptTranscript({
+          targetId,
+          attemptId,
+          source: "harness",
+          ephemeral: true,
+          note: "",
+          entries: [
+            {
+              index: 0,
+              type: "user",
+              text: '<bit_message kind="attempt-steer">\nStay on /api/v2.\n</bit_message>',
+            },
+            { index: 1, type: "assistant", text: "On it." },
+          ],
+        }),
+      );
+    const trigger = row("i-run").querySelector<HTMLElement>(".row-menu");
+    click(trigger ?? document.body);
+    await settle();
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => text(each) === "Open worker",
+      ) ?? document.body,
+    );
+    for (let index = 0; index < 3; index += 1) await settle();
+    const labels = [
+      ...document.querySelectorAll<HTMLElement>(".entry-type"),
+    ].map((each) => text(each));
+    expect(labels).toEqual(["bit", "assistant"]);
+  });
+
+  test("the run box's picker shows worker 1's pill while nothing is picked", async () => {
+    const { app } = await openIntents([
+      intentView({
+        intentId: "i-run",
+        status: "open",
+        chain: [
+          {
+            definitionId: "worker",
+            pill: {
+              harness: "opencode",
+              model: "glm-5.3-flash",
+              thinking: "high",
+            },
+            from: "default",
+            stage: null,
+          },
+        ],
+      }),
+    ]);
+    app.chooseRun("i-run");
+    await settle();
+    const trigger = document.querySelector<HTMLElement>(".picker .trigger");
+    expect(text(trigger)).toContain("glm-5.3-flash");
+    expect(text(trigger)).toContain("high");
   });
 });

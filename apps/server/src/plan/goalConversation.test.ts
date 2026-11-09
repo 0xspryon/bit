@@ -997,6 +997,9 @@ describe("a restart with a goal conversation live", () => {
       messages: [
         { type: "user", text: brief },
         { type: "user", text: `can you check the export route?\n${brief}` },
+        // The shape Claude Code stores when the Answer brief went first and the operator's
+        // words were merged after it (slice 4b L1): no blank line leads the operator's text.
+        { type: "user", text: `${brief}\nand the admin console too` },
         { type: "user", text: continuation },
       ],
     });
@@ -1009,12 +1012,16 @@ describe("a restart with a goal conversation live", () => {
       line,
       "turn.operator|You|can you check the export route?",
       line,
+      line,
+      "turn.operator|You|and the admin console too",
       "turn.other|bit|bit told the goal agent this server had restarted and asked it to carry on.",
     ]);
     for (const item of view.items.filter(
       (each) => each.kind === "turn.operator",
-    ))
+    )) {
       expect(item.body).not.toMatch(/bit_message|planner's question|\[bit\]/);
+      expect(item.body).not.toMatch(/^\s/);
+    }
     await third.runtime.dispose();
   });
 

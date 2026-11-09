@@ -13,6 +13,8 @@
    * attempt, and Resume in another worker… on the latest stopped, uncertain or failed one of
    * an open intent (H4g). Both open the tab's dialogs; the server says what it did.
    */
+  import { tick } from "svelte";
+
   import type { IntentView } from "@bit/contracts";
 
   import Button from "./Button.svelte";
@@ -26,10 +28,36 @@
     whenText,
     workerFromText,
   } from "../goalFormat";
-  import type { App } from "../app.svelte";
+  import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app, intent, id }: { app: App; intent: IntentView; id: string } =
     $props();
+
+  /**
+   * Focus on a just-started attempt once it is listed here (fix 1, L5): Resume in another
+   * worker… and Start run take away the control that was pressed, and focus must land on
+   * what it started rather than on the page.
+   */
+  $effect(() => {
+    const want = app.attemptFocus;
+    if (want === null || want.intentId !== intent.intentId) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.attemptFocus = null;
+      return;
+    }
+    if (!intent.attemptList.some((each) => each.attemptId === want.attemptId))
+      return;
+    void tick().then(() => {
+      const node = document
+        .getElementById(id)
+        ?.querySelector<HTMLElement>(
+          `li[data-attempt="${CSS.escape(want.attemptId)}"]`,
+        );
+      if (node === null || node === undefined) return;
+      node.focus();
+      if (app.attemptFocus === want) app.attemptFocus = null;
+    });
+  });
 
   /** Ticks once a second while an attempt runs, so its duration moves. */
   let now = $state(Date.now());
@@ -56,6 +84,29 @@
           )
       : undefined,
   );
+
+  /**
+   * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the
+   * planned one beside it when the operator's Run override changed what the chain named.
+   * A field the chain left to the default is not a difference.
+   */
+  const ranAs = (
+    index: number,
+    planned: IntentView["chain"][number]["pill"],
+  ): { readonly actual: string; readonly planned: string | null } | null => {
+    const last = intent.attemptList
+      .filter((attempt) => attempt.chainIndex === index)
+      .at(-1);
+    if (last === undefined) return null;
+    const differs =
+      (planned.harness !== null && planned.harness !== last.pill.harness) ||
+      (planned.model !== null && planned.model !== last.pill.model) ||
+      (planned.thinking !== null && planned.thinking !== last.pill.thinking);
+    return {
+      actual: pillWords(last.pill),
+      planned: differs ? pillWords(planned) : null,
+    };
+  };
 
   /** What one chain worker came to: its attempts, running, next, or to come. */
   const workerState = (index: number): string => {
@@ -143,9 +194,13 @@
     <h3>Workers · they run one after another</h3>
     <ol class="workers">
       {#each intent.chain as worker, index (index)}
+        {@const ran = ranAs(index, worker.pill)}
         <li class={["worker", intent.chainNext === index && "next"]}>
           <span class="number">{index + 1}</span>
-          <span class="pill mono">{pillWords(worker.pill)}</span>
+          <span class="pill mono">{ran?.actual ?? pillWords(worker.pill)}</span>
+          {#if ran?.planned != null}
+            <span class="planned mono">planned: {ran.planned}</span>
+          {/if}
           <span class="from">{workerFromText(worker)}</span>
           <span class="state">{workerState(index)}</span>
           {#if worker.why}<span class="why">“{worker.why}”</span>{/if}
@@ -159,7 +214,12 @@
       <h3>Attempts</h3>
       <ol class="attempts" reversed>
         {#each [...intent.attemptList].reverse() as attempt (attempt.attemptId)}
-          <li class="attempt" data-attempt={attempt.attemptId}>
+          <li
+            class="attempt"
+            data-attempt={attempt.attemptId}
+            tabindex="-1"
+            aria-label="Attempt {attempt.number}"
+          >
             <div class="line">
               <strong>Attempt {attempt.number}</strong>
               <span
@@ -384,6 +444,10 @@
     color: var(--text-faint);
     font-variant-numeric: tabular-nums;
   }
+  .planned {
+    color: var(--text-faint);
+    font-size: 11px;
+  }
   .from,
   .state {
     color: var(--text-muted);
@@ -392,6 +456,10 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .attempt:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
   }
   .attempt {
     display: flex;

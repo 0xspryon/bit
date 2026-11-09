@@ -240,7 +240,9 @@ export const outcomeSentence = (intent: IntentView): string | null => {
     ...new Set(
       intent.attemptList
         .map((attempt) => attempt.conditions)
-        .filter((text) => text.trim() !== ""),
+        .filter((text) => text.trim() !== "")
+        // The sentence ends the conditions with its own full stop (fix 1 nit: "notes.txt..").
+        .map((text) => text.trim().replace(/[.\s]+$/, "")),
     ),
   ];
   const under =
