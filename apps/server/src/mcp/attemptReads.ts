@@ -197,6 +197,24 @@ export const attemptWire = (
   resumed_from: row.resumed_from,
 });
 
+/** What a worker reads in place of a steer another worker received (slice 5b review 2). */
+export const STEER_WITHHELD = "[bit sent: a steer from the planner]";
+
+/**
+ * A steer as `read_attempt` shows it. Its text was an instruction to the worker that ran
+ * that attempt, so a *worker* reading an earlier attempt sees only that a steer arrived and
+ * when: given the text, a later worker followed another worker's instruction (seen live on
+ * GLM). The planner's main agent, which sent it, reads the text, neutralised.
+ */
+export const steerWire = (
+  steer: { readonly message: string; readonly deliveredAt: number },
+  reader: { readonly _tag: "intent" | "goal" },
+): { readonly message: string; readonly delivered_at: string } => ({
+  message:
+    reader._tag === "intent" ? STEER_WITHHELD : neutraliseTag(steer.message),
+  delivered_at: new Date(steer.deliveredAt).toISOString(),
+});
+
 const unavailable = (failure: { readonly message?: string }) =>
   new AttemptReadRefused({
     reason: "unavailable",
@@ -383,10 +401,7 @@ export const attemptReads = (
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
         })),
-        steers: found.steers.map((steer) => ({
-          message: neutraliseTag(steer.message),
-          delivered_at: new Date(steer.deliveredAt).toISOString(),
-        })),
+        steers: found.steers.map((steer) => steerWire(steer, scope)),
         transcript: transcript.transcript,
         transcript_note: transcript.note,
       };
