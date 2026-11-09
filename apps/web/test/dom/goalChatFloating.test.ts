@@ -374,3 +374,77 @@ describe("a docked question over the log (fix 2)", () => {
     expect(target.querySelector("button.latest") !== null).toBe(true);
   });
 });
+
+describe("a question a Stop withdrew, offered back from the transcript (fix 3)", () => {
+  const agentQuestion = (
+    questionId: string,
+    answerability: PendingQuestion["answerability"],
+  ): PendingQuestion => {
+    // Not a critical action: the same question without its tag.
+    const plain: PendingQuestion = { ...criticalPending(questionId) };
+    delete (plain as { tag?: unknown }).tag;
+    return {
+      ...plain,
+      answerability,
+      fields: [
+        {
+          key: "which",
+          header: "Scope",
+          question: "Which account should the worker read first?",
+          kind: "one",
+          options: [
+            { label: "Account A", description: null },
+            { label: "Account B", description: null },
+          ],
+          custom: false,
+          required: true,
+        },
+      ],
+    };
+  };
+
+  const mountAgentDock = (pending: PendingQuestion) => {
+    const target = document.body.appendChild(document.createElement("div"));
+    const dock = mount(QuestionDock, {
+      target,
+      props: {
+        question: {
+          pending,
+          asker: "The goal agent",
+          busy: false,
+          answer: () => {},
+          sendAsMessage: () => {},
+        },
+      },
+    });
+    const close = () => {
+      void unmount(dock);
+      target.remove();
+    };
+    cleanups.push(close);
+    flushSync();
+    const checked = () =>
+      [...target.querySelectorAll<HTMLInputElement>(".current input")]
+        .filter((input) => input.checked)
+        .map((input) => input.dataset["option"] ?? "");
+    return { target, close, checked };
+  };
+
+  test("its transcript copy (call:<id>) opens with the choice left on the live question", () => {
+    const live = mountAgentDock(agentQuestion("q_live_1", "live"));
+    (
+      live.target.querySelector(
+        '.current input[data-option="1"]',
+      ) as HTMLInputElement
+    ).click();
+    flushSync();
+    live.close();
+    // The Stop withdrew the request; the replay offers its copy under the tool call's id.
+    const copy = mountAgentDock(agentQuestion("call:toolu_1", "message"));
+    expect(copy.checked()).toEqual(["1"]);
+    copy.close();
+    // Another live question with the same words is a new question: nothing carried over.
+    const again = mountAgentDock(agentQuestion("q_live_2", "live"));
+    expect(again.checked()).toEqual([]);
+  });
+});
