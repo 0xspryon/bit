@@ -679,6 +679,24 @@ export type CallerAuthority =
 export const operatorScope = (targetId: string): string =>
   `${targetId}/operator`;
 
+/**
+ * The definition a chain worker (`IntentWorker`, as stored JSON) runs as, or bit's built-in
+ * `worker` when there is none or it does not read (goal-loop slice 5b, fix 1).
+ */
+export const definitionOfWorker = (json: string | null): string => {
+  if (json === null) return WORKER_DEFINITION_ID;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    const id =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as { definitionId?: unknown }).definitionId
+        : undefined;
+    return typeof id === "string" && id !== "" ? id : WORKER_DEFINITION_ID;
+  } catch {
+    return WORKER_DEFINITION_ID;
+  }
+};
+
 export interface SeedInput {
   readonly targetId: string;
   readonly goalId: string;
@@ -732,6 +750,11 @@ export interface SeedInput {
         readonly resumedFrom: string | null;
       }
     | undefined;
+  /**
+   * The worker definition it runs as (goal-loop slice 5b, fix 1): the one whose opening it
+   * is sent. Absent: the chain worker's, else bit's `worker`.
+   */
+  readonly definitionId?: string | undefined;
 }
 
 /**
@@ -762,6 +785,8 @@ export interface ReplacementInput {
    */
   readonly modelOptions: readonly ModelOptionSelection[] | null;
   readonly harnessSessionId: string | null;
+  /** The definition it runs as; absent: the predecessor's (slice 5b, fix 1). */
+  readonly definitionId?: string | undefined;
 }
 
 /**
@@ -1789,6 +1814,11 @@ const AttemptRow = Schema.Struct({
   resumed_from: Schema.NullOr(Schema.String),
   /** Why a start whose row was written never ran (fix 2, M-1); `null` for one that ran. */
   start_refusal: Schema.NullOr(Schema.String),
+  /**
+   * The worker definition it ran as (goal-loop slice 5b, migration 0010), like its harness
+   * and model: Resume in another worker… may run a chain worker as another definition.
+   */
+  definition_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2331,10 +2361,13 @@ const makeStore = Effect.fnUntraced(function* () {
             Effect.mapError(asDatabaseError("transaction")),
           );
           const modelOptions = canonicalModelOptions(input.modelOptions);
+          const definitionId =
+            input.definitionId ??
+            definitionOfWorker(input.chain?.worker ?? null);
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
-              chain_run, chain_index, worker, resumed_from)
+              chain_run, chain_index, worker, resumed_from, definition_id)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -2342,7 +2375,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${modelOptions === null ? null : JSON.stringify(modelOptions)},
                     'running', ${now}, 0,
                     ${input.chain?.run ?? null}, ${input.chain?.index ?? null},
-                    ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null})
+                    ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
+                    ${definitionId})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -2358,6 +2392,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 intentId: input.intentId,
                 goalId: input.goalId,
                 workerId: input.workerId,
+                definitionId,
                 harnessInstanceId: input.harnessInstanceId,
                 providerId: input.providerId,
                 modelId: input.modelId,
@@ -6204,11 +6239,16 @@ const makeStore = Effect.fnUntraced(function* () {
           const modelOptions = canonicalModelOptions(input.modelOptions);
           // A continuation carries the same worker on, so it takes the predecessor's place
           // in the intent's chain (goal-loop slice 5a): when it settles, the chain moves on
-          // from there exactly as it would have from the predecessor.
+          // from there exactly as it would have from the predecessor — and runs as the
+          // definition it did (slice 5b, fix 1).
+          const replacementDefinition =
+            input.definitionId ??
+            replaced.definition_id ??
+            definitionOfWorker(replaced.worker);
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
-              chain_run, chain_index, worker)
+              chain_run, chain_index, worker, definition_id)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -6216,7 +6256,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${modelOptions === null ? null : JSON.stringify(modelOptions)},
                     'running', ${now}, 0,
                     ${input.replacesAttemptId},
-                    ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker})`.pipe(
+                    ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker},
+                    ${replacementDefinition})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this
@@ -6235,6 +6276,7 @@ const makeStore = Effect.fnUntraced(function* () {
               intentId: replaced.intent_id,
               goalId: null,
               workerId: input.workerId,
+              definitionId: replacementDefinition,
               harnessInstanceId: input.harnessInstanceId,
               providerId: input.providerId,
               modelId: input.modelId,

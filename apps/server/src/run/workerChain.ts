@@ -23,6 +23,7 @@ import type {
 import {
   bitMessagePieces,
   neutraliseTag,
+  type BitMessageKind,
   type HandoffAttemptOutcome,
 } from "@bit/prompts";
 
@@ -65,6 +66,27 @@ export const handoffOutcomeOf = (
   return "negative";
 };
 
+/**
+ * What `read_attempt` says in place of each of bit's own messages (slice 5b fix 1, L3): what
+ * it was, never its text. The next worker has its own brief; only the earlier worker's
+ * words and its tool results are evidence.
+ */
+const BIT_MESSAGE_WORDS: Readonly<Record<BitMessageKind, string>> = {
+  "importer.opening": "importer opening",
+  "importer.followUp": "importer follow-up",
+  "importer.resume": "importer resume",
+  "goal-agent.opening": "goal agent opening",
+  "goal-agent.resume": "goal agent resume",
+  "planner-round": "planner round brief",
+  "planner-challenger": "challenger stage brief",
+  "planner-steer": "planner steer",
+  "worker-attempt": "worker opening and attempt brief",
+  "answer-question": "answer-question brief",
+  "worker-handoff": "worker opening and next-worker handoff",
+  "handoff-summary-request": "handoff summary request",
+  "attempt-steer": "a steer from the planner",
+};
+
 /** The most a handoff brief quotes of the last worker's requests. */
 export const LAST_REQUESTS = 10;
 
@@ -95,12 +117,12 @@ export const renderTranscript = (entries: readonly MessageEntry[]): string => {
     if (entry.type === "user") {
       if (entry.text.trim() === "") continue;
       // bit's own messages are marked as bit's, so the reader can tell them from the earlier
-      // worker's words and from anything an agent or a target wrote (fix 1, M1).
+      // worker's words and from anything an agent or a target wrote (fix 1, M1) — and only
+      // named, never quoted (slice 5b fix 1, L3): an earlier worker's opening, brief,
+      // handoff or steer is not evidence, and a next worker once recorded one as a finding.
       for (const piece of bitMessagePieces(entry.text)) {
         if (piece.kind === "bit")
-          lines.push(
-            `[bit sent: ${piece.messageKind}] ${oneLine(piece.framing, 1_200)}`,
-          );
+          lines.push(`[bit sent: ${BIT_MESSAGE_WORDS[piece.messageKind]}]`);
         else if (piece.text.trim() !== "")
           lines.push(`[user] ${oneLine(piece.text, 2_000)}`);
       }

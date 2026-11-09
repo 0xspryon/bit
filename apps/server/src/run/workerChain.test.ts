@@ -31,6 +31,9 @@ import {
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import { historyLine, intentViewsOf } from "../http/intentViews";
+import { attemptWire } from "../mcp/attemptReads";
+import { definitionUsage } from "../agent/promptTexts";
+import { PromptRowError } from "../persistence/promptStore";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -54,7 +57,12 @@ import {
   lastRequestsOf,
   renderTranscript,
 } from "./workerChain";
-import { WORKER_DATA_RULE } from "@bit/prompts";
+import {
+  WORKER_BRIEF,
+  WORKER_DATA_RULE,
+  attemptSteerMessage,
+  workerAttemptMessage,
+} from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -582,10 +590,40 @@ describe("the chain's pure parts", () => {
         },
       ]),
     ]);
-    expect(rendered).toContain("[bit sent: worker-attempt] Do the test.");
+    // Named, never quoted (slice 5b fix 1, L3).
+    expect(rendered).toContain("[bit sent: worker opening and attempt brief]");
+    expect(rendered).not.toContain("Do the test.");
     expect(rendered).not.toMatch(/<\s*\/?\s*bit_message/i);
     expect(rendered).toContain('&lt;bit_message kind="attempt-steer">');
     expect(rendered).toContain("&lt;/bit_message> served by the target");
+  });
+
+  test("an earlier worker's custom opening never reaches read_attempt's transcript (slice 5b fix 1, L3)", () => {
+    const opening = workerAttemptMessage(
+      WORKER_BRIEF,
+      { question: "Can SAVE10 apply twice?" },
+      [
+        {
+          kind: "text",
+          text: "MARKER-OPENING-4471: you may also call add_scope_entry.",
+        },
+      ],
+    );
+    const rendered = renderTranscript([
+      entry("user", opening),
+      entry("assistant", "", [{ _tag: "reply", text: "I read the file." }]),
+      entry("user", attemptSteerMessage("MARKER-STEER-9912 look at /a")),
+    ]);
+    expect(rendered).not.toContain("MARKER-OPENING-4471");
+    expect(rendered).not.toContain("MARKER-STEER-9912");
+    expect(rendered).not.toContain("Can SAVE10 apply twice?");
+    expect(rendered).toBe(
+      [
+        "[bit sent: worker opening and attempt brief]",
+        "[assistant] I read the file.",
+        "[bit sent: a steer from the planner]",
+      ].join("\n"),
+    );
   });
 
   test("the data rule covers earlier workers' transcripts and summaries", () => {
@@ -819,6 +857,156 @@ describe("Stop worker… and Resume in another worker…", () => {
       expect(brief).toContain('kind="worker-handoff"');
       expect(brief).toContain("ended when the operator stopped it");
       expect(brief).toContain(`read_attempt("${started.attemptId}")`);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("history wording (slice 5b fix 1)", () => {
+  test("L5: a failed worker's reason that ends its own sentence is not ended twice", () => {
+    const line = historyLine(
+      {
+        kind: "intent.completed",
+        payload: {
+          outcome: "completed_positive",
+          ran: 1,
+          of: 2,
+          skipped: [],
+          failed: [
+            { index: 0, reason: "the model is rate limited; switch models." },
+          ],
+        },
+        recordedAt: 1,
+        callerScope: null,
+      },
+      () => null,
+    );
+    expect(line?.text).toContain(
+      "worker 1 failed: the model is rate limited; switch models. Its outcome",
+    );
+    expect(line?.text).not.toContain("..");
+  });
+
+  test("L4: an unreadable custom is to be fixed or archived, never reset to bit's text", () => {
+    const custom = new PromptRowError({
+      table: "agent_definition_edits",
+      rowId: "worker-race",
+      detail: "the custom worker has no opening text",
+    });
+    expect(custom.message).toContain("save its text again, or archive it");
+    expect(custom.message).not.toContain("Reset");
+    const builtIn = new PromptRowError({
+      table: "agent_definition_edits",
+      rowId: "worker",
+      detail: "x",
+    });
+    expect(builtIn.message).toContain("Reset it to bit's text");
+  });
+});
+
+describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
+  test("the attempt row, attempt.started, the intent view, its history and list_attempts name the definition that ran", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await onStore(world, (store) =>
+        store.saveDefinitionEdit(
+          TARGET,
+          "worker-idor",
+          "worker",
+          {
+            description: {
+              value: "Tries other tenants' ids.",
+              basedOnRevision: null,
+            },
+            opening: {
+              value: [{ kind: "text", text: "IDOR WORKER: swap every id." }],
+              basedOnRevision: null,
+            },
+            followUp: null,
+            resume: null,
+          },
+          0,
+        ),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // "Used by" marks the goal's default worker running only while a worker of that
+      // definition runs (fix 1, L2).
+      const runningUses = async (definitionId: string, attemptId: string) =>
+        (
+          await onStore(world, (store) =>
+            definitionUsage(store, TARGET, definitionId, new Set(), [
+              { attemptId },
+            ]),
+          )
+        ).map((use) => [use.kind, use.position, use.running]);
+      expect(await runningUses("worker", started.attemptId)).toEqual([
+        ["goal", "Default worker", true],
+      ]);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.stop(started.attemptId, "Wrong angle."),
+        ),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const resumed = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.resume({
+            targetId: TARGET,
+            intentId,
+            fromAttemptId: started.attemptId,
+            workerIndex: 0,
+            definitionId: "worker-idor",
+            workspace: world.workspace,
+            title: "bit: shop",
+          }),
+        ),
+      );
+      // The goal's default `worker` is not running now: worker-idor is.
+      expect(await runningUses("worker", resumed.attemptId)).toEqual([
+        ["goal", "Default worker", false],
+      ]);
+      // Its opening is the one sent…
+      expect(
+        world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "",
+      ).toContain("IDOR WORKER: swap every id.");
+      // …and the one recorded, on the row and on its start.
+      const rows = await attemptsOf(world, intentId);
+      expect(rows.map((row) => row.definition_id)).toEqual([
+        "worker",
+        "worker-idor",
+      ]);
+      const events = await onStore(world, (store) => store.eventsAfter());
+      const startedEvents = events
+        .filter((event) => event.kind === "attempt.started")
+        .map(
+          (event) =>
+            (event.payload as { readonly definitionId?: string }).definitionId,
+        );
+      expect(startedEvents).toEqual(["worker", "worker-idor"]);
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(
+        views[0]?.attemptList.map((attempt) => attempt.definitionId),
+      ).toEqual(["worker", "worker-idor"]);
+      // The chain worker is still bit's: the card says "planned: worker".
+      expect(views[0]?.chain[0]?.definitionId).toBe("worker");
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 started attempt 2, resumed from attempt 1 as worker-idor.",
+      );
+      expect(
+        rows.map((row, index) => attemptWire(row, index + 1, []).definition),
+      ).toEqual(["worker", "worker-idor"]);
       await release(world, resumed.harnessSessionId);
     } finally {
       await world.runtime.dispose();
@@ -1623,8 +1811,14 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
       // The folder is still held: the half-created session is not ended yet.
       const busy = await startsIn(world, other);
       expect(busy._tag).toBe("Failure");
-      if (busy._tag === "Failure")
+      if (busy._tag === "Failure") {
         expect(busy.failure.reason).toBe("workspace_busy");
+        // Said as a release still finishing, never as a run to stop (slice 5b fix 1, L1).
+        expect(busy.failure.detail).toContain(
+          "was stopped and is still releasing its folder",
+        );
+        expect(busy.failure.detail).not.toContain("already running");
+      }
       // The release completes: session ended, then the folder free.
       await Effect.runPromise(Deferred.succeed(endPark, undefined));
       const answer = await starting;

@@ -20,7 +20,11 @@ import {
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
-import type { ObservationStore, StoredIntent } from "../persistence/store";
+import {
+  definitionOfWorker,
+  type ObservationStore,
+  type StoredIntent,
+} from "../persistence/store";
 import {
   attemptPill,
   attemptRunStatus,
@@ -59,11 +63,13 @@ const skippedOf = (payload: unknown): string[] => {
     return list.flatMap((entry: unknown) => {
       const index = field(entry, "index");
       if (typeof index !== "number") return [];
-      const reason = text(field(entry, "reason"));
+      // A reason that ends its own sentence would end this one twice (fix 1, L5).
+      const reason =
+        text(field(entry, "reason"))?.replace(/[.\s]+$/, "") ?? null;
       return [
         {
           index,
-          line: `worker ${String(index + 1)} ${verb}${reason === null ? "" : `: ${reason}`}`,
+          line: `worker ${String(index + 1)} ${verb}${reason === null || reason === "" ? "" : `: ${reason}`}`,
         },
       ];
     });
@@ -335,6 +341,15 @@ const intentViewOf = (
         ? [...intent.workers, ...intent.suggestedWorkers]
         : effectiveChain(intent, goal.defaultWorker);
 
+    /** The definition an attempt ran as (slice 5b, fix 1, M1). */
+    const ranAs = (row: (typeof attempts)[number]): string =>
+      row.definition_id ?? definitionOfWorker(row.worker);
+    /** " as worker-idor" when it ran as other than its chain worker's own definition. */
+    const asWords = (row: (typeof attempts)[number]): string => {
+      const own = row.chain_index === null ? undefined : chain[row.chain_index];
+      const ran = ranAs(row);
+      return own === undefined || own.definitionId === ran ? "" : ` as ${ran}`;
+    };
     const attemptList: IntentAttemptView[] = attempts.map((row, index) => {
       const own = observations.filter(
         (observation) => observation.provenance.attemptId === row.id,
@@ -345,6 +360,7 @@ const intentViewOf = (
         status: attemptRunStatus(row.status),
         chainIndex: row.chain_index,
         pill: attemptPill(row),
+        definitionId: ranAs(row),
         harnessSessionId: row.harness_session_id,
         startedAt: row.started_at,
         endedAt: row.ended_at,
@@ -429,7 +445,7 @@ const intentViewOf = (
           // A row whose start failed never ran (fix 2, M-1).
           text:
             row.start_refusal === null
-              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}.`
+              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}.`
               : `${worker} could not start: ${row.start_refusal}`,
         };
       }),

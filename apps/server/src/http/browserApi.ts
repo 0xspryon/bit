@@ -3080,11 +3080,10 @@ const fleetHandlers = HttpApiBuilder.group(
             .filter((round) => round.targetId === row.targetId)
             .map((round) => round.goalId),
         );
-        // The intents a worker runs now (slice 5b): an archived worker keeps running there.
-        const runningIntents = new Set(
-          (yield* supervisor.running)
-            .filter((attempt) => attempt.targetId === row.targetId)
-            .map((attempt) => attempt.intentId),
+        // The attempts a worker runs now (slice 5b): an archived worker keeps running
+        // there, and is marked running only where a worker of its own runs (fix 1, L2).
+        const runningAttempts = (yield* supervisor.running).filter(
+          (attempt) => attempt.targetId === row.targetId,
         );
         const uses = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
@@ -3098,7 +3097,7 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               params.definitionId,
               running,
-              runningIntents,
+              runningAttempts,
             );
           }),
         ).pipe(

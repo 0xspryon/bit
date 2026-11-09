@@ -342,6 +342,11 @@ export const IntentAttemptView = Schema.Struct({
   chainIndex: Schema.NullOr(Schema.Int),
   /** What actually ran: the harness instance, the model and the thinking level. */
   pill: ModelPill,
+  /**
+   * The worker definition it actually ran as (goal-loop slice 5b, fix 1, M1): its chain
+   * worker's, or the one Resume in another worker… chose instead.
+   */
+  definitionId: Schema.String,
   harnessSessionId: Schema.NullOr(Schema.String),
   startedAt: EpochMillis,
   endedAt: Schema.NullOr(EpochMillis),

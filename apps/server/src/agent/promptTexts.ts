@@ -649,26 +649,42 @@ export const definitionUsage = Effect.fnUntraced(function* (
   targetId: string,
   definitionId: string,
   runningGoals: ReadonlySet<string>,
-  runningIntents: ReadonlySet<string> = new Set(),
+  /**
+   * The attempts a worker runs now (slice 5b fix 1, L2): a use is "running" only where a
+   * worker of **this** definition runs — the one its attempt recorded it ran as.
+   */
+  runningAttempts: readonly { readonly attemptId: string }[] = [],
 ) {
   const uses: DefinitionUseView[] = [];
+  // Which goals and intents a worker of this definition runs in right now.
+  const runningHere: { goalId: string; intentId: string }[] = [];
+  for (const running of runningAttempts) {
+    const row = yield* store.loadAttempt(running.attemptId, targetId);
+    if (row === undefined || row.definition_id !== definitionId) continue;
+    const intent = yield* store.intent(row.intent_id);
+    if (intent !== undefined)
+      runningHere.push({ goalId: intent.goalId, intentId: intent.intentId });
+  }
   const named = (settings: GoalSettings) => {
-    const positions: string[] = [];
+    const positions: { readonly position: string; readonly worker: boolean }[] =
+      [];
     settings.plannerChain.forEach((agent, index) => {
       if (agent.definitionId !== definitionId) return;
-      positions.push(
-        index === settings.plannerChain.length - 1
-          ? "Main agent"
-          : `Planner chain · Challenger ${String(index + 1)}`,
-      );
+      positions.push({
+        position:
+          index === settings.plannerChain.length - 1
+            ? "Main agent"
+            : `Planner chain · Challenger ${String(index + 1)}`,
+        worker: false,
+      });
     });
     if (settings.defaultWorker.definitionId === definitionId)
-      positions.push("Default worker");
+      positions.push({ position: "Default worker", worker: true });
     return positions;
   };
   const defaults = yield* store.goalDefaults(targetId);
   if (defaults !== undefined)
-    for (const position of named(defaults.settings))
+    for (const { position } of named(defaults.settings))
       uses.push({
         kind: "defaults",
         goalId: null,
@@ -680,13 +696,17 @@ export const definitionUsage = Effect.fnUntraced(function* (
     if (!goalIsOpen(goal.status)) continue;
     const stored = yield* Effect.result(store.goalSettings(goal.goalId));
     if (stored._tag === "Failure") continue;
-    for (const position of named(stored.success.settings))
+    for (const { position, worker } of named(stored.success.settings))
       uses.push({
         kind: "goal",
         goalId: goal.goalId,
         goalTitle: goal.title,
         position,
-        running: runningGoals.has(goal.goalId),
+        // A chain stage runs while the goal's round does; a default worker while a worker
+        // of this definition runs one of the goal's intents.
+        running: worker
+          ? runningHere.some((each) => each.goalId === goal.goalId)
+          : runningGoals.has(goal.goalId),
       });
   }
   for (const intent of yield* store.intentsNaming(targetId, definitionId)) {
@@ -706,7 +726,7 @@ export const definitionUsage = Effect.fnUntraced(function* (
       goalId: intent.goal_id,
       goalTitle: intent.goal_title,
       position: `${numbers.length === 1 ? "Worker" : "Workers"} ${numbers.join(", ")} of a${intent.status === "open" ? "n open" : " claimed"} intent`,
-      running: runningIntents.has(intent.intent_id),
+      running: runningHere.some((each) => each.intentId === intent.intent_id),
       intentId: intent.intent_id,
       question: intent.question,
     });

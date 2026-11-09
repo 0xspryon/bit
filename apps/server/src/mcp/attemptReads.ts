@@ -27,7 +27,11 @@ import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import type { HarnessResolver } from "../harness/resolver";
-import type { AttemptRow, ObservationStore } from "../persistence/store";
+import {
+  definitionOfWorker,
+  type AttemptRow,
+  type ObservationStore,
+} from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
 import { McpInvocation } from "./invocation";
@@ -61,6 +65,8 @@ export const AttemptWire = Schema.Struct({
   worker_number: Schema.NullOr(Schema.Int),
   /** What ran: harness › model › thinking. */
   worker: Schema.String,
+  /** The worker definition it ran as: `worker` or a `worker-…` (slice 5b, fix 1). */
+  definition: Schema.String,
   started_at: Schema.String,
   ended_at: Schema.NullOr(Schema.String),
   /** Its own result from what it recorded, or null when it recorded nothing. */
@@ -164,7 +170,7 @@ const resultOf = (outcomes: readonly string[]): string | null =>
         ? "inconclusive"
         : "negative";
 
-const attemptWire = (
+export const attemptWire = (
   row: AttemptRow,
   number: number,
   observations: readonly Observation[],
@@ -175,6 +181,7 @@ const attemptWire = (
   status: row.status,
   worker_number: row.chain_index === null ? null : row.chain_index + 1,
   worker: pillText(attemptPill(row)),
+  definition: row.definition_id ?? definitionOfWorker(row.worker),
   started_at: new Date(row.started_at).toISOString(),
   ended_at: iso(row.ended_at),
   result: resultOf(observations.map((observation) => observation.outcome)),

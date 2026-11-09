@@ -669,6 +669,66 @@ describe("0009: intent outcomes and the worker chain", () => {
   });
 });
 
+describe("0010: the definition each attempt ran as", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0010"),
+    ),
+  );
+
+  test("an attempt takes its stored chain worker's definition, or bit's worker", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 5)`;
+        const attempt = (id: string, worker: string | null) =>
+          sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, worker)
+            VALUES (${id}, 'i-1', 't', 'w', 'p', 'm', 'succeeded', 10, ${worker})`;
+        yield* attempt(
+          "a-custom",
+          JSON.stringify({
+            definitionId: "worker-idor",
+            pill: { harness: null, model: null, thinking: null },
+            from: "operator",
+            stage: null,
+          }),
+        );
+        yield* attempt(
+          "a-builtin",
+          JSON.stringify({
+            definitionId: "worker",
+            pill: { harness: null, model: null, thinking: null },
+            from: "default",
+            stage: null,
+          }),
+        );
+        yield* attempt("a-none", null);
+        yield* attempt("a-garbled", "not json");
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          definition_id: string | null;
+        }>`SELECT id, definition_id FROM attempts ORDER BY id`,
+    );
+    expect(rows.map((row) => [row.id, row.definition_id])).toEqual([
+      ["a-builtin", "worker"],
+      ["a-custom", "worker-idor"],
+      ["a-garbled", "worker"],
+      ["a-none", "worker"],
+    ]);
+  });
+});
+
 describe("0008: the planner channels", () => {
   /** The chain as it stood before `0008`: a database from slice 4a. */
   const before = SqliteMigrator.fromRecord(

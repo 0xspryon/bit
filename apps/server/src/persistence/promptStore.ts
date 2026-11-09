@@ -53,7 +53,11 @@ export class PromptRowError extends Schema.TaggedError<PromptRowError>()(
   { table: Schema.String, rowId: Schema.String, detail: Schema.String },
 ) {
   override get message(): string {
-    return `this target's stored text for '${this.rowId}' (${this.table}) cannot be read by this build: ${this.detail}. Reset it to bit's text in Target settings to use it again`;
+    // A custom challenger or worker has no built-in text to reset to (slice 5b fix 1, L4).
+    const custom = /^(challenger|worker)-./.test(this.rowId);
+    return custom
+      ? `this target's custom definition '${this.rowId}' cannot be used: ${this.detail}. Open it in Target settings › Agents and save its text again, or archive it`
+      : `this target's stored text for '${this.rowId}' (${this.table}) cannot be read by this build: ${this.detail}. Reset it to bit's text in Target settings to use it again`;
   }
 }
 

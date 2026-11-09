@@ -505,6 +505,11 @@ interface Dispatch extends RunInput {
     readonly worker: string;
     readonly resumedFrom: string | null;
   };
+  /**
+   * The worker definition it runs as — the one whose opening `task` begins with — recorded
+   * on its row and its `attempt.started` (goal-loop slice 5b, fix 1, M1).
+   */
+  readonly definitionId: string;
 }
 
 /**
@@ -950,6 +955,11 @@ const make = Effect.fnUntraced(function* (options?: {
    * is ended and its folder freed, which follow in the run's own fiber.
    */
   const stopAnswers = new Map<string, Deferred.Deferred<void>>();
+  /**
+   * Starts that never ran and are settled, but still hold their folder while their session
+   * is ended (5a review 4, L3): a Run refused meanwhile says so (slice 5b fix 1, L1).
+   */
+  const releasing = new Set<string>();
   const startStops = new Map<
     string,
     | { readonly by: "operator"; readonly reason: string | null }
@@ -1060,6 +1070,14 @@ const make = Effect.fnUntraced(function* (options?: {
         held !== undefined &&
         (inheritFrom === undefined || held.attemptId !== inheritFrom)
       ) {
+        // A start that never ran, settled and answered, still ending its half-created
+        // session before it frees the folder (5a review 4, L3): said as that, not as a run
+        // to stop (slice 5b fix 1, L1).
+        if (releasing.has(held.attemptId))
+          return new RunRefused({
+            reason: "workspace_busy",
+            detail: `attempt ${held.attemptId} was stopped and is still releasing its folder ${workspace} (target '${held.targetId}'): its half-started session is being ended. Try again in a moment.`,
+          });
         return new RunRefused({
           reason: "workspace_busy",
           detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: OpenCode registers its MCP endpoint per folder, so a second worker there could record an observation under the wrong attempt. Stop that run, or wait for it to settle, and start this one after.`,
@@ -1222,6 +1240,7 @@ const make = Effect.fnUntraced(function* (options?: {
             harnessSessionId,
             // Its place in the intent's worker chain (goal-loop slice 5a).
             chain: input.chain,
+            definitionId: input.definitionId,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1237,6 +1256,7 @@ const make = Effect.fnUntraced(function* (options?: {
             // record something nobody chose.
             modelOptions: modelOptions ?? null,
             harnessSessionId,
+            definitionId: input.definitionId,
           });
 
     const session = yield* harness.createSession({
@@ -1760,6 +1780,7 @@ const make = Effect.fnUntraced(function* (options?: {
         status: end.status,
         grants: typeof grants === "number" ? grants : 0,
       });
+      releasing.add(ids.attemptId);
       yield* releaseClaim;
       // A Stop on this start is answered now: settled, revoked, the claim back (L3).
       const waiting = stopAnswers.get(ids.attemptId);
@@ -1777,6 +1798,7 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
       yield* releaseWorkspace(input.workspace, ids.attemptId);
+      releasing.delete(ids.attemptId);
       yield* Effect.logWarning("a run could not start", {
         attemptId: ids.attemptId,
         reason: end.reason,
@@ -2422,6 +2444,7 @@ const make = Effect.fnUntraced(function* (options?: {
             worker: JSON.stringify(worker),
             resumedFrom: start.resumedFrom ?? null,
           },
+          definitionId: worker.definitionId,
           ...(start.continuation === undefined
             ? {}
             : { replaces: start.continuation.replacesAttemptId }),
