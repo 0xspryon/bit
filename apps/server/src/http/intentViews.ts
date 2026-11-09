@@ -176,7 +176,7 @@ export const historyLine = (
         text:
           field(payload, "goalEnded") === true
             ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
-            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${text(field(payload, "stopReason")) === null ? "" : ` (“${String(field(payload, "stopReason"))}”)`}. It is open again; Resume in another worker… carries it on.`,
+            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
       };
     case "intent.chain.no_result":
       return {
@@ -640,3 +640,11 @@ const operatorStop = (
       actions.find((action) => action.actionId === actionId)?.why ?? null,
   };
 };
+
+/** A stop's reason in a history line (fix 4, L5): the action id is for agents only. */
+const stopReasonWords = (stopReason: string | null): string =>
+  stopReason === null
+    ? ""
+    : goalAgentStopAction(stopReason) !== undefined
+      ? " at the goal agent's request"
+      : ` (“${stopReason}”)`;

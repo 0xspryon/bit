@@ -3034,6 +3034,26 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
     }
   });
 
+  test("the chain-stopped history line says a goal-agent stop without its action id (fix 4, L5)", () => {
+    const line = historyLine(
+      {
+        kind: "intent.chain.paused",
+        payload: {
+          why: "stopped by the operator",
+          status: "interrupted",
+          stopReason: goalAgentStopReason("cra_1abc"),
+        },
+        recordedAt: 1,
+        callerScope: null,
+      },
+      () => null,
+    );
+    expect(line?.text).toContain(
+      "stopped by the operator at the goal agent's request.",
+    );
+    expect(line?.text).not.toContain("cra_");
+  });
+
   test("an attempt of another goal, or one not running, is refused in words: nothing is asked", async () => {
     const world = newWorld();
     try {
