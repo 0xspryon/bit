@@ -552,5 +552,7 @@ export const continuationMessage = (subject: ContinuationSubject): string =>
         `part-way through. Nothing you were in the middle of finished.`,
         ``,
         `Tell the operator briefly where this goal stands and what the restart interrupted,`,
-        `reading your tools rather than your memory of what was running. Then carry on.`,
+        `reading your tools rather than your memory of what was running. Then finish what the`,
+        `operator asked of you in that turn, and only that. Start nothing they did not ask for:`,
+        `no planner round, no steer and no note to the planner unless their message asked for one.`,
       ].join("\n");

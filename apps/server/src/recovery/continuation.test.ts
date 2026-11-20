@@ -294,6 +294,18 @@ describe("what a continued agent is told", () => {
       continuationMessage({ kind: "importer", importId: "imp_1" }),
     ).toContain("read_scope");
   });
+
+  /*
+   * Goal port P4 fix 1, live: Pi luna, told "Then carry on" after its essay was cut off,
+   * opened a planner round with steer_planner instead. The goal agent's note asks it to
+   * finish what the operator asked in that turn and to start nothing new.
+   */
+  test("the goal agent is told to finish the operator's request and start nothing it was not asked for", () => {
+    const note = continuationMessage({ kind: "goal", goalId: "goal_1" });
+    expect(note).toContain("finish what the");
+    expect(note).toContain("no planner round, no steer and no note");
+    expect(note).not.toContain("Then carry on.");
+  });
 });
 
 /* ── The operator's switch ───────────────────────────────────────────────────── */
