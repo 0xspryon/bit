@@ -1532,11 +1532,13 @@ export interface SentTurn {
 /** The headline a line of bit's own carries in a conversation (`turn.other`). */
 export const BIT_LINE_HEADLINE = "bit";
 
+/** Whether an item is a line of bit's own: a `turn.other` headed {@link BIT_LINE_HEADLINE}. */
+export const isBitLine = (item: Pick<LiveItem, "kind" | "headline">): boolean =>
+  item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE;
+
 /** What a row's kind column says: its kind's word, or "bit" on a line of bit's own. */
 export const rowLabel = (item: LiveItem): string =>
-  item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE
-    ? "bit"
-    : kindLabel(item.kind);
+  isBitLine(item) ? "bit" : kindLabel(item.kind);
 
 /**
  * The kind of an operator's message: the one {@link operatorTurn} mints, and the one a

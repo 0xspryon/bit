@@ -52,6 +52,7 @@
     outcomeTint,
     pastPartialCap,
     resultLine,
+    isBitLine,
     rowLabel,
     type StreamState,
     type WriteState,
@@ -417,7 +418,8 @@
           <MarkedText text={item.toolName ?? item.headline} code />
         {:else}
           <span class="what">{rowLabel(item)}</span>
-          <MarkedText text={item.headline} code />
+          <!-- bit's own line says "bit" once (goal port P4, L3). -->
+          {#if !isBitLine(item)}<MarkedText text={item.headline} code />{/if}
         {/if}
       </div>
       {#if call === null && item.kind !== "tool.result" && item.body !== ""}
@@ -533,7 +535,17 @@
           call {proposedBy.callId}
         </span>
       {/if}
-      <span class="headline"><MarkedText text={item.headline} code /></span>
+      <!--
+        A line of bit's own (an Answer brief, a restart's continuation) already says "bit" in
+        the kind column, so its headline is not repeated beside it (goal port P4, L3). The
+        span stays: it is what pushes the time to the row's end.
+      -->
+      <span class="headline"
+        >{#if !isBitLine(item)}<MarkedText
+            text={item.headline}
+            code
+          />{/if}</span
+      >
       {#if write !== null}
         <span
           class="chip outcome"
