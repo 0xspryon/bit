@@ -320,6 +320,46 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     expect(text(section)).toContain("Reopened · answered before: “Only v2.”");
   });
 
+  test("a failed read keeps the section and Answer, and drops only the notes' states (4b L3)", async () => {
+    const { app, fake } = await openGoal("overview");
+    fake.onPlannerChannels = () =>
+      unreachable(
+        "ResponseError: StatusCode: non 2xx status code (500 GET http://x)",
+      );
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-questions"]',
+    );
+    expect(text(section)).toContain(
+      "Is account B a test account that workers may change?",
+    );
+    expect(byLabel("Answer question 2").textContent).toContain("Answer");
+    expect(text(document.body)).toContain(
+      "The server could not read this goal's planner questions and notes",
+    );
+    expect(text(document.body)).not.toContain("No server answered");
+  });
+
+  test("on an ended goal an open question takes no answer and nothing carries on (4b nits)", async () => {
+    await openGoal("overview", {
+      goal: goalView({
+        goalId: "goal_1",
+        status: "ended",
+        openPlannerQuestions: 1,
+      }),
+    });
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-questions"]',
+    );
+    expect(text(section)).not.toContain("The planner carries on");
+    expect(text(section)).toContain("The goal has ended");
+    const answer = document.querySelector<HTMLElement>(
+      '[aria-label="Answer question 2"]',
+    );
+    expect(answer?.closest("[hidden]")).not.toBeNull();
+  });
+
   test("with none open, the card is one line", async () => {
     await openGoal("overview", {
       channels: {

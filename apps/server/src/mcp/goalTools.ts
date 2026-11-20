@@ -451,7 +451,7 @@ export const SendPlannerNoteArgs = Schema.Struct({
     description:
       "The note, in one or two sentences, exactly as the operator confirmed it.",
   }),
-  intent_ids: Schema.optional(
+  intent_ids: Schema.optionalKey(
     Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
   ).annotate({
     description: "Intents of this goal the note is about. May be empty.",

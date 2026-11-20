@@ -113,6 +113,8 @@ import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
+import type { HarnessResolver } from "../harness/resolver";
+import type { WorkerSteering } from "../run/steering";
 
 export const SERVER_NAME = "bit-control-plane";
 export const SERVER_VERSION = "0.1.0";
@@ -455,12 +457,23 @@ export const mcpApplicationLayer = (options?: {
    * server with no harness, because such a server starts no imports.
    */
   readonly scopeImports?: Layer.Layer<ScopeImportProgress> | undefined;
+  /**
+   * The run supervisor and the harness resolver, as built values (goal-loop slice 5a): the
+   * main agent's `steer_attempt` delivers through the supervisor, and `read_attempt` reads a
+   * transcript through the resolver. Handed across the router's memo-map boundary for the
+   * reason `planning` is — a second supervisor would steer nothing. Absent in tests that do
+   * not need them: the tools then say no worker runs here.
+   */
+  readonly workers?: Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({
       path: MCP_PATH,
       serves: "attempt",
-      registration: workerRegistered.pipe(Layer.provide(WorkerToolkitLayer)),
+      registration: workerRegistered.pipe(
+        Layer.provide(WorkerToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
+      ),
     }),
     roleEndpoint({
       path: PLANNER_MCP_PATH,
@@ -468,6 +481,7 @@ export const mcpApplicationLayer = (options?: {
       registration: plannerRegistered.pipe(
         Layer.provide(PlannerToolkitLayer),
         Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
+        Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),
     /**

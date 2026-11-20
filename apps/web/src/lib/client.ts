@@ -59,7 +59,9 @@ import {
   type GoalSettingsDraft,
   type GoalSettingsResetDraft,
   type SaveAsDefaultsDraft,
-  type IntentAbandonDraft,
+  type IntentRejectDraft,
+  type ResumeIntentDraft,
+  type SuggestWorkerDraft,
   type IntentDraft,
   type LiveFrame,
   type ModelOptionSelection,
@@ -1063,16 +1065,48 @@ export const server = {
       ),
     ),
 
-  /** Abandons an open intent as the operator. Refused if a run holds it. */
-  abandonIntent: (
+  /** Rejects a proposed or open intent as the operator, with its required reason. */
+  rejectIntent: (
     baseUrl: string,
     targetId: string,
     intentId: string,
-    draft: IntentAbandonDraft,
+    draft: IntentRejectDraft,
   ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.abandonIntent({
+        api.fleet.rejectIntent({
+          params: { targetId, intentId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Suggest a worker… (H4f): adds a worker to the end of the intent's chain. */
+  suggestWorker: (
+    baseUrl: string,
+    targetId: string,
+    intentId: string,
+    draft: SuggestWorkerDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.suggestWorker({
+          params: { targetId, intentId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
+  resumeIntent: (
+    baseUrl: string,
+    targetId: string,
+    intentId: string,
+    draft: ResumeIntentDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resumeIntent({
           params: { targetId, intentId },
           payload: draft,
         }),
@@ -1649,10 +1683,19 @@ export const server = {
       ),
     ),
 
-  stopRun: (baseUrl: string, targetId: string, attemptId: string) =>
+  /** Stops one run; `reason` is Stop worker…'s optional reason (goal-loop slice 5a). */
+  stopRun: (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    reason?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.stopRun({ params: { targetId, attemptId } }),
+        api.fleet.stopRun({
+          params: { targetId, attemptId },
+          payload: reason === undefined ? undefined : { reason },
+        }),
       ),
     ),
 

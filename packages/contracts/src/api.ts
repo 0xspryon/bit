@@ -92,8 +92,11 @@ import {
 } from "./messageUpload";
 import {
   GoalObservationView,
-  IntentAbandonDraft,
   IntentDraft,
+  IntentRejectDraft,
+  ResumeIntentDraft,
+  StopWorkerDraft,
+  SuggestWorkerDraft,
   IntentView,
 } from "./intent";
 import { API_PREFIX, apiPath } from "./http";
@@ -961,6 +964,11 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * does not interrupt a run already going; the detail names the goal's status.
        */
       "goal_not_active",
+      /**
+       * The operator stopped the attempt while it was still starting (slice 5a fix 3, F1):
+       * its row, if one was written, is settled `interrupted` and its folder is free.
+       */
+      "stopped",
     ]),
     detail: Schema.String,
   },
@@ -1200,15 +1208,17 @@ export class IntentNotFound extends Schema.TaggedError<IntentNotFound>()(
  *   (what the id actually is, why that cannot anchor an intent, how to express a new
  *   direction); a client shows it as written. This is the only thing `invalid` is claimed
  *   to mean — the store gives no finer reason.
- * - `not_abandonable` — the intent is not `open`: a run holds it, or it is answered or
- *   already abandoned. `detail` says which and what to do about it.
+ * - `not_rejectable` — Reject… was asked of an intent that is not proposed or open: its
+ *   chain is running, it has an outcome, or it is already rejected. `detail` says which.
+ * - `not_allowed` — another row action the intent's status does not allow (Approve,
+ *   Reopen, Suggest a worker…, Resume in another worker…). `detail` says which status it is.
  *
  * `409`, like {@link GoalRefused}.
  */
 export class IntentRefused extends Schema.TaggedError<IntentRefused>()(
   "IntentRefused",
   {
-    reason: Schema.Literals(["invalid", "not_abandonable"]),
+    reason: Schema.Literals(["invalid", "not_rejectable", "not_allowed"]),
     detail: Schema.String,
   },
   { httpApiStatus: 409 },
@@ -1997,6 +2007,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.post("stopRun", "/targets/:targetId/runs/:attemptId/stop", {
       params: { targetId: Schema.String, attemptId: Schema.String },
+      // Stop worker…'s optional reason (goal-loop slice 5a, H4g). An empty body is a stop
+      // with no reason, as before.
+      payload: Schema.UndefinedOr(StopWorkerDraft),
       success: RunStopped,
       error: [RunRefused],
     }),
@@ -2535,19 +2548,16 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
-     * Abandons an open intent, as the operator.
-     *
-     * A `POST` to a sub-resource for the reason `endGoal` is. Refused as
-     * {@link IntentRefused} when the intent is claimed, answered or already abandoned, and
-     * as {@link IntentNotFound} when this target has no such intent. It stops nothing: a
-     * claimed intent is refused, because stopping its attempt is the stop control's job.
+     * Rejects a proposed or open intent, as the operator (goal-loop slice 5a): it must not be
+     * tested. The reason is required. Refused as {@link IntentRefused} `not_rejectable` for
+     * any other status, and as {@link IntentNotFound} when this target has no such intent.
      */
     HttpApiEndpoint.post(
-      "abandonIntent",
-      "/targets/:targetId/intents/:intentId/abandon",
+      "rejectIntent",
+      "/targets/:targetId/intents/:intentId/reject",
       {
         params: { targetId: Schema.String, intentId: Schema.String },
-        payload: IntentAbandonDraft,
+        payload: IntentRejectDraft,
         success: IntentView,
         error: [
           IntentNotFound,
@@ -2555,6 +2565,41 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
           TargetNotFound,
           TargetUnavailable,
         ],
+      },
+    ),
+    /**
+     * Suggest a worker… (H4f): adds a worker to the end of a proposed, open or claimed
+     * intent's chain, recorded in its history as suggested by you. A claimed intent's
+     * running attempt is not touched; the new worker runs when the chain reaches it.
+     */
+    HttpApiEndpoint.post(
+      "suggestWorker",
+      "/targets/:targetId/intents/:intentId/workers",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        payload: SuggestWorkerDraft,
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Resume in another worker… (H4g): starts a new attempt on an open intent from a stopped
+     * or uncertain attempt, as the chosen chain worker, with the "Next-worker handoff" brief
+     * and read-only access to the earlier attempts. The chain then carries on after it.
+     */
+    HttpApiEndpoint.post(
+      "resumeIntent",
+      "/targets/:targetId/intents/:intentId/resume",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        payload: ResumeIntentDraft,
+        success: RunStarted,
+        error: [RunRefused, TargetNotFound, TargetUnavailable],
       },
     ),
     /**
@@ -2576,8 +2621,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
-     * Reopens an intent a planner round closed (Closed by planner → open), as the operator.
-     * The closure stays on record.
+     * Reopens an intent, as the operator: a completed, rejected or planner-closed intent
+     * becomes `open` again (goal-loop slice 5a). Its history, its attempts and its earlier
+     * outcome stay on record.
      */
     HttpApiEndpoint.post(
       "reopenIntent",

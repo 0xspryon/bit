@@ -477,6 +477,43 @@ describe("a round's notes are the set it took when it started", () => {
   });
 });
 
+describe("the channel tools' lists accept null, and say so once", () => {
+  test("ask_operator, resolve_planner_note and send_planner_note name null once per list", async () => {
+    const schemas = async (url: string, bearer: string) => {
+      const response = await rpc(url, "tools/list", {}, bearer);
+      return (
+        (
+          response.body?.["result"] as
+            | {
+                tools?: Array<{
+                  name: string;
+                  inputSchema: {
+                    properties: Record<string, { anyOf?: unknown[] }>;
+                  };
+                }>;
+              }
+            | undefined
+        )?.tools ?? []
+      );
+    };
+    const planner = await schemas(urls.planner, seeded.roundToken);
+    const goal = await schemas(urls.goal, seeded.goalToken);
+    const nulls = (
+      tools: Awaited<ReturnType<typeof schemas>>,
+      tool: string,
+      field: string,
+    ) =>
+      (
+        tools.find((each) => each.name === tool)?.inputSchema.properties[field]
+          ?.anyOf ?? []
+      ).filter((branch) => JSON.stringify(branch) === '{"type":"null"}').length;
+    expect(nulls(planner, "ask_operator", "suggested_answers")).toBe(1);
+    expect(nulls(planner, "ask_operator", "intent_ids")).toBe(1);
+    expect(nulls(planner, "resolve_planner_note", "intent_ids")).toBe(1);
+    expect(nulls(goal, "send_planner_note", "intent_ids")).toBe(1);
+  });
+});
+
 describe("planner questions", () => {
   test("ask_operator records a question that holds nothing back", async () => {
     const asked = await main("ask_operator", {
@@ -508,11 +545,15 @@ describe("planner questions", () => {
   });
 
   test("a third question in one round is refused", async () => {
+    // null for both lists is accepted, as a model often sends it (slice 4b nits).
     const second = await main("ask_operator", {
       operation_id: "op-q2",
       question: "Are the v1 routes in scope?",
       why: "One draft targets v1.",
+      suggested_answers: null,
+      intent_ids: null,
     });
+    expect(second.isError).toBe(false);
     expect(second.data["asked_this_round"]).toBe(2);
     const third = await main("ask_operator", {
       operation_id: "op-q3",
@@ -622,6 +663,16 @@ describe("a retry after Reopen (fix 1, M3)", () => {
       answer: "Test account, confirmed again.",
     });
     expect(replay.data).toMatchObject({ state: "answered", replayed: true });
+    // The first operation, replayed now that the question was answered again, says so
+    // rather than that it is open again (slice 4b L5).
+    const stale = await goalAgent("answer_planner_question", {
+      operation_id: "op-a1",
+      question_id: first?.questionId,
+      answer: "Test account: workers may change it.",
+    });
+    expect(stale.data["reason"]).toBe("conflict");
+    expect(String(stale.data["detail"])).toContain("answered again");
+    expect(String(stale.data["detail"])).not.toContain("open again");
   });
 
   test("a replayed resolve reports the note's state as the row holds it", async () => {

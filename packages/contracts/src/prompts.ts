@@ -88,6 +88,8 @@ export const PromptBriefId = Schema.Literals([
   "challenger-stage",
   "worker-attempt",
   "answer-question",
+  "next-worker-handoff",
+  "handoff-summary-request",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 

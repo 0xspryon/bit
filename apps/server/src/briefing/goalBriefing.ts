@@ -50,9 +50,10 @@ import {
   type GoalBriefing,
   type GoalBriefingIntent,
   type Observation,
+  type RunningAttemptBrief,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import {
   PREPARATION_HEADING,
@@ -61,6 +62,8 @@ import {
   renderOpenQuestions,
 } from "./briefing";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
+import { WorkerActivity } from "../run/workerActivity";
+import { attemptPill, pillText } from "../run/workerChain";
 import { briefingTime, plannerNotesSection } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 
@@ -163,6 +166,9 @@ const briefingIntent = (
         },
       }
     : {}),
+  ...(intent.status === "rejected" && intent.rejection !== null
+    ? { rejectionReason: intent.rejection.reason }
+    : {}),
 });
 
 /**
@@ -236,6 +242,42 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     (a: Observation, b: Observation) => a.sequence - b.sequence,
   );
 
+  // The goal's attempts running now, as this process watches them (goal-loop slice 5a).
+  const watched = yield* Effect.serviceOption(WorkerActivity);
+  const activities = Option.isNone(watched)
+    ? []
+    : yield* watched.value.forGoal(goalId);
+  const steers =
+    activities.length === 0 ? [] : yield* store.attemptSteersForGoal(goalId);
+  const runningNow: RunningAttemptBrief[] = [];
+  for (const entry of activities) {
+    const row = yield* store.loadAttempt(entry.attemptId, goal.targetId);
+    if (row === undefined || row.status !== "running") continue;
+    runningNow.push({
+      attemptId: entry.attemptId,
+      intentId: entry.intentId,
+      question:
+        intents.find((intent) => intent.intentId === entry.intentId)
+          ?.question ?? "",
+      worker: pillText(attemptPill(row)),
+      startedAt: entry.startedAt,
+      toolCalls: entry.toolCalls,
+      observations: observations
+        .filter(
+          (observation) => observation.provenance.attemptId === entry.attemptId,
+        )
+        .map((observation) => ({
+          observationId: observation.observationId,
+          outcome: observation.outcome,
+          testedClaim: observation.testedClaim,
+        })),
+      lastActions: entry.lastActions,
+      steers: steers
+        .filter((steer) => steer.attemptId === entry.attemptId)
+        .map((steer) => ({ roundId: steer.roundId, message: steer.message })),
+    });
+  }
+
   const draft: GoalBriefing = {
     targetId: goal.targetId,
     goalId: goal.goalId,
@@ -253,6 +295,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     operatorQuestions,
     operatorNotes,
     notesSection,
+    ...(runningNow.length === 0 ? {} : { runningNow }),
   };
 
   const rendered = renderGoalBriefing(draft);
@@ -337,11 +380,12 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   }
 
   lines.push(``, ...renderIntents(briefing.intents));
-  lines.push(...renderNegatives(briefing));
+  lines.push(...renderCompleted(briefing));
   lines.push(...renderClosed(briefing.intents));
   lines.push(``, ...renderOpenQuestions(briefing.openQuestions));
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
+  lines.push(...renderRunningNow(briefing));
 
   return lines.join("\n");
 };
@@ -390,49 +434,108 @@ const renderOperatorNotes = (briefing: GoalBriefing): readonly string[] => {
 const INTENT_STATUS_NOTES: Readonly<
   Record<GoalBriefingIntent["status"], string>
 > = {
-  proposed: "suggested and not yet accepted",
-  open: "nothing is working it; a run may claim it",
-  claimed: "a run holds it right now",
-  answered: "an attempt succeeded and left at least one observation under it",
-  abandoned: "an operator dropped it",
+  proposed: "promoted and waiting for the operator's approval",
+  open: "nothing is working it; the operator may run it",
+  claimed: "its workers are running it now, one after another",
+  completed_positive:
+    "completed: at least one observation supports its thesis under the conditions tested",
+  completed_inconclusive:
+    "completed: its workers ran out without a positive or a clear negative",
+  completed_negative:
+    "completed: its thesis was not supported under the conditions tested (which is not 'safe')",
   closed_by_planner:
     "a planner round closed it citing attempts already in the graph; not a test result",
+  rejected: "the operator decided it must not be tested; not a test result",
+};
+
+const OUTCOME_LABEL: Readonly<Record<string, string>> = {
+  completed_positive: "Positive",
+  completed_inconclusive: "Inconclusive",
+  completed_negative: "Negative",
 };
 
 /**
- * The answered intents whose every observation came out negative (goal-loop slice 4a, H5's
- * "Completed · Negative"): the claim tested was not supported under the cases that ran.
- * Absent when there are none, so a goal without any reads exactly as before.
+ * The completed intents and their outcomes (goal-loop slice 5a, H4d): each derived from its
+ * observations, and each speaking only to its thesis under the conditions tested. Absent when
+ * none is completed.
  */
-const renderNegatives = (briefing: GoalBriefing): readonly string[] => {
-  const negatives = briefing.intents.flatMap((intent) => {
-    if (intent.status !== "answered") return [];
+const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
+  const completed = briefing.intents.filter(
+    (intent) => OUTCOME_LABEL[intent.status] !== undefined,
+  );
+  if (completed.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Completed intents (${String(completed.length)})`,
+    ``,
+    `Each outcome is derived from the intent's own observations and speaks to its thesis`,
+    `under the conditions tested, never more. Negative is not 'safe' or 'not vulnerable':`,
+    `it means the thesis was not supported under those conditions.`,
+  ];
+  completed.forEach((intent, index) => {
     const under = briefing.observations.filter(
       (observation) => observation.provenance.intentId === intent.intentId,
     );
-    if (
-      under.length === 0 ||
-      !under.every((observation) => observation.outcome === "negative")
-    )
-      return [];
-    return [{ intent, under }];
-  });
-  if (negatives.length === 0) return [];
-  const lines: string[] = [
-    ``,
-    `## Completed · Negative (${String(negatives.length)})`,
-    ``,
-    `Intents whose every observation came out negative. Negative is not 'safe': each speaks`,
-    `to its own tested claim under the cases that were run.`,
-  ];
-  negatives.forEach(({ intent, under }, index) => {
+    const conditions = [
+      ...new Set(
+        under.map((observation) =>
+          observation._tag === "caseBased"
+            ? observation.setup
+            : `${observation.conditions.endpoint} · ${observation.conditions.account}`,
+        ),
+      ),
+    ];
     lines.push(
       ``,
-      `${String(index + 1)}. ${intent.question} (${intent.intentId})`,
-      `   Proven wrong under: ${under.map((observation) => `${observation.testedClaim} (${observation.observationId})`).join("; ")}`,
+      `${String(index + 1)}. Completed · ${OUTCOME_LABEL[intent.status] ?? intent.status} — ${intent.question} (${intent.intentId})`,
+      `   Conditions tested: ${conditions.length === 0 ? "none recorded" : conditions.join("; ")}`,
+      `   Observations: ${under.map((observation) => `${observation.observationId} (${observation.outcome})`).join(", ") || "none"}`,
     );
   });
   return lines;
+};
+
+/**
+ * The goal's worker attempts running now (goal-loop slice 5a, decision 4): what the main
+ * agent may steer with `steer_attempt`, once per attempt per round. Absent when none runs.
+ */
+const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
+  const running = briefing.runningNow ?? [];
+  if (running.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Running now (${String(running.length)})`,
+    ``,
+    `Worker attempts of this goal running while you plan. You may steer one with`,
+    `steer_attempt(attempt_id, message) — once per attempt in this round, and sparingly.`,
+    `You cannot stop a worker; only the operator can. read_attempt reads one in detail.`,
+  ];
+  running.forEach((attempt, index) => {
+    const minutes = Math.max(
+      0,
+      Math.round((briefingNow() - attempt.startedAt) / 60_000),
+    );
+    lines.push(
+      ``,
+      `${String(index + 1)}. attempt_id: ${attempt.attemptId} · intent ${attempt.intentId}`,
+      `   ${attempt.question}`,
+      `   Worker: ${attempt.worker} · running ${String(minutes)} min · ${String(attempt.toolCalls)} tool call(s)`,
+      `   Recorded so far: ${attempt.observations.length === 0 ? "nothing" : attempt.observations.map((observation) => `${observation.observationId} (${observation.outcome}): ${observation.testedClaim}`).join("; ")}`,
+      `   Last actions: ${attempt.lastActions.length === 0 ? "none seen yet" : ""}`,
+      ...attempt.lastActions.map((action) => `     - ${action}`),
+      `   Steers it already got: ${attempt.steers.length === 0 ? "none" : ""}`,
+      ...attempt.steers.map(
+        (steer) => `     - round ${steer.roundId}: ${steer.message}`,
+      ),
+    );
+  });
+  return lines;
+};
+
+/** The clock "Running now" measures against; a seam for the tests. */
+let briefingNow = (): number => Date.now();
+export const setBriefingClock = (now: () => number): void => {
+  briefingNow = now;
 };
 
 /**
@@ -488,9 +591,9 @@ const renderIntents = (
     `## Intents already under this goal (${String(intents.length)})`,
     ``,
     `Every direction that has already been created here, oldest first, including the ones`,
-    `that are finished or were dropped. A terminal status is not a settled question: an`,
-    `\`answered\` intent is one whose attempt succeeded and recorded something, and whether`,
-    `that something answers it is a judgement nothing in this system makes.`,
+    `that are completed or were rejected. A completed outcome speaks to the intent's thesis`,
+    `under the conditions tested and nothing wider; a rejected or planner-closed intent is`,
+    `not a test result at all.`,
   ];
   for (const intent of intents) {
     lines.push(
@@ -499,6 +602,9 @@ const renderIntents = (
       `  ${intent.question}`,
       `  anchored to: ${intent.anchoredTo.length === 0 ? "nothing (a top-level direction)" : intent.anchoredTo.join(", ")}`,
       `  addresses: ${intent.addressesDimension ?? "no recorded dimension"}`,
+      ...(intent.rejectionReason === undefined
+        ? []
+        : [`  rejected by the operator: ${intent.rejectionReason}`]),
     );
   }
   return lines;

@@ -87,7 +87,10 @@
 import {
   RunRefused,
   bitMcpServerName,
+  deriveIntentOutcome,
+  type IntentOutcomeStatus,
   type ModelOptionSelection,
+  type ObservationOutcome,
   type RunStarted,
   type RunningAttempt,
   type RunStopped,
@@ -102,12 +105,25 @@ import {
   Layer,
   Option,
   Redacted,
+  Semaphore,
   Stream,
   type Duration,
 } from "effect";
 
-import { AgentHarness, type TerminalOutcome } from "../harness/agentHarness";
-import { resolveSessionModelOptions } from "../harness/modelOptions";
+import {
+  AgentHarness,
+  lastAssistantText,
+  oneLine,
+  toolInputLine,
+  type MessageEntry,
+  type SessionRef,
+  type TerminalOutcome,
+} from "../harness/agentHarness";
+import { derivedMessageId } from "../harness/messageId";
+import {
+  resolveSessionModelOptions,
+  thinkingOptions,
+} from "../harness/modelOptions";
 import {
   HarnessResolver,
   type HarnessNotReady,
@@ -118,15 +134,43 @@ import { McpCredentials } from "../mcp/credentials";
 import * as identifier from "../persistence/identifier";
 import {
   operatorScope,
+  type AttemptRow,
   type AttemptTerminalStatus,
+  type ClaimMode,
   type ClaimResult,
   type ObservationStore,
+  type StoredIntent,
   type StoredIntentSuggestion,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
-import { renderScopeBlock, workerAttemptMessage } from "@bit/prompts";
+import type { HandoffRecord } from "../persistence/workerChainStore";
+import {
+  attemptSteerMessage,
+  handoffMessage,
+  renderScopeBlock,
+  summaryRequestMessage,
+  workerAttemptMessage,
+  type HandoffAttemptOutcome,
+} from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
+import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
+import {
+  AttemptSteerRefused,
+  type AttemptSteerInput,
+  type AttemptSteered,
+} from "./steering";
+
+export {
+  AttemptSteerRefused,
+  type AttemptSteerInput,
+  type AttemptSteered,
+} from "./steering";
+import {
+  effectiveChain,
+  handoffOutcomeOf,
+  lastRequestsOf,
+} from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
   renderEnd,
@@ -454,6 +498,13 @@ interface Dispatch extends RunInput {
    */
   readonly task: string;
   readonly fallback: HarnessChoice["fallback"];
+  /** Its place in the intent's worker chain (goal-loop slice 5a). */
+  readonly chain: {
+    readonly run: number;
+    readonly index: number;
+    readonly worker: string;
+    readonly resumedFrom: string | null;
+  };
 }
 
 /**
@@ -479,6 +530,32 @@ const SETTLEMENT_MEMORY = 64;
  */
 interface Supervised extends RunningAttempt {
   readonly workspace: string;
+  readonly title: string;
+  readonly goalId: string;
+  /** The harness this attempt runs on, for a steer into its session. */
+  readonly harness: AgentHarness["Service"];
+  /**
+   * Serialises a steer against the end of the run (goal-loop slice 5a): a steer is
+   * delivered only while the run is still waiting on its session, and the run does not
+   * settle while one is being delivered.
+   */
+  readonly lock: Semaphore.Semaphore;
+  /** Set under {@link lock} once the run stops waiting: a steer after it is refused. */
+  ending: boolean;
+  /** Set under {@link lock} when a steer was delivered: the run waits for its turn too. */
+  steered: boolean;
+  /**
+   * Set by Stop worker… once the turn is over and its handoff summary is being taken (fix 1,
+   * H1): the interrupted handoff records the summary as missing ("stopped by the operator")
+   * and the chain pauses, rather than leaving the chain to the next start's sweep.
+   */
+  handoffStopped: boolean;
+  /**
+   * Stop worker… was asked for, at any point (fix 2, L-2). The chain step reads it before it
+   * asks for a summary, while it waits for one, and before it starts the next worker: a stop
+   * that lands just after a turn ends, when the step runs to its end, must still pause it.
+   */
+  stopRequested: boolean;
 }
 
 /**
@@ -506,6 +583,22 @@ export interface ContinueAttemptInput {
    * continuation, because a continuation with no summary is better than no continuation.
    */
   readonly note: string;
+}
+
+/** Where a target's workers run, and the title their sessions carry. */
+export interface Placement {
+  readonly workspace: string;
+  readonly title: string;
+}
+
+/** What Resume in another worker… needs (goal-loop slice 5a). */
+export interface ResumeInput extends Placement {
+  readonly targetId: string;
+  readonly intentId: string;
+  /** The settled attempt the new one continues from: stopped, uncertain or failed. */
+  readonly fromAttemptId: string;
+  /** Which of the intent's chain workers runs it, 0-based. */
+  readonly workerIndex: number;
 }
 
 export class RunSupervisor extends Context.Service<
@@ -550,9 +643,42 @@ export class RunSupervisor extends Context.Service<
      * left `running` by a dead process has no fiber to interrupt, and the thing that
      * settles it is the startup sweep, not this.
      */
-    readonly stop: (attemptId: string) => Effect.Effect<RunStopped, RunRefused>;
+    readonly stop: (
+      attemptId: string,
+      /**
+       * Stop worker…'s optional reason (goal-loop slice 5a). Recorded on the attempt before
+       * it is interrupted, so it reads "Stopped by you" and its chain does not advance: the
+       * intent goes back to open and offers Resume in another worker….
+       */
+      reason?: string | undefined,
+    ) => Effect.Effect<RunStopped, RunRefused>;
     /** The attempts this process is supervising right now, from the fiber map itself. */
     readonly running: Effect.Effect<readonly RunningAttempt[]>;
+    /**
+     * Resume in another worker… (goal-loop slice 5a, H4g): an open intent, a settled
+     * attempt of it to continue from, and the chain worker that runs next. The new attempt
+     * gets the "Next-worker handoff" brief about `fromAttemptId` and read-only access to the
+     * intent's attempts; the chain carries on after it.
+     */
+    readonly resume: (
+      input: ResumeInput,
+    ) => Effect.Effect<RunStarted, RunRefused>;
+    /**
+     * A steer from a planner round's main agent into a running attempt of its own goal
+     * (goal-loop slice 5a, decision 4): delivered with the harness's mid-run steer, then
+     * recorded — never the other way round. One per attempt per round.
+     */
+    readonly steer: (
+      input: AttemptSteerInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+    /**
+     * The startup half of "the chain survives a restart": every intent whose chain is
+     * waiting on a settled attempt is driven on from its stored position. Each target comes
+     * with its workspace and the sessions' title.
+     */
+    readonly resumeChains: (
+      targets: readonly ({ readonly targetId: string } & Placement)[],
+    ) => Effect.Effect<number>;
   }
 >()("bit/run/RunSupervisor") {
   /**
@@ -596,6 +722,8 @@ export class RunSupervisor extends Context.Service<
    */
   static readonly layerWith = (options: {
     readonly askTimeout: Duration.Input;
+    /** How long a finishing worker gets to write its handoff summary. */
+    readonly summaryTimeout?: Duration.Input | undefined;
   }): Layer.Layer<
     RunSupervisor,
     never,
@@ -649,6 +777,21 @@ export class RunSupervisor extends Context.Service<
           }),
         ),
       running: Effect.succeed([]),
+      resume: (input) =>
+        Effect.fail(
+          new RunRefused({
+            reason: "no_harness",
+            detail: `this server has no agent harness, so intent ${input.intentId} cannot be resumed in another worker here`,
+          }),
+        ),
+      steer: (input) =>
+        Effect.fail(
+          new AttemptSteerRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      resumeChains: () => Effect.succeed(0),
     }),
   );
 }
@@ -746,8 +889,10 @@ const refuse = (error: {
 
 const make = Effect.fnUntraced(function* (options?: {
   readonly askTimeout?: Duration.Input | undefined;
+  readonly summaryTimeout?: Duration.Input | undefined;
 }) {
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
+  const summaryTimeout = options?.summaryTimeout ?? HANDOFF_SUMMARY_TIMEOUT;
   /**
    * The only thing in this file that knows there is more than one harness.
    *
@@ -761,6 +906,12 @@ const make = Effect.fnUntraced(function* (options?: {
   const credentials = yield* McpCredentials;
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
+  // The process's shared registry when one is provided (the round briefing reads it), else
+  // one of its own: a supervisor in a test needs nobody to read it.
+  const activity = Option.getOrElse(
+    yield* Effect.serviceOption(WorkerActivity),
+    makeWorkerActivity,
+  );
 
   /**
    * One entry per running attempt, owned by this layer's scope.
@@ -788,6 +939,43 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
+  /**
+   * Every attempt whose supervisor is forked, from its first moment to its last (fix 3, F1):
+   * Stop worker… on one still starting, before it is in {@link supervised}, says whose it
+   * was rather than answering for nothing.
+   */
+  const startingRuns = new Map<string, { readonly targetId: string }>();
+  /**
+   * One lock per intent, so its chain steps never overlap: the step that follows a
+   * settlement (in the attempt's own fiber) and the startup sweep's.
+   */
+  const chainLocks = new Map<string, Semaphore.Semaphore>();
+  const chainLock = (intentId: string): Semaphore.Semaphore => {
+    const held = chainLocks.get(intentId);
+    if (held !== undefined) return held;
+    const made = Semaphore.makeUnsafe(1);
+    chainLocks.set(intentId, made);
+    return made;
+  };
+  /**
+   * Set once this layer's scope starts closing — this finalizer is added after both fiber
+   * maps, so it runs before they are torn down. A run settled by a shutdown does not drive
+   * its chain on: the startup sweep does, from the stored position.
+   */
+  let closing = false;
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      closing = true;
+    }),
+  );
+  /**
+   * Each attempt's session as `createSession` handed it out, kept until the session is
+   * ended: a harness ends only a `SessionRef` it recognises by identity.
+   */
+  const sessionRefs = new Map<
+    string,
+    { readonly ref: SessionRef; readonly harness: AgentHarness["Service"] }
+  >();
   /**
    * The engagement folders runs are in flight in, so a second one can be refused.
    *
@@ -850,10 +1038,18 @@ const make = Effect.fnUntraced(function* (options?: {
   const workspaceClaim = (
     workspace: string,
     claim: { readonly attemptId: string; readonly targetId: string },
+    /**
+     * The chain attempt handing the folder on to its next worker (fix 1, H1): the claim
+     * passes from it to the new attempt without the folder ever being free in between.
+     */
+    inheritFrom?: string | undefined,
   ): Effect.Effect<RunRefused | undefined> =>
     Effect.sync(() => {
       const held = claimedWorkspaces.get(workspace);
-      if (held !== undefined) {
+      if (
+        held !== undefined &&
+        (inheritFrom === undefined || held.attemptId !== inheritFrom)
+      ) {
         return new RunRefused({
           reason: "workspace_busy",
           detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: OpenCode registers its MCP endpoint per folder, so a second worker there could record an observation under the wrong attempt. Stop that run, or wait for it to settle, and start this one after.`,
@@ -899,73 +1095,6 @@ const make = Effect.fnUntraced(function* (options?: {
       settlements.delete(oldest);
     }
   };
-
-  /**
-   * Gives an intent back that a run claimed and never used. Idempotent, and it cannot free
-   * a claim that is not ours: the store only releases an intent still claimed by *this*
-   * attempt.
-   *
-   * A failure is logged and swallowed. This runs on refusal paths and in finalizers, where
-   * raising a second error would hide the first, and the worst case of failing to release
-   * is an intent that reads `claimed` by an attempt that is not running — visible, and
-   * cleared by the next restart's sweep only if an attempt row exists, so it is logged at
-   * error level rather than quietly dropped.
-   */
-  const giveBack = (
-    targetId: string,
-    intentId: string,
-    attemptId: string,
-  ): Effect.Effect<void> =>
-    Effect.scoped(
-      Effect.flatMap(stores.open(targetId), (store) =>
-        // Any word but `succeeded`: a run that did not finish can only return the intent
-        // to `open`, never answer it.
-        store.releaseIntent(intentId, "refused", attemptId),
-      ),
-    ).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logError("could not release a claimed intent", {
-          targetId,
-          intentId,
-          attemptId,
-          cause,
-        }),
-      ),
-    );
-
-  /**
-   * Gives the claim back unless an attempt row exists to carry it.
-   *
-   * Once the attempt row is written, its settlement — the supervisor's, or the startup
-   * sweep's if the process dies — releases the intent in the same transaction, and
-   * releasing it here as well would free it while an attempt the record says is `running`
-   * still exists. So this acts only for a start that never wrote the row.
-   */
-  const releaseUnstarted = (
-    targetId: string,
-    ids: { readonly intentId: string; readonly attemptId: string },
-  ): Effect.Effect<void> =>
-    Effect.scoped(
-      Effect.flatMap(stores.open(targetId), (store) =>
-        store.loadAttempt(ids.attemptId, targetId),
-      ),
-    ).pipe(
-      Effect.flatMap((row) =>
-        row === undefined
-          ? giveBack(targetId, ids.intentId, ids.attemptId)
-          : Effect.void,
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logError(
-          "could not check whether a started run left an attempt",
-          {
-            targetId,
-            attemptId: ids.attemptId,
-            cause,
-          },
-        ),
-      ),
-    );
 
   /**
    * The start half: everything up to, but not including, the prompt.
@@ -1081,6 +1210,8 @@ const make = Effect.fnUntraced(function* (options?: {
             // row stores as NULL.
             modelOptions: modelOptions ?? null,
             harnessSessionId,
+            // Its place in the intent's worker chain (goal-loop slice 5a).
+            chain: input.chain,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1103,6 +1234,14 @@ const make = Effect.fnUntraced(function* (options?: {
       model,
       directory: input.workspace,
       sessionId: harnessSessionId,
+      /*
+       * A worker session stays open after its turn (goal-loop slice 5a): when the attempt
+       * ends without a positive result, the chain asks the same session for its handoff
+       * summary, and on Claude Code a single-turn session's query is closed by then. The
+       * chain ends the session once the summary is taken, and again for every attempt of
+       * the intent when it reaches its outcome (`endAttemptSession`).
+       */
+      multiTurn: true,
       // Absent rather than `[]` when nothing was explicitly chosen, so the harness
       // applies its own default instead of being pinned to today's answer.
       ...(modelOptions === undefined ? {} : { options: modelOptions }),
@@ -1114,6 +1253,11 @@ const make = Effect.fnUntraced(function* (options?: {
       );
       yield* store.bindSessionToAttempt(ids.attemptId, session.id);
     }
+    // Kept from here on, so a start that ends before it is supervised still ends the session
+    // it opened (fix 3, F1), and the chain can end it properly later: a harness recognises
+    // its own `SessionRef`s by identity, so a ref rebuilt from the id is one it did not
+    // hand out.
+    sessionRefs.set(ids.attemptId, { ref: session, harness });
 
     const credential = yield* credentials.issue({
       // A worker attempt, said rather than implied: the credential registry takes a
@@ -1179,30 +1323,9 @@ const make = Effect.fnUntraced(function* (options?: {
    * Publishes one session's narration until it is interrupted or the stream dies.
    *
    * Runs as a child fiber of the supervisor for its whole life, and is **not** what
-   * decides the outcome. It records any terminal `session.execution.*` it sees into
-   * `report.narrated`, which {@link settlementFor} ranks second behind `session.get`.
-   *
-   * **Why this is not also the settlement signal.** `event.subscribe()` is live-only, so
-   * there is a window between the subscription being asked for and it being established
-   * on the wire. Taking settlement from this stream would mean a run whose terminal event
-   * landed in that window had no terminal event at all — and because the stream does not
-   * end when a session settles, the supervisor would not finish either: a hang rather than
-   * a wrong answer, which is worse. `waitForIdle` has no such window: it is a request the
-   * harness answers when the session stops running. So the stream narrates and the wait
-   * says when it is over, and both of them are read before anything is concluded.
-   *
-   * A failure here is logged and nothing more. The stream breaking is not an outcome —
-   * the probe that chose this stream saw it die with an `ECONNRESET` at teardown — and
-   * the supervisor that outlives it still settles from the wait and from `session.get`.
-   *
-   * **In practice the narrated outcome usually loses a race, and that is fine.** The
-   * harness answers `waitForIdle` and emits `session.execution.succeeded` at about the
-   * same moment, and the wait returning is what stops this fiber — so against a live
-   * server `report.narrated` was typically still empty at settlement, and every run
-   * settled from `session.get`, which answers reliably for a finished session. This is a
-   * backstop for the case where `session.get` cannot be asked at all, not the usual path.
-   * Widening the race with a grace period here would be a timer deciding an outcome,
-   * which is the thing DECISIONS.md §5 rules out.
+   * decides the outcome: a stream ending is not an outcome (DECISIONS.md §15). It also counts
+   * the attempt's tool calls and keeps its last few, for the round briefing's "Running now"
+   * (goal-loop slice 5a, {@link WorkerActivity}).
    */
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
@@ -1214,7 +1337,6 @@ const make = Effect.fnUntraced(function* (options?: {
     const outcome = yield* Effect.result(
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
-          // A block delta stays off the bus: see `narratesOnSharedBus`.
           narratesOnSharedBus(entry)
             ? narrations.publish({
                 targetId,
@@ -1223,8 +1345,14 @@ const make = Effect.fnUntraced(function* (options?: {
                 entry,
               })
             : Effect.void,
-          Effect.sync(() => {
+          Effect.suspend(() => {
             if (entry.outcome !== undefined) report.narrated = entry.outcome;
+            return entry.detail._tag === "toolCall"
+              ? activity.toolCall(
+                  attemptId,
+                  `${entry.detail.tool ?? "tool"}: ${toolInputLine(entry.detail.input, 160)}`,
+                )
+              : Effect.void;
           }),
         ),
       ),
@@ -1242,23 +1370,11 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 
   /**
-   * Reconcile, settle, revoke — in that order, and the order is load-bearing.
+   * Settles one attempt from the harness's own answer, and revokes its authority.
    *
-   * The harness is asked **before** the transaction opens, because `settleAttempt` takes
-   * SQLite's single write lock and an HTTP round trip inside it would hold that lock for
-   * the length of someone else's network. `recovery/reconcile.ts` states the same rule
-   * for the same reason.
-   *
-   * Authority is revoked **after** the status has moved. Revoking first would open a
-   * window where the credential is gone but the row still says the attempt may write,
-   * which is the wrong way round: a worker refused with `unauthorized` when the row still
-   * says `running` is a worker that cannot tell a settled attempt from a broken server.
-   *
-   * `settleAttempt` and not `recordRecovery`, deliberately. `recordRecovery` writes an
-   * `attempt_recoveries` row, and that table answers "which attempts needed reconciling
-   * after a process died". A live supervisor settling the attempt it has been watching all
-   * along is not recovery, and filing it as recovery would make that table over-report
-   * every clean run.
+   * Asks the harness, bounded by {@link askTimeout}, then writes the status
+   * {@link settlementFor} decides. A settlement that cannot be written is left for the
+   * startup sweep, and the grant is revoked either way.
    */
   const settle = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
@@ -1270,21 +1386,9 @@ const make = Effect.fnUntraced(function* (options?: {
     },
   ) {
     const harness = yield* AgentHarness;
-    // Best effort, bounded, and outside any transaction. A failure here is not an
-    // outcome; it just means the harness's own view is unavailable, which
-    // `settlementFor` reads as "no answer" and resolves from the narration, or to
-    // `uncertain`. The bound is why a shutdown cannot wedge on a dying harness; see
-    // {@link SETTLEMENT_ASK_TIMEOUT}.
     const asked = yield* Effect.result(
-      // The bound holds here even though this runs inside a scope finalizer, which is an
-      // uninterruptible region: `Effect.timeout` still cuts the call short. That was
-      // checked rather than assumed — removing the bound makes
-      // "a harness that will not answer during shutdown" hang, which is the point of
-      // that test.
       Effect.timeout(harness.sessionStatus(input.harnessSessionId), askTimeout),
     );
-    // Named `harnessSaid` rather than `harness`, which is the service: what the harness
-    // *said* and the harness itself are different things and the shadowing read badly.
     const harnessSaid =
       asked._tag === "Success" ? asked.success.outcome : undefined;
     const status = settlementFor({
@@ -1299,9 +1403,6 @@ const make = Effect.fnUntraced(function* (options?: {
     const grants = yield* credentials.revokeAttempt(input.attemptId);
 
     if (settlement._tag === "Failure") {
-      // The row could not be written, so the attempt is left `running` with its authority
-      // revoked in memory only. That is exactly the state the startup sweep exists for,
-      // and saying so here is the difference between a gap and a known handover.
       yield* Effect.logError(
         "a run could not be settled; its row is left for the startup sweep to reconcile",
         {
@@ -1325,26 +1426,358 @@ const make = Effect.fnUntraced(function* (options?: {
     return { status, grants };
   });
 
+  /* ── Ending sessions properly (goal-loop slice 5a) ─────────────────────── */
+
   /**
-   * One supervised run, start to settlement, as the fiber sees it.
-   *
-   * `Effect.scoped` around the whole body is what makes the credential's lifetime the
-   * run's: `credentials.issue` registers its revocation in this scope, and the borrowed
-   * target store is returned when it closes.
-   *
-   * `Effect.addFinalizer` rather than a step at the end of the happy path. Finalizers run
-   * on every exit — success, failure, and the interruption that {@link RunSupervisor.stop}
-   * causes — and they run uninterruptibly, so a stop cannot interrupt the settlement it
-   * asked for. `ending` is a mutable local because the finalizer has to see what the drain
-   * concluded, and the drain may never have run.
-   *
-   * **`resolved` is where the one harness comes in, and it comes in once.**
-   * `Effect.provideService` at the bottom hands this run's instance to the whole body, so
-   * every step below reads `AgentHarness` from context exactly as it did when a process
-   * drove one — the resolution happened in {@link start}, before a workspace was claimed,
-   * and nothing here can ask for a different one. That is what "a resolver in front of
-   * `AgentHarness`" means in code: the requirement did not widen, the provider moved.
+   * Ends one attempt's session, so that nothing of it runs on: the opening this process
+   * holds is ended through its own `SessionRef`; a session this process does not hold (a
+   * restart) is interrupted and ended by id, which OpenCode honours and Claude Code answers
+   * with nothing to do (no CLI of it runs here). Never fails: what it managed is logged.
    */
+  const endAttemptSession = Effect.fnUntraced(function* (row: {
+    readonly id: string;
+    readonly harness_session_id: string | null;
+    readonly harness_instance_id: string | null;
+  }) {
+    const held = sessionRefs.get(row.id);
+    if (held !== undefined) {
+      sessionRefs.delete(row.id);
+      const ended = yield* Effect.result(
+        Effect.timeout(held.harness.endSession(held.ref), askTimeout),
+      );
+      if (ended._tag === "Failure") {
+        yield* Effect.logWarning(
+          "a worker session could not be ended; its authority is revoked either way",
+          { attemptId: row.id, detail: String(ended.failure) },
+        );
+      }
+      return;
+    }
+    if (row.harness_session_id === null) return;
+    const resolved = yield* Effect.result(
+      resolver.resolve(row.harness_instance_id ?? undefined),
+    );
+    if (
+      resolved._tag === "Failure" ||
+      (row.harness_instance_id !== null &&
+        resolved.success.instance.instanceId !== row.harness_instance_id)
+    ) {
+      return;
+    }
+    const harness = resolved.success.harness;
+    yield* Effect.result(
+      Effect.timeout(
+        harness.interruptSession(row.harness_session_id),
+        askTimeout,
+      ),
+    );
+    yield* Effect.result(
+      Effect.timeout(
+        harness.endSession({ id: row.harness_session_id }),
+        askTimeout,
+      ),
+    );
+  });
+
+  /**
+   * Ends every worker session of an intent and revokes every credential of its attempts:
+   * what reaching an outcome does (goal-loop slice 5a). A running attempt is left to its own
+   * supervisor — an outcome is only reached once its chain's last attempt has settled.
+   */
+  const endIntentSessions = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intentId: string,
+  ) {
+    const attempts = yield* Effect.orElseSucceed(
+      store.attemptsForIntent(intentId),
+      () => [] as readonly AttemptRow[],
+    );
+    for (const attempt of attempts) {
+      if (attempt.status === "running") continue;
+      yield* endAttemptSession(attempt);
+      yield* credentials.revokeAttempt(attempt.id);
+    }
+  });
+
+  /* ── The handoff (goal-loop slice 5a) ─────────────────────────────────── */
+
+  /**
+   * Asks the finishing worker, in its own session, for a handoff summary with the
+   * "Handoff summary request" brief, and answers what became of it. Never fails: a session
+   * that is gone, a refusal or a timeout is a `missing` summary with its reason, and the
+   * next worker reads the attempt itself.
+   */
+  const requestSummary = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    targetId: string,
+    attempt: AttemptRow,
+    attemptNumber: number,
+    stopRequested: () => boolean = () => false,
+  ): Effect.fn.Return<HandoffRecord> {
+    const held = sessionRefs.get(attempt.id);
+    const sessionId = attempt.harness_session_id;
+    if (held === undefined || sessionId === null) {
+      return {
+        state: "missing",
+        summary: null,
+        reason:
+          "its session is no longer open here: the server restarted after the attempt ended",
+      };
+    }
+    const template = yield* Effect.result(
+      briefText(store, targetId, "handoff-summary-request"),
+    );
+    if (template._tag === "Failure") {
+      return {
+        state: "missing",
+        summary: null,
+        reason: `the Handoff summary request brief could not be read: ${template.failure.message}`,
+      };
+    }
+    const prompted = yield* Effect.result(
+      Effect.timeout(
+        held.harness.prompt(
+          sessionId,
+          summaryRequestMessage(template.success, { attemptNumber }),
+          {
+            _tag: "steer",
+            urgency: "queued",
+            messageId: derivedMessageId(`${attempt.id}/handoff`, "summary"),
+          },
+        ),
+        askTimeout,
+      ),
+    );
+    if (prompted._tag === "Failure") {
+      return {
+        state: "missing",
+        summary: null,
+        reason: `the harness refused the summary request: ${prompted.failure.message}`,
+      };
+    }
+    // The summary turn is narrated like the attempt's own (fix 1, H1): it is watched, not
+    // run in the dark.
+    const narrator = yield* Effect.forkChild(
+      narrateSession(attempt.target_id, attempt.id, sessionId, {
+        narrated: undefined,
+      }).pipe(Effect.provideService(AgentHarness, held.harness)),
+    );
+    // Watched for the operator's stop as well (fix 2, L-2): a Stop never waits out a summary,
+    // even where this step runs to its end.
+    const stopped = Effect.gen(function* () {
+      while (!stopRequested()) yield* Effect.sleep("100 millis");
+      return "stopped" as const;
+    });
+    const waited = yield* Effect.result(
+      Effect.raceFirst(
+        Effect.timeout(held.harness.waitForIdle(sessionId), summaryTimeout),
+        stopped,
+      ),
+    ).pipe(Effect.ensuring(Fiber.interrupt(narrator)));
+    if (waited._tag === "Success" && waited.success === "stopped") {
+      yield* Effect.result(
+        Effect.timeout(held.harness.interruptSession(sessionId), askTimeout),
+      );
+      return {
+        state: "missing",
+        summary: null,
+        reason: "stopped by the operator while it wrote it",
+      };
+    }
+    if (waited._tag === "Failure") {
+      yield* Effect.result(
+        Effect.timeout(held.harness.interruptSession(sessionId), askTimeout),
+      );
+      return {
+        state: "missing",
+        summary: null,
+        reason:
+          waited.failure._tag === "TimeoutError"
+            ? "the worker did not write it in time"
+            : `the wait for it lost its answer: ${waited.failure.message}`,
+      };
+    }
+    const read = yield* Effect.result(
+      Effect.timeout(held.harness.messages(sessionId), askTimeout),
+    );
+    if (read._tag === "Failure") {
+      return {
+        state: "missing",
+        summary: null,
+        reason: `its session could not be read back: ${read.failure.message}`,
+      };
+    }
+    const summary = summaryAfterRequest(read.success);
+    return summary === ""
+      ? {
+          state: "missing",
+          summary: null,
+          reason: "the worker answered the request with nothing",
+        }
+      : { state: "stored", summary, reason: null };
+  });
+
+  /** An attempt's last requests, read from its transcript; empty when it cannot be read. */
+  const lastRequestsFor = Effect.fnUntraced(function* (attempt: AttemptRow) {
+    const entries = yield* readMessages(attempt);
+    return entries === undefined ? "" : lastRequestsOf(entries);
+  });
+
+  /** An attempt's messages from its harness, or `undefined` when they cannot be read. */
+  const readMessages = Effect.fnUntraced(function* (attempt: {
+    readonly id: string;
+    readonly harness_session_id: string | null;
+    readonly harness_instance_id: string | null;
+  }) {
+    const sessionId = attempt.harness_session_id;
+    if (sessionId === null) return undefined;
+    const held = sessionRefs.get(attempt.id);
+    const harness =
+      held?.harness ??
+      (yield* Effect.result(
+        resolver.resolve(attempt.harness_instance_id ?? undefined),
+      ).pipe(
+        Effect.map((resolved) =>
+          resolved._tag === "Success" ? resolved.success.harness : undefined,
+        ),
+      ));
+    if (harness === undefined) return undefined;
+    const read = yield* Effect.result(
+      Effect.timeout(harness.messages(sessionId), askTimeout),
+    );
+    return read._tag === "Success" ? read.success : undefined;
+  });
+
+  /** What the next worker's brief says about the attempt before it. */
+  const handoffFrom = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    attempt: AttemptRow,
+  ) {
+    const attempts = yield* Effect.orElseSucceed(
+      store.attemptsForIntent(intent.intentId),
+      () => [] as readonly AttemptRow[],
+    );
+    const number =
+      attempts.findIndex((candidate) => candidate.id === attempt.id) + 1;
+    const outcomes = yield* Effect.orElseSucceed(
+      store.attemptOutcomes(attempt.id),
+      () => [] as readonly string[],
+    );
+    const lastRequests = yield* lastRequestsFor(attempt);
+    return {
+      attemptId: attempt.id,
+      attemptNumber: number === 0 ? attempts.length : number,
+      outcome: handoffOutcomeOf(attempt, outcomes),
+      summary: attempt.handoff_summary ?? undefined,
+      summaryMissing:
+        attempt.handoff_summary === null
+          ? (attempt.handoff_reason ?? "none was written")
+          : undefined,
+      lastRequests,
+    } satisfies HandoffSource;
+  });
+
+  /**
+   * A start that failed after its folder was claimed (fix 2, M-1): the folder goes back,
+   * and an attempt row it wrote is settled `failed` with why it could not start, its grants
+   * revoked — never left `running` for nothing to supervise. Runs before the start is
+   * answered, so the caller (the operator, or the chain) reads a settled row.
+   */
+  const abandonUnstarted = (
+    input: Dispatch,
+    ids: { readonly intentId: string; readonly attemptId: string },
+    end: {
+      /** `failed` for a refusal or a defect, `interrupted` for a stop (fix 3, F1). */
+      readonly status: "failed" | "interrupted";
+      /** Why it never ran, as its row and its history say it. */
+      readonly why: string;
+      readonly reason: string;
+    },
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* releaseWorkspace(input.workspace, ids.attemptId);
+      const grants = yield* credentials
+        .revokeAttempt(ids.attemptId)
+        .pipe(Effect.orElseSucceed(() => 0));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* stores.open(input.targetId);
+          const row = yield* store.loadAttempt(ids.attemptId, input.targetId);
+          if (row === undefined) {
+            sessionRefs.delete(ids.attemptId);
+            return;
+          }
+          // A session it may already have opened is ended: nothing was prompted into it.
+          yield* endAttemptSession(row);
+          if (row.status === "running") {
+            if (end.status === "interrupted")
+              yield* store.recordAttemptStop(ids.attemptId, null);
+            yield* store.settleAttempt(ids.attemptId, end.status);
+          }
+          yield* store.recordStartRefusal(ids.attemptId, end.why);
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(
+            "a start that never ran could not be settled; the startup sweep settles its row",
+            { attemptId: ids.attemptId, cause },
+          ),
+        ),
+      );
+      remember(ids.attemptId, {
+        status: end.status,
+        grants: typeof grants === "number" ? grants : 0,
+      });
+      yield* Effect.logWarning("a run could not start", {
+        attemptId: ids.attemptId,
+        reason: end.reason,
+        detail: end.why,
+      });
+    });
+
+  /**
+   * What a start's exit that is not a success means (fix 3, F1): a typed refusal, the
+   * operator's stop (an interrupt; the server's own when it is closing), or a defect.
+   */
+  const unstartedEnd = (
+    cause: Cause.Cause<unknown>,
+  ): {
+    readonly status: "failed" | "interrupted";
+    readonly why: string;
+    readonly refusal: RunRefused;
+  } => {
+    if (Cause.hasInterruptsOnly(cause)) {
+      const why = closing
+        ? "the server stopped while it started"
+        : "stopped by the operator while it started";
+      return {
+        status: "interrupted",
+        why,
+        refusal: new RunRefused({
+          reason: closing ? "store_unavailable" : "stopped",
+          detail: `${why}; nothing was prompted, and its folder is free`,
+        }),
+      };
+    }
+    const failure = Cause.findErrorOption(cause);
+    if (Option.isSome(failure) && !Cause.hasDies(cause)) {
+      const refusal = refuse(failure.value as never);
+      return { status: "failed", why: refusal.detail, refusal };
+    }
+    const defect = oneLine(String(Cause.squash(cause)), 400);
+    return {
+      status: "failed",
+      why: `a defect while it started: ${defect}`,
+      refusal: new RunRefused({
+        reason: "store_unavailable",
+        detail: `the start failed on a defect (${defect}); nothing was prompted, and its folder is free`,
+      }),
+    };
+  };
+
+  /* ── Supervising one run ──────────────────────────────────────────────── */
+
   const supervise = (
     input: Dispatch,
     ids: {
@@ -1355,75 +1788,72 @@ const make = Effect.fnUntraced(function* (options?: {
     },
     gate: Deferred.Deferred<RunStarted, RunRefused>,
     resolved: ResolvedHarness,
-  ) => {
     /**
-     * What the finalizer will settle from, if the wait never gets to say.
-     *
-     * `stopped` is the right default for the *watching* part of the body below: the only
-     * expected way out of it without the wait returning is an interruption, and the only
-     * thing that interrupts this fiber is a stop or the process's scope closing — both of
-     * which are us stopping the run. The paths that leave before the run is being watched
-     * set `startFailed` explicitly, which is what keeps them out of the `interrupted`
-     * bucket: nobody interrupted anything.
-     *
-     * **Declared out here, one per call, so the defect guard below can reach it.** It was a
-     * `let` inside the generator, which is why that guard could not exist — see it for what
-     * it is for, and `run/settlement.ts`'s `crashed` case for the long form. The move is
-     * the whole of the change: nothing reads it earlier and nothing writes it later.
+     * Gives the intent's claim back for a start that does not succeed (fix 3, F2): the
+     * caller's, since it knows whether the claim returns to the chain or to open. Run before
+     * the start is answered, so nothing can claim the intent between the two.
      */
+    releaseClaim: Effect.Effect<void>,
+  ) => {
+    // Overwritten below as the run progresses. Its initial value is the one a finalizer sees
+    // if the fiber is interrupted before anything else is known: the stop path.
     let ending: SupervisionEnd = { _tag: "stopped" };
+    // Whether the start was answered: only a run that started drives its chain on. A
+    // refused start's claim is the caller's to settle (`begin`).
+    let started = false;
+    // Whether the chain step began in this fiber's main flow (see below).
+    let chained = false;
+    // Why a start that was supervised but never prompted ended, for its answer.
+    let startRefusal: RunRefused | undefined;
+    startingRuns.set(ids.attemptId, { targetId: input.targetId });
     return Effect.scoped(
       Effect.gen(function* () {
-        const opened = yield* Effect.result(startHalf(input, ids));
-        if (opened._tag === "Failure") {
-          yield* Deferred.fail(gate, refuse(opened.failure));
-          return;
-        }
+        /*
+         * Every exit of the start half that is not a success — a typed refusal, the
+         * operator's stop (an interrupt), a defect — runs the same cleanup, uninterruptibly,
+         * before the start is answered (fix 3, F1): the folder is freed, the grants are
+         * revoked, a session it opened is ended, its row is settled, and the claim goes back.
+         */
+        const opened = yield* Effect.result(
+          startHalf(input, ids).pipe(
+            Effect.onExit((exit) => {
+              if (exit._tag === "Success") return Effect.void;
+              const end = unstartedEnd(exit.cause);
+              return Effect.gen(function* () {
+                yield* abandonUnstarted(input, ids, {
+                  status: end.status,
+                  why: end.why,
+                  reason: end.refusal.reason,
+                });
+                yield* releaseClaim;
+                yield* Deferred.fail(gate, end.refusal);
+              });
+            }),
+          ),
+        );
+        if (opened._tag === "Failure") return;
 
         const { store, harnessSessionId, provenance } = opened.success;
         const startedAt = Date.now();
 
-        /**
-         * Where the narration fiber leaves a terminal outcome it saw.
-         *
-         * A mutable record shared with a child fiber rather than a `Ref`, because the
-         * only writer is that one fiber and the only reader is this one's finalizer, after
-         * it has been interrupted. A `Ref` would be ceremony around a single field with no
-         * contention on it.
-         *
-         * **It cannot go stale here, and that is a property of this file rather than of
-         * the field.** `report.narrated` is per-*stream*, not per-turn, so it holds a
-         * previous turn's event for any session that takes a second one — which
-         * `plan/planSupervisor.ts` fixes by clearing it when a steer is accepted. Nothing
-         * steers a worker attempt: {@link RunSupervisor} offers `start`,
-         * `continueAttempt`, `stop` and `running`, and no route or tool reaches a running
-         * attempt's session with a message. An attempt's session takes exactly one turn,
-         * and `continueAttempt` is a *new* attempt with a new session and a new report of
-         * its own — which is `agentHarness.ts`'s rule that carrying work on after an
-         * interruption means a new attempt identity, and the reason there is nothing to
-         * clear on this side. The day a steer reaches an attempt, it has to clear this the
-         * way the planner's does.
-         */
         const report: { narrated: TerminalOutcome | undefined } = {
           narrated: undefined,
         };
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            supervised.delete(ids.attemptId);
-            // Given back here rather than in `start`, because the claim has to outlive the
-            // request: it is held for as long as a worker is in that folder, and this
-            // finalizer runs on every exit — success, failure and the interruption a stop
-            // or a shutdown causes.
-            yield* releaseWorkspace(input.workspace, ids.attemptId);
-            // Only when we are the reason it is over. A session that reported its own
-            // outcome has already stopped, and asking it to stop again would be a
-            // pointless round trip on every clean run.
+            // A run that started keeps its folder, its entry here and its activity until
+            // its chain step has taken the handoff summary and ended the session (fix 1,
+            // H1): released at the very end of this fiber, below. One that never started
+            // gives them back now.
+            if (!started) {
+              supervised.delete(ids.attemptId);
+              yield* activity.end(ids.attemptId);
+              yield* releaseWorkspace(input.workspace, ids.attemptId);
+            }
             if (ending._tag === "stopped") {
               const harness = yield* AgentHarness;
               const interrupted = yield* Effect.result(
-                // Bounded for the reason on the `sessionStatus` ask in `settle`: this
-                // also runs in a finalizer, and a dying harness answers neither.
                 Effect.timeout(
                   harness.interruptSession(harnessSessionId),
                   askTimeout,
@@ -1434,9 +1864,6 @@ const make = Effect.fnUntraced(function* (options?: {
                 {
                   attemptId: ids.attemptId,
                   harnessSessionId,
-                  // A refusal here is reported, not acted on: the attempt's authority is
-                  // revoked below either way, so a session we could not reach cannot
-                  // record anything even if it carries on working.
                   harnessInterrupted:
                     interrupted._tag === "Success"
                       ? interrupted.success
@@ -1451,10 +1878,39 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
             });
             remember(ids.attemptId, settled);
+            if (!started) {
+              // Supervised but never prompted (fix 3, F1): a refused prompt, or a stop in the
+              // moment before it. The claim goes back, then the start is answered.
+              yield* releaseClaim;
+              yield* Deferred.fail(
+                gate,
+                startRefusal ??
+                  new RunRefused({
+                    reason: closing ? "store_unavailable" : "stopped",
+                    detail: closing
+                      ? "the server stopped while it started"
+                      : "stopped by the operator while it started; its folder is free",
+                  }),
+              );
+            }
+            if (settled.status === "failed") {
+              const entries = yield* readMessages({
+                id: ids.attemptId,
+                harness_session_id: harnessSessionId,
+                harness_instance_id: resolved.instance.instanceId,
+              });
+              yield* Effect.ignore(
+                store.recordAttemptFailure(
+                  ids.attemptId,
+                  failureOf(entries) ??
+                    `the harness reported the attempt failed (${renderEnd(ending)})`,
+                ),
+              );
+            }
           }),
         );
 
-        const started: RunStarted = {
+        const started_: RunStarted = {
           attemptId: ids.attemptId,
           targetId: input.targetId,
           intentId: ids.intentId,
@@ -1466,18 +1922,30 @@ const make = Effect.fnUntraced(function* (options?: {
           startedAt,
           instanceFallback: input.fallback,
         };
-        supervised.set(ids.attemptId, {
+        const entry: Supervised = {
           attemptId: ids.attemptId,
           targetId: input.targetId,
           intentId: ids.intentId,
           harnessSessionId,
           startedAt,
           workspace: input.workspace,
+          title: input.title,
+          goalId: ids.goalId,
+          harness: resolved.harness,
+          lock: Semaphore.makeUnsafe(1),
+          ending: false,
+          steered: false,
+          handoffStopped: false,
+          stopRequested: false,
+        };
+        supervised.set(ids.attemptId, entry);
+        yield* activity.begin({
+          attemptId: ids.attemptId,
+          targetId: input.targetId,
+          goalId: ids.goalId,
+          intentId: ids.intentId,
+          startedAt,
         });
-        // Subscribed before prompted, which is the whole reason the prompt is here and
-        // not in `startHalf`. `event.subscribe()` replays nothing, so narration published
-        // before the subscription exists is narration nobody will ever see. A child fiber
-        // rather than one in the map: it belongs to this run and is interrupted with it.
         const narrator = yield* Effect.forkChild(
           narrateSession(
             input.targetId,
@@ -1492,73 +1960,57 @@ const make = Effect.fnUntraced(function* (options?: {
           harness.prompt(harnessSessionId, input.task),
         );
         if (prompted._tag === "Failure") {
-          // Nothing ran. The attempt row exists and is `running`, so the honest thing is
-          // to let the finalizer settle it rather than leaving it for a sweep — and
-          // `startFailed` is what keeps that settlement out of the `interrupted` bucket,
-          // because nobody interrupted anything.
+          // Settled by the finalizer as before: `uncertain`, since a prompt lost in transport
+          // may have reached the harness; the folder, the entry and the claim go back there
+          // too, before the start is answered.
           ending = { _tag: "startFailed" };
-          yield* Deferred.fail(gate, refuse(prompted.failure));
+          startRefusal = refuse(prompted.failure);
           return;
         }
 
-        // The request is let go here, and not before: everything above had to succeed for
-        // the attempt to be a real, authorised, prompted run.
-        yield* Deferred.succeed(gate, started);
+        yield* Deferred.succeed(gate, started_);
+        started = true;
 
-        /**
-         * The long poll the harness answers when the session stops running.
-         *
-         * This is what says the run is over, and the narration stream is what says what
-         * happened along the way; the reasoning for using both is on
-         * {@link narrateSession}. A failure here is **not** a failed attempt: it means our
-         * request lost its answer, which says nothing about the harness, and it resolves
-         * through `session.get` or to `uncertain` (DECISIONS.md §15). **The prompt is
-         * never resubmitted**, on this path or any other.
+        /*
+         * Wait until the session has done everything it was given — and once more for a
+         * steer the main agent delivered after that wait began (goal-loop slice 5a). The
+         * decision to stop waiting is taken under the attempt's lock, which a steer holds
+         * while it is delivered: either the steer lands first and is waited for, or it finds
+         * the run ending and is refused. A steer never starts a turn nobody waits for.
          */
-        const waited = yield* Effect.result(
-          harness.waitForIdle(harnessSessionId),
-        );
-        ending =
-          waited._tag === "Failure"
-            ? { _tag: "waitFailed", detail: waited.failure.message }
-            : { _tag: "waited" };
+        for (;;) {
+          const waited = yield* Effect.result(
+            harness.waitForIdle(harnessSessionId),
+          );
+          if (waited._tag === "Failure") {
+            yield* entry.lock.withPermit(
+              Effect.sync(() => {
+                entry.ending = true;
+              }),
+            );
+            ending = { _tag: "waitFailed", detail: waited.failure.message };
+            break;
+          }
+          const again = yield* entry.lock.withPermit(
+            Effect.sync(() => {
+              if (entry.steered) {
+                entry.steered = false;
+                return true;
+              }
+              entry.ending = true;
+              return false;
+            }),
+          );
+          if (!again) {
+            ending = { _tag: "waited" };
+            break;
+          }
+          // A new turn ran for the steer: an earlier turn's terminal event is not its own.
+          report.narrated = undefined;
+        }
 
-        // The session is no longer running, so there is nothing left to narrate. Stopping
-        // the fiber here rather than leaving it to the scope means the socket is closed
-        // before the settlement round trips, and `report.narrated` is final by the time
-        // the finalizer reads it.
         yield* Fiber.interrupt(narrator);
       }).pipe(
-        /**
-         * A defect anywhere in the body above must not be recorded as an interruption.
-         *
-         * **This is one guard for the whole body rather than one per statement, and that is
-         * the point.** The body wraps the failures it expects in `Effect.result`, which
-         * absorbs *typed* failures and not defects — so a thrown `TypeError` in a seam, or
-         * an `Effect.die`, propagates straight out, the scope closes, and the finalizer
-         * settles from whatever `ending` holds. That default is `stopped`, so a crash was
-         * written down as `interrupted`: a durable row claiming the operator stopped an
-         * attempt that in fact crashed, and `interrupted` is the one status
-         * `settlementFor` says is first-hand — the operator asked, we asked the harness,
-         * we revoked the authority. A crash has none of that, and `uncertain` is what "we
-         * cannot say what happened" has always meant here.
-         *
-         * `plan/planSupervisor.ts` carries the identical arrangement and carried it first.
-         * This is the same inversion on the attempt path, which `run/settlement.ts` wrote
-         * down rather than fixed, because the slice that extracted that module was bound to
-         * change no attempt behaviour. That constraint has expired; the note it left has
-         * been brought up to date with this.
-         *
-         * **Interrupts are re-raised untouched**, which is why the predicate is
-         * `hasInterruptsOnly` rather than "is there a defect". A stop and a shutdown both
-         * arrive as interruptions and `stopped` is correct for them; a cause carrying a
-         * defect *and* an interrupt is a crash we then interrupted, and `uncertain` is the
-         * honest answer for it.
-         *
-         * The cause is **re-raised either way.** Swallowing it would hide a bug: the fiber
-         * should die, `tapCause` below should log it, and the `ensuring` that completes the
-         * gate should answer the caller. All this does is correct the record on the way out.
-         */
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
@@ -1577,11 +2029,6 @@ const make = Effect.fnUntraced(function* (options?: {
           cause,
         }),
       ),
-      // The gate is completed on every successful path above. This covers the one path
-      // that is not: an interruption or a defect during the start half, where the request
-      // would otherwise wait on a deferred nothing will ever complete. Completing an
-      // already-completed deferred is a no-op that returns `false`, so this cannot
-      // overwrite a real answer.
       Effect.ensuring(
         Deferred.fail(
           gate,
@@ -1592,104 +2039,134 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         ),
       ),
-      // The claim, if no attempt ever came to hold it. When a row was written its
-      // settlement (or the sweep's) releases the intent in the same transaction, so this
-      // acts only for a start that failed before the row existed — a harness refusing the
-      // session, say — and leaves the intent `open` rather than `claimed` by an attempt
-      // that does not exist.
-      Effect.ensuring(releaseUnstarted(input.targetId, ids)),
-      // The one harness this run was resolved to, handed to everything above. Provided
-      // here rather than passed down, so no step of a run has a second harness-shaped
-      // value in reach — see this function's header.
+      Effect.ensuring(
+        Effect.sync(() => {
+          startingRuns.delete(ids.attemptId);
+        }),
+      ),
+      /*
+       * The chain's next step, in this fiber, once the attempt has settled and its
+       * authority is revoked (fix 1, H1). The fiber — and with it the folder claim, the
+       * entry in `running` and Stop worker… — lasts until the step has taken the handoff
+       * summary and ended the session, so no other run can use the folder meanwhile.
+       * Interruptible: a Stop during the summary pauses the chain ({@link pauseAfterStop}).
+       * Not while this layer closes: a shutdown's settlements are driven on by the next
+       * start's sweep, from their stored position.
+       */
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (!started || closing) return Effect.void;
+          chained = true;
+          return chainLock(ids.intentId)
+            .withPermit(
+              chainStep(
+                input.targetId,
+                ids.intentId,
+                { workspace: input.workspace, title: input.title },
+                () => supervised.get(ids.attemptId)?.stopRequested === true,
+              ),
+            )
+            .pipe(
+              Effect.onInterrupt(() =>
+                supervised.get(ids.attemptId)?.handoffStopped === true
+                  ? pauseAfterStop(input.targetId, ids.intentId, ids.attemptId)
+                  : Effect.void,
+              ),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logError(
+                      "a worker chain step failed; the intent stays as it is and the next start's sweep tries again",
+                      { intentId: ids.intentId, cause },
+                    ),
+              ),
+            );
+        }),
+      ),
+      // A run stopped (or broken) during its turn never reached the step above: its chain
+      // step runs here, to the end — it asks no summary, so it is short.
+      Effect.ensuring(
+        Effect.suspend(() =>
+          started && !closing && !chained
+            ? chainLock(ids.intentId)
+                .withPermit(
+                  chainStep(
+                    input.targetId,
+                    ids.intentId,
+                    { workspace: input.workspace, title: input.title },
+                    () => supervised.get(ids.attemptId)?.stopRequested === true,
+                  ),
+                )
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError(
+                      "a worker chain step failed after a stop; the intent stays as it is and the next start's sweep tries again",
+                      { intentId: ids.intentId, cause },
+                    ),
+                  ),
+                )
+            : Effect.void,
+        ),
+      ),
+      // Last: the folder, the entry and the activity of a run that started.
+      Effect.ensuring(
+        Effect.suspend(() =>
+          started
+            ? Effect.andThen(
+                Effect.sync(() => {
+                  supervised.delete(ids.attemptId);
+                }),
+                Effect.andThen(
+                  activity.end(ids.attemptId),
+                  releaseWorkspace(input.workspace, ids.attemptId),
+                ),
+              )
+            : Effect.void,
+        ),
+      ),
       Effect.provideService(AgentHarness, resolved.harness),
     );
   };
 
+  /* ── Starting one attempt ─────────────────────────────────────────────── */
+
   /**
-   * One run, from the intent claim to a forked supervisor — whether an operator asked for
-   * it or a restart continuation did.
+   * Claims the intent, chooses where the worker runs, builds its message and forks its
+   * supervisor; answers once the prompt is accepted or refused.
    *
-   * {@link RunSupervisor.start} is this with no `continuation`, and
-   * {@link RunSupervisor.continueAttempt} is this with one. There is one body rather than
-   * two because everything a continuation needs is what a start needs: the intent has to be
-   * claimed (a continuation that cannot claim it must not run — something else is working
-   * that slice), the harness has to be chosen, the folder has to be claimed, and the fiber
-   * has to be forked into this layer's scope. Two copies of that would be two places for
-   * the claim ordering to drift, and the claim ordering is the safety argument.
-   *
-   * What a continuation changes is exactly two fields of the dispatch: `replaces`, which
-   * sends the attempt row through `openReplacementAttempt`, and a block above the question
-   * saying what the interrupted attempt did.
+   * `start.mode` says how the claim relates to the intent's chain (`ClaimMode`), and the
+   * worker is the chain's worker at `mode.index`. An explicit harness, model or options from
+   * the operator override that worker's pill. `start.handoff` makes the message the
+   * "Next-worker handoff" brief about the attempt before; otherwise it is the "Worker
+   * attempt brief".
    */
   const begin = Effect.fnUntraced(function* (
     input: RunInput,
-    continuation?: {
-      /** The interrupted attempt. Already terminalized by the sweep; the store re-checks. */
-      readonly replacesAttemptId: string;
+    start: {
+      readonly mode: ClaimMode;
+      readonly handoff?: HandoffSource | undefined;
+      readonly continuation?:
+        | { readonly replacesAttemptId: string; readonly note: string }
+        | undefined;
+      readonly resumedFrom?: string | undefined;
+      /** The chain attempt whose folder claim this one takes over (fix 1, H1). */
+      readonly inheritWorkspaceFrom?: string | undefined;
       /**
-       * What goes above the question: this server's sentence about the interrupted attempt
-       * and, when one could be produced, a summary of its transcript.
-       *
-       * Assembled by the caller (`recovery/continuation.ts`) rather than here, because what
-       * a worker is told is a prompt question and this file assembles no prompts beyond the
-       * scope block. Empty is a legitimate value and means the harness could not be read —
-       * a continuation with no summary is better than no continuation.
+       * The chain attempt the claim goes back to if this start is refused (fix 3, F2): a
+       * chain's next worker that cannot start hands the claim straight back, so the intent
+       * is never open between two workers. Without it a refused start reopens the intent as
+       * it was.
        */
-      readonly note: string;
+      readonly handBackTo?: string | undefined;
     },
   ) {
-    // Only the attempt and the worker are minted. The goal and the intent are the claimed
-    // intent's own, taken from the claim below: a run no longer creates what it runs.
     const attemptId = identifier.newAttemptId();
     const workerId = identifier.prefixed("wk");
 
-    /**
-     * Wait for the worker endpoints **before** claiming anything.
-     *
-     * This line is an ordering guarantee and not a convenience. The startup sweep that gives
-     * back orphaned intent claims (`releaseOrphanedClaims`) cannot tell a claim whose attempt
-     * the dead process never wrote from a claim a live `start` has taken and not yet written
-     * an attempt for: both are `claimed` with no attempt row. What separates them is time.
-     * `main.ts` runs that sweep and only then publishes the endpoints, so a `start` that
-     * cannot claim until they are published cannot have a claim for the sweep to take. Wait
-     * after the claim instead — as `startHalf` does — and a request that arrives while the
-     * sweep is walking the fleet claims, parks, and has its claim returned to `open` from
-     * under it; a second start then claims the same intent, and the first run's success
-     * leaves it `open`, not `answered`.
-     *
-     * The wait costs nothing that was not already paid: `startHalf` awaits the same value
-     * (a `Deferred`, so every later read is immediate) and a start could not proceed without
-     * it. What changes is only that a request arriving during boot is held *before* it
-     * touches the intent, so a start that is merely waiting holds no claim.
-     *
-     * **What this does not cover, stated plainly.** It protects the sweep only where the
-     * endpoints are published after the sweep, which is `main.ts`'s order. A composition
-     * root that published them first, or ran the sweep later, would reopen the window, and
-     * nothing here would stop it. It also assumes this process is the only writer of the
-     * file, which is the deployment's premise for the single-writer database anyway.
-     */
+    // Wait for the control plane's URLs before claiming anything: a start that arrives
+    // before the listener is up waits here rather than holding a claim it cannot use.
     yield* endpoints.urls;
 
-    /**
-     * The intent, claimed before anything else is claimed or written.
-     *
-     * **First, ahead of the harness choice and the workspace claim**, because the claim is
-     * the thing that decides whether this run exists at all — a second request for the same
-     * intent, from a second tab or a retry, is refused here, naming the attempt already
-     * holding it, with nothing written. It is also where the intent's suggestion comes
-     * from, which the harness choice needs.
-     *
-     * Taken in the target's own store, opened for the length of this one statement and not
-     * held across anything else: the claim is a single `UPDATE`, so there is nothing to
-     * keep the store open for, and the run's own body borrows it again when it needs it.
-     *
-     * **Everything after this line must give the claim back if it refuses.** That is what
-     * `handedOver` is for: it is false until the supervisor fiber exists, and until then
-     * the `ensuring` at the bottom releases the claim on every exit — a refusal, a defect,
-     * an interruption of the request. After the fork the fiber owns it, and its own
-     * `ensuring` and settlement release it. A refused run therefore leaves the intent
-     * `open`, which is what the test for it asserts.
-     */
     const claimed = yield* Effect.result(
       Effect.scoped(
         Effect.flatMap(stores.open(input.targetId), (store) =>
@@ -1700,6 +2177,7 @@ const make = Effect.fnUntraced(function* (options?: {
             },
             input.intentId,
             attemptId,
+            start.mode,
           ),
         ),
       ),
@@ -1707,242 +2185,834 @@ const make = Effect.fnUntraced(function* (options?: {
     if (claimed._tag === "Failure") return yield* refuse(claimed.failure);
     const claim: ClaimResult = claimed.success;
     let handedOver = false;
-
-    return yield* Effect.gen(function* () {
-      /**
-       * Which harness this run gets, decided before the folder is claimed or anything is
-       * written.
-       *
-       * The order and the reasons are on {@link chooseHarness}: the operator's explicit
-       * pick, then the intent's suggestion, then the default. An explicit pick that cannot
-       * be had is refused `harness_not_ready`, naming the instance, and never falls back —
-       * running on one the operator did not pick would write provenance nobody could trust,
-       * which is the whole reason migration `0014` records the instance at all. A
-       * *suggestion* that cannot be had falls back and the result says so.
-       *
-       * Still ahead of the workspace claim, so a refusal leaves no folder held, no attempt
-       * row, and — now — an intent that is `open` again.
-       */
-      const chosen = yield* Effect.result(
-        chooseHarness(
-          resolver,
-          {
-            instanceId: input.instanceId,
-            model: input.model,
-            modelOptions: input.modelOptions,
-          },
-          claim.suggestion,
-        ),
-      );
-      if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
-      const choice = chosen.success;
-      /**
-       * **This target's worker attempt brief, as it stands now** (goal-loop slice 3): its
-       * edit, or bit's — an edit saved a second ago is in this attempt. One read outside any
-       * transaction, before the folder is claimed; rendered below once the scope and the
-       * continuation are known. A failure refuses the run rather than sending bit's text in
-       * place of an edit the operator made.
-       */
-      const briefTemplate = yield* Effect.result(
-        Effect.scoped(
-          Effect.flatMap(stores.open(input.targetId), (store) =>
-            briefText(store, input.targetId, "worker-attempt"),
-          ),
-        ),
-      );
-      if (briefTemplate._tag === "Failure")
-        return yield* refuse(briefTemplate.failure);
-      if (choice.fallback !== null) {
-        yield* Effect.logWarning(
-          "an intent suggested a harness this server could not give it; the default was used",
-          {
-            intentId: claim.intentId,
-            requested: choice.fallback.requested,
-            reason: choice.fallback.reason,
-          },
-        );
-      }
-      /**
-       * The authorized testing scope, prepended to the question this worker is sent.
-       *
-       * A worker gets `claim.question` and nothing else — no preamble, no briefing — so
-       * the block has nowhere else to go, and until now the agent was never told what the
-       * client's estate was. Any boundary it respected was one it inferred from the
-       * objective's prose.
-       *
-       * Read here, after the claim, so what the worker is told is the scope as it stood
-       * when the attempt started. D7: an agent already holding a prompt keeps working from
-       * the scope it was told, and the next attempt gets the new text. That is a stated
-       * property rather than a limitation to work around — making a live scope change
-       * reach a running session needs the steering path and only matters once scope is
-       * enforced.
-       *
-       * A read failure is local and non-fatal, for the reason the planner's is: an
-       * unreadable auxiliary table must not become an outage on the path that does the
-       * work. The fallback is the prompt a target with nothing in scope gets, which is the
-       * prompt this path sent before `0022` existed.
-       */
-      const scope = yield* Effect.result(
-        Effect.scoped(
-          Effect.flatMap(stores.open(input.targetId), (store) =>
-            store.targetScope(input.targetId),
-          ),
-        ),
-      );
-      if (scope._tag === "Failure") {
-        yield* Effect.logWarning(
-          "a worker's scope could not be read; it was prompted without a scope block",
-          {
-            targetId: input.targetId,
-            intentId: claim.intentId,
-            failure: scope.failure._tag,
-          },
-        );
-      }
-      const scopeBlock =
-        scope._tag === "Failure"
-          ? undefined
-          : renderScopeBlock({ scope: scope.success, audience: "worker" });
-
-      const dispatch: Dispatch = {
-        ...input,
-        model: choice.model,
-        modelOptions: choice.modelOptions,
-        goal: claim.goal,
-        question: claim.question,
-        /*
-         * The worker attempt brief (`@bit/prompts`'s `worker.ts`), in bit's
-         * `worker-attempt` tag: the scope block first, because it is the frame the
-         * question is to be answered inside; then the data rule; then a continuation's
-         * note, which is framing too and must not displace the question from the end; and
-         * the question last, for the reason every message bit sends puts the task's own
-         * words last. Blocks with nothing to say — nothing in scope, nothing interrupted —
-         * leave no line.
-         */
-        task: workerAttemptMessage(briefTemplate.success, {
-          question: claim.question,
-          scopeBlock,
-          continuationNote: continuation?.note,
+    /**
+     * Gives the claim back for a start that does not succeed (fix 3, F2): to the chain
+     * attempt it came from, or to open exactly as it was — a refused Run gives back the
+     * chain run it took. Only a claim this start still holds moves.
+     */
+    const releaseClaim: Effect.Effect<void> = Effect.scoped(
+      Effect.flatMap(stores.open(input.targetId), (store) =>
+        start.handBackTo !== undefined
+          ? store.handBackClaim(claim.intentId, attemptId, start.handBackTo)
+          : store.undoClaim(
+              claim.intentId,
+              attemptId,
+              start.mode._tag === "new_run",
+            ),
+      ),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("could not give back a refused start's claim", {
+          intentId: claim.intentId,
+          attemptId,
+          cause,
         }),
-        fallback: choice.fallback,
-        ...(continuation === undefined
-          ? {}
-          : { replaces: continuation.replacesAttemptId }),
-      };
-      const ids = {
-        goalId: claim.goalId,
-        intentId: claim.intentId,
-        attemptId,
-        workerId,
-      };
+      ),
+    );
 
-      /**
-       * The folder, claimed before anything else happens.
-       *
-       * Synchronously: the reasoning is on {@link claimedWorkspaces}. Refusing
-       * here means a second concurrent run in one engagement's folder writes *nothing at
-       * all* — no attempt row, nothing for a sweep
-       * to find.
-       */
-      const busy = yield* workspaceClaim(input.workspace, {
-        attemptId,
-        targetId: input.targetId,
-      });
-      if (busy !== undefined) return yield* busy;
-
-      const gate = yield* Deferred.make<RunStarted, RunRefused>();
-      // Forked, not run: this is the line that detaches the run from the request. The
-      // fiber is a daemon of the layer's scope rather than a child of this fiber, so
-      // writing the response below cannot interrupt it.
-      const fiber = fork(
-        attemptId,
-        supervise(dispatch, ids, gate, choice.resolved),
-      );
-      handedOver = true;
-      /**
-       * Wait for the gate, but never longer than the fiber lives.
-       *
-       * `supervise`'s own `ensuring` completes the gate on every path its body reaches, so
-       * in normal operation the first branch wins immediately. The second exists for the
-       * one path the body never reaches: a {@link FiberMap} whose scope has closed hands
-       * back an already-interrupted fiber without running anything
-       * (`effect/src/FiberMap.ts`, `constInterruptedFiber`), and a request waiting on that
-       * gate would wait for the life of the process. Which is a shutting-down server
-       * answering nothing instead of answering honestly.
-       *
-       * `Deferred.isDone` rather than letting the race decide, because the two branches can
-       * become ready in the same tick when a run settles very fast: checking the gate means
-       * a completed start is always reported as one, however the race lands.
-       */
-      return yield* Effect.raceFirst(
-        Deferred.await(gate),
-        Effect.andThen(
-          Fiber.await(fiber),
-          Effect.flatMap(Deferred.isDone(gate), (done) =>
-            done
-              ? Deferred.await(gate)
-              : // The one path `supervise`'s body never reached, so its finalizer never ran
-                // and the claims above are still held. Given back here, or a shutting-down
-                // server would leave the folder claimed by a run that never started, and
-                // the intent claimed by an attempt that does not exist.
-                Effect.andThen(
-                  Effect.andThen(
-                    releaseWorkspace(input.workspace, attemptId),
-                    giveBack(input.targetId, claim.intentId, attemptId),
-                  ),
-                  Effect.fail(
-                    new RunRefused({
-                      reason: "store_unavailable",
-                      detail:
-                        "this server is shutting down and is no longer starting runs; nothing was prompted",
-                    }),
-                  ),
+    const result = yield* Effect.result(
+      Effect.gen(function* () {
+        const read = yield* Effect.result(
+          Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              Effect.all({
+                intent: store.intent(claim.intentId),
+                settings: store.goalSettings(claim.goalId),
+                template: briefText(
+                  store,
+                  input.targetId,
+                  start.handoff === undefined
+                    ? "worker-attempt"
+                    : "next-worker-handoff",
                 ),
+                scope: Effect.result(store.targetScope(input.targetId)),
+                drafts: Effect.orElseSucceed(
+                  store.draftConditionsForIntent(claim.intentId),
+                  () => [] as readonly { readonly conditions: string }[],
+                ),
+              }),
+            ),
           ),
-        ),
-      );
-    }).pipe(
-      Effect.ensuring(
-        Effect.suspend(() =>
-          handedOver
+        );
+        if (read._tag === "Failure") return yield* refuse(read.failure);
+        const { intent, settings, template, scope, drafts } = read.success;
+        if (intent === undefined) {
+          return yield* new RunRefused({
+            reason: "intent_not_found",
+            detail: `intent ${claim.intentId} could not be read back after it was claimed`,
+          });
+        }
+        const chain = effectiveChain(intent, settings.settings.defaultWorker);
+        const worker = chain[start.mode.index];
+        if (worker === undefined) {
+          return yield* new RunRefused({
+            reason: "intent_not_open",
+            detail: `intent ${claim.intentId}'s chain has ${String(chain.length)} worker(s); there is no worker ${String(start.mode.index + 1)}`,
+          });
+        }
+
+        // The operator's explicit pick, else the chain worker's pill, else the intent's old
+        // suggestion and the server's default (`chooseHarness`).
+        const explicit = {
+          instanceId: input.instanceId ?? worker.pill.harness ?? undefined,
+          model: input.model ?? worker.pill.model ?? undefined,
+          modelOptions: input.modelOptions,
+        };
+        const chosen = yield* Effect.result(
+          chooseHarness(resolver, explicit, claim.suggestion),
+        );
+        if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
+        const choice = chosen.success;
+        // The worker's thinking level, when the operator chose no options of their own.
+        const modelOptions =
+          choice.modelOptions ??
+          (input.modelOptions === undefined && worker.pill.thinking !== null
+            ? thinkingOptions(
+                choice.resolved.harness,
+                choice.model ?? choice.resolved.harness.instance.defaultModel,
+                worker.pill.thinking,
+              ).options
+            : undefined);
+        if (choice.fallback !== null) {
+          yield* Effect.logWarning(
+            "an intent suggested a harness this server could not give it; the default was used",
+            {
+              intentId: claim.intentId,
+              requested: choice.fallback.requested,
+              reason: choice.fallback.reason,
+            },
+          );
+        }
+        if (scope._tag === "Failure") {
+          yield* Effect.logWarning(
+            "a worker's scope could not be read; it was prompted without a scope block",
+            {
+              targetId: input.targetId,
+              intentId: claim.intentId,
+              failure: scope.failure._tag,
+            },
+          );
+        }
+        const scopeBlock =
+          scope._tag === "Failure"
+            ? undefined
+            : renderScopeBlock({ scope: scope.success, audience: "worker" });
+
+        const task =
+          start.handoff === undefined
+            ? workerAttemptMessage(template, {
+                question: claim.question,
+                scopeBlock,
+                continuationNote: start.continuation?.note,
+                earlierAttempts: claim.earlierAttempts,
+              })
+            : handoffMessage(template, {
+                thesis: claim.question,
+                conditions: drafts
+                  .map((draft) => draft.conditions)
+                  .filter((text) => text.trim() !== "")
+                  .join("\n"),
+                attemptNumber: start.handoff.attemptNumber,
+                attemptId: start.handoff.attemptId,
+                outcome: start.handoff.outcome,
+                summary: start.handoff.summary,
+                summaryMissing: start.handoff.summaryMissing,
+                lastRequests: start.handoff.lastRequests,
+                scopeBlock,
+              });
+
+        const dispatch: Dispatch = {
+          ...input,
+          model: choice.model,
+          modelOptions,
+          goal: claim.goal,
+          question: claim.question,
+          task,
+          fallback: choice.fallback,
+          chain: {
+            run: claim.chainRun,
+            index: start.mode.index,
+            worker: JSON.stringify(worker),
+            resumedFrom: start.resumedFrom ?? null,
+          },
+          ...(start.continuation === undefined
+            ? {}
+            : { replaces: start.continuation.replacesAttemptId }),
+        };
+        const ids = {
+          goalId: claim.goalId,
+          intentId: claim.intentId,
+          attemptId,
+          workerId,
+        };
+
+        const busy = yield* workspaceClaim(
+          input.workspace,
+          { attemptId, targetId: input.targetId },
+          start.inheritWorkspaceFrom,
+        );
+        if (busy !== undefined) return yield* busy;
+
+        const gate = yield* Deferred.make<RunStarted, RunRefused>();
+        const fiber = fork(
+          attemptId,
+          supervise(dispatch, ids, gate, choice.resolved, releaseClaim),
+        );
+        handedOver = true;
+        // A chain step stopped while its next worker starts (Stop worker… on the finishing
+        // attempt, fix 3, F1) stops that start too: the chain is pausing, and a worker
+        // starting under it would run with nobody to drive what follows.
+        const stopStart =
+          start.handBackTo === undefined
             ? Effect.void
-            : giveBack(input.targetId, claim.intentId, attemptId),
+            : Effect.flatMap(Deferred.isDone(gate), (done) =>
+                done ? Effect.void : Fiber.interrupt(fiber),
+              );
+        return yield* Effect.raceFirst(
+          Deferred.await(gate),
+          Effect.andThen(
+            Fiber.await(fiber),
+            Effect.flatMap(Deferred.isDone(gate), (done) =>
+              done
+                ? Deferred.await(gate)
+                : Effect.andThen(
+                    Effect.andThen(
+                      releaseWorkspace(input.workspace, attemptId),
+                      releaseClaim,
+                    ),
+                    Effect.fail(
+                      new RunRefused({
+                        reason: "store_unavailable",
+                        detail:
+                          "this server is shutting down and is no longer starting runs; nothing was prompted",
+                      }),
+                    ),
+                  ),
+            ),
+          ),
+        ).pipe(Effect.onInterrupt(() => stopStart));
+      }).pipe(
+        // Refused before its supervisor was forked: the claim goes back here. After, the
+        // supervisor gives it back itself, before it answers.
+        Effect.ensuring(
+          Effect.suspend(() => (handedOver ? Effect.void : releaseClaim)),
         ),
       ),
     );
+    if (result._tag === "Success") return result.success;
+    return yield* result.failure;
   });
+
+  /* ── The chain's next step (goal-loop slice 5a) ───────────────────────── */
+
+  /**
+   * Stop worker… during a handoff summary (fix 1, H1): the summary is recorded as missing,
+   * the session is ended, and the chain pauses — the intent goes back to open and offers
+   * Resume in another worker…, as any stop does. Uninterruptible: it runs as the stop.
+   */
+  const pauseAfterStop = (
+    targetId: string,
+    intentId: string,
+    attemptId: string,
+  ): Effect.Effect<void> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* stores.open(targetId);
+        const before = yield* store.loadAttempt(attemptId, targetId);
+        // A summary already stored stays (fix 3, F3): the stop came after it.
+        const stored = before?.handoff_state === "stored";
+        if (!stored) {
+          yield* store.recordHandoff(attemptId, {
+            state: "missing",
+            summary: null,
+            reason: "stopped by the operator while it wrote it",
+          });
+        }
+        const attempt = yield* store.loadAttempt(attemptId, targetId);
+        if (attempt !== undefined) yield* endAttemptSession(attempt);
+        // The claim may have passed to the next worker's start this stop ended (fix 3, F1):
+        // the chain pauses from whichever of its attempts holds it, once that has settled.
+        const intent = yield* store.intent(intentId);
+        if (intent?.status !== "claimed" || intent.claimedByAttemptId === null)
+          return;
+        const holder =
+          intent.claimedByAttemptId === attemptId
+            ? attempt
+            : yield* store.loadAttempt(intent.claimedByAttemptId, targetId);
+        if (
+          holder === undefined ||
+          holder.status === "running" ||
+          holder.chain_run !== intent.chainRun
+        )
+          return;
+        yield* store
+          .endChain({
+            intentId,
+            heldBy: holder.id,
+            status: "open",
+            kind: "intent.chain.paused",
+            payload: {
+              why: stored
+                ? "stopped by the operator after its handoff summary was written"
+                : "stopped by the operator while it wrote its handoff summary",
+              status: attempt?.status ?? null,
+            },
+          })
+          .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("a stopped handoff could not be recorded", {
+          attemptId,
+          cause,
+        }),
+      ),
+    );
+
+  /**
+   * The chain step found the operator's stop (fix 2, L-2): no summary is asked (or the one
+   * being written is abandoned), no next worker starts, and the chain pauses as any stop
+   * does. `missing` names when the stop came, for a summary not yet recorded.
+   */
+  const pauseStopped = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intentId: string,
+    attempt: AttemptRow,
+    missing: string | undefined,
+  ) {
+    if (missing !== undefined) {
+      yield* store.recordHandoff(attempt.id, {
+        state: "missing",
+        summary: null,
+        reason: `stopped by the operator ${missing}`,
+      });
+    }
+    yield* endAttemptSession(attempt);
+    yield* store
+      .endChain({
+        intentId,
+        heldBy: attempt.id,
+        status: "open",
+        kind: "intent.chain.paused",
+        payload: { why: "stopped by the operator", status: attempt.status },
+      })
+      .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+    yield* Effect.logInfo("a worker chain paused on the operator's stop", {
+      intentId,
+      attemptId: attempt.id,
+    });
+  });
+
+  /**
+   * What follows an attempt of an intent's chain, once it has settled.
+   *
+   * Reads everything from the store, so it is the same step whether it runs right after a
+   * settlement or from the startup sweep after a restart:
+   *
+   * 1. **A positive observation** in the attempt completes the intent as Positive; the
+   *    remaining workers are skipped.
+   * 2. **A stop, an uncertain or an interrupted attempt** does not advance the chain: the
+   *    intent goes back to open and offers Resume in another worker….
+   * 3. **The last worker** ended: the intent completes with its derived outcome — or goes
+   *    back to open when the chain recorded nothing, since an absence of evidence is not an
+   *    outcome.
+   * 4. **Otherwise** the finishing worker is asked for its handoff summary (a failed one is
+   *    skipped with its reason, never asked), its session is ended, and the next worker
+   *    starts with the "Next-worker handoff" brief. A worker that cannot start is skipped
+   *    with its reason and the one after it is tried.
+   *
+   * Reaching an outcome ends every worker session of the intent and revokes every
+   * credential.
+   */
+  const chainStep = (
+    targetId: string,
+    intentId: string,
+    placement: Placement,
+    /** Whether the operator stopped the finishing attempt (fix 2, L-2). */
+    stopRequested: () => boolean = () => false,
+  ): Effect.Effect<void, unknown> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* stores.open(targetId);
+        const intent = yield* store.intent(intentId);
+        if (
+          intent === undefined ||
+          intent.status !== "claimed" ||
+          intent.claimedByAttemptId === null
+        )
+          return;
+        const attempt = yield* store.loadAttempt(
+          intent.claimedByAttemptId,
+          targetId,
+        );
+        if (
+          attempt === undefined ||
+          attempt.status === "running" ||
+          attempt.chain_run === null ||
+          // The claim it holds must be of its own chain run (fix 3, F2).
+          attempt.chain_run !== intent.chainRun
+        )
+          return;
+        const settings = yield* store.goalSettings(intent.goalId);
+        const chain = effectiveChain(intent, settings.settings.defaultWorker);
+        const outcomes = yield* store.attemptOutcomes(attempt.id);
+
+        // 1. A positive result completes the intent at once.
+        if (outcomes.includes("positive")) {
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason: "it recorded a positive result, which completed the intent",
+          });
+          yield* complete(store, intent, attempt.id, "completed_positive");
+          return;
+        }
+
+        // 2. A stop, or an attempt nobody can say finished, does not advance the chain.
+        if (
+          attempt.stopped_at !== null ||
+          attempt.status === "interrupted" ||
+          attempt.status === "uncertain"
+        ) {
+          const why =
+            attempt.stopped_at !== null
+              ? "stopped by the operator"
+              : attempt.status === "uncertain"
+                ? "the attempt's outcome is uncertain"
+                : "the server stopped while it ran";
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason: `${why}; the next worker reads the attempt itself`,
+          });
+          yield* store.endChain({
+            intentId,
+            heldBy: attempt.id,
+            status: "open",
+            kind: "intent.chain.paused",
+            payload: {
+              why,
+              status: attempt.status,
+              stopReason: attempt.stop_reason,
+            },
+          });
+          yield* endAttemptSession(attempt);
+          return;
+        }
+
+        // 3. The last worker ended.
+        const next = (attempt.chain_index ?? 0) + 1;
+        if (next >= chain.length) {
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason: "it was the intent's last worker",
+          });
+          yield* endAttemptSession(attempt);
+          yield* finish(store, intent, attempt.id, attempt.chain_run);
+          return;
+        }
+
+        // 4. The handoff, then the next worker.
+        if (attempt.status === "failed") {
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason: `the attempt failed: ${attempt.failure ?? "the harness reported it failed"}`,
+          });
+          yield* store.recordChainEvent({
+            intentId,
+            kind: "intent.worker_failed",
+            payload: {
+              attemptId: attempt.id,
+              index: attempt.chain_index,
+              reason: attempt.failure,
+            },
+          });
+        } else if (
+          attempt.handoff_state === null ||
+          attempt.handoff_state === "pending"
+        ) {
+          if (stopRequested()) {
+            yield* pauseStopped(store, intentId, attempt, "before it wrote it");
+            return;
+          }
+          yield* store.recordHandoff(attempt.id, {
+            state: "pending",
+            summary: null,
+            reason: null,
+          });
+          const attempts = yield* store.attemptsForIntent(intentId);
+          const number =
+            attempts.findIndex((candidate) => candidate.id === attempt.id) + 1;
+          const handoff = yield* requestSummary(
+            store,
+            targetId,
+            attempt,
+            number,
+            stopRequested,
+          );
+          yield* store.recordHandoff(attempt.id, handoff);
+          yield* store.recordChainEvent({
+            intentId,
+            kind: "intent.handoff",
+            payload: {
+              attemptId: attempt.id,
+              index: attempt.chain_index,
+              state: handoff.state,
+              reason: handoff.reason,
+            },
+          });
+        }
+        if (stopRequested()) {
+          yield* pauseStopped(store, intentId, attempt, undefined);
+          return;
+        }
+        yield* endAttemptSession(attempt);
+
+        const settled =
+          (yield* store.loadAttempt(attempt.id, targetId)) ?? attempt;
+        const handoff = yield* handoffFrom(store, intent, settled);
+        yield* startFrom(store, intent, {
+          from: next,
+          chainLength: chain.length,
+          handoff,
+          placement,
+          heldBy: attempt.id,
+          resumedFrom: null,
+        });
+      }),
+    );
+
+  /**
+   * Starts the chain's next worker from `from`, skipping each one that cannot start (its
+   * reason recorded), and completes the intent when none is left.
+   */
+  const startFrom = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    next: {
+      readonly from: number;
+      readonly chainLength: number;
+      readonly handoff: HandoffSource;
+      readonly placement: Placement;
+      readonly heldBy: string;
+      readonly resumedFrom: string | null;
+    },
+  ) {
+    const settings = yield* store.goalSettings(intent.goalId);
+    const chain = effectiveChain(intent, settings.settings.defaultWorker);
+    // The chain run this step drives (fix 3, F2): every claim it acts on must still be its.
+    const chainRun = intent.chainRun;
+    for (let index = next.from; index < next.chainLength; index += 1) {
+      const current = yield* store.intent(intent.intentId);
+      if (current === undefined) return;
+      // The claim stays with the chain between workers (a refused start hands it straight
+      // back), so it is ours only while the attempt we hold it by still has it, in our run.
+      // Anything else — a stop and a Resume, a Reject, another run — is not ours to drive.
+      if (
+        current.status !== "claimed" ||
+        current.claimedByAttemptId !== next.heldBy ||
+        current.chainRun !== chainRun
+      )
+        return;
+      const mode: ClaimMode = { _tag: "handover", from: next.heldBy, index };
+      const started = yield* Effect.result(
+        begin(
+          {
+            targetId: intent.targetId,
+            intentId: intent.intentId,
+            workspace: next.placement.workspace,
+            title: next.placement.title,
+          },
+          {
+            mode,
+            handoff: next.handoff,
+            resumedFrom: next.resumedFrom ?? undefined,
+            inheritWorkspaceFrom: next.heldBy,
+            handBackTo: next.heldBy,
+          },
+        ),
+      );
+      if (started._tag === "Success") return;
+      const refusal = started.failure;
+      if (!isWorkersOwnFailure(refusal)) {
+        // Nothing about this worker: the folder, the goal, the server. The chain pauses —
+        // never an outcome on the workers that did run (fix 1, H2).
+        yield* pauseChain(store, intent, refusal, {
+          index,
+          harness: chain[index]?.pill.harness ?? null,
+        });
+        return;
+      }
+      yield* Effect.logWarning(
+        "a chain worker could not start; it is skipped and the next one is tried",
+        {
+          intentId: intent.intentId,
+          index,
+          reason: refusal.reason,
+          detail: refusal.detail,
+        },
+      );
+      yield* store.recordChainEvent({
+        intentId: intent.intentId,
+        kind: "intent.worker_skipped",
+        payload: { index, reason: refusal.detail, chainRun: current.chainRun },
+      });
+    }
+    const after = yield* store.intent(intent.intentId);
+    if (after === undefined) return;
+    yield* finish(store, after, next.heldBy, chainRun);
+  });
+
+  /**
+   * A chain the next worker could not join for a reason that is not the worker's (fix 1,
+   * H2): the intent goes back to open with the reason in its history, worded from the
+   * goal's state — a paused goal's chain is resumed with Resume in another worker…; an ended
+   * goal's keeps no outcome. While this server stops, nothing is written: the next start's
+   * sweep finds the chain where it is.
+   */
+  const pauseChain = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    refusal: RunRefused,
+    /** The worker that could not start: its number and its harness, as the chain names it. */
+    worker?: { readonly index: number; readonly harness: string | null },
+  ) {
+    if (closing) return;
+    const current = yield* store.intent(intent.intentId);
+    if (current === undefined) return;
+    if (current.status !== "claimed" && current.status !== "open") return;
+    const goal = yield* store.loadGoal(intent.goalId);
+    const goalStatus = goal?.status ?? "running";
+    const ended = goalStatus !== "running" && goalStatus !== "paused";
+    const why =
+      refusal.reason === "workspace_busy"
+        ? "the folder is busy with another run, so the next worker could not start"
+        : refusal.reason === "goal_not_active"
+          ? ended
+            ? "the goal ended"
+            : "the goal is paused"
+          : refusal.reason === "stopped"
+            ? `stopped by the operator while worker ${String((worker?.index ?? 0) + 1)} started`
+            : refusal.reason === "harness_unreachable"
+              ? `the harness ${worker?.harness ?? "this server's default"} could not be reached, so worker ${String((worker?.index ?? 0) + 1)} could not start (${refusal.detail})`
+              : `the next worker could not start: ${refusal.detail}`;
+    yield* Effect.logInfo("a worker chain paused", {
+      intentId: intent.intentId,
+      reason: refusal.reason,
+      why,
+    });
+    yield* store
+      .endChain({
+        intentId: intent.intentId,
+        heldBy:
+          current.status === "claimed" ? current.claimedByAttemptId : null,
+        status: "open",
+        kind: "intent.chain.paused",
+        payload: {
+          why,
+          goalEnded: ended,
+          refusal: refusal.reason,
+          ...(refusal.reason === "harness_unreachable"
+            ? { harness: worker?.harness ?? null }
+            : {}),
+        },
+      })
+      .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+  });
+
+  /**
+   * The chain ran out of workers: the intent completes with the outcome derived from the
+   * observations this chain run recorded — or goes back to open when it recorded none.
+   */
+  const finish = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    heldBy: string,
+    /** The chain run that reached its end (fix 3, F2). */
+    chainRun: number,
+  ) {
+    // Only the chain run that holds the claim ends it (fix 3, F2): a claim that moved on —
+    // to another run, another attempt — is not this step's to settle.
+    if (
+      intent.status !== "claimed" ||
+      intent.claimedByAttemptId !== heldBy ||
+      intent.chainRun !== chainRun
+    ) {
+      yield* Effect.logWarning(
+        "a chain's end found its claim held by something else; it leaves the intent as it is",
+        {
+          intentId: intent.intentId,
+          heldBy,
+          chainRun,
+          now: {
+            status: intent.status,
+            claimedBy: intent.claimedByAttemptId,
+            chainRun: intent.chainRun,
+          },
+        },
+      );
+      return;
+    }
+    // Which of the chain's workers ran an attempt in this chain run, and which were skipped
+    // (fix 2, M-1): an outcome needs at least one that ran, and a partial chain says so.
+    const settings = yield* store.goalSettings(intent.goalId);
+    const chain = effectiveChain(intent, settings.settings.defaultWorker);
+    const attempts = yield* store.attemptsForIntent(intent.intentId);
+    const ran = new Set(
+      attempts
+        .filter(
+          (row) =>
+            row.chain_run === intent.chainRun &&
+            row.chain_index !== null &&
+            row.start_refusal === null,
+        )
+        .map((row) => row.chain_index),
+    ).size;
+    const events = yield* store.intentEvents(intent.intentId);
+    const skipped = events.flatMap((event) => {
+      if (event.kind !== "intent.worker_skipped") return [];
+      const payload = event.payload as {
+        readonly index?: unknown;
+        readonly reason?: unknown;
+        readonly chainRun?: unknown;
+      };
+      return payload.chainRun === intent.chainRun &&
+        typeof payload.index === "number"
+        ? [
+            {
+              index: payload.index,
+              reason:
+                typeof payload.reason === "string" ? payload.reason : null,
+            },
+          ]
+        : [];
+    });
+    if (ran === 0) {
+      yield* store
+        .endChain({
+          intentId: intent.intentId,
+          heldBy,
+          status: "open",
+          kind: "intent.chain.none_ran",
+          payload: { chainRun: intent.chainRun, skipped },
+        })
+        .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      yield* endIntentSessions(store, intent.intentId);
+      return;
+    }
+    const outcomes = yield* store.chainRunOutcomes(
+      intent.intentId,
+      intent.chainRun,
+    );
+    const status = deriveIntentOutcome(
+      outcomes.filter(
+        (outcome): outcome is ObservationOutcome =>
+          outcome === "positive" ||
+          outcome === "negative" ||
+          outcome === "inconclusive",
+      ),
+    );
+    if (status === null) {
+      yield* store
+        .endChain({
+          intentId: intent.intentId,
+          heldBy,
+          status: "open",
+          kind: "intent.chain.no_result",
+          payload: { chainRun: intent.chainRun },
+        })
+        .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      yield* endIntentSessions(store, intent.intentId);
+      return;
+    }
+    yield* complete(store, intent, heldBy, status, {
+      ran,
+      of: chain.length,
+      skipped,
+    });
+  });
+
+  /** Records an outcome, then ends every worker session of the intent and revokes its grants. */
+  const complete = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    heldBy: string | null,
+    status: IntentOutcomeStatus,
+    /** How much of the chain ran (fix 2, M-1), when it ran out of workers. */
+    coverage?: {
+      readonly ran: number;
+      readonly of: number;
+      readonly skipped: readonly {
+        readonly index: number;
+        readonly reason: string | null;
+      }[];
+    },
+  ) {
+    const done = yield* Effect.result(
+      store.endChain({
+        intentId: intent.intentId,
+        heldBy,
+        status,
+        kind: "intent.completed",
+        payload: {
+          outcome: status,
+          chainRun: intent.chainRun,
+          ...(coverage === undefined ? {} : coverage),
+        },
+      }),
+    );
+    if (done._tag === "Failure") {
+      yield* Effect.logWarning("an intent's outcome could not be recorded", {
+        intentId: intent.intentId,
+        status,
+        detail: String(done.failure),
+      });
+      return;
+    }
+    yield* endIntentSessions(store, intent.intentId);
+    yield* Effect.logInfo("an intent completed", {
+      intentId: intent.intentId,
+      outcome: status,
+    });
+  });
+
+  /* ── The service ──────────────────────────────────────────────────────── */
+
+  /**
+   * An operator's claim on an intent, under its chain's lock (fix 3, F2): Run this intent,
+   * Resume in another worker… and a continuation never interleave with a chain step. The
+   * lock is not waited for — a chain step holds it while a summary is written — so a claim
+   * that finds it held is refused at once, and changes nothing.
+   */
+  const operatorClaim = <A>(
+    intentId: string,
+    claim: Effect.Effect<A, RunRefused>,
+  ): Effect.Effect<A, RunRefused> =>
+    Effect.flatMap(
+      chainLock(intentId).withPermitsIfAvailable(1)(claim),
+      (taken) =>
+        Option.isSome(taken)
+          ? Effect.succeed(taken.value)
+          : Effect.fail(
+              new RunRefused({
+                reason: "intent_not_open",
+                detail: `intent ${intentId}'s worker chain is moving from one worker to the next right now; it is claimed, and nothing was changed`,
+              }),
+            ),
+    );
 
   const start: RunSupervisor["Service"]["start"] = Effect.fn(
     "RunSupervisor.start",
   )(function* (input) {
-    return yield* begin(input);
+    // "Run this intent": a new chain run, from its first worker.
+    return yield* operatorClaim(
+      input.intentId,
+      begin(input, { mode: { _tag: "new_run", index: 0 } }),
+    );
   });
 
-  /**
-   * Carries one interrupted attempt's slice on, under a new attempt identity (S7.3).
-   *
-   * **It ends nothing itself, and that is the ordering this depends on rather than
-   * implements.** The startup sweep has already asked the harness and terminalized the row
-   * — that is S7's first done criterion and it ran before anything was dispatched — and
-   * `openReplacementAttempt` refuses a predecessor that is still `running`, so if the sweep
-   * had somehow not moved it, this writes nothing instead of putting a second worker on a
-   * live slice.
-   *
-   * **A new attempt and not a resumed one**, which is the whole of the operator's decision
-   * in S7.3. A resumed attempt would make its settlement record lie about what that attempt
-   * did: the observations it holds, the fence its credential was minted against, and the
-   * disposition recovery gave it all describe the interrupted run, and a second run under
-   * the same id would be filed under them. So the predecessor keeps its `uncertain` row and
-   * its observations, this one gets its own id, and `replaces_attempt_id` is the only link.
-   * `note` is what carries the dead attempt's transcript across that boundary.
-   *
-   * **The intent is claimed again**, by {@link begin}, and a claim it cannot take is a
-   * continuation that does not happen: an intent that is `claimed` means something else is
-   * working that slice, and one that is `answered` or `abandoned` means the question is no
-   * longer open. Recovery released the claim in the same transaction as it terminalized the
-   * attempt, so the ordinary case is an `open` intent — and the refusal is the honest
-   * answer to every other one.
-   */
   const continueAttempt: RunSupervisor["Service"]["continueAttempt"] =
     Effect.fn("RunSupervisor.continueAttempt")(function* (input) {
       const row = yield* Effect.result(
@@ -1961,34 +3031,236 @@ const make = Effect.fnUntraced(function* (options?: {
         });
       }
       if (attempt.status === "running") {
-        // The sweep's job, not this one's. Said as a refusal rather than done here, because
-        // a continuation that terminalized its own predecessor would be deciding what became
-        // of work it never watched — which is exactly what `recovery/reconcile.ts` asks the
-        // harness about.
         return yield* new RunRefused({
           reason: "store_unavailable",
           detail: `attempt ${input.replacesAttemptId} still says 'running', so it has not been reconciled yet; nothing is continued under it until the sweep has asked the harness what became of it`,
         });
       }
+      // The same worker carried on: it keeps the predecessor's place in the chain.
       return yield* begin(
         {
           targetId: input.targetId,
           intentId: attempt.intent_id,
           workspace: input.workspace,
           title: input.title,
-          // No instance and no model, deliberately: a replacement is new work, so it takes
-          // the intent's own suggestion and then this server's default, exactly as a fresh
-          // start would. Pinning it to the dead attempt's instance would re-run the choice
-          // nobody made for *this* attempt, and `ReplacementInput.modelOptions` says the same
-          // thing about options.
         },
-        { replacesAttemptId: input.replacesAttemptId, note: input.note },
+        {
+          mode: { _tag: "continue", index: attempt.chain_index ?? 0 },
+          continuation: {
+            replacesAttemptId: input.replacesAttemptId,
+            note: input.note,
+          },
+        },
       );
     });
 
+  const resume: RunSupervisor["Service"]["resume"] = Effect.fn(
+    "RunSupervisor.resume",
+  )(function* (input) {
+    const read = yield* Effect.result(
+      Effect.scoped(
+        Effect.flatMap(stores.open(input.targetId), (store) =>
+          Effect.all({
+            intent: store.intent(input.intentId),
+            attempt: store.loadAttempt(input.fromAttemptId, input.targetId),
+          }),
+        ),
+      ),
+    );
+    if (read._tag === "Failure") return yield* refuse(read.failure);
+    const { intent, attempt } = read.success;
+    if (intent === undefined) {
+      return yield* new RunRefused({
+        reason: "intent_not_found",
+        detail: `no intent ${input.intentId} in target ${input.targetId}`,
+      });
+    }
+    if (intent.status !== "open") {
+      return yield* new RunRefused({
+        reason: "intent_not_open",
+        detail: `intent ${input.intentId} is ${intent.status}; Resume in another worker… continues an open intent whose worker was stopped or ended uncertain`,
+      });
+    }
+    if (
+      attempt === undefined ||
+      attempt.intent_id !== input.intentId ||
+      attempt.status === "running"
+    ) {
+      return yield* new RunRefused({
+        reason: "unknown_attempt",
+        detail: `attempt ${input.fromAttemptId} is not a settled attempt of intent ${input.intentId}`,
+      });
+    }
+    const handoff = yield* Effect.scoped(
+      Effect.flatMap(stores.open(input.targetId), (store) =>
+        handoffFrom(store, intent, attempt),
+      ),
+    ).pipe(Effect.mapError(refuse));
+    return yield* operatorClaim(
+      input.intentId,
+      begin(
+        {
+          targetId: input.targetId,
+          intentId: input.intentId,
+          workspace: input.workspace,
+          title: input.title,
+        },
+        {
+          mode: { _tag: "continue", index: input.workerIndex },
+          handoff,
+          resumedFrom: input.fromAttemptId,
+        },
+      ),
+    );
+  });
+
+  const steer: RunSupervisor["Service"]["steer"] = Effect.fn(
+    "RunSupervisor.steer",
+  )(function* (input) {
+    const held = supervised.get(input.attemptId);
+    if (held === undefined || held.targetId !== input.targetId) {
+      return yield* new AttemptSteerRefused({
+        reason: "not_running",
+        detail: `attempt ${input.attemptId} is not running, so there is nothing to steer; nothing was sent or recorded`,
+      });
+    }
+    if (held.goalId !== input.goalId) {
+      return yield* new AttemptSteerRefused({
+        reason: "other_goal",
+        detail: `attempt ${input.attemptId} works another goal's intent; a round steers only its own goal's workers, and nothing was sent or recorded`,
+      });
+    }
+    return yield* held.lock.withPermit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (held.ending) {
+            return yield* new AttemptSteerRefused({
+              reason: "not_running",
+              detail: `attempt ${input.attemptId} is finishing, so the steer could not reach it; nothing was sent or recorded`,
+            });
+          }
+          const store = yield* stores.open(input.targetId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new AttemptSteerRefused({
+                  reason: "not_delivered",
+                  detail: `the target's database could not be opened: ${failure.message}`,
+                }),
+            ),
+          );
+          const before = yield* store
+            .attemptSteerInRound(input.attemptId, input.roundId)
+            .pipe(
+              Effect.mapError(
+                (failure) =>
+                  new AttemptSteerRefused({
+                    reason: "not_delivered",
+                    detail: `the attempt's steers could not be read: ${failure.message}`,
+                  }),
+              ),
+            );
+          if (before !== undefined) {
+            return yield* new AttemptSteerRefused({
+              reason: "already_steered",
+              detail: `this round already steered attempt ${input.attemptId} (${new Date(before.deliveredAt).toISOString()}): one steer per attempt per round, and nothing more was sent`,
+            });
+          }
+          // Deliver first. A preemptive steer lands at the worker's next step boundary;
+          // a queued one would wait for its whole attempt to end.
+          const accepted = yield* Effect.result(
+            held.harness.prompt(
+              held.harnessSessionId,
+              attemptSteerMessage(input.message),
+              {
+                _tag: "steer",
+                urgency: "preemptive",
+                messageId: input.messageId,
+              },
+            ),
+          );
+          if (accepted._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a harness would not take a steer into a running attempt",
+              { attemptId: input.attemptId, detail: accepted.failure.message },
+            );
+            return yield* new AttemptSteerRefused({
+              reason: "not_delivered",
+              detail: `the harness did not take the steer: ${accepted.failure.message}; nothing was recorded`,
+            });
+          }
+          held.steered = true;
+          // Then record: only a steer the harness took is on the attempt and in the round's
+          // stream.
+          const recorded = yield* Effect.result(
+            store.recordAttemptSteer({
+              messageId: input.messageId,
+              attemptId: input.attemptId,
+              intentId: held.intentId,
+              roundId: input.roundId,
+              goalId: input.goalId,
+              targetId: input.targetId,
+              callerScope: input.callerScope,
+              operationId: input.operationId,
+              message: input.message,
+            }),
+          );
+          if (recorded._tag === "Failure") {
+            yield* Effect.logError(
+              "a steer reached a worker but could not be recorded",
+              { attemptId: input.attemptId, detail: String(recorded.failure) },
+            );
+          }
+          yield* Effect.logInfo("a worker attempt was steered", {
+            attemptId: input.attemptId,
+            roundId: input.roundId,
+            delivered: accepted.success.delivered,
+          });
+          return {
+            attemptId: input.attemptId,
+            intentId: held.intentId,
+            messageId: input.messageId,
+            deliveredAt:
+              recorded._tag === "Success" ? recorded.success : Date.now(),
+            delivered: accepted.success.delivered,
+          } satisfies AttemptSteered;
+        }),
+      ),
+    );
+  });
+
+  const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
+    "RunSupervisor.resumeChains",
+  )(function* (targets) {
+    let driven = 0;
+    for (const place of targets) {
+      const targetId = place.targetId;
+      const waiting = yield* Effect.scoped(
+        Effect.flatMap(stores.open(targetId), (store) => store.chainsWaiting()),
+      ).pipe(Effect.orElseSucceed(() => []));
+      for (const entry of waiting) {
+        yield* chainLock(entry.intent_id).withPermit(
+          chainStep(targetId, entry.intent_id, place).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(
+                "a worker chain could not be driven on at startup",
+                {
+                  targetId,
+                  intentId: entry.intent_id,
+                  cause,
+                },
+              ),
+            ),
+          ),
+        );
+        driven += 1;
+      }
+    }
+    return driven;
+  });
+
   const stop: RunSupervisor["Service"]["stop"] = Effect.fn(
     "RunSupervisor.stop",
-  )(function* (attemptId) {
+  )(function* (attemptId, reason) {
     const fiber = yield* FiberMap.get(fibers, attemptId);
     if (Option.isNone(fiber)) {
       return yield* new RunRefused({
@@ -1997,19 +3269,51 @@ const make = Effect.fnUntraced(function* (options?: {
       });
     }
     const held = supervised.get(attemptId);
-    // Awaits the interruption, which awaits the finalizer, which settles the attempt and
-    // revokes its authority. So by the time this returns, the two things a stop promises
-    // have happened — rather than having been scheduled.
+    // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
+    // that, records the summary missing and pauses the chain.
+    if (held !== undefined && held.ending) held.handoffStopped = true;
+    if (held !== undefined) held.stopRequested = true;
+    // The operator's stop is recorded before the interrupt, so the settlement and the chain
+    // after it read it as "Stopped by you": the chain does not advance.
+    if (held !== undefined && !held.ending) {
+      const trimmed = reason?.trim() ?? "";
+      yield* Effect.scoped(
+        Effect.flatMap(stores.open(held.targetId), (store) =>
+          store.recordAttemptStop(attemptId, trimmed === "" ? null : trimmed),
+        ),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "an operator's stop could not be recorded on its attempt; it is stopped anyway",
+            { attemptId, cause },
+          ),
+        ),
+      );
+    }
+    // Still starting, not yet supervised (fix 3, F1): the interrupt stops the start, whose
+    // cleanup settles the row and frees the folder before the fiber ends.
+    const starting = startingRuns.get(attemptId);
     yield* Fiber.interrupt(fiber.value);
+    const targetId = held?.targetId ?? starting?.targetId ?? "";
+    // The row says what the stop came to; the memory of settlements is the fallback.
+    const row =
+      targetId === ""
+        ? undefined
+        : yield* Effect.scoped(
+            Effect.flatMap(stores.open(targetId), (store) =>
+              store.loadAttempt(attemptId, targetId),
+            ),
+          ).pipe(Effect.orElseSucceed(() => undefined));
     const settled = settlements.get(attemptId);
+    const status: AttemptTerminalStatus | undefined =
+      row !== undefined && row.status !== "running"
+        ? (row.status as AttemptTerminalStatus)
+        : settled?.status;
     return {
       attemptId,
-      targetId: held?.targetId ?? "",
-      harnessSessionId: held?.harnessSessionId ?? "",
-      // Absent only if the finalizer could not settle, which it reports in the log. The
-      // response says `uncertain` there rather than claiming a status, which is the same
-      // answer the row would carry.
-      status: settled?.status ?? "uncertain",
+      targetId,
+      harnessSessionId: held?.harnessSessionId ?? row?.harness_session_id ?? "",
+      status: status ?? "interrupted",
       credentialsRevoked: settled?.grants ?? 0,
       stoppedAt: Date.now(),
     } satisfies RunStopped;
@@ -2019,9 +3323,10 @@ const make = Effect.fnUntraced(function* (options?: {
     start,
     continueAttempt,
     stop,
+    resume,
+    steer,
+    resumeChains,
     running: Effect.sync(() =>
-      // Projected rather than returned whole: `Supervised` carries the workspace, which is
-      // this process's filesystem layout and not something a browser has any use for.
       [...supervised.values()].map((held): RunningAttempt => ({
         attemptId: held.attemptId,
         targetId: held.targetId,
@@ -2032,3 +3337,56 @@ const make = Effect.fnUntraced(function* (options?: {
     ),
   });
 });
+
+/** How long a finishing worker gets to write its handoff summary. */
+export const HANDOFF_SUMMARY_TIMEOUT: Duration.Input = "5 minutes";
+
+/** What the next worker is told about the attempt before it. */
+interface HandoffSource {
+  readonly attemptId: string;
+  readonly attemptNumber: number;
+  readonly outcome: HandoffAttemptOutcome;
+  readonly summary: string | undefined;
+  readonly summaryMissing: string | undefined;
+  readonly lastRequests: string;
+}
+
+/**
+ * The worker's answer to the summary request: the assistant's words after the last
+ * `handoff-summary-request` message, so an earlier turn's last words are never taken for it.
+ */
+export const summaryAfterRequest = (
+  entries: readonly MessageEntry[],
+): string => {
+  let from = -1;
+  entries.forEach((entry, index) => {
+    if (
+      entry.type === "user" &&
+      entry.text.includes('kind="handoff-summary-request"')
+    )
+      from = index;
+  });
+  return lastAssistantText(from < 0 ? [] : entries.slice(from + 1)).trim();
+};
+
+/** Why a failed attempt failed, from its transcript: the last error the harness recorded. */
+const failureOf = (
+  entries: readonly MessageEntry[] | undefined,
+): string | undefined => {
+  if (entries === undefined) return undefined;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const error = entries[index]?.error;
+    if (error !== undefined && error.trim() !== "") return oneLine(error, 400);
+  }
+  return undefined;
+};
+
+/**
+ * Whether a refused start is the worker's own failure, which skips it (fix 1, H2; fix 2,
+ * M-1): its harness instance is not configured here or did not come up. Everything else
+ * pauses the chain — the folder, the goal, the server, and a harness that did not answer
+ * (`harness_unreachable`), which is an outage every worker on that instance would hit, not
+ * this worker's result.
+ */
+export const isWorkersOwnFailure = (refusal: RunRefused): boolean =>
+  refusal.reason === "harness_not_ready";

@@ -78,7 +78,10 @@
   // the goal's channels' as they stand now.
   setNoteContext({
     open: (number) => app.showPlannerNote(number),
-    note: (number) => app.plannerNote(number),
+    // No state while the channels' latest read failed: the card says nothing rather than
+    // a state that may no longer be true (slice 4b L3).
+    note: (number) =>
+      app.plannerChannelsStale ? undefined : app.plannerNote(number),
   });
 
   /**

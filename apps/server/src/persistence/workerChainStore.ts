@@ -1,0 +1,655 @@
+/**
+ * The worker chain's records (goal-loop slice 5a): what one intent's workers did one after
+ * another, kept so the chain survives a restart.
+ *
+ * ## What is stored, and where
+ *
+ * - **The chain's position is the intent's.** `chain_run` counts how often its chain was
+ *   started ("Run this intent"), `chain_next` is the next worker of the running chain
+ *   (0-based), and the claim (`claimed_by_attempt_id`) names the attempt that holds it. A
+ *   chain attempt keeps the claim after it settles (`store.ts`, `releaseClaim`), so between
+ *   two workers the intent is never free; the next worker takes the claim over
+ *   (`claimIntent`'s `handover`).
+ * - **Each attempt's place and handoff are the attempt's**: `chain_run`, `chain_index`,
+ *   `worker`, then `handoff_state` / `handoff_summary` / `handoff_reason`, the operator's stop
+ *   (`stopped_at`, `stop_reason`), a technical `failure` and `resumed_from`.
+ * - **The intent's history is the event log**: every chain step appends an `intent.*` event
+ *   with the intent as its subject, which is what the Intents tab's History reads.
+ * - **Steers the main agent delivered into an attempt** are `attempt_steers` rows, written
+ *   only once the harness accepted the message (deliver, then record), one per attempt and
+ *   round.
+ *
+ * Every write here is one transaction with its event. None does harness work: the chain's
+ * driver (`run/workerChain.ts`) asks the harness first and records what it got.
+ */
+import type { IntentOutcomeStatus, IntentWorker } from "@bit/contracts";
+import { Clock, Effect, Schema } from "effect";
+import { SqlClient, SqlSchema } from "effect/sql";
+
+import { DatabaseError, asDatabaseError } from "./sql";
+
+type AppendEvent = (input: {
+  readonly kind: string;
+  readonly targetId: string;
+  readonly callerScope: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly operation: string;
+  readonly operationId: string | null;
+  readonly subjectId: string;
+  readonly payload: unknown;
+  readonly recordedAt: number;
+}) => Effect.Effect<unknown, unknown>;
+
+/** A chain write the store would not make. */
+export class ChainStepRefused extends Schema.TaggedError<ChainStepRefused>()(
+  "ChainStepRefused",
+  {
+    reason: Schema.Literals([
+      "unknown_intent",
+      "not_allowed",
+      "not_held",
+      "unknown_attempt",
+      "already_steered",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** One steer the main agent delivered into an attempt, as stored. */
+export interface StoredAttemptSteer {
+  readonly messageId: string;
+  readonly attemptId: string;
+  readonly roundId: string;
+  readonly goalId: string;
+  readonly message: string;
+  readonly deliveredAt: number;
+}
+
+/** One line of an intent's history, as the event log holds it. */
+export interface StoredIntentEvent {
+  readonly kind: string;
+  readonly payload: unknown;
+  readonly recordedAt: number;
+  readonly callerScope: string | null;
+}
+
+/** The handoff an attempt left, as the chain records it. */
+export interface HandoffRecord {
+  readonly state: "pending" | "stored" | "missing" | "not_asked";
+  readonly summary: string | null;
+  readonly reason: string | null;
+}
+
+const dbFailure =
+  (operation: "query" | "transaction") =>
+  (error: unknown): DatabaseError =>
+    error instanceof DatabaseError
+      ? error
+      : (error as { _tag?: string })._tag === "SqlError"
+        ? asDatabaseError(operation)(error as never)
+        : new DatabaseError({
+            operation,
+            reason: "a worker chain record could not be read or written",
+            cause: error,
+          });
+
+const SteerRow = Schema.Struct({
+  message_id: Schema.String,
+  attempt_id: Schema.String,
+  round_id: Schema.String,
+  goal_id: Schema.String,
+  message: Schema.String,
+  delivered_at: Schema.Finite,
+});
+
+const toSteer = (row: typeof SteerRow.Type): StoredAttemptSteer => ({
+  messageId: row.message_id,
+  attemptId: row.attempt_id,
+  roundId: row.round_id,
+  goalId: row.goal_id,
+  message: row.message,
+  deliveredAt: row.delivered_at,
+});
+
+const EventRow = Schema.Struct({
+  kind: Schema.String,
+  payload: Schema.String,
+  recorded_at: Schema.Finite,
+  caller_scope: Schema.NullOr(Schema.String),
+});
+
+/** The chain operations, on the target's one connection. */
+export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
+  readonly appendEvent: AppendEvent;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const query = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> =>
+    effect.pipe(Effect.mapError(dbFailure("query")));
+  const transaction = <A, E>(
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, Exclude<E, { _tag: "SqlError" }> | DatabaseError> =>
+    sql
+      .withTransaction(effect)
+      .pipe(
+        Effect.mapError((error) =>
+          (error as { _tag?: string })._tag === "SqlError"
+            ? asDatabaseError("transaction")(error as never)
+            : (error as Exclude<E, { _tag: "SqlError" }>),
+        ),
+      );
+  const inTx = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> =>
+    effect.pipe(Effect.mapError(dbFailure("transaction")));
+
+  const event = (input: {
+    readonly kind: string;
+    readonly targetId: string;
+    readonly intentId: string;
+    readonly callerScope?: string | null;
+    readonly operation: string;
+    readonly payload: Record<string, unknown>;
+    readonly at: number;
+  }) =>
+    inTx(
+      deps.appendEvent({
+        kind: input.kind,
+        targetId: input.targetId,
+        callerScope: input.callerScope ?? null,
+        intentId: null,
+        attemptId: null,
+        operation: input.operation,
+        operationId: null,
+        subjectId: input.intentId,
+        payload: { intentId: input.intentId, ...input.payload },
+        recordedAt: input.at,
+      }),
+    );
+
+  const intentRow = (intentId: string) =>
+    inTx(
+      sql<{
+        id: string;
+        target_id: string;
+        goal_id: string;
+        status: string;
+        claimed_by_attempt_id: string | null;
+        suggested_workers: string | null;
+        chain_run: number;
+      }>`SELECT id, target_id, goal_id, status, claimed_by_attempt_id,
+            suggested_workers, chain_run
+          FROM intents WHERE id = ${intentId}`,
+    ).pipe(Effect.map((rows) => rows[0]));
+
+  /**
+   * Suggest a worker… (H4f): appends a worker to the end of a proposed, open or claimed
+   * intent's chain, with an `intent.worker_suggested` event.
+   */
+  const suggestWorker = Effect.fn("ObservationStore.suggestWorker")(function* (
+    host: { readonly callerScope: string; readonly targetId: string },
+    intentId: string,
+    worker: IntentWorker,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* transaction(
+      Effect.gen(function* () {
+        const row = yield* intentRow(intentId);
+        if (row === undefined || row.target_id !== host.targetId) {
+          return yield* new ChainStepRefused({
+            reason: "unknown_intent",
+            detail: `no intent ${intentId} exists in target ${host.targetId}`,
+          });
+        }
+        if (!["proposed", "open", "claimed"].includes(row.status)) {
+          return yield* new ChainStepRefused({
+            reason: "not_allowed",
+            detail: `intent ${intentId} is ${row.status}; a worker can be suggested only for an intent still to be tested (proposed, open or claimed). Reopen it first.`,
+          });
+        }
+        const before: unknown[] =
+          row.suggested_workers === null
+            ? []
+            : (JSON.parse(row.suggested_workers) as unknown[]);
+        const added = { ...worker, from: "operator" as const, suggestedAt: at };
+        yield* inTx(sql`UPDATE intents
+          SET suggested_workers = ${JSON.stringify([...before, added])}
+          WHERE id = ${intentId}`);
+        yield* event({
+          kind: "intent.worker_suggested",
+          targetId: host.targetId,
+          intentId,
+          callerScope: host.callerScope,
+          operation: "suggest_worker",
+          payload: { worker: added },
+          at,
+        });
+      }),
+    );
+  });
+
+  /** Records what became of an attempt's handoff summary. */
+  const recordHandoff = Effect.fn("ObservationStore.recordHandoff")(function* (
+    attemptId: string,
+    handoff: HandoffRecord,
+  ) {
+    yield* query(sql`UPDATE attempts
+      SET handoff_state = ${handoff.state}, handoff_summary = ${handoff.summary},
+          handoff_reason = ${handoff.reason}
+      WHERE id = ${attemptId}`);
+  });
+
+  /**
+   * Marks a running attempt as stopped by the operator, with the optional reason (Stop
+   * worker…, H4g). Written **before** the fiber is interrupted, so the settlement that
+   * follows, and the chain after it, read it as the operator's stop.
+   */
+  const recordAttemptStop = Effect.fn("ObservationStore.recordAttemptStop")(
+    function* (attemptId: string, reason: string | null) {
+      const at = yield* Clock.currentTimeMillis;
+      yield* query(sql`UPDATE attempts
+        SET stopped_at = ${at}, stop_reason = ${reason}
+        WHERE id = ${attemptId} AND status = 'running'`);
+    },
+  );
+
+  /** Records why an attempt failed for a technical reason. */
+  const recordAttemptFailure = Effect.fn(
+    "ObservationStore.recordAttemptFailure",
+  )(function* (attemptId: string, failure: string) {
+    yield* query(sql`UPDATE attempts SET failure = ${failure}
+      WHERE id = ${attemptId} AND failure IS NULL`);
+  });
+
+  /**
+   * A chain's next worker could not start (fix 3, F2): the claim goes straight back to the
+   * attempt that held it, so the intent is never open between two workers of a running
+   * chain. Only a claim the refused start still holds moves.
+   */
+  const handBackClaim = Effect.fn("ObservationStore.handBackClaim")(function* (
+    intentId: string,
+    from: string,
+    to: string,
+  ) {
+    yield* query(sql`UPDATE intents SET claimed_by_attempt_id = ${to}
+      WHERE id = ${intentId} AND status = 'claimed'
+        AND claimed_by_attempt_id = ${from}`);
+  });
+
+  /**
+   * An operator's start that was refused after it claimed (fix 3, F2): the intent goes back
+   * to open exactly as it was — a "Run this intent" gives back the chain run it took, so a
+   * refused Run changes nothing about the chain. Only a claim the refused start still holds
+   * is undone.
+   */
+  const undoClaim = Effect.fn("ObservationStore.undoClaim")(function* (
+    intentId: string,
+    attemptId: string,
+    newRun: boolean,
+  ) {
+    yield* query(
+      newRun
+        ? sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
+              chain_next = NULL, chain_run = MAX(chain_run - 1, 0)
+            WHERE id = ${intentId} AND status = 'claimed'
+              AND claimed_by_attempt_id = ${attemptId}`
+        : sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
+              chain_next = NULL
+            WHERE id = ${intentId} AND status = 'claimed'
+              AND claimed_by_attempt_id = ${attemptId}`,
+    );
+  });
+
+  /**
+   * Marks an attempt as one that never ran (fix 2, M-1): its start failed after its row was
+   * written. The caller settles it `failed` first; this says why, on the row and as its
+   * failure.
+   */
+  const recordStartRefusal = Effect.fn("ObservationStore.recordStartRefusal")(
+    function* (attemptId: string, detail: string) {
+      yield* query(sql`UPDATE attempts SET start_refusal = ${detail},
+          failure = COALESCE(failure, ${`could not start: ${detail}`})
+        WHERE id = ${attemptId}`);
+    },
+  );
+
+  /**
+   * Ends a chain: the intent leaves `claimed` held by `heldBy`, into `status` — an outcome
+   * (`completed_*`, with `completed_at`) or `open` (a stop, an uncertain attempt, a chain that
+   * recorded nothing) — with one event saying why. Refused `not_held` when the claim moved on.
+   */
+  const endChain = Effect.fn("ObservationStore.endChain")(function* (input: {
+    readonly intentId: string;
+    /** The attempt holding the claim, or `null` for an intent its chain left open. */
+    readonly heldBy: string | null;
+    readonly status: IntentOutcomeStatus | "open";
+    /** The history event, or `undefined` for a release the caller words itself. */
+    readonly kind: string | undefined;
+    readonly payload: Record<string, unknown>;
+  }) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* transaction(
+      Effect.gen(function* () {
+        const row = yield* intentRow(input.intentId);
+        if (row === undefined) {
+          return yield* new ChainStepRefused({
+            reason: "unknown_intent",
+            detail: `no intent ${input.intentId}`,
+          });
+        }
+        const ended = yield* inTx(sql<{ id: string }>`UPDATE intents
+          SET status = ${input.status},
+              claimed_by_attempt_id = NULL, chain_next = NULL,
+              completed_at = ${input.status === "open" ? null : at}
+          WHERE id = ${input.intentId}
+            AND ((status = 'claimed' AND claimed_by_attempt_id = ${input.heldBy})
+                 OR (${input.heldBy} IS NULL AND status = 'open'))
+          RETURNING id`);
+        if (ended.length === 0) {
+          return yield* new ChainStepRefused({
+            reason: "not_held",
+            detail: `intent ${input.intentId} is no longer held by ${input.heldBy === null ? "nothing" : `attempt ${input.heldBy}`}`,
+          });
+        }
+        if (input.kind !== undefined)
+          yield* event({
+            kind: input.kind,
+            targetId: row.target_id,
+            intentId: input.intentId,
+            operation: "worker_chain",
+            payload: { attemptId: input.heldBy, ...input.payload },
+            at,
+          });
+        return { targetId: row.target_id, goalId: row.goal_id };
+      }),
+    );
+  });
+
+  /** Appends one chain event to an intent's history (a worker skipped, a handoff). */
+  const recordChainEvent = Effect.fn("ObservationStore.recordChainEvent")(
+    function* (input: {
+      readonly intentId: string;
+      readonly kind: string;
+      readonly payload: Record<string, unknown>;
+    }) {
+      const at = yield* Clock.currentTimeMillis;
+      yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* intentRow(input.intentId);
+          if (row === undefined) return;
+          yield* event({
+            kind: input.kind,
+            targetId: row.target_id,
+            intentId: input.intentId,
+            operation: "worker_chain",
+            payload: input.payload,
+            at,
+          });
+        }),
+      );
+    },
+  );
+
+  /**
+   * Intents whose chain is waiting for its next step: claimed by a chain attempt that has
+   * settled. What the startup sweep and the in-process chain both pick up.
+   */
+  const chainsWaiting = Effect.fn("ObservationStore.chainsWaiting")(
+    function* () {
+      return yield* query(
+        sql<{
+          intent_id: string;
+          attempt_id: string;
+        }>`SELECT intents.id AS intent_id, attempts.id AS attempt_id
+          FROM intents
+          JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
+          WHERE intents.status = 'claimed'
+            AND attempts.status <> 'running'
+            AND attempts.chain_run IS NOT NULL
+          ORDER BY intents.id`,
+      );
+    },
+  );
+
+  /**
+   * The outcomes of the observations a chain run recorded: what the intent's outcome is
+   * derived from when its chain ends.
+   */
+  const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
+    function* (intentId: string, run: number) {
+      const rows = yield* query(
+        sql<{ outcome: string }>`SELECT observations.outcome AS outcome
+          FROM observations
+          JOIN attempts ON attempts.id = observations.attempt_id
+          WHERE observations.intent_id = ${intentId}
+            AND attempts.chain_run = ${run}`,
+      );
+      return rows.map((row) => row.outcome);
+    },
+  );
+
+  /** The outcomes one attempt recorded. */
+  const attemptOutcomes = Effect.fn("ObservationStore.attemptOutcomes")(
+    function* (attemptId: string) {
+      const rows = yield* query(
+        sql<{ outcome: string }>`SELECT outcome FROM observations
+          WHERE attempt_id = ${attemptId}`,
+      );
+      return rows.map((row) => row.outcome);
+    },
+  );
+
+  /* ── Attempt steers ──────────────────────────────────────────────────── */
+
+  const selectSteersForGoal = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SteerRow,
+    execute: (goalId) =>
+      sql`SELECT message_id, attempt_id, round_id, goal_id, message, delivered_at
+        FROM attempt_steers WHERE goal_id = ${goalId}
+        ORDER BY delivered_at, message_id`,
+  });
+
+  const selectSteersForIntent = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SteerRow,
+    execute: (intentId) =>
+      sql`SELECT attempt_steers.message_id AS message_id,
+            attempt_steers.attempt_id AS attempt_id,
+            attempt_steers.round_id AS round_id, attempt_steers.goal_id AS goal_id,
+            attempt_steers.message AS message,
+            attempt_steers.delivered_at AS delivered_at
+          FROM attempt_steers
+          JOIN attempts ON attempts.id = attempt_steers.attempt_id
+          WHERE attempts.intent_id = ${intentId}
+          ORDER BY attempt_steers.delivered_at, attempt_steers.message_id`,
+  });
+
+  /** The steers delivered into a goal's attempts, oldest first. */
+  const attemptSteersForGoal = (goalId: string) =>
+    query(selectSteersForGoal(goalId)).pipe(
+      Effect.map((rows) => rows.map(toSteer)),
+    );
+
+  /** The steers delivered into one intent's attempts, oldest first. */
+  const attemptSteersForIntent = (intentId: string) =>
+    query(selectSteersForIntent(intentId)).pipe(
+      Effect.map((rows) => rows.map(toSteer)),
+    );
+
+  /** The steer one round already delivered into one attempt, if any. */
+  const attemptSteerInRound = (attemptId: string, roundId: string) =>
+    query(
+      sql<
+        typeof SteerRow.Encoded
+      >`SELECT message_id, attempt_id, round_id, goal_id,
+          message, delivered_at
+        FROM attempt_steers WHERE attempt_id = ${attemptId} AND round_id = ${roundId}`,
+    ).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined
+          ? undefined
+          : toSteer({
+              ...rows[0],
+              delivered_at: Number(rows[0].delivered_at),
+            }),
+      ),
+    );
+
+  /**
+   * The steer recorded under one message id, if any (fix 1 nit): `steer_attempt` derives the
+   * id from the caller and its `operation_id`, so a retry finds the steer it already
+   * delivered and answers it again rather than being refused `already_steered`.
+   */
+  const attemptSteerByMessageId = (messageId: string) =>
+    query(
+      sql<
+        typeof SteerRow.Encoded
+      >`SELECT message_id, attempt_id, round_id, goal_id,
+          message, delivered_at
+        FROM attempt_steers WHERE message_id = ${messageId}`,
+    ).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined
+          ? undefined
+          : toSteer({
+              ...rows[0],
+              delivered_at: Number(rows[0].delivered_at),
+            }),
+      ),
+    );
+
+  /**
+   * Records a steer the harness **accepted** (deliver, then record), with a
+   * `plan.attempt.steered` event in the round's goal stream. Refused `already_steered` when
+   * the round has already steered that attempt; the caller checks that before delivering,
+   * under its per-attempt lock, so this is the backstop.
+   */
+  const recordAttemptSteer = Effect.fn("ObservationStore.recordAttemptSteer")(
+    function* (input: {
+      readonly messageId: string;
+      readonly attemptId: string;
+      readonly intentId: string;
+      readonly roundId: string;
+      readonly goalId: string;
+      readonly targetId: string;
+      readonly callerScope: string;
+      readonly operationId: string;
+      readonly message: string;
+    }) {
+      const at = yield* Clock.currentTimeMillis;
+      return yield* transaction(
+        Effect.gen(function* () {
+          const before = yield* attemptSteerInRound(
+            input.attemptId,
+            input.roundId,
+          );
+          if (before !== undefined) {
+            return yield* new ChainStepRefused({
+              reason: "already_steered",
+              detail: `round ${input.roundId} already steered attempt ${input.attemptId}`,
+            });
+          }
+          yield* inTx(sql`INSERT INTO attempt_steers (message_id, attempt_id, round_id,
+              goal_id, target_id, caller_scope, operation_id, message, delivered_at)
+            VALUES (${input.messageId}, ${input.attemptId}, ${input.roundId},
+              ${input.goalId}, ${input.targetId}, ${input.callerScope},
+              ${input.operationId}, ${input.message}, ${at})`);
+          yield* inTx(
+            deps.appendEvent({
+              kind: "plan.attempt.steered",
+              targetId: input.targetId,
+              callerScope: input.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "steer_attempt",
+              operationId: input.operationId,
+              subjectId: input.roundId,
+              payload: {
+                roundId: input.roundId,
+                goalId: input.goalId,
+                intentId: input.intentId,
+                attemptId: input.attemptId,
+                messageId: input.messageId,
+                message: input.message,
+              },
+              recordedAt: at,
+            }),
+          );
+          return at;
+        }),
+      );
+    },
+  );
+
+  /** The conditions of the drafts an intent was promoted from, for the handoff brief. */
+  const draftConditionsForIntent = Effect.fn(
+    "ObservationStore.draftConditionsForIntent",
+  )(function* (intentId: string) {
+    return yield* query(
+      sql<{ conditions: string }>`SELECT conditions FROM round_drafts
+        WHERE intent_id = ${intentId} ORDER BY created_at`,
+    );
+  });
+
+  /** An intent's history: its `intent.*` events, oldest first. */
+  const intentEvents = Effect.fn("ObservationStore.intentEvents")(function* (
+    intentId: string,
+  ) {
+    const rows = yield* query(
+      SqlSchema.findAll({
+        Request: Schema.String,
+        Result: EventRow,
+        execute: (id) =>
+          sql`SELECT kind, payload, recorded_at, caller_scope FROM events
+            WHERE subject_id = ${id} AND kind LIKE 'intent.%'
+            ORDER BY sequence`,
+      })(intentId),
+    );
+    return rows.map((row): StoredIntentEvent => ({
+      kind: row.kind,
+      payload: (() => {
+        try {
+          return JSON.parse(row.payload) as unknown;
+        } catch {
+          return null;
+        }
+      })(),
+      recordedAt: row.recorded_at,
+      callerScope: row.caller_scope,
+    }));
+  });
+
+  return {
+    suggestWorker,
+    recordHandoff,
+    recordAttemptStop,
+    recordAttemptFailure,
+    recordStartRefusal,
+    handBackClaim,
+    undoClaim,
+    endChain,
+    recordChainEvent,
+    chainsWaiting,
+    chainRunOutcomes,
+    attemptOutcomes,
+    attemptSteersForGoal,
+    attemptSteersForIntent,
+    attemptSteerInRound,
+    attemptSteerByMessageId,
+    recordAttemptSteer,
+    intentEvents,
+    draftConditionsForIntent,
+  };
+});
+
+export type WorkerChainOperations = Effect.Success<
+  ReturnType<typeof makeWorkerChainOperations>
+>;

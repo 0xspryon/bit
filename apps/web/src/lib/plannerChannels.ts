@@ -69,8 +69,9 @@ export const noteGroups = (
  * Overview and on the chat's card, so the two cannot disagree:
  *
  * - **Waiting for the next round** — with "start one with Plan next" only while the goal
- *   runs: nothing starts a round by itself yet ("Plan automatically" is held), and a paused
- *   or ended goal starts none at all.
+ *   runs and no round does: nothing starts a round by itself yet ("Plan automatically" is
+ *   held), a running round refuses Plan next until it ends (slice 4b L2), and a paused or
+ *   ended goal starts none at all.
  * - **Being resolved in round N** — a round running now took it.
  * - **Never resolved** — the goal ended with it waiting.
  * - **Adopted** → its intents; **Declined**, with the planner's reason.
@@ -118,12 +119,17 @@ export const noteState = (
       pill: "Never resolved",
       detail: "The goal ended before a planner round resolved this note.",
     };
+  // A round running now that did not take it: Plan next is refused until it ends, so the
+  // note waits for the round after it (slice 4b L2).
+  const busy = rounds.find((round) => round.status === "running");
   return {
     tone: "waiting",
     pill: "Waiting for the next round",
     detail:
       goalStatus === "running"
-        ? "Start one with Plan next."
+        ? busy !== undefined
+          ? `Round ${String(busy.number)} is running and did not take it; it waits for the round after round ${String(busy.number)}.`
+          : "Start one with Plan next."
         : goalStatus === "paused"
           ? "The goal is paused, so no round starts until it is resumed."
           : "",

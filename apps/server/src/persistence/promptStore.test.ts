@@ -378,7 +378,7 @@ describe("a row this build cannot read (L2, L3)", () => {
 });
 
 describe("where a text comes from (A10 T2)", () => {
-  test("the index lists what can be edited: the challenger since slice 4a, the channel briefs since 4b, not the worker (until 5b) or the quota probe (M3, goal port P2–P4)", async () => {
+  test("the index lists what can be edited: the challenger since slice 4a, the channel briefs since 4b, the handoff briefs since 5a, not the worker (until 5b) or the quota probe (M3, goal port P2–P5)", async () => {
     await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const index = yield* promptsIndex(store, TARGET, "");
@@ -394,12 +394,15 @@ describe("where a text comes from (A10 T2)", () => {
           "challenger-stage",
           "worker-attempt",
           "answer-question",
+          "next-worker-handoff",
+          "handoff-summary-request",
         ]);
         expect(knownDefinition("challenger")).toBeDefined();
         expect(knownDefinition("quota-probe")).toBeUndefined();
         expect(knownBrief("planner-notes")).toBeDefined();
         expect(knownBrief("answer-question")).toBeDefined();
-        expect(knownBrief("next-worker-handoff")).toBeUndefined();
+        expect(knownBrief("next-worker-handoff")).toBeDefined();
+        expect(knownBrief("handoff-summary-request")).toBeDefined();
         // The settings check still knows the challenger: a goal's chain may name it.
         expect(
           (yield* agentDefinitionsFor(store, TARGET)).map((each) => each.id),

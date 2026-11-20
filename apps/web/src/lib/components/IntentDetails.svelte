@@ -1,0 +1,547 @@
+<script lang="ts">
+  /**
+   * One intent's details on the Intents tab (goal-loop slice 5a, A9 H4–H4g): where it came
+   * from, its status box, its chain of workers, every attempt with its outcome, its handoff
+   * summary and the steers it received, and its history.
+   *
+   * **The chain is drawn from the server's fields, never re-derived.** `chain` is the
+   * workers in order and `chainNext` the next one while it runs; each attempt names the
+   * worker it ran as (`chainIndex`). A worker's line says what became of it: the attempt it
+   * ran, running now, next, or still to come.
+   *
+   * **The two attempt actions are here, not in the row menu**: Stop worker… on the running
+   * attempt, and Resume in another worker… on the latest stopped, uncertain or failed one of
+   * an open intent (H4g). Both open the tab's dialogs; the server says what it did.
+   */
+  import { tick } from "svelte";
+
+  import type { IntentView } from "@bit/contracts";
+
+  import Button from "./Button.svelte";
+  import TranscriptPanel from "./TranscriptPanel.svelte";
+  import {
+    attemptStateLabel,
+    closureText,
+    durationText,
+    outcomeSentence,
+    pillWords,
+    ranAsPlanned,
+    resumableAttempt,
+    resumeWorkerIndex,
+    whenText,
+    workerFromText,
+  } from "../goalFormat";
+  import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
+
+  let { app, intent, id }: { app: App; intent: IntentView; id: string } =
+    $props();
+
+  /**
+   * Focus on a just-started attempt once it is listed here (fix 1, L5): Resume in another
+   * worker… and Start run take away the control that was pressed, and focus must land on
+   * what it started rather than on the page.
+   */
+  $effect(() => {
+    const want = app.attemptFocus;
+    if (want === null || want.intentId !== intent.intentId) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.attemptFocus = null;
+      return;
+    }
+    if (!intent.attemptList.some((each) => each.attemptId === want.attemptId))
+      return;
+    void tick().then(() => {
+      const node = document
+        .getElementById(id)
+        ?.querySelector<HTMLElement>(
+          `li[data-attempt="${CSS.escape(want.attemptId)}"]`,
+        );
+      if (node === null || node === undefined) return;
+      node.focus();
+      if (app.attemptFocus === want) app.attemptFocus = null;
+    });
+  });
+
+  /** Ticks once a second while an attempt runs, so its duration moves. */
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!intent.attemptList.some((attempt) => attempt.status === "running"))
+      return;
+    const timer = setInterval(() => {
+      now = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  /** The attempt Resume in another worker… continues from (`resumableAttempt`). */
+  let resumable = $derived(resumableAttempt(intent));
+
+  /**
+   * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the
+   * planned one beside it when the operator's Run override changed what the chain named.
+   * A field the chain left to the default is not a difference.
+   */
+  const ranAs = (
+    index: number,
+    planned: IntentView["chain"][number]["pill"],
+  ): { readonly actual: string; readonly planned: string | null } | null => {
+    const last = intent.attemptList
+      .filter((attempt) => attempt.chainIndex === index)
+      .at(-1);
+    if (last === undefined) return null;
+    return {
+      actual: pillWords(last.pill),
+      planned: ranAsPlanned(planned, last.pill) ? null : pillWords(planned),
+    };
+  };
+
+  /** What one chain worker came to: its attempts, running, next, or to come. */
+  const workerState = (index: number): string => {
+    const ran = intent.attemptList.filter(
+      (attempt) => attempt.chainIndex === index,
+    );
+    const running = ran.find((attempt) => attempt.status === "running");
+    if (running !== undefined) return "running now";
+    const last = ran.at(-1);
+    if (last !== undefined) return attemptStateLabel(last).toLowerCase();
+    if (intent.status === "claimed" && intent.chainNext === index)
+      return "next";
+    return intent.status === "claimed" || intent.status === "open"
+      ? "queued"
+      : "not run";
+  };
+
+  let goalOpen = $derived(
+    app.openGoalView !== undefined &&
+      (app.openGoalView.status === "running" ||
+        app.openGoalView.status === "paused"),
+  );
+  let goalRunning = $derived(app.openGoalView?.status === "running");
+  let outcome = $derived(outcomeSentence(intent));
+  let transcriptHere = $derived(
+    app.transcriptAttemptId !== "" &&
+      intent.attemptList.some(
+        (attempt) => attempt.attemptId === app.transcriptAttemptId,
+      ),
+  );
+</script>
+
+<div class="details" {id}>
+  <section class="origin">
+    <h3>Generated in</h3>
+    <p>
+      {#if intent.promotion !== null}
+        A planner round's main agent{intent.promotion.note === null
+          ? ""
+          : `: ${intent.promotion.note}`}
+      {:else}
+        Added by you
+      {/if}
+      {#if intent.status === "claimed" && intent.claimedByAttemptId !== null}
+        · claimed by attempt <span class="mono"
+          >{intent.claimedByAttemptId}</span
+        >
+      {/if}
+    </p>
+  </section>
+
+  {#if intent.status === "proposed"}
+    <div class="box">
+      <strong>Waiting for your approval</strong>
+      <p>
+        {intent.promotion?.approvalReason ??
+          "The goal asks for approval on every new intent."} Approve it from the row's
+        actions and it can run; Reject it if it should not be tested.
+      </p>
+    </div>
+  {:else if intent.status === "rejected" && intent.rejection !== null}
+    <div class="box">
+      <strong>Rejected by you · not to be tested</strong>
+      <p>
+        {intent.rejection.reason} It keeps its history, and nothing runs it unless
+        you Reopen it.
+      </p>
+    </div>
+  {:else if intent.status === "closed_by_planner" && intent.closure !== null}
+    <div class="box">
+      <strong>Closed by planner · not a test result</strong>
+      <p>{closureText(intent.closure)}</p>
+    </div>
+  {:else if outcome !== null}
+    <div class={["box", intent.status]}>
+      <strong>{outcome}</strong>
+      <p>
+        Reopen makes it eligible again — for example to test it under other
+        conditions. Its attempts and this outcome stay in its history.
+      </p>
+    </div>
+  {/if}
+
+  <section>
+    <h3>Workers · they run one after another</h3>
+    <ol class="workers">
+      {#each intent.chain as worker, index (index)}
+        {@const ran = ranAs(index, worker.pill)}
+        <li class={["worker", intent.chainNext === index && "next"]}>
+          <span class="number">{index + 1}</span>
+          <!-- One grid cell, so "planned: …" never pushes the state onto a row of its
+               own (fix 2 nit). -->
+          <span class="pill-cell">
+            <span class="pill mono"
+              >{ran?.actual ?? pillWords(worker.pill)}</span
+            >
+            {#if ran?.planned != null}
+              <span class="planned mono">planned: {ran.planned}</span>
+            {/if}
+          </span>
+          <span class="from">{workerFromText(worker)}</span>
+          <span class="state">{workerState(index)}</span>
+          {#if worker.why}<span class="why">“{worker.why}”</span>{/if}
+        </li>
+      {/each}
+    </ol>
+  </section>
+
+  {#if intent.attemptList.length > 0}
+    <section>
+      <h3>Attempts</h3>
+      <ol class="attempts" reversed>
+        {#each [...intent.attemptList].reverse() as attempt (attempt.attemptId)}
+          <li
+            class="attempt"
+            data-attempt={attempt.attemptId}
+            tabindex="-1"
+            aria-label="Attempt {attempt.number}"
+          >
+            <div class="line">
+              <strong>Attempt {attempt.number}</strong>
+              <span
+                class={[
+                  "state-chip",
+                  attempt.status === "running" && "running",
+                  attempt.result,
+                ]}>{attemptStateLabel(attempt)}</span
+              >
+              <span class="quiet">
+                {attempt.chainIndex === null
+                  ? "Worker"
+                  : `Worker ${String(attempt.chainIndex + 1)}`} ·
+                <span class="mono">{pillWords(attempt.pill)}</span>
+                · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
+                {#if attempt.resumedFrom !== null}
+                  · resumed from <span class="mono">{attempt.resumedFrom}</span>
+                {/if}
+              </span>
+            </div>
+            {#if attempt.conditions !== ""}
+              <p class="quiet">Conditions: {attempt.conditions}</p>
+            {/if}
+            {#if attempt.stop !== null}
+              <p class="quiet">
+                Stopped by you{attempt.stop.reason === null
+                  ? ""
+                  : ` — “${attempt.stop.reason}”`}, {whenText(attempt.stop.at)}.
+                Its transcript stays.
+              </p>
+            {/if}
+            {#if attempt.startRefusal !== null}
+              <p class="quiet">Could not start: {attempt.startRefusal}</p>
+            {:else if attempt.failure !== null}
+              <p class="quiet">Failed: {attempt.failure}</p>
+            {/if}
+            {#if attempt.handoff !== null}
+              {#if attempt.handoff.state === "stored" && attempt.handoff.summary !== null}
+                <details class="fold">
+                  <summary
+                    >Handoff summary · written by Worker {(attempt.chainIndex ??
+                      0) + 1} for the next worker</summary
+                  >
+                  <p class="summary">{attempt.handoff.summary}</p>
+                </details>
+              {:else if attempt.handoff.state === "pending"}
+                <p class="quiet" role="status">
+                  Writing its handoff summary for the next worker…
+                </p>
+              {:else if attempt.handoff.state === "missing"}
+                <p class="quiet">
+                  No handoff summary: {attempt.handoff.reason ??
+                    "none was written"}. The next worker reads this attempt
+                  itself.
+                </p>
+              {/if}
+            {/if}
+            {#if attempt.steers.length > 0}
+              <details class="fold">
+                <summary
+                  >{attempt.steers.length === 1
+                    ? "1 steer from the planner"
+                    : `${String(attempt.steers.length)} steers from the planner`}</summary
+                >
+                <ul class="steers">
+                  {#each attempt.steers as steer (steer.messageId)}
+                    <li>
+                      <span class="quiet"
+                        >{steer.roundNumber === null
+                          ? "A round"
+                          : `Round ${String(steer.roundNumber)}`} · main agent · {whenText(
+                          steer.deliveredAt,
+                        )}</span
+                      >
+                      <p>{steer.message}</p>
+                    </li>
+                  {/each}
+                </ul>
+              </details>
+            {/if}
+            <div class="attempt-actions">
+              {#if attempt.startRefusal === null}
+                <!-- A start that never ran has no transcript (fix 3 nit). -->
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  ariaLabel={`Transcript of attempt ${String(attempt.number)}`}
+                  onclick={() =>
+                    void app.loadTranscript(
+                      app.viewTargetId,
+                      attempt.attemptId,
+                    )}
+                >
+                  Transcript
+                </Button>
+              {/if}
+              {#if attempt.status === "running" && goalOpen}
+                <Button
+                  size="sm"
+                  variant="neutral"
+                  ariaLabel={`Stop worker: attempt ${String(attempt.number)}`}
+                  onclick={() =>
+                    app.openIntentDialog({
+                      kind: "stop",
+                      intentId: intent.intentId,
+                      attemptId: attempt.attemptId,
+                    })}
+                >
+                  Stop worker…
+                </Button>
+              {/if}
+              {#if resumable?.attemptId === attempt.attemptId && goalRunning}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  ariaLabel={`Resume in another worker: attempt ${String(attempt.number)}`}
+                  onclick={() =>
+                    app.openIntentDialog({
+                      kind: "resume",
+                      intentId: intent.intentId,
+                      attemptId: attempt.attemptId,
+                    })}
+                >
+                  Resume with Worker {resumeWorkerIndex(intent, attempt) + 1}…
+                </Button>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
+
+  {#if transcriptHere}
+    <TranscriptPanel {app} attemptId={app.transcriptAttemptId} />
+  {/if}
+
+  {#if intent.history.length > 0}
+    <section>
+      <h3>History</h3>
+      <ol class="history">
+        {#each intent.history as line, index (index)}
+          <li>
+            <span class="who"
+              >{line.who === "you"
+                ? "You"
+                : line.who === "planner"
+                  ? "Planner"
+                  : "Agent loop"}</span
+            >
+            <span>{line.text}</span>
+            <span class="quiet when">{whenText(line.at)}</span>
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .details {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 6px 0 4px;
+  }
+  h3 {
+    margin: 0 0 6px;
+    font: 600 11px/var(--lh-compact) var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  p {
+    margin: 0;
+    font-size: 13px;
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .quiet {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    background: var(--bg-base);
+    font-size: 13px;
+  }
+  .box.completed_positive {
+    border-color: var(--state-border-success);
+  }
+  .box.completed_inconclusive {
+    border-color: var(--state-border-warning);
+  }
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .workers {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .worker {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 2fr) minmax(0, 1.4fr) auto;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .worker.next .state {
+    font-weight: 600;
+  }
+  .worker .why {
+    grid-column: 2 / -1;
+    color: var(--text-muted);
+  }
+  .number {
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .pill-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .planned {
+    color: var(--text-faint);
+    font-size: 11px;
+  }
+  .from,
+  .state {
+    color: var(--text-muted);
+  }
+  .attempts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .attempt:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .attempt {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    background: var(--bg-base);
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .state-chip {
+    padding: 0 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 99px;
+    font: 530 11px/18px var(--font-sans);
+  }
+  .state-chip.running {
+    border-color: var(--state-border-info);
+    background: var(--state-bg-info);
+    color: var(--state-fg-info);
+  }
+  .state-chip.positive {
+    border-color: var(--state-border-success);
+    background: var(--state-bg-success);
+    color: var(--state-fg-success);
+  }
+  .state-chip.inconclusive {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  .fold summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .summary {
+    margin-top: 6px;
+    white-space: pre-wrap;
+  }
+  .steers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .attempt-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .history {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .history li {
+    display: grid;
+    grid-template-columns: 90px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .who {
+    font-weight: 600;
+  }
+  .when {
+    white-space: nowrap;
+  }
+</style>

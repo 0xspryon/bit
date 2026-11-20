@@ -42,7 +42,8 @@ import {
   RecordAssetResult,
   RecordObservationResult,
   SummaryObservationConditions,
-  AbandonIntentResult,
+  RejectIntentResult,
+  IntentRejection,
   AddIntentResult,
   EndGoalResult,
   GoalEndedBy,
@@ -71,7 +72,7 @@ import {
   normaliseScopeEntry,
   parseDimensionAddress,
   scopeStateOf,
-  type AbandonIntentInput,
+  type RejectIntentInput,
   type AddIntentInput,
   type EndGoalInput,
   type OpenGoalInput,
@@ -117,6 +118,10 @@ import {
   makePlannerChannelOperations,
   type PlannerChannelOperations,
 } from "./plannerChannelsStore";
+import {
+  makeWorkerChainOperations,
+  type WorkerChainOperations,
+} from "./workerChainStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -439,7 +444,7 @@ export type CallerIdentity =
 /**
  * The host's own authority, for a mutation no agent makes.
  *
- * `openGoal`, `endGoal`, `abandonIntent`, `openRound` and the operator's own `addIntent`
+ * `openGoal`, `endGoal`, `rejectIntent`, `openRound` and the operator's own `addIntent`
  * take this — the smaller thing that is still true, which target and whose receipts —
  * supplied by the process that owns the registry and never by a payload.
  *
@@ -715,6 +720,19 @@ export interface SeedInput {
    */
   readonly modelOptions: readonly ModelOptionSelection[] | null;
   readonly harnessSessionId: string | null;
+  /**
+   * Its place in the intent's worker chain (goal-loop slice 5a): the chain run, the worker's
+   * index (0-based) and the worker it runs as (`IntentWorker`, JSON). Absent outside a chain.
+   */
+  readonly chain?:
+    | {
+        readonly run: number;
+        readonly index: number;
+        readonly worker: string;
+        /** The stopped or uncertain attempt this one resumes (Resume in another worker…). */
+        readonly resumedFrom: string | null;
+      }
+    | undefined;
 }
 
 /**
@@ -918,6 +936,16 @@ export interface StoredIntent {
   readonly workers: readonly IntentWorker[];
   /** What the main agent cited when it closed it; kept after a reopen. */
   readonly closure: IntentClosure | null;
+  /** The operator's reason, while it is `rejected` (goal-loop slice 5a). */
+  readonly rejection: IntentRejection | null;
+  /** Workers the operator suggested, appended to the end of the chain. */
+  readonly suggestedWorkers: readonly IntentWorker[];
+  /** How many times its chain was started. */
+  readonly chainRun: number;
+  /** The running chain's next worker (0-based), or `null` when no chain is running. */
+  readonly chainNext: number | null;
+  /** When it reached its current outcome, or `null`. */
+  readonly completedAt: number | null;
 }
 
 /**
@@ -935,7 +963,29 @@ export interface ClaimResult {
   readonly suggestion: StoredIntentSuggestion;
   /** The attempt now holding the claim: the one the caller named. */
   readonly claimedByAttemptId: string;
+  /** The chain run this claim belongs to (goal-loop slice 5a). */
+  readonly chainRun: number;
+  /** How many attempts the intent had before this one. */
+  readonly earlierAttempts: number;
 }
+
+/**
+ * How a claim relates to the intent's worker chain (goal-loop slice 5a).
+ *
+ * - `new_run` — "Run this intent": from `open`, a new chain run starts at worker 0.
+ * - `continue` — from `open`, within the current run: Resume in another worker…, or the next
+ *   worker after a refused start gave the claim back.
+ * - `handover` — from `claimed`, held by `from`, which has settled: the chain moving on to its
+ *   next worker without the intent ever being free in between.
+ */
+export type ClaimMode =
+  | { readonly _tag: "new_run"; readonly index: number }
+  | { readonly _tag: "continue"; readonly index: number }
+  | {
+      readonly _tag: "handover";
+      readonly from: string;
+      readonly index: number;
+    };
 
 /**
  * One claim the startup sweep gave back, and what it found when it looked.
@@ -1443,8 +1493,10 @@ const GoalRow = Schema.Struct({
   proposed_count: Schema.Int,
   open_count: Schema.Int,
   claimed_count: Schema.Int,
-  answered_count: Schema.Int,
-  abandoned_count: Schema.Int,
+  positive_count: Schema.Int,
+  inconclusive_count: Schema.Int,
+  negative_count: Schema.Int,
+  rejected_count: Schema.Int,
   closed_count: Schema.Int,
   open_questions_count: Schema.Int,
   pinned: Schema.Int,
@@ -1485,9 +1537,13 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'claimed') AS claimed_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
-       AND intents.status = 'answered') AS answered_count,
+       AND intents.status = 'completed_positive') AS positive_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
-       AND intents.status = 'abandoned') AS abandoned_count,
+       AND intents.status = 'completed_inconclusive') AS inconclusive_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'completed_negative') AS negative_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'rejected') AS rejected_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'closed_by_planner') AS closed_count,
     (SELECT COUNT(*) FROM planner_questions WHERE planner_questions.goal_id = goals.id
@@ -1531,9 +1587,11 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
     proposed: row.proposed_count,
     open: row.open_count,
     claimed: row.claimed_count,
-    answered: row.answered_count,
-    abandoned: row.abandoned_count,
+    completedPositive: row.positive_count,
+    completedInconclusive: row.inconclusive_count,
+    completedNegative: row.negative_count,
     closedByPlanner: row.closed_count,
+    rejected: row.rejected_count,
   };
   return {
     intentStatus,
@@ -1578,7 +1636,16 @@ const IntentRowSchema = Schema.Struct({
   promotion: Schema.NullOr(Schema.String),
   workers: Schema.NullOr(Schema.String),
   closure: Schema.NullOr(Schema.String),
+  rejection: Schema.NullOr(Schema.String),
+  suggested_workers: Schema.NullOr(Schema.String),
+  chain_run: Schema.Int,
+  chain_next: Schema.NullOr(Schema.Int),
+  completed_at: Schema.NullOr(Schema.Finite),
 });
+
+const decodeRejection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(IntentRejection),
+);
 
 const decodePromotion = Schema.decodeUnknownOption(
   Schema.fromJsonString(IntentPromotion),
@@ -1612,7 +1679,9 @@ const intentSelect = `SELECT intents.id AS id, intents.goal_id AS goal_id,
     dimensions.position AS dimension_position,
     (SELECT COUNT(*) FROM attempts WHERE attempts.intent_id = intents.id) AS attempt_count,
     intents.promotion AS promotion, intents.workers AS workers,
-    intents.closure AS closure
+    intents.closure AS closure, intents.rejection AS rejection,
+    intents.suggested_workers AS suggested_workers, intents.chain_run AS chain_run,
+    intents.chain_next AS chain_next, intents.completed_at AS completed_at
   FROM intents
   LEFT JOIN observation_dimensions AS dimensions
     ON dimensions.id = intents.addresses_dimension`;
@@ -1651,6 +1720,17 @@ const toStoredIntent = (
       : Option.getOrElse(decodeWorkers(row.workers), () => []),
   closure:
     row.closure === null ? null : Option.getOrNull(decodeClosure(row.closure)),
+  rejection:
+    row.rejection === null
+      ? null
+      : Option.getOrNull(decodeRejection(row.rejection)),
+  suggestedWorkers:
+    row.suggested_workers === null
+      ? []
+      : Option.getOrElse(decodeWorkers(row.suggested_workers), () => []),
+  chainRun: row.chain_run,
+  chainNext: row.chain_next,
+  completedAt: row.completed_at,
 });
 
 /**
@@ -1692,6 +1772,21 @@ const AttemptRow = Schema.Struct({
   recovery_disposition: Schema.NullOr(Schema.String),
   recovered_at: Schema.NullOr(Schema.Finite),
   replaces_attempt_id: Schema.NullOr(Schema.String),
+  /** Its place in a worker chain (goal-loop slice 5a, migration 0009); `null` outside one. */
+  chain_run: Schema.NullOr(Schema.Int),
+  chain_index: Schema.NullOr(Schema.Int),
+  /** The chain worker it ran as, JSON (`IntentWorker`). */
+  worker: Schema.NullOr(Schema.String),
+  handoff_state: Schema.NullOr(Schema.String),
+  handoff_summary: Schema.NullOr(Schema.String),
+  handoff_reason: Schema.NullOr(Schema.String),
+  /** Set when the operator stopped it with Stop worker…. */
+  stopped_at: Schema.NullOr(Schema.Finite),
+  stop_reason: Schema.NullOr(Schema.String),
+  failure: Schema.NullOr(Schema.String),
+  resumed_from: Schema.NullOr(Schema.String),
+  /** Why a start whose row was written never ran (fix 2, M-1); `null` for one that ran. */
+  start_refusal: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2155,12 +2250,44 @@ const makeStore = Effect.fnUntraced(function* () {
     settledStatus: string,
     heldBy: string | null,
   ) {
+    // An attempt of a worker chain keeps the claim when it settles (goal-loop slice 5a): what
+    // happens next — a positive outcome, a handoff to the next worker, the end of the chain,
+    // or the intent going back to open after a stop — is the chain's to decide, and it may
+    // need the harness (a handoff summary) first. The chain runs right after this commits,
+    // or, after a crash, from the startup sweep (`run/workerChain.ts`).
+    if (heldBy !== null) {
+      const chained = yield* sql<{ chain_run: number | null }>`SELECT chain_run
+        FROM attempts WHERE id = ${heldBy}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      if (chained[0]?.chain_run !== null && chained[0] !== undefined) {
+        return false;
+      }
+    }
+    const now = yield* Clock.currentTimeMillis;
+    // Outside a chain (an attempt seeded directly, a refused start's give-back) the rule is
+    // a chain of one: a `succeeded` attempt with observations under the intent completes it
+    // with the derived outcome; anything else returns it to `open`.
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
-            WHEN ${settledStatus} = 'succeeded'
-              AND EXISTS (SELECT 1 FROM observations WHERE observations.intent_id = intents.id)
-            THEN 'answered' ELSE 'open' END,
-          claimed_by_attempt_id = NULL
+            WHEN ${settledStatus} = 'succeeded' AND EXISTS (
+              SELECT 1 FROM observations WHERE observations.intent_id = intents.id)
+            THEN CASE
+              WHEN EXISTS (SELECT 1 FROM observations
+                            WHERE observations.intent_id = intents.id
+                              AND observations.outcome = 'positive')
+                THEN 'completed_positive'
+              WHEN EXISTS (SELECT 1 FROM observations
+                            WHERE observations.intent_id = intents.id
+                              AND observations.outcome = 'inconclusive')
+                THEN 'completed_inconclusive'
+              ELSE 'completed_negative' END
+            ELSE 'open' END,
+          completed_at = CASE
+            WHEN ${settledStatus} = 'succeeded' AND EXISTS (
+              SELECT 1 FROM observations WHERE observations.intent_id = intents.id)
+            THEN ${now} ELSE NULL END,
+          claimed_by_attempt_id = NULL, chain_next = NULL
       WHERE id = ${intentId} AND status = 'claimed'
         AND (${heldBy} IS NULL OR claimed_by_attempt_id = ${heldBy})
       RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
@@ -2204,13 +2331,16 @@ const makeStore = Effect.fnUntraced(function* () {
           const modelOptions = canonicalModelOptions(input.modelOptions);
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
-              model_options, status, started_at, write_fence)
+              model_options, status, started_at, write_fence,
+              chain_run, chain_index, worker, resumed_from)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
                     ${input.providerId}, ${input.modelId},
                     ${modelOptions === null ? null : JSON.stringify(modelOptions)},
-                    'running', ${now}, 0)
+                    'running', ${now}, 0,
+                    ${input.chain?.run ?? null}, ${input.chain?.index ?? null},
+                    ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -2433,6 +2563,10 @@ const makeStore = Effect.fnUntraced(function* () {
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
   const channelOperations = yield* makePlannerChannelOperations({
+    appendEvent,
+  });
+  /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
+  const workerChainOperations = yield* makeWorkerChainOperations({
     appendEvent,
   });
 
@@ -4615,7 +4749,7 @@ const makeStore = Effect.fnUntraced(function* () {
     host: HostContext,
     intentId: string,
     move: {
-      readonly from: "closed_by_planner" | "proposed";
+      readonly from: readonly IntentStatus[];
       readonly kind: "intent.reopened" | "intent.approved";
       readonly operation: "reopen_intent" | "approve_intent";
       readonly words: string;
@@ -4640,15 +4774,19 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `goal ${found.goal_id} is ${goal.value.status}, so its intents can no longer be ${move.words}`,
             });
           }
-          if (found.status !== move.from) {
+          if (!move.from.includes(found.status as IntentStatus)) {
             return yield* new MutationError({
               reason: "conflict",
-              detail: `intent ${intentId} is ${found.status}; only a ${move.from === "proposed" ? "proposed" : "closed-by-planner"} intent can be ${move.words}`,
+              detail: `intent ${intentId} is ${found.status}; only a ${move.kind === "intent.approved" ? "proposed" : "completed, rejected or planner-closed"} intent can be ${move.words}`,
             });
           }
           const now = yield* Clock.currentTimeMillis;
-          yield* sql`UPDATE intents SET status = 'open'
-              WHERE id = ${intentId} AND status = ${move.from}`.pipe(
+          // Reopen keeps the intent's history, its attempts and its earlier outcome (the events
+          // and the attempt rows); the live columns are cleared so it reads as open.
+          yield* sql`UPDATE intents
+              SET status = 'open', rejection = NULL, completed_at = NULL,
+                  chain_next = NULL
+              WHERE id = ${intentId} AND status = ${found.status}`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           yield* appendEvent({
@@ -4660,7 +4798,7 @@ const makeStore = Effect.fnUntraced(function* () {
             operation: move.operation,
             operationId: null,
             subjectId: intentId,
-            payload: { intentId, goalId: found.goal_id, from: move.from },
+            payload: { intentId, goalId: found.goal_id, from: found.status },
             recordedAt: now,
           });
         }),
@@ -4678,7 +4816,13 @@ const makeStore = Effect.fnUntraced(function* () {
     intentId: string,
   ) {
     yield* operatorIntentMove(host, intentId, {
-      from: "closed_by_planner",
+      from: [
+        "closed_by_planner",
+        "completed_positive",
+        "completed_inconclusive",
+        "completed_negative",
+        "rejected",
+      ],
       kind: "intent.reopened",
       operation: "reopen_intent",
       words: "reopened",
@@ -4690,7 +4834,7 @@ const makeStore = Effect.fnUntraced(function* () {
     intentId: string,
   ) {
     yield* operatorIntentMove(host, intentId, {
-      from: "proposed",
+      from: ["proposed"],
       kind: "intent.approved",
       operation: "approve_intent",
       words: "approved",
@@ -5384,12 +5528,37 @@ const makeStore = Effect.fnUntraced(function* () {
     host: HostContext,
     intentId: string,
     attemptId: string,
+    mode: ClaimMode = { _tag: "new_run", index: 0 },
   ) {
-    const taken = yield* sql<{ goal_id: string }>`UPDATE intents
-      SET status = 'claimed', claimed_by_attempt_id = ${attemptId}
-      WHERE id = ${intentId} AND status = 'open' AND target_id = ${host.targetId}
-        AND goal_id IN (SELECT id FROM goals WHERE status = 'running')
-      RETURNING goal_id`.pipe(Effect.mapError(asDatabaseError("query")));
+    const next = mode.index + 1;
+    const taken = yield* (
+      mode._tag === "handover"
+        ? // The chain moving on: the claim passes from the settled attempt to the next one
+          // without the intent ever being open in between, so nothing else can start it.
+          sql<{ goal_id: string; chain_run: number }>`UPDATE intents
+            SET claimed_by_attempt_id = ${attemptId}, chain_next = ${next}
+            WHERE id = ${intentId} AND status = 'claimed'
+              AND target_id = ${host.targetId}
+              AND claimed_by_attempt_id = ${mode.from}
+              AND NOT EXISTS (SELECT 1 FROM attempts
+                               WHERE attempts.id = ${mode.from}
+                                 AND attempts.status = 'running')
+              AND goal_id IN (SELECT id FROM goals WHERE status = 'running')
+            RETURNING goal_id, chain_run`
+        : mode._tag === "continue"
+          ? sql<{ goal_id: string; chain_run: number }>`UPDATE intents
+            SET status = 'claimed', claimed_by_attempt_id = ${attemptId},
+                chain_next = ${next}, chain_run = MAX(chain_run, 1)
+            WHERE id = ${intentId} AND status = 'open' AND target_id = ${host.targetId}
+              AND goal_id IN (SELECT id FROM goals WHERE status = 'running')
+            RETURNING goal_id, chain_run`
+          : sql<{ goal_id: string; chain_run: number }>`UPDATE intents
+            SET status = 'claimed', claimed_by_attempt_id = ${attemptId},
+                chain_next = ${next}, chain_run = chain_run + 1
+            WHERE id = ${intentId} AND status = 'open' AND target_id = ${host.targetId}
+              AND goal_id IN (SELECT id FROM goals WHERE status = 'running')
+            RETURNING goal_id, chain_run`
+    ).pipe(Effect.mapError(asDatabaseError("query")));
 
     if (taken.length === 0) {
       const state = yield* selectClaimState(intentId).pipe(
@@ -5412,19 +5581,26 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `intent ${intentId} belongs to target ${found.target_id}, not ${host.targetId}`,
         });
       }
-      if (found.status !== "open") {
+      if (
+        mode._tag === "handover"
+          ? found.status !== "claimed" ||
+            found.claimed_by_attempt_id !== mode.from
+          : found.status !== "open"
+      ) {
         const heldBy =
           found.status === "claimed" ? found.claimed_by_attempt_id : null;
         const why =
-          found.status === "claimed"
-            ? `it is claimed by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}; wait for that attempt to settle, or stop it, and then run this intent`
-            : found.status === "answered"
-              ? "it is already answered, and an answered intent is not run again; a follow-up is a new intent"
-              : found.status === "abandoned"
-                ? "it was abandoned, and an abandoned intent is not run"
-                : found.status === "proposed"
-                  ? "it is only proposed, and a proposal is not run until it is accepted"
-                  : `its status is ${found.status}`;
+          mode._tag === "handover" && found.status === "claimed"
+            ? `its chain is held by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}, not ${mode.from}`
+            : found.status === "claimed"
+              ? `it is claimed by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}; wait for its chain to end, or stop that attempt, and then run this intent`
+              : found.status.startsWith("completed_")
+                ? "it is completed; Reopen it to run it again, its earlier attempts and outcome kept"
+                : found.status === "rejected"
+                  ? "it was rejected, and a rejected intent is not run until it is reopened"
+                  : found.status === "proposed"
+                    ? "it is only proposed, and a proposal is not run until it is approved"
+                    : `its status is ${found.status}`;
         return yield* new ClaimRefused({
           reason: "not_open",
           intentId,
@@ -5454,6 +5630,7 @@ const makeStore = Effect.fnUntraced(function* () {
     }
 
     const goalId = taken[0]!.goal_id;
+    const chainRun = taken[0]!.chain_run;
     const claimed = yield* selectIntentById(intentId).pipe(
       Effect.mapError(lift("intents", intentId)),
     );
@@ -5477,6 +5654,8 @@ const makeStore = Effect.fnUntraced(function* () {
       question: stored.question,
       suggestion: stored.suggestion,
       claimedByAttemptId: attemptId,
+      chainRun,
+      earlierAttempts: stored.attemptCount,
     } satisfies ClaimResult;
   });
 
@@ -5520,7 +5699,8 @@ const makeStore = Effect.fnUntraced(function* () {
           LEFT JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
           WHERE intents.status = 'claimed'
             AND intents.claimed_by_attempt_id IS NOT NULL
-            AND (attempts.id IS NULL OR attempts.status <> 'running')
+            AND (attempts.id IS NULL
+                 OR (attempts.status <> 'running' AND attempts.chain_run IS NULL))
           ORDER BY intents.id`,
   });
 
@@ -5620,33 +5800,26 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * Drops an intent, once, as the operator, recording why.
+   * Rejects an intent, once, as the operator, recording why (goal-loop slice 5a; `abandon`
+   * before it).
    *
    * Receipt discipline is {@link endGoal}'s, in the same order: the receipt first, so an
    * exact retry answers from what was committed; a reused operation id with different
    * input is a `conflict`. Then the refusals, none of which writes anything:
    *
    * - **No such intent**, and **another target's** — `invalid`.
-   * - **Not abandonable** — `conflict`, naming the status. Only `open` (and `proposed`)
-   *   can be dropped. A `claimed` intent has a run in flight, and abandoning it from under
-   *   that run would leave the attempt writing evidence under a direction the record says
-   *   was dropped; stop the attempt, and when it settles the intent is open again. An
-   *   `answered` intent holds evidence and is not retracted, and an `abandoned` one is
-   *   already over.
+   * - **Not rejectable** — `conflict`, naming the status. Only `proposed` and `open` can be
+   *   rejected: a claimed intent has a chain running (stop its worker first), a completed one
+   *   holds an outcome, and a rejected one is already rejected.
    *
-   * The `UPDATE` repeats the status guard and is checked through `RETURNING`, for the
-   * reason {@link endGoal}'s is: a second writer would refuse by name instead of
-   * overwriting.
-   *
-   * Abandonment is set only here, by an explicit act. A failed run is not a reason to give
-   * up a direction; it is a reason the direction is open again.
+   * The reason is required and stored on the intent (`rejection`), which keeps its history.
    */
-  const abandonIntent = Effect.fn("ObservationStore.abandonIntent")(function* (
+  const rejectIntent = Effect.fn("ObservationStore.rejectIntent")(function* (
     host: HostContext,
-    input: AbandonIntentInput,
+    input: RejectIntentInput,
   ) {
     const at = yield* Clock.currentTimeMillis;
-    const key = `${host.callerScope}:abandon_intent:${input.operationId}`;
+    const key = `${host.callerScope}:reject_intent:${input.operationId}`;
     const requestHash = hashRequest(
       { callerScope: host.callerScope, targetId: host.targetId },
       input,
@@ -5667,7 +5840,7 @@ const makeStore = Effect.fnUntraced(function* () {
             }
             const original = yield* replayResult(
               key,
-              AbandonIntentResult,
+              RejectIntentResult,
               receipt.result,
             );
             return { ...original, replayed: true };
@@ -5692,28 +5865,31 @@ const makeStore = Effect.fnUntraced(function* () {
           if (row.status !== "open" && row.status !== "proposed") {
             const why =
               row.status === "claimed"
-                ? `attempt ${row.claimed_by_attempt_id ?? "(unrecorded)"} is running it; stop that attempt, and once it settles the intent can be abandoned`
-                : row.status === "answered"
-                  ? "it is answered and holds evidence, which is not retracted"
-                  : "it is already abandoned";
+                ? `its worker chain is running (attempt ${row.claimed_by_attempt_id ?? "(unrecorded)"}); stop that worker, and once the intent is open again it can be rejected`
+                : row.status.startsWith("completed_")
+                  ? "it is completed and holds an outcome, which is not retracted; Reopen it first"
+                  : row.status === "closed_by_planner"
+                    ? "the planner closed it; Reopen it first"
+                    : "it is already rejected";
             return yield* new MutationError({
               reason: "conflict",
-              detail: `intent ${input.intentId} is ${row.status} and cannot be abandoned: ${why}`,
+              detail: `intent ${input.intentId} is ${row.status} and cannot be rejected: ${why}`,
             });
           }
 
           const updated = yield* sql<{ id: string }>`UPDATE intents
-            SET status = 'abandoned'
+            SET status = 'rejected',
+                rejection = ${JSON.stringify({ reason: input.reason, at })}
             WHERE id = ${input.intentId} AND status IN ('open', 'proposed')
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
           if (updated.length === 0) {
             return yield* new MutationError({
               reason: "conflict",
-              detail: `intent ${input.intentId} was changed by another call before it could be abandoned`,
+              detail: `intent ${input.intentId} was changed by another call before it could be rejected`,
             });
           }
 
-          const result: AbandonIntentResult = {
+          const result: RejectIntentResult = {
             intentId: input.intentId,
             replayed: false,
           };
@@ -5721,17 +5897,17 @@ const makeStore = Effect.fnUntraced(function* () {
               key, caller_scope, operation, operation_id, request_hash, result,
               created_at
             ) VALUES (
-              ${key}, ${host.callerScope}, 'abandon_intent', ${input.operationId},
+              ${key}, ${host.callerScope}, 'reject_intent', ${input.operationId},
               ${requestHash}, ${JSON.stringify(result)}, ${at}
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
           yield* appendEvent({
-            kind: "intent.abandoned",
+            kind: "intent.rejected",
             targetId: host.targetId,
             callerScope: host.callerScope,
             intentId: null,
             attemptId: null,
-            operation: "abandon_intent",
+            operation: "reject_intent",
             operationId: input.operationId,
             subjectId: input.intentId,
             payload: {
@@ -6021,16 +6197,21 @@ const makeStore = Effect.fnUntraced(function* () {
           // they have just been checked to be equal, and the stored row is the one the
           // foreign key is against.
           const modelOptions = canonicalModelOptions(input.modelOptions);
+          // A continuation carries the same worker on, so it takes the predecessor's place
+          // in the intent's chain (goal-loop slice 5a): when it settles, the chain moves on
+          // from there exactly as it would have from the predecessor.
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
-              model_options, status, started_at, write_fence, replaces_attempt_id)
+              model_options, status, started_at, write_fence, replaces_attempt_id,
+              chain_run, chain_index, worker)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
                     ${input.providerId}, ${input.modelId},
                     ${modelOptions === null ? null : JSON.stringify(modelOptions)},
                     'running', ${now}, 0,
-                    ${input.replacesAttemptId})`.pipe(
+                    ${input.replacesAttemptId},
+                    ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this
@@ -7627,9 +7808,11 @@ const makeStore = Effect.fnUntraced(function* () {
               proposed: row.proposed_count,
               open: row.open_count,
               claimed: row.claimed_count,
-              answered: 0,
-              abandoned: 0,
+              completedPositive: 0,
+              completedInconclusive: 0,
+              completedNegative: 0,
               closedByPlanner: 0,
+              rejected: 0,
             },
             row.open_questions_count,
           )
@@ -8839,6 +9022,26 @@ const makeStore = Effect.fnUntraced(function* () {
    * reader that meets an unrecognised status reports it against the row rather than failing
    * the read of every attempt beside it.
    */
+  const selectAttemptsForIntent = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: AttemptRow,
+    execute: (intentId) =>
+      sql.unsafe(
+        `SELECT ${attemptColumns} FROM attempts WHERE intent_id = ?
+         ORDER BY started_at, id`,
+        [intentId],
+      ),
+  });
+
+  /** One intent's attempts, oldest first (goal-loop slice 5a). */
+  const attemptsForIntent = Effect.fn("ObservationStore.attemptsForIntent")(
+    function* (intentId: string) {
+      return yield* selectAttemptsForIntent(intentId).pipe(
+        Effect.mapError(lift("attempts", intentId)),
+      );
+    },
+  );
+
   const attemptsForGoal = Effect.fn("ObservationStore.attemptsForGoal")(
     function* (goalId: string) {
       return yield* selectAttemptsForGoal(goalId).pipe(
@@ -10135,6 +10338,7 @@ const makeStore = Effect.fnUntraced(function* () {
     sendNote: channelOperations.sendNote,
     roundNotes: channelOperations.roundNotes,
     resolveNote: channelOperations.resolveNote,
+    ...workerChainOperations,
     closeDraft,
     reopenIntent,
     approveIntent,
@@ -10154,7 +10358,7 @@ const makeStore = Effect.fnUntraced(function* () {
     releaseIntent,
     intentsForGoal,
     intent,
-    abandonIntent,
+    rejectIntent,
     releaseOrphanedClaims,
     eventsAfter,
     pendingRequests,
@@ -10233,6 +10437,7 @@ const makeStore = Effect.fnUntraced(function* () {
     importSessionEnd,
     importSession,
     attemptsForGoal,
+    attemptsForIntent,
   });
 });
 
@@ -10296,7 +10501,8 @@ export class ObservationStore extends Context.Service<
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
     PromptOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
-    Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> & {
+    Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
+    WorkerChainOperations & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice
        * 4a): records an intent `closed_by_planner` from the draft's thesis, citing attempts
@@ -10431,6 +10637,7 @@ export class ObservationStore extends Context.Service<
         host: HostContext,
         intentId: string,
         attemptId: string,
+        mode?: ClaimMode,
       ) => Effect.Effect<
         ClaimResult,
         ClaimRefused | DatabaseError | StoredRowError
@@ -10459,14 +10666,14 @@ export class ObservationStore extends Context.Service<
         DatabaseError | StoredRowError
       >;
       /**
-       * Drops an open intent once, as the operator, recording why. Refuses a claimed or
-       * answered one.
+       * Rejects a proposed or open intent once, as the operator, recording why (slice 5a).
+       * Refuses any other status.
        */
-      readonly abandonIntent: (
+      readonly rejectIntent: (
         host: HostContext,
-        input: AbandonIntentInput,
+        input: RejectIntentInput,
       ) => Effect.Effect<
-        AbandonIntentResult,
+        RejectIntentResult,
         MutationError | DatabaseError | StoredRowError
       >;
       /**
@@ -11265,6 +11472,10 @@ export class ObservationStore extends Context.Service<
        */
       readonly attemptsForGoal: (
         goalId: string,
+      ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
+      /** One intent's attempts, oldest first (goal-loop slice 5a). */
+      readonly attemptsForIntent: (
+        intentId: string,
       ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
       /**
        * Every round of one goal, newest first, each with how many intents it added.

@@ -99,6 +99,7 @@ import {
   type SubagentState,
 } from "../harness/agentHarness";
 import { pendingQuestionView } from "../harness/questions";
+import { historyLine } from "../http/intentViews";
 import type {
   NarrationSubject,
   RunNarration,
@@ -706,6 +707,56 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    case "intent.rejected": {
+      const reason = text(event.payload, "reason");
+      const sentence = `${intentPhrase(event)} was rejected by the operator.`;
+      return {
+        ...base,
+        kind: "intent.rejected",
+        headline: "Intent rejected",
+        body: reason === "" ? sentence : `${sentence} ${reason}`,
+        outcome: null,
+      };
+    }
+    // The worker chain's steps (goal-loop slice 5a), in the Intents tab's history words.
+    case "intent.completed":
+    case "intent.handoff":
+    case "intent.worker_failed":
+    case "intent.worker_skipped":
+    case "intent.worker_suggested":
+    case "intent.chain.paused":
+    case "intent.chain.no_result":
+    case "intent.chain.start_refused":
+    case "intent.reopened":
+    case "intent.approved": {
+      const line = historyLine(
+        {
+          kind: event.kind,
+          payload: event.payload,
+          recordedAt: event.recordedAt,
+          callerScope: event.callerScope,
+        },
+        () => null,
+      );
+      return {
+        ...base,
+        kind: "intent.chain",
+        headline: `Intent ${text(event.payload, "intentId") || event.subjectId}`,
+        body: line?.text ?? event.kind,
+        outcome:
+          event.kind === "intent.completed"
+            ? text(event.payload, "outcome") || null
+            : null,
+      };
+    }
+    case "plan.attempt.steered":
+      return {
+        ...base,
+        kind: "plan.attempt.steered",
+        headline: "Worker steered",
+        body: `The main agent steered attempt ${text(event.payload, "attemptId")} (intent ${text(event.payload, "intentId")}); the harness took it: ${text(event.payload, "message")}`,
+        outcome: null,
+      };
     // A goal paused or resumed, and a save of the target's goal defaults (goal-loop slice
     // 2): records an operator reads, with no item kind of their own, so `record.other`
     // with words rather than the raw kind.

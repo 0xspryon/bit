@@ -3804,6 +3804,8 @@ describe("the intent lifecycle", () => {
         question: "Does the limiter reset on a new window?",
         suggestion: { instanceId: null, model: null, modelOptions: null },
         claimedByAttemptId: "att-1",
+        chainRun: 1,
+        earlierAttempts: 0,
       });
       expect(outcome.after).toEqual({ status: "claimed", claimedBy: "att-1" });
     });
@@ -3909,13 +3911,13 @@ describe("the intent lifecycle", () => {
       expect(outcome.after).toEqual({ status: "open", claimedBy: null });
     });
 
-    test("an answered or abandoned intent is not claimable", async () => {
+    test("a completed or rejected intent is not claimable", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, {
-            operationId: "abandon",
+          yield* store.rejectIntent(HOST, {
+            operationId: "reject",
             intentId: "int-L",
-            reason: "",
+            reason: "out of scope",
           });
           return yield* Effect.result(
             store.claimIntent(HOST, "int-L", "att-1"),
@@ -3926,7 +3928,7 @@ describe("the intent lifecycle", () => {
         reason: "not_open",
         heldBy: null,
       });
-      expect(claimRefusal(outcome).detail).toContain("abandoned");
+      expect(claimRefusal(outcome).detail).toContain("rejected");
     });
   });
 
@@ -3952,11 +3954,15 @@ describe("the intent lifecycle", () => {
         }),
       );
 
-    test("succeeded with an observation under it: answered", async () => {
+    test("succeeded with an observation under it, outside a chain: its derived outcome", async () => {
       const outcome = await settleWith("succeeded", true);
       expect(outcome.held.status).toBe("claimed");
       expect(outcome.settlement.changed).toBe(true);
-      expect(outcome.after).toEqual({ status: "answered", claimedBy: null });
+      // The fixture's observation is positive.
+      expect(outcome.after).toEqual({
+        status: "completed_positive",
+        claimedBy: null,
+      });
     });
 
     test("succeeded with nothing recorded: open, because no evidence is not an answer", async () => {
@@ -4039,7 +4045,10 @@ describe("the intent lifecycle", () => {
           return yield* statusOf(store);
         }),
       );
-      expect(outcome).toEqual({ status: "answered", claimedBy: null });
+      expect(outcome).toEqual({
+        status: "completed_positive",
+        claimedBy: null,
+      });
     });
 
     test("the sweep reconciling to uncertain returns the intent to open", async () => {
@@ -4114,9 +4123,9 @@ describe("the intent lifecycle", () => {
     });
   });
 
-  describe("abandoning", () => {
+  describe("rejecting", () => {
     const abandon = (overrides = {}) => ({
-      operationId: "abandon-1",
+      operationId: "reject-1",
       intentId: "int-L",
       reason: "No longer relevant.",
       ...overrides,
@@ -4125,20 +4134,20 @@ describe("the intent lifecycle", () => {
     test("drops an open intent, once, and records it in the log", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          const result = yield* store.abandonIntent(HOST, abandon());
-          const replay = yield* store.abandonIntent(HOST, abandon());
+          const result = yield* store.rejectIntent(HOST, abandon());
+          const replay = yield* store.rejectIntent(HOST, abandon());
           const events = yield* store.eventsAfter();
           return {
             result,
             replay,
             after: yield* statusOf(store),
-            events: events.filter((e) => e.kind === "intent.abandoned"),
+            events: events.filter((e) => e.kind === "intent.rejected"),
           };
         }),
       );
       expect(outcome.result).toEqual({ intentId: "int-L", replayed: false });
       expect(outcome.replay).toEqual({ intentId: "int-L", replayed: true });
-      expect(outcome.after.status).toBe("abandoned");
+      expect(outcome.after.status).toBe("rejected");
       // One event, not two: the replay wrote nothing.
       expect(outcome.events).toHaveLength(1);
       expect(outcome.events[0]).toMatchObject({
@@ -4158,7 +4167,7 @@ describe("the intent lifecycle", () => {
         Effect.gen(function* () {
           yield* store.claimIntent(HOST, "int-L", "att-1");
           return {
-            refusal: yield* Effect.result(store.abandonIntent(HOST, abandon())),
+            refusal: yield* Effect.result(store.rejectIntent(HOST, abandon())),
             after: yield* statusOf(store),
           };
         }),
@@ -4170,7 +4179,7 @@ describe("the intent lifecycle", () => {
       expect(outcome.after.status).toBe("claimed");
     });
 
-    test("an answered intent is refused, and so is a second abandonment", async () => {
+    test("a completed intent is refused, and so is a second rejection", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
           yield* store.claimIntent(HOST, "int-L", "att-1");
@@ -4181,43 +4190,43 @@ describe("the intent lifecycle", () => {
           );
           yield* store.settleAttempt("att-1", "succeeded");
           const answered = yield* Effect.result(
-            store.abandonIntent(HOST, abandon()),
+            store.rejectIntent(HOST, abandon()),
           );
           return answered;
         }),
       );
-      expect(mutationRefusal(outcome).detail).toContain("answered");
+      expect(mutationRefusal(outcome).detail).toContain("completed");
 
       const twice = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, abandon());
+          yield* store.rejectIntent(HOST, abandon());
           return yield* Effect.result(
-            store.abandonIntent(HOST, abandon({ operationId: "abandon-2" })),
+            store.rejectIntent(HOST, abandon({ operationId: "reject-2" })),
           );
         }),
       );
-      expect(mutationRefusal(twice).detail).toContain("already abandoned");
+      expect(mutationRefusal(twice).detail).toContain("already rejected");
     });
 
     test("a missing intent and another target's are `invalid`, and a reused operation id is a conflict", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, abandon());
+          yield* store.rejectIntent(HOST, abandon());
           return {
             missing: yield* Effect.result(
-              store.abandonIntent(
+              store.rejectIntent(
                 HOST,
-                abandon({ operationId: "abandon-3", intentId: "int-nonesuch" }),
+                abandon({ operationId: "reject-3", intentId: "int-nonesuch" }),
               ),
             ),
             crossed: yield* Effect.result(
-              store.abandonIntent(
+              store.rejectIntent(
                 { callerScope: "target-2/operator", targetId: "target-2" },
-                abandon({ operationId: "abandon-4" }),
+                abandon({ operationId: "reject-4" }),
               ),
             ),
             reused: yield* Effect.result(
-              store.abandonIntent(HOST, abandon({ reason: "different" })),
+              store.rejectIntent(HOST, abandon({ reason: "different" })),
             ),
           };
         }),
@@ -4265,7 +4274,7 @@ describe("the intent lifecycle", () => {
         "int-M",
       ]);
       expect(outcome.intents[0]).toMatchObject({
-        status: "answered",
+        status: "completed_positive",
         attemptCount: 1,
         anchoredTo: [],
       });

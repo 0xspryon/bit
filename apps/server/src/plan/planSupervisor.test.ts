@@ -68,6 +68,7 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type RunNarration } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
+import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   GoalBriefingTooLarge,
   buildGoalBriefing,
@@ -467,6 +468,11 @@ const world = (
     readonly resolver?: Layer.Layer<HarnessResolver> | undefined;
     /** Failures to inject into the steps after the row is written. See {@link Faults}. */
     readonly faults?: Faults | undefined;
+    /**
+     * A running-worker registry given to the supervisor's layer only, as the composition
+     * root gives it — never to the fiber that calls `start` (goal-loop slice 5a).
+     */
+    readonly activity?: WorkerActivity["Service"] | undefined;
   },
 ) => {
   const scratch = newScratch();
@@ -532,6 +538,11 @@ const world = (
       ...(options?.budget === undefined ? {} : { budget: options.budget }),
     }).pipe(
       Layer.provide(logging),
+      Layer.provide(
+        options?.activity === undefined
+          ? Layer.empty
+          : Layer.succeed(WorkerActivity, options.activity),
+      ),
       Layer.provide(options?.resolver ?? HarnessResolver.single),
       Layer.provide(fakeClient(scriptFor, recorder, options?.faults ?? {})),
       Layer.provide(stores),
@@ -2626,6 +2637,66 @@ describe("steering the round that is live on a goal", () => {
     expect(steerAt).toBeGreaterThanOrEqual(0);
     expect(interruptAt).toBeGreaterThan(steerAt);
 
+    await runtime.dispose();
+  });
+
+  test("Running now reaches a round started from a fiber that does not carry the registry (slice 5a)", async () => {
+    /*
+     * Found live: the browser's Plan next calls `start` from an HTTP request's fiber, whose
+     * context has no `WorkerActivity`, and the briefing was built there — so "Running now"
+     * never appeared. The supervisor takes the registry from its own layer.
+     */
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: undefined,
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+    });
+    await ready;
+
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_running");
+        const stores = yield* TargetStores;
+        yield* withTargetStore(stores, TARGET, (store) =>
+          store.seedAttempt({
+            targetId: TARGET,
+            goalId: "goal_running",
+            goal: "Work out whether the login limiter can be bypassed.",
+            intentId: "int_running",
+            question: "Does the limiter reset on a new window?",
+            attemptId: "att_running",
+            workerId: "wk",
+            harnessInstanceId: "opencode",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: "ses_running",
+          }),
+        );
+        yield* activity.begin({
+          attemptId: "att_running",
+          targetId: TARGET,
+          goalId: "goal_running",
+          intentId: "int_running",
+          startedAt: Date.now(),
+        });
+        yield* activity.toolCall("att_running", "http_request: GET /login");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+
+    const prompt = recorder.prompts[0] ?? "";
+    expect(prompt).toContain("## Running now (1)");
+    expect(prompt).toContain("attempt_id: att_running");
+    expect(prompt).toContain("- http_request: GET /login");
+    expect(prompt).toContain("steer_attempt");
+
+    await runtime.runPromise(releaseAll());
     await runtime.dispose();
   });
 

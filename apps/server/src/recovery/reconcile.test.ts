@@ -1493,10 +1493,10 @@ describe("an intent claim a dead process left behind", () => {
           store.claimIntent(HOST, INTENT, "att-retry"),
         );
         const stuckAbandon = yield* Effect.result(
-          store.abandonIntent(HOST, {
+          store.rejectIntent(HOST, {
             operationId: "abandon-stuck",
             intentId: INTENT,
-            reason: "",
+            reason: "dropped",
           }),
         );
         // The attempt sweep cannot see it: there is no row for it to enumerate.

@@ -38,7 +38,7 @@
   import HarnessChoice from "./HarnessChoice.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
   import { IconAngleDown } from "../icons";
-  import { isFullAccess, thinkingSegment } from "../modelPill";
+  import { isFullAccess, resolvePill, thinkingSegment } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -57,6 +57,30 @@
   let thinking = $derived(
     thinkingSegment(app.modelDescriptors, app.pickedModelOptions),
   );
+
+  /**
+   * The run box's intent's first chain worker, while nothing is picked (goal-loop slice 5a
+   * fix 1): that worker is what runs, so the trigger names it rather than the server's
+   * default, matching the note above it. Picking anything takes this away.
+   */
+  let worker = $derived(
+    app.pickedInstanceId === "" && app.pickedModel === ""
+      ? app.runIntent?.chain[0]?.pill
+      : undefined,
+  );
+  /*
+   * Read like every other pill on this server (goal port P5): a `null` harness is the first
+   * configured instance (D4), a removed one is named "(not configured)" (D3), and the model
+   * and level by their labels.
+   */
+  let shown = $derived.by(() => {
+    if (
+      worker === undefined ||
+      (worker.harness === null && worker.model === null)
+    )
+      return undefined;
+    return resolvePill(worker, app.harnesses);
+  });
 
   /**
    * Tab wraps inside the panel; the arrows belong to the columns.
@@ -97,7 +121,25 @@
     aria-expanded={app.pickerOpen}
     onclick={() => app.togglePicker()}
   >
-    {#if active !== undefined}
+    {#if shown !== undefined}
+      <!-- Worker 1's pill: what runs while nothing is picked (goal-loop slice 5a fix 1). -->
+      <span class="trigger-harness">{shown.harness}</span>
+      <span class="trigger-sep" aria-hidden="true">›</span>
+      <span class="trigger-model mono"
+        >{shown.model === "" ? "No model" : shown.modelName}</span
+      >
+      {#if shown.thinkingLabel !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{shown.thinkingLabel}</span>
+      {/if}
+      {#if shown.fullAccess}
+        <span
+          class="trigger-access"
+          title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
+          >full access</span
+        >
+      {/if}
+    {:else if active !== undefined}
       <!--
         The model pill (A6): instance › model › thinking, each by its name — the instance's,
         so two Claude Code instances never read the same, and the model's, never an alias

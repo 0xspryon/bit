@@ -23,6 +23,7 @@
  * carries its own protocol metadata and a test that hand-rolled part of it would be
  * asserting against its own mistake.
  */
+import { derivedMessageId } from "../harness/messageId";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -184,6 +185,22 @@ class Seeded extends Context.Service<
         ATTEMPT,
         multiCaseInput({ operationId: "op-seed-observation" }),
       );
+      // An attempt of another goal and another intent (goal-loop slice 5a): what a worker
+      // and a round may not read, and a round may not steer.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: "goal-other",
+        goal: "Another goal entirely.",
+        intentId: "intent-other",
+        question: "Something else.",
+        attemptId: "attempt-other",
+        workerId: "worker-other",
+        harnessInstanceId: "opencode",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_other",
+      });
       yield* store.openGoal(HOST, {
         operationId: "op-open-goal-met",
         goalId: GOAL_MET,
@@ -231,6 +248,22 @@ class Seeded extends Context.Service<
         harnessSessionId: ATTEMPT.harnessSessionId,
         workerId: ATTEMPT.workerId,
         attemptFence: 0,
+      });
+      // A steer this round already delivered (fix 1 nit), for a retry to find by its
+      // operation: the tool derives the message id from the round's scope and operation_id.
+      yield* store.recordAttemptSteer({
+        messageId: derivedMessageId(
+          `${TARGET}/round/${ROUND}`,
+          "steer_attempt:op-steer-retry",
+        ),
+        attemptId: ATTEMPT.attemptId,
+        intentId: ATTEMPT.intentId,
+        roundId: ROUND,
+        goalId: GOAL,
+        targetId: TARGET,
+        callerScope: `${TARGET}/round/${ROUND}`,
+        operationId: "op-steer-retry",
+        message: "Stay on /api/v2.",
       });
 
       // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
@@ -487,9 +520,11 @@ describe("the tool surface matches the authority", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "read_attempt",
       "read_drafts",
       "record_round_disposition",
       "resolve_planner_note",
+      "steer_attempt",
     ]);
     // The goal agent's channel writes are not the main agent's (slice 4b).
     expect(names).not.toContain("send_planner_note");
@@ -514,6 +549,8 @@ describe("the tool surface matches the authority", () => {
     const names = await toolNames(workerUrl, workerToken);
     expect(names).toEqual([
       "list_assets",
+      "list_attempts",
+      "read_attempt",
       "record_asset",
       "record_observation",
     ]);
@@ -1731,4 +1768,144 @@ describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
       rmSync(piRoot, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+/* ── Reading and steering attempts (goal-loop slice 5a) ─────────────────────── */
+
+const callWorker = async (name: string, args: Record<string, unknown>) =>
+  outcomeOf(
+    (await rpc(workerUrl, "tools/call", { name, arguments: args }, workerToken))
+      .body,
+  );
+
+describe("read_attempt and list_attempts are scoped in code", () => {
+  test("a worker lists its own intent's attempts and no other", async () => {
+    const listed = await callWorker("list_attempts", {});
+    expect(listed.isError).toBe(false);
+    const attempts = listed.data["attempts"] as ReadonlyArray<{
+      attempt_id: string;
+    }>;
+    expect(attempts.map((attempt) => attempt.attempt_id)).toEqual([
+      ATTEMPT.attemptId,
+    ]);
+  });
+
+  test("a worker reads its own intent's attempt, with the transcript said to be unreadable here", async () => {
+    const read = await callWorker("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(read.isError).toBe(false);
+    expect(read.data["attempt"]).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      observation_count: 1,
+    });
+    expect(read.data["transcript"]).toBe("");
+    expect(String(read.data["transcript_note"])).toContain("no harness runs");
+  });
+
+  test("a worker may not read another intent's attempt", async () => {
+    const read = await callWorker("read_attempt", {
+      attempt_id: "attempt-other",
+    });
+    expect(read.isError).toBe(true);
+    expect(read.data).toMatchObject({ reason: "not_yours" });
+  });
+
+  test("a round reads its own goal's attempt and not another goal's", async () => {
+    const own = await callPlanner("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(own.isError).toBe(false);
+    const other = await callPlanner("read_attempt", {
+      attempt_id: "attempt-other",
+    });
+    expect(other.isError).toBe(true);
+    expect(other.data).toMatchObject({ reason: "not_yours" });
+  });
+});
+
+describe("steer_attempt is the main agent's, for its own goal's running workers", () => {
+  test("another goal's attempt is refused as such", async () => {
+    const steered = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-other",
+      attempt_id: "attempt-other",
+      message: "Look elsewhere.",
+    });
+    expect(steered.isError).toBe(true);
+    expect(steered.data).toMatchObject({ reason: "other_goal" });
+  });
+
+  test("an attempt nobody recorded is refused, and one not running here is not_running", async () => {
+    const unknown = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-unknown",
+      attempt_id: "attempt-nonesuch",
+      message: "Hello.",
+    });
+    expect(unknown.data).toMatchObject({ reason: "unknown_attempt" });
+    // This suite runs no worker, so the goal's own attempt is not running here.
+    const idle = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-idle",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Hello.",
+    });
+    expect(idle.data).toMatchObject({ reason: "not_running" });
+  });
+
+  test("a retry with the same operation_id replays the stored answer, not already_steered", async () => {
+    const retried = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-retry",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Stay on /api/v2.",
+    });
+    expect(retried.isError).toBe(false);
+    expect(retried.data).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      intent_id: ATTEMPT.intentId,
+      delivered: true,
+      replayed: true,
+    });
+    // A new operation in the same round is still the second steer, and refused as such
+    // once the attempt runs; here, where nothing runs, it is not_running.
+    const fresh = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-new",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Something else.",
+    });
+    expect(fresh.data).toMatchObject({ reason: "not_running" });
+  });
+
+  test("a challenger has no steer_attempt: not on its endpoint, and refused at the planner's", async () => {
+    const own = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "steer_attempt",
+        arguments: {
+          operation_id: "op-c",
+          attempt_id: ATTEMPT.attemptId,
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    // An unknown tool: a JSON-RPC error or a tool error, never a success.
+    const result = own.body?.["result"] as { isError?: boolean } | undefined;
+    expect(own.body?.["error"] !== undefined || result?.isError === true).toBe(
+      true,
+    );
+    const atPlanner = await rpc(
+      plannerUrl,
+      "tools/call",
+      {
+        name: "steer_attempt",
+        arguments: {
+          operation_id: "op-c2",
+          attempt_id: ATTEMPT.attemptId,
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(atPlanner.status).toBe(401);
+  });
 });

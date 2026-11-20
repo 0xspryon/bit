@@ -562,7 +562,7 @@ describe("the operator's moves on what the planner decided", () => {
 });
 
 describe("the briefing after a chain (A9 H5)", () => {
-  test("lists Completed · Negative and Closed by planner, with the round and the cited attempts", async () => {
+  test("lists completed outcomes with the conditions tested, and Closed by planner with the round and the cited attempts", async () => {
     const rendered = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const seeded = yield* store.seedAttempt({
@@ -593,7 +593,7 @@ describe("the briefing after a chain (A9 H5)", () => {
           multiCaseInput({ operationId: "op-negative", outcome: "negative" }),
         );
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`UPDATE intents SET status = 'answered' WHERE id = 'int-n'`;
+        yield* sql`UPDATE intents SET status = 'completed_negative' WHERE id = 'int-n'`;
         yield* openRound(store, "g", "r1", withChallenger());
         yield* store.startStage("r1", 1, {
           harnessSessionId: "ses_c",
@@ -627,8 +627,12 @@ describe("the briefing after a chain (A9 H5)", () => {
         return prepared.rendered;
       }),
     );
-    expect(rendered).toContain("## Completed · Negative (1)");
-    expect(rendered).toContain("1. Does a second checkout reuse it? (int-n)");
+    expect(rendered).toContain("## Completed intents (1)");
+    expect(rendered).toContain(
+      "1. Completed · Negative — Does a second checkout reuse it? (int-n)",
+    );
+    expect(rendered).toContain("Conditions tested:");
+    expect(rendered).not.toContain("not vulnerable.");
     expect(rendered).toContain("## Closed by planner (1)");
     expect(rendered).toContain(
       "Closed in round 1, citing attempts att-n: customer accounts, lab, read-only",

@@ -166,6 +166,8 @@ import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
+import { WorkerActivity } from "./run/workerActivity";
+import { WorkerSteering } from "./run/steering";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -781,6 +783,8 @@ const withoutHarness = Layer.mergeAll(
   // the same `ScopeImportNotFound` a forgotten import gets — which is the true answer on a
   // server that starts no imports.
   ScopeImportProgress.none,
+  // Nothing runs, so nothing is watched; present so the shape matches the graph above.
+  WorkerActivity.layer,
   // An empty resolver rather than no resolver, so the shape of this graph does not depend
   // on whether a harness was configured: the browser's picker asks the same service either
   // way and gets an empty list, which is the true answer.
@@ -881,6 +885,10 @@ const agent =
         // be handed to *both* the importer's toolkit (inside the listener) and the browser
         // API's read. The importer above requires it; everything else just reads it.
         Layer.provideMerge(ScopeImportProgress.layer),
+        // What each running worker has done so far (goal-loop slice 5a): the run supervisor
+        // writes it, a round's briefing reads it for "Running now". One instance, in this
+        // graph, so both supervisors see the same one.
+        Layer.provideMerge(WorkerActivity.layer),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.
@@ -963,6 +971,9 @@ const endpoint = Layer.unwrap(
       // records calls into it and the browser API reads them out. One instance, or the
       // panel is a receipt for writes it cannot see.
       | ScopeImportProgress
+      // What running workers have done (goal-loop slice 5a): the browser's briefing panel
+      // shows "Running now" from the one registry the run supervisor writes.
+      | WorkerActivity
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({
@@ -1014,6 +1025,14 @@ const endpoint = Layer.unwrap(
          * environment. Decision 11 says the *configured* ceiling refuses.
          */
         briefingCeiling: GoalBriefingCeiling.at(GOAL_BRIEFING_MAX_CHARS),
+        // The worker chain's tools (goal-loop slice 5a): `steer_attempt` through this
+        // graph's supervisor, `read_attempt`'s transcript through this graph's resolver.
+        workers: Layer.mergeAll(
+          Layer.succeed(WorkerSteering, {
+            steer: Context.get(shared, RunSupervisor).steer,
+          }),
+          Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
+        ),
         /**
          * The registry the importer's tool calls land in, as the one instance.
          *
@@ -1245,6 +1264,7 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
     let sent = 0;
     let refused = 0;
     let switchedOff = 0;
+    let chained = 0;
 
     for (const target of swept) {
       const row = yield* Effect.result(registry.target(target.targetId));
@@ -1378,6 +1398,13 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         continue;
       }
       for (const entry of outcome.success.decided) {
+        if (entry.chain === true) {
+          chained += 1;
+          console.log(
+            `  ${target.targetId}: ${renderContinuationDecided(entry)}`,
+          );
+          continue;
+        }
         if (entry.outboxId === undefined) continue;
         queued += 1;
         console.log(
@@ -1401,10 +1428,12 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
      */
     console.log(
       queued > 0 || sent > 0 || refused > 0
-        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent`
-        : switchedOff > 0
-          ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
-          : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
+        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent${chained > 0 ? `; ${String(chained)} interrupted chain attempt(s) not continued, their intents waiting for Resume in another worker…` : ""}`
+        : chained > 0
+          ? `startup continuation: ${String(chained)} interrupted chain attempt(s) not continued automatically — their intents wait for Resume in another worker…; nothing else was interrupted`
+          : switchedOff > 0
+            ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
+            : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
     );
   });
 
@@ -1420,6 +1449,37 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
  * start's claim can be returned to `open` from under it. Requests that arrive in the
  * meantime are held, not refused.
  */
+/**
+ * Drives every waiting worker chain on, after the sweep has settled what a dead process left
+ * running (goal-loop slice 5a). An attempt the sweep settled `uncertain` sends its intent back
+ * to open; one that finished hands over to the next worker, without a summary — its session
+ * went with the old process.
+ */
+const resumeWorkerChains = Effect.gen(function* () {
+  const registry = yield* FleetStore;
+  const supervisor = yield* RunSupervisor;
+  const rows = yield* registry.targets();
+  const driven = yield* supervisor.resumeChains(
+    rows
+      .filter((row) => row.archivedAt === undefined)
+      .map((row) => ({
+        targetId: row.targetId,
+        workspace: row.workspacePath ?? WORKSPACE_ROOT,
+        title: `bit: ${row.name}`,
+      })),
+  );
+  if (driven > 0)
+    console.log(
+      `startup: ${String(driven)} worker chain(s) driven on from their stored position`,
+    );
+}).pipe(
+  Effect.catchCause((cause) =>
+    Effect.logError("worker chains could not be driven on at startup", {
+      cause,
+    }),
+  ),
+);
+
 const releaseOrphans = Effect.gen(function* () {
   if (!SETTINGS.reconcileOnStart) return;
   const registry = yield* FleetStore;
@@ -1478,6 +1538,9 @@ const program = Effect.gen(function* () {
    */
   const swept = yield* reconcile;
   yield* continueInterrupted(swept);
+  // The chain survives a restart (goal-loop slice 5a): every intent whose chain waits on a
+  // settled attempt is driven on from its stored position.
+  yield* resumeWorkerChains;
   console.log(`bit control plane: ${control.healthUrl}`);
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(

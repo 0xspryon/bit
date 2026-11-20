@@ -698,9 +698,17 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
             Option.isSome(recorded) &&
             recorded.value.reopened_at === null;
           if (!current || Option.isNone(found)) {
+            // Worded from the question's state now (slice 4b L5): reopened and still open,
+            // or reopened and answered again under another operation.
+            const label = Option.isSome(found)
+              ? `#${String(found.value.number)}`
+              : input.questionId;
             return yield* new ChannelWriteRefused({
               reason: "conflict",
-              detail: `this operation_id recorded an answer that is no longer the question's: the operator reopened planner question ${Option.isSome(found) ? `#${String(found.value.number)}` : input.questionId} since, so it is open again and nothing was recorded now. Confirm the answer with the operator again, then call answer_planner_question with a NEW operation_id.`,
+              detail:
+                Option.isSome(found) && found.value.state === "answered"
+                  ? `this operation_id recorded an earlier answer to planner question ${label}: the operator reopened it since and it has been answered again, so that later answer is the question's now and nothing was recorded. Do not record this answer again unless the operator asks for a change, and then with a NEW operation_id.`
+                  : `this operation_id recorded an answer that is no longer the question's: the operator reopened planner question ${label} since, so it is open again and nothing was recorded now. Confirm the answer with the operator again, then call answer_planner_question with a NEW operation_id.`,
             });
           }
           return {

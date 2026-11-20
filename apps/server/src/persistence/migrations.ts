@@ -1572,6 +1572,139 @@ const conversationTurns = statements(
 );
 
 /**
+ * `0011` — intent outcomes and the worker chain (goal-loop slice 5a's `0009`, the same SQL;
+ * renumbered for main, where `0010` is `conversation_turns`). The `migration_0009`
+ * operation on the events it writes is goal-loop's spelling, kept so the SQL stays identical.
+ *
+ * **Statuses.** `answered` and `abandoned` are retired:
+ * - an `answered` intent gets the outcome its observations derive (`contracts/intent.ts`,
+ *   `deriveIntentOutcome`): at least one positive → `completed_positive`, otherwise at least
+ *   one inconclusive → `completed_inconclusive`, otherwise `completed_negative`. Its
+ *   `completed_at` is its last attempt's end, or its creation when none is recorded. bit only
+ *   ever wrote `answered` with an observation under it, but a row seeded by hand without one
+ *   (seen in a review database) has no evidence to derive from: it becomes `open`, because
+ *   an absence of evidence is not an outcome, with an `intent.reopened_without_outcome`
+ *   event so its history says why.
+ * - an `abandoned` intent becomes `rejected`, with the reason "Abandoned before outcomes
+ *   existed" and the time of its `intent.abandoned` event (its creation when none is found).
+ * - every other status keeps its meaning and its spelling.
+ *
+ * **Intents** gain `rejection` (JSON `{reason, at}`), `suggested_workers` (JSON, the workers
+ * the operator added to the end of the chain), `chain_run` (how many times its chain was
+ * started), `chain_next` (the next worker of the running chain, 0-based, or `NULL` when no
+ * chain is running) and `completed_at`.
+ *
+ * **Attempts** gain their place in a chain (`chain_run`, `chain_index`, and `worker`: the
+ * chain worker it ran as, JSON), their handoff summary (`handoff_state`, `handoff_summary`,
+ * `handoff_reason`), the operator's stop (`stopped_at`, `stop_reason`), a technical
+ * `failure`, `resumed_from` (the attempt Resume in another worker… continued) and
+ * `start_refusal` (why a start whose row was written never ran).
+ *
+ * **`attempt_steers`**: a steer the main agent delivered into a running attempt, written
+ * only once the harness accepted it (deliver, then record). One per attempt per round.
+ *
+ * **`events_subject_idx`**: an intent's history is read as the events whose subject it is.
+ */
+const workerChain = statements(
+  `ALTER TABLE intents ADD COLUMN rejection TEXT`,
+  `ALTER TABLE intents ADD COLUMN suggested_workers TEXT`,
+  `ALTER TABLE intents ADD COLUMN chain_run INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE intents ADD COLUMN chain_next INTEGER`,
+  `ALTER TABLE intents ADD COLUMN completed_at INTEGER`,
+  // An `answered` intent with no observation is sent to Open below; its history says why
+  // (fix 1 nit). One `intent.reopened_without_outcome` event each, numbered on from the
+  // event cursor (or the highest sequence written, if a row was seeded past it).
+  `CREATE TEMP TABLE reopened_without_outcome AS
+     SELECT id, target_id,
+       ROW_NUMBER() OVER (ORDER BY created_at, id) AS n
+     FROM intents
+     WHERE status = 'answered'
+       AND NOT EXISTS (SELECT 1 FROM observations
+                        WHERE observations.intent_id = intents.id)`,
+  `INSERT INTO events (id, sequence, target_id, kind, payload, caller_scope,
+       intent_id, attempt_id, operation, operation_id, subject_id, recorded_at)
+     SELECT printf('evt_%06d', base.value + reopened.n), base.value + reopened.n,
+       reopened.target_id, 'intent.reopened_without_outcome', '{}', NULL,
+       reopened.id, NULL, 'migration_0009', NULL, reopened.id,
+       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+     FROM reopened_without_outcome AS reopened,
+       (SELECT MAX(
+          COALESCE((SELECT value FROM sequence_cursor WHERE name = 'events'), 0),
+          COALESCE((SELECT MAX(sequence) FROM events), 0)) AS value) AS base`,
+  `INSERT INTO sequence_cursor (name, value)
+     SELECT 'events', MAX(sequence) FROM events
+     WHERE EXISTS (SELECT 1 FROM reopened_without_outcome)
+     HAVING MAX(sequence) IS NOT NULL
+     ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)`,
+  `DROP TABLE reopened_without_outcome`,
+  `UPDATE intents SET
+       status = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'positive')
+           THEN 'completed_positive'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'inconclusive')
+           THEN 'completed_inconclusive'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN 'completed_negative'
+         ELSE 'open'
+       END,
+       completed_at = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN COALESCE(
+             (SELECT MAX(attempts.ended_at) FROM attempts
+               WHERE attempts.intent_id = intents.id),
+             intents.created_at)
+         ELSE NULL
+       END
+     WHERE status = 'answered'`,
+  `UPDATE intents SET
+       status = 'rejected',
+       rejection = json_object(
+         'reason', 'Abandoned before outcomes existed',
+         'at', COALESCE(
+           (SELECT MAX(events.recorded_at) FROM events
+             WHERE events.kind = 'intent.abandoned'
+               AND events.subject_id = intents.id),
+           intents.created_at))
+     WHERE status = 'abandoned'`,
+  `ALTER TABLE attempts ADD COLUMN chain_run INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN chain_index INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN worker TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_state TEXT
+     CHECK (handoff_state IS NULL
+            OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked'))`,
+  `ALTER TABLE attempts ADD COLUMN handoff_summary TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stopped_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN stop_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN failure TEXT`,
+  `ALTER TABLE attempts ADD COLUMN resumed_from TEXT REFERENCES attempts(id)`,
+  // Why a start that wrote its row never ran (fix 2, M-1): the attempt is `failed`, and its
+  // history says it could not start rather than that it started.
+  `ALTER TABLE attempts ADD COLUMN start_refusal TEXT`,
+  `CREATE TABLE attempt_steers (
+     message_id TEXT PRIMARY KEY,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT NOT NULL CHECK (length(message) > 0),
+     delivered_at INTEGER NOT NULL,
+     UNIQUE (attempt_id, round_id)
+   )`,
+  `CREATE INDEX attempt_steers_goal_idx ON attempt_steers(goal_id, delivered_at)`,
+  // An intent's history is the events whose subject it is (the Intents tab's History).
+  `CREATE INDEX events_subject_idx ON events(subject_id, sequence)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1600,6 +1733,7 @@ export const MIGRATIONS: Record<
   "0008_round_steers": roundSteers,
   "0009_planner_channels": plannerChannels,
   "0010_conversation_turns": conversationTurns,
+  "0011_worker_chain": workerChain,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

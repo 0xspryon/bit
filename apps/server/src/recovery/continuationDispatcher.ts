@@ -89,6 +89,11 @@ export interface ContinuationDecided {
   readonly harnessSessionId: string;
   /** The outbox row this is queued as, or `undefined` when nothing is owed. */
   readonly outboxId: string | undefined;
+  /**
+   * An interrupted attempt of a worker chain, which the chain carries on rather than this
+   * pass (slice 5a fix 2 nit: startup must not then say nothing was interrupted).
+   */
+  readonly chain?: true;
   readonly detail: string;
 }
 
@@ -200,6 +205,23 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
           harnessSessionId: entry.attempt.harness_session_id ?? "",
           outboxId: undefined,
           detail: `the sweep left attempt ${attemptId} running, so nothing is continued under it`,
+        });
+        continue;
+      }
+      /*
+       * An attempt of a worker chain (goal-loop slice 5a) is not continued here: its chain
+       * keeps the intent's claim, so a continuation could only be refused, and the chain's
+       * own startup step (`RunSupervisor.resumeChains`) already decides what follows — the
+       * intent back to open with Resume in another worker… offered. Retired for them rather
+       * than left to fail in the outbox (slice 5a fix 1, L4).
+       */
+      if (entry.attempt.chain_run !== null) {
+        decided.push({
+          subject,
+          harnessSessionId: entry.attempt.harness_session_id ?? "",
+          outboxId: undefined,
+          chain: true,
+          detail: `attempt ${attemptId} belongs to its intent's worker chain and is not continued automatically; its intent waits for Resume in another worker…`,
         });
         continue;
       }

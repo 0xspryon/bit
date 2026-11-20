@@ -355,6 +355,53 @@ describe("what a restart owes a continuation", () => {
     }
   });
 
+  /**
+   * Slice 5a fix 1, L4: an attempt of a worker chain is the chain's to carry on
+   * (`RunSupervisor.resumeChains`), so no continuation is queued for it — and no outbox row
+   * fails later for want of an open intent.
+   */
+  test("nothing is queued for an attempt of a worker chain, and nothing fails in the outbox", async () => {
+    const path = newDatabasePath();
+    const rows = await boot({
+      path,
+      answers: { [SESSION]: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        store
+          .seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Determine whether authentication rate limits can be bypassed.",
+            intentId: INTENT,
+            question: "Probe the per-client limiter on POST /login.",
+            attemptId: "ats_chain",
+            workerId: "worker-1",
+            harnessInstanceId: "opencode",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: SESSION,
+            chain: {
+              run: 1,
+              index: 0,
+              worker: JSON.stringify({
+                definitionId: "worker",
+                pill: { harness: null, model: null, thinking: null },
+                from: "default",
+                stage: null,
+              }),
+              resumedFrom: null,
+            },
+          })
+          .pipe(Effect.orDie),
+      after: ({ store }) =>
+        store
+          .continuationRequests({ includeCancelled: true })
+          .pipe(Effect.orDie),
+    });
+    expect(rows).toEqual([]);
+  });
+
   /** The harness says a turn is in flight: the row is correct and nothing was lost. */
   test("nothing is queued for an attempt the sweep left running", async () => {
     const path = newDatabasePath();

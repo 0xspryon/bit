@@ -53,6 +53,9 @@ export const BIT_MESSAGE_KINDS = [
   "planner-steer",
   "worker-attempt",
   "answer-question",
+  "worker-handoff",
+  "handoff-summary-request",
+  "attempt-steer",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -105,6 +108,9 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-steer",
   "worker-attempt",
   "answer-question",
+  "worker-handoff",
+  "handoff-summary-request",
+  "attempt-steer",
 ]);
 
 /**
@@ -246,6 +252,15 @@ export const bitMessagePieces = (text: string): readonly BitMessagePiece[] => {
     });
     at = close + CLOSING.length;
     if (text.startsWith("\n\n", at)) at += 2;
+    // A bit-only message has no operator's words of its own, so a single newline after its
+    // closing tag is the join Claude Code put between two sends merged into one entry
+    // (slice 4b L1): it belongs to the join, not to the words that follow.
+    else if (
+      BIT_ONLY_KINDS.has(kind) &&
+      text.startsWith("\n", at) &&
+      !text.startsWith(`\n<${BIT_MESSAGE_TAG} kind=`, at)
+    )
+      at += 1;
     if (at >= text.length) break;
   }
   return pieces;

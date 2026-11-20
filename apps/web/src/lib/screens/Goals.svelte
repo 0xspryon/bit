@@ -155,9 +155,14 @@
       [
         ["proposed", goal.intentStatus.proposed],
         ["open", goal.intentStatus.open],
-        ["claimed", goal.intentStatus.claimed],
-        ["answered", goal.intentStatus.answered],
-        ["abandoned", goal.intentStatus.abandoned],
+        ["running", goal.intentStatus.claimed],
+        [
+          "completed",
+          goal.intentStatus.completedPositive +
+            goal.intentStatus.completedInconclusive +
+            goal.intentStatus.completedNegative,
+        ],
+        ["rejected", goal.intentStatus.rejected],
       ] as const
     )
       .filter(([, count]) => count > 0)

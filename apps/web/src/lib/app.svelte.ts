@@ -53,7 +53,10 @@ import {
   type HarnessInstanceView,
   type ImporterModelView,
   type ImporterSessionView,
+  type IntentStatus,
   type IntentView,
+  type ModelPill,
+  WORKER_DEFINITION_ID,
   type LiveConnection,
   type LiveRetry,
   type LiveFrame,
@@ -113,6 +116,7 @@ import { modelDescriptorsIn, modelNameIn } from "./modelNames";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
+import { resumeWorkerIndex } from "./goalFormat";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -180,6 +184,9 @@ export const DEFAULT_AGENT_QUERY: AgentSessionsQueryState = {
  * line only has to keep up with a person reading it.
  */
 export const AGENT_SESSIONS_REFRESH_MS = 2_500;
+
+/** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
+export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
 /** The browser's IANA zone, which the server groups ended sessions into days by. */
 const browserTimeZone = (): string => {
@@ -411,6 +418,9 @@ const goalGoneNote = (goalId: string): string =>
  */
 const chatGoneNote = (): string =>
   "That importer session is no longer in the importer's own list, so there is nothing to open it on. The target's agent sessions are listed here.";
+
+/** How long a request to focus a just-started attempt waits for it to be listed. */
+export const ATTEMPT_FOCUS_MS = 10_000;
 
 export class App {
   /**
@@ -933,6 +943,12 @@ export class App {
   plannerChannels = $state<GoalPlannerChannelsView | undefined>(undefined);
   /** A sentence about the channels' read, or about Answer or Reopen, by question id. */
   plannerChannelsDetail = $state("");
+  /**
+   * Whether {@link plannerChannels} is the last good read while a newer one failed (slice 4b
+   * L3): the section stays, the notes' states are not drawn, and the read is tried again.
+   */
+  plannerChannelsStale = $state(false);
+  #plannerChannelsRetry: (() => void) | undefined;
   plannerQuestionDetail = $state<Readonly<Record<string, string>>>({});
   /** The questions an Answer or Reopen is with the server for. */
   plannerQuestionBusy = $state<readonly string[]>([]);
@@ -1170,21 +1186,63 @@ export class App {
   goalObservationsState = $state<GoalsState>("idle");
 
   /**
-   * The intent whose abandon confirmation is open, or `""`.
-   *
-   * Abandoning is one-way (an abandoned intent is not reopened; a different conclusion is a
-   * new intent), so the control opens a confirmation with a place to say why first, the way
-   * ending a goal does, and nothing is sent until it is confirmed. One at a time: opening a
-   * second closes the first.
+   * The Intents tab's open dialog (goal-loop slice 5a, H4c, H4f, H4g), or `null`: Reject…
+   * (a reason is required), Suggest a worker… (a worker for the end of the chain), Stop
+   * worker… (an optional reason) or Resume in another worker… (which chain worker runs it).
+   * One at a time; nothing is sent until it is confirmed.
    */
-  intentAbandonOpenId = $state("");
-  /** Why, in the operator's words, for the open confirmation. Empty means none given. */
-  intentAbandonReason = $state("");
-  /** The intent being abandoned right now, so only its own button spins. */
-  intentAbandoningId = $state("");
-  /** Why an abandon was refused, against the intent it was about. */
-  intentAbandonDetail = $state("");
-  intentAbandonDetailId = $state("");
+  intentDialog = $state<
+    | { readonly kind: "reject"; readonly intentId: string }
+    | { readonly kind: "suggest"; readonly intentId: string }
+    | {
+        readonly kind: "stop";
+        readonly intentId: string;
+        readonly attemptId: string;
+      }
+    | {
+        readonly kind: "resume";
+        readonly intentId: string;
+        readonly attemptId: string;
+      }
+    | null
+  >(null);
+  /** The dialog's text: a reason (Reject…, Stop worker…) or a why (Suggest a worker…). */
+  intentDialogText = $state("");
+  /** Suggest a worker…'s pill, and Resume's chosen chain worker (0-based). */
+  intentDialogPill = $state<ModelPill>({
+    harness: null,
+    model: null,
+    thinking: null,
+  });
+  intentDialogWorker = $state(0);
+  /** Whether the dialog's request is out, and what it was refused with. */
+  intentDialogBusy = $state(false);
+  intentDialogDetail = $state("");
+  /** Which intent's details are open in the table (H4), or `""`. */
+  intentExpanded = $state("");
+  /**
+   * An attempt that just started from Resume in another worker… or Start run, for its
+   * intent's details to take focus once the attempt is listed (slice 5a fix 1, L5): the
+   * control pressed is gone by then, and focus must not fall to the page. A request older
+   * than {@link ATTEMPT_FOCUS_MS} is dropped, so a list read much later never steals focus.
+   */
+  attemptFocus = $state<{
+    readonly intentId: string;
+    readonly attemptId: string;
+    readonly at: number;
+  } | null>(null);
+  /**
+   * An intent whose worker Stop worker… just stopped (fix 2, L-1): once the list shows it
+   * no longer claimed, focus goes to its Resume in another worker… or to its row's menu,
+   * never the page. Dropped after {@link ATTEMPT_FOCUS_MS} like the request above.
+   */
+  stopFocus = $state<{ readonly intentId: string; readonly at: number } | null>(
+    null,
+  );
+  /** The table's status filter (H4): every status, or one. */
+  intentStatusFilter = $state<IntentStatus | "all">("all");
+  /** The table's search text, matched against the question and the anchor. */
+  intentSearch = $state("");
 
   /** The intent the run box is aimed at, with its current status. */
   runIntent = $derived(
@@ -2654,11 +2712,11 @@ export class App {
     this.intentCreateDetail = "";
     this.goalObservations = [];
     this.goalObservationsState = "idle";
-    this.intentAbandoningId = "";
-    this.intentAbandonOpenId = "";
-    this.intentAbandonReason = "";
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+    this.intentDialog = null;
+    this.intentDialogText = "";
+    this.intentDialogBusy = false;
+    this.intentDialogDetail = "";
+    this.intentExpanded = "";
     // The run box was aimed at one of these intents; with them gone it points at nothing.
     this.runIntentId = "";
   }
@@ -4124,25 +4182,42 @@ export class App {
       goalId,
     );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
-    // A read that failed shows no state at all rather than the last one, which may no
-    // longer be true (fix 1, M1): the sentence says why.
-    if (call._tag === "Unreachable") {
-      this.plannerChannels = undefined;
-      this.plannerChannelsDetail = "No server answered at this address.";
-      return;
-    }
-    if (call._tag === "Refused") {
-      if (call.error._tag === "Unauthenticated") {
+    /*
+     * A read that failed keeps the section — the questions, their Answer, the notes — and
+     * drops only the states, which may no longer be true (slice 4b L3; fix 1, M1). The
+     * sentence says why, and the read is tried again. An answer from the server that is a
+     * failure (a 500) is not "no server answered".
+     */
+    if (call._tag === "Unreachable" || call._tag === "Refused") {
+      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
         this.signOut("expired");
         return;
       }
-      this.plannerChannels = undefined;
-      this.plannerChannelsDetail = this.#refusalText(
-        call.error,
-        "This goal's planner questions and notes could not be read.",
+      if (this.plannerChannels?.goalId !== goalId)
+        this.plannerChannels = undefined;
+      this.plannerChannelsStale = true;
+      this.plannerChannelsDetail =
+        call._tag === "Refused"
+          ? `${this.#refusalText(
+              call.error,
+              "This goal's planner questions and notes could not be read.",
+            )} The notes' states are hidden until they can; trying again.`
+          : /\b[45]\d\d\b|StatusCode|status code/i.test(call.detail)
+            ? "The server could not read this goal's planner questions and notes. The notes' states are hidden until it can; trying again."
+            : "No server answered at this address. The notes' states are hidden until one does; trying again.";
+      this.#plannerChannelsRetry?.();
+      this.#plannerChannelsRetry = this.countdown.after(
+        PLANNER_CHANNELS_RETRY_MS,
+        () => {
+          if (this.openGoalId === goalId && this.plannerChannelsStale)
+            void this.loadPlannerChannels(goalId);
+        },
       );
       return;
     }
+    this.#plannerChannelsRetry?.();
+    this.#plannerChannelsRetry = undefined;
+    this.plannerChannelsStale = false;
     this.plannerChannelsDetail = "";
     // A question that was open on the last read and is answered now is the one just
     // answered: Overview highlights it until the page is left (H1e).
@@ -4830,73 +4905,152 @@ export class App {
     }
   }
 
-  /** Opens the confirmation for one intent, with the reason empty. */
-  openIntentAbandon(intentId: string) {
-    if (this.intentAbandoningId !== "") return;
-    this.intentAbandonOpenId = intentId;
-    this.intentAbandonReason = "";
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+  /**
+   * Opens one of the Intents tab's dialogs (goal-loop slice 5a). Suggest a worker… starts
+   * from the chain's last worker's pill; Resume in another worker… from the chain's next
+   * worker after the attempt it resumes, or that same worker when it was the last.
+   */
+  openIntentDialog(dialog: NonNullable<App["intentDialog"]>) {
+    if (this.intentDialogBusy) return;
+    this.intentDialog = dialog;
+    this.intentDialogText = "";
+    this.intentDialogDetail = "";
+    // Suggest a worker… starts from the chain's last worker, the likeliest starting point
+    // for "another model"; the pill is the operator's to change.
+    const last = this.intents
+      .find((entry) => entry.intentId === dialog.intentId)
+      ?.chain.at(-1)?.pill;
+    this.intentDialogPill =
+      dialog.kind === "suggest" && last !== undefined
+        ? { ...last }
+        : { harness: null, model: null, thinking: null };
+    if (dialog.kind === "resume") {
+      const intent = this.intents.find(
+        (entry) => entry.intentId === dialog.intentId,
+      );
+      const from = intent?.attemptList.find(
+        (attempt) => attempt.attemptId === dialog.attemptId,
+      );
+      this.intentDialogWorker =
+        intent === undefined ? 0 : resumeWorkerIndex(intent, from);
+    }
   }
 
-  cancelIntentAbandon() {
-    if (this.intentAbandoningId !== "") return;
-    this.intentAbandonOpenId = "";
-    this.intentAbandonReason = "";
+  closeIntentDialog() {
+    if (this.intentDialogBusy) return;
+    this.intentDialog = null;
+    this.intentDialogText = "";
+    this.intentDialogDetail = "";
   }
 
   /**
-   * Abandons one open intent, with the reason typed into its confirmation.
-   *
-   * The refusal for a claimed intent names the attempt running it, and is shown against
-   * that intent's row. The list is re-read after a refusal either way: the likeliest cause
-   * is another tab having started it, and the row should then say so.
+   * Sends the open dialog's request. A refusal keeps the dialog open with the server's
+   * sentence; success closes it and puts the answer in the list (or re-reads the list for a
+   * stop or a resume, whose answer is a run).
    */
-  async abandonIntent(intentId: string) {
+  async submitIntentDialog() {
+    const dialog = this.intentDialog;
     const targetId = this.viewTargetId;
     const goalId = this.openGoalId;
-    if (targetId === "" || goalId === "" || this.intentAbandoningId !== "")
+    if (dialog === null || targetId === "" || goalId === "") return;
+    if (this.intentDialogBusy) return;
+    const text = this.intentDialogText.trim();
+    if (dialog.kind === "reject" && text === "") {
+      this.intentDialogDetail =
+        "Say why it must not be tested: the reason stays on the intent.";
       return;
-    this.intentAbandoningId = intentId;
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+    }
+    this.intentDialogBusy = true;
+    this.intentDialogDetail = "";
     try {
-      const call = await this.client.abandonIntent(
-        this.serverUrl,
-        targetId,
-        intentId,
-        { reason: this.intentAbandonReason.trim() },
-      );
+      const call =
+        dialog.kind === "reject"
+          ? await this.client.rejectIntent(
+              this.serverUrl,
+              targetId,
+              dialog.intentId,
+              { reason: text },
+            )
+          : dialog.kind === "suggest"
+            ? await this.client.suggestWorker(
+                this.serverUrl,
+                targetId,
+                dialog.intentId,
+                {
+                  definitionId: WORKER_DEFINITION_ID,
+                  pill: { ...this.intentDialogPill },
+                  ...(text === "" ? {} : { why: text }),
+                },
+              )
+            : dialog.kind === "stop"
+              ? await this.client.stopRun(
+                  this.serverUrl,
+                  targetId,
+                  dialog.attemptId,
+                  text,
+                )
+              : await this.client.resumeIntent(
+                  this.serverUrl,
+                  targetId,
+                  dialog.intentId,
+                  {
+                    fromAttemptId: dialog.attemptId,
+                    workerIndex: this.intentDialogWorker,
+                  },
+                );
       if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
       if (call._tag === "Unreachable") {
-        this.intentAbandonDetail = "No server answered at this address.";
-        this.intentAbandonDetailId = intentId;
+        this.intentDialogDetail = "No server answered at this address.";
         return;
       }
       if (call._tag === "Refused") {
-        if (call.error._tag === "Unauthenticated") {
+        const error = call.error as { readonly _tag: string };
+        if (error._tag === "Unauthenticated") {
           this.signOut("expired");
           return;
         }
-        this.intentAbandonDetail = this.#refusalText(
-          call.error,
-          "That intent could not be abandoned.",
+        this.intentDialogDetail = this.#refusalText(
+          call.error as object,
+          dialog.kind === "reject"
+            ? "That intent could not be rejected."
+            : dialog.kind === "suggest"
+              ? "That worker could not be added."
+              : dialog.kind === "stop"
+                ? "That worker could not be stopped."
+                : "That intent could not be resumed.",
         );
-        this.intentAbandonDetailId = intentId;
-        // Closed: the row is re-read below and may no longer be abandonable at all.
-        this.intentAbandonOpenId = "";
-        await this.loadIntents(goalId);
+        void this.loadIntents(goalId);
         return;
       }
-      this.intents = this.intents.map((intent) =>
-        intent.intentId === intentId ? { ...call.value } : intent,
-      );
-      if (this.runIntentId === intentId) this.runIntentId = "";
-      this.intentAbandonOpenId = "";
-      this.intentAbandonReason = "";
+      if (dialog.kind === "reject" || dialog.kind === "suggest") {
+        const view = call.value as IntentView;
+        this.intents = this.intents.map((intent) =>
+          intent.intentId === dialog.intentId ? { ...view } : intent,
+        );
+        if (dialog.kind === "reject" && this.runIntentId === dialog.intentId)
+          this.runIntentId = "";
+      } else {
+        if (dialog.kind === "stop")
+          this.stopFocus = { intentId: dialog.intentId, at: Date.now() };
+        if (dialog.kind === "resume") {
+          const started = call.value as { readonly attemptId: string };
+          this.intentExpanded = dialog.intentId;
+          this.attemptFocus = {
+            intentId: dialog.intentId,
+            attemptId: started.attemptId,
+            at: Date.now(),
+          };
+        }
+        void this.loadRuns();
+        void this.loadIntents(goalId);
+      }
+      this.#agentSessionsMoved(targetId);
+      void this.refreshGoal(goalId);
       void this.refreshTarget(targetId);
+      this.intentDialog = null;
+      this.intentDialogText = "";
     } finally {
-      this.intentAbandoningId = "";
+      this.intentDialogBusy = false;
     }
   }
 
@@ -5869,6 +6023,14 @@ export class App {
         return;
       }
       this.runIntentId = "";
+      // The Start run button is gone with the run box's intent: the new attempt in its
+      // intent's details takes focus once listed (fix 1, L5).
+      this.intentExpanded = call.value.intentId;
+      this.attemptFocus = {
+        intentId: call.value.intentId,
+        attemptId: call.value.attemptId,
+        at: Date.now(),
+      };
       this.runFallback =
         call.value.instanceFallback === null
           ? null
@@ -6465,6 +6627,7 @@ export class App {
     // And words from a session this tab thinks idle start its turn watch (A6 U6).
     this.importer.noteActivity(frame);
     this.#refreshIntentsFor(targetId, frame);
+    this.#refreshGoalStatusFor(targetId, frame);
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
     this.#refreshPlannerChannelsFor(targetId, frame);
@@ -6491,7 +6654,9 @@ export class App {
       frame.kind !== "run.started" &&
       frame.kind !== "run.settled" &&
       frame.kind !== "intent.added" &&
-      frame.kind !== "intent.abandoned"
+      frame.kind !== "intent.abandoned" &&
+      frame.kind !== "intent.rejected" &&
+      frame.kind !== "intent.chain"
     ) {
       return;
     }
@@ -6500,6 +6665,24 @@ export class App {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
     }
+  }
+
+  /**
+   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a pause, a resume
+   * or an end made over the API or in another tab reaches an open chat's note card and
+   * Overview, which read the goal's status, without a reload.
+   */
+  #refreshGoalStatusFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.openGoalId === "") return;
+    const moved =
+      frame.kind === "goal.ended" ||
+      (frame.kind === "record.other" &&
+        (frame.headline === "Goal paused" ||
+          frame.headline === "Goal resumed"));
+    if (!moved) return;
+    void this.refreshGoal(this.openGoalId);
+    void this.loadPlannerChannels(this.openGoalId);
   }
 
   /**
@@ -6899,6 +7082,19 @@ export const scenarios: Scenario[] = [
           promotion: null,
           workers: [],
           closure: null,
+          rejection: null,
+          chain: [
+            {
+              definitionId: WORKER_DEFINITION_ID,
+              pill: { harness: null, model: null, thinking: null },
+              from: "default",
+              stage: null,
+            },
+          ],
+          chainNext: null,
+          attemptList: [],
+          history: [],
+          completedAt: null,
         },
       ];
       a.intentsGoalId = "goal_preview_open";

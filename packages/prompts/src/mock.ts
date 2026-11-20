@@ -28,7 +28,11 @@ import {
 } from "./round";
 import { SCOPE_BLOCK_MARKER } from "./scope";
 import type { RenderValues } from "./template";
-import { workerBriefValues } from "./worker";
+import {
+  handoffBriefValues,
+  summaryRequestValues,
+  workerBriefValues,
+} from "./worker";
 
 /** One sample a preview renders against. */
 export interface PreviewScenario {
@@ -338,6 +342,50 @@ export const briefScenarios = (
   }
   const question =
     "Can SAVE10 be redeemed twice by sending both redeem requests at once?";
+  if (id === "next-worker-handoff") {
+    const base = {
+      thesis: question,
+      conditions: "one buyer account · lab · SAVE10 unused",
+      attemptNumber: 1,
+      attemptId: "att-31",
+      lastRequests:
+        "- http_request: POST /coupons/SAVE10/redeem\n- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
+      scopeBlock: SAMPLE_SCOPE_BLOCK,
+    };
+    return [
+      {
+        id: "with-summary",
+        label: "With a summary",
+        detail: "Worker 1 ended inconclusive and wrote a handoff summary.",
+        values: handoffBriefValues({
+          ...base,
+          outcome: "inconclusive",
+          summary:
+            "Sent two concurrent POST /coupons/SAVE10/redeem requests from one session; both answered 200 but the order total showed the discount once (observation obs-12). I could not tell whether the second redeem was rolled back. Next: repeat with two sessions of the same buyer and read the order history after each.",
+        }),
+      },
+      {
+        id: "stopped",
+        label: "Resumed after a stop",
+        detail: "You stopped worker 1; no summary was asked of it.",
+        values: handoffBriefValues({
+          ...base,
+          outcome: "when the operator stopped it",
+          summaryMissing: "the attempt was stopped by the operator",
+        }),
+      },
+    ];
+  }
+  if (id === "handoff-summary-request") {
+    return [
+      {
+        id: "sample",
+        label: "Attempt 1 ended",
+        detail: "Sample goal · worker 1 ended without a positive result.",
+        values: summaryRequestValues({ attemptNumber: 1 }),
+      },
+    ];
+  }
   return [
     {
       id: "fresh-attempt",

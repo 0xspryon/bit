@@ -279,25 +279,45 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
     return { app, fake };
   };
 
-  test("Approve puts focus on the card's new first control, Run this intent", async () => {
+  /** Opens the row's actions menu (H4e) and picks one entry by its words. */
+  const pick = async (entry: string) => {
+    click(byLabel("Intent actions"));
+    await settle();
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((each) => (each.textContent ?? "").trim() === entry);
+    if (item === undefined) throw new Error(`no menu entry ${entry}`);
+    click(item);
+    await settle();
+    await settle();
+  };
+
+  test("Approve from the row's menu moves it and keeps focus on that row's menu (slice 5a)", async () => {
     const question = "Does a second cart reuse SAVE10?";
     const { fake } = await openIntents(
       intentView({ intentId: "int_1", question, status: "proposed" }),
     );
-    const approve = byLabel(`Approve intent: ${question}`);
-    approve.focus();
-    click(approve);
-    await settle();
-    await settle();
+    await pick("Approve");
     expect(fake.calls.some((each) => each.method === "approveIntent")).toBe(
       true,
     );
-    expect(focusedName()).toBe(`Run this intent: ${question}`);
+    expect(focusedName()).toBe("Intent actions");
+    // The menu now offers what an open intent can take.
+    click(byLabel("Intent actions"));
+    await settle();
+    const entries = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].map((each) => (each.textContent ?? "").trim());
+    expect(entries).toEqual([
+      "Run this intent",
+      "Suggest a worker…",
+      "Reject…",
+    ]);
   });
 
-  test("Reopen puts focus on the reopened card's Run this intent", async () => {
+  test("Reopen from the row's menu reopens a planner-closed intent", async () => {
     const question = "The billing page reads the account from the path.";
-    await openIntents(
+    const { fake } = await openIntents(
       intentView({
         intentId: "int_2",
         question,
@@ -311,10 +331,11 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
         },
       }),
     );
-    click(byLabel(`Reopen intent: ${question}`));
-    await settle();
-    await settle();
-    expect(focusedName()).toBe(`Run this intent: ${question}`);
+    await pick("Reopen");
+    expect(fake.calls.some((each) => each.method === "reopenIntent")).toBe(
+      true,
+    );
+    expect(focusedName()).toBe("Intent actions");
   });
 });
 

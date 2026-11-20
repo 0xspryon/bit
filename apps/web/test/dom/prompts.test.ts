@@ -297,12 +297,12 @@ describe("Target settings › Agents (A10 T2)", () => {
 });
 
 describe("Target settings › Briefs (A10 T2b)", () => {
-  test("lists only the five briefs whose moment exists, with when they are sent and who to", async () => {
+  test("lists only the seven briefs whose moment exists, with when they are sent and who to", async () => {
     await open("briefs");
     const rows = [...document.querySelectorAll("li[data-brief]")].map((row) =>
       text(row),
     );
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(7);
     expect(rows[0]).toContain("Planner round brief");
     expect(rows[0]).toContain("Sent when: A round starts");
     expect(rows[0]).toContain("App → first stage");
@@ -320,7 +320,12 @@ describe("Target settings › Briefs (A10 T2b)", () => {
     expect(rows[4]).toContain(
       "Sent when: You click Answer on a planner question on Overview",
     );
-    expect(text()).not.toContain("Next-worker handoff");
+    // The worker chain's two (goal-loop slice 5a).
+    expect(rows[5]).toContain("Next-worker handoff");
+    expect(rows[5]).toContain("Worker → next Worker");
+    expect(rows[6]).toContain("Handoff summary request");
+    expect(rows[6]).toContain("App → the finishing worker");
+    expect(text()).not.toContain("Resume after pause");
   });
 });
 
@@ -641,7 +646,7 @@ describe("fix round 1: what the review asked for", () => {
     expect(text()).not.toContain("Save");
     mounted.forEach((each) => each.destroy());
     mounted = [];
-    await open("briefs", "next-worker-handoff");
+    await open("briefs", "resume-after-pause");
     expect(text()).toContain("No such brief");
     expect(textareas().length).toBe(0);
   });
