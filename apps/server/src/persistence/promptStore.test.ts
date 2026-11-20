@@ -378,7 +378,7 @@ describe("a row this build cannot read (L2, L3)", () => {
 });
 
 describe("where a text comes from (A10 T2)", () => {
-  test("the index lists what can be edited: the challenger since slice 4a, the channel briefs since 4b, the handoff briefs since 5a, not the worker (until 5b) or the quota probe (M3, goal port P2–P5)", async () => {
+  test("the index lists what can be edited: the challenger since slice 4a, the channel briefs since 4b, the handoff briefs since 5a, the worker since 5b, not the quota probe (M3, goal port P2–P6)", async () => {
     await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const index = yield* promptsIndex(store, TARGET, "");
@@ -387,6 +387,7 @@ describe("where a text comes from (A10 T2)", () => {
           [GOAL_AGENT_DEFINITION_ID, "built_in"],
           [MAIN_AGENT_DEFINITION_ID, "built_in"],
           ["challenger", "built_in"],
+          [WORKER_DEFINITION_ID, "built_in"],
         ]);
         expect(index.briefs.map((row) => row.id)).toEqual([
           "planner-round",
@@ -422,16 +423,7 @@ describe("where a text comes from (A10 T2)", () => {
         expect(yield* usedBy(MAIN_AGENT_DEFINITION_ID)).toBe(
           "Built-in defaults",
         );
-        // The worker is not listed until its Opening arrives (goal port P2), but who uses
-        // it is still counted.
-        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBeUndefined();
-        expect(
-          yield* store.definitionUse(TARGET, WORKER_DEFINITION_ID),
-        ).toEqual({
-          defaults: false,
-          defaultsSaved: false,
-          goals: 0,
-        });
+        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBe("Built-in defaults");
         yield* store.openGoal(
           { callerScope: "host/shop", targetId: TARGET },
           {
@@ -440,9 +432,9 @@ describe("where a text comes from (A10 T2)", () => {
             title: "A coupon is single use.",
           },
         );
-        expect(
-          (yield* store.definitionUse(TARGET, WORKER_DEFINITION_ID)).goals,
-        ).toBe(1);
+        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBe(
+          "Built-in defaults · 1 goal",
+        );
         yield* store.saveGoalDefaults(TARGET, builtInGoalSettings(), 0);
         expect(yield* usedBy(MAIN_AGENT_DEFINITION_ID)).toBe(
           "Goal defaults · 1 goal",
@@ -451,6 +443,7 @@ describe("where a text comes from (A10 T2)", () => {
           defaults: false,
           defaultsSaved: true,
           goals: 0,
+          intents: 0,
         });
       }),
     );

@@ -36,6 +36,7 @@
     align = "start",
     width = 260,
     disabled = false,
+    fixed = false,
   }: {
     items: readonly MenuItem[];
     /** The trigger's accessible name, and the menu's. */
@@ -48,7 +49,36 @@
     align?: "start" | "end";
     width?: number;
     disabled?: boolean;
+    /**
+     * Places the menu against the viewport rather than its trigger's box (slice 5b): kept
+     * inside the window at tablet width, and never clipped by a dialog body that scrolls.
+     * It closes when anything scrolls or the window resizes, since it would no longer sit
+     * under its trigger.
+     */
+    fixed?: boolean;
   } = $props();
+
+  /** Where a `fixed` menu sits, from its trigger's box when it opens. */
+  let place = $state<
+    | {
+        readonly top: number;
+        readonly left: number;
+        readonly maxHeight: number;
+      }
+    | undefined
+  >(undefined);
+  const placeMenu = (): void => {
+    if (!fixed || button === undefined) return;
+    const box = button.getBoundingClientRect();
+    const wide = Math.min(width, window.innerWidth - 16);
+    const left = align === "end" ? box.right - wide : box.left;
+    const top = box.bottom + 6;
+    place = {
+      top,
+      left: Math.max(8, Math.min(left, window.innerWidth - wide - 8)),
+      maxHeight: Math.max(120, window.innerHeight - top - 8),
+    };
+  };
 
   let open = $state(false);
   let root = $state<HTMLElement | undefined>(undefined);
@@ -68,6 +98,21 @@
     open = false;
     if (refocus) button?.focus();
   }
+
+  $effect(() => {
+    if (!open || !fixed) return;
+    // The menu's own scrolling (a long list) is not a reason to close it.
+    const away = (event: Event): void => {
+      if (event.target instanceof Node && menu?.contains(event.target)) return;
+      close(false);
+    };
+    window.addEventListener("scroll", away, true);
+    window.addEventListener("resize", away);
+    return () => {
+      window.removeEventListener("scroll", away, true);
+      window.removeEventListener("resize", away);
+    };
+  });
 
   $effect(() => {
     if (!open || menu === undefined) return;
@@ -136,10 +181,14 @@
     aria-label={label}
     {title}
     {disabled}
-    onclick={() => (open = !open)}
+    onclick={() => {
+      if (!open) placeMenu();
+      open = !open;
+    }}
     onkeydown={(event) => {
       if (event.key === "ArrowDown" && !open) {
         event.preventDefault();
+        placeMenu();
         open = true;
       }
     }}
@@ -148,10 +197,19 @@
   </button>
   {#if open}
     <div
-      class={["menu", align]}
+      class={["menu", fixed ? "fixed" : align]}
       role="menu"
       aria-label={label}
-      style:width="{width}px"
+      style:width="{fixed ? Math.min(width, window.innerWidth - 16) : width}px"
+      style:top={fixed && place !== undefined
+        ? `${String(place.top)}px`
+        : undefined}
+      style:left={fixed && place !== undefined
+        ? `${String(place.left)}px`
+        : undefined}
+      style:max-height={fixed && place !== undefined
+        ? `${String(place.maxHeight)}px`
+        : undefined}
       bind:this={menu}
       tabindex="-1"
       {onkeydown}
@@ -205,6 +263,11 @@
   }
   .menu.start {
     left: 0;
+  }
+  .menu.fixed {
+    position: fixed;
+    z-index: 1000;
+    overflow-y: auto;
   }
   .menu.end {
     right: 0;

@@ -13,6 +13,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
 } from "@bit/contracts";
 
 import { IMPORTER_DEFINITION_ID } from "./catalogue";
@@ -262,6 +263,20 @@ export const definitionScenarios = (
           stage: 1,
           challengerBrief: "Look for angles the last round did not cover.",
         }),
+      },
+    ];
+  }
+  // The worker's opening, built-in or custom (goal-loop slice 5b): it names no variable and
+  // carries no block, so one sample shows it — the brief that follows it is previewed in
+  // Briefs.
+  if (definitionId.startsWith(WORKER_DEFINITION_ID) && moment === "opening") {
+    return [
+      {
+        id: "sample-attempt",
+        label: "Sample attempt",
+        detail:
+          "Sample goal · a worker claims int-8; the Worker attempt brief follows the opening.",
+        values: { variables: {}, blocks: {} },
       },
     ];
   }

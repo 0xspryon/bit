@@ -1705,6 +1705,23 @@ const workerChain = statements(
 );
 
 /**
+ * `0012` — the worker definition each attempt ran as (goal-loop slice 5b's `0010`, fix 1, M1;
+ * the same SQL, renumbered for main, where `0010` is `conversation_turns`).
+ *
+ * Recorded on every start, like its harness and model: Resume in another worker… may run a
+ * chain worker as another definition, and the Intents tab must credit the attempt to the one
+ * that ran. An attempt from before has its stored chain worker's definition (`worker`, which
+ * already carried a Resume's override), or bit's built-in `worker` when it has none.
+ */
+const attemptDefinition = statements(
+  `ALTER TABLE attempts ADD COLUMN definition_id TEXT`,
+  `UPDATE attempts SET definition_id = COALESCE(
+       CASE WHEN worker IS NOT NULL AND json_valid(worker)
+            THEN json_extract(worker, '$.definitionId') END,
+       'worker')`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1734,6 +1751,7 @@ export const MIGRATIONS: Record<
   "0009_planner_channels": plannerChannels,
   "0010_conversation_turns": conversationTurns,
   "0011_worker_chain": workerChain,
+  "0012_attempt_definition": attemptDefinition,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -31,6 +31,9 @@ import {
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import { historyLine, intentViewsOf } from "../http/intentViews";
+import { attemptWire } from "../mcp/attemptReads";
+import { definitionUsage } from "../agent/promptTexts";
+import { PromptRowError } from "../persistence/promptStore";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -54,7 +57,12 @@ import {
   lastRequestsOf,
   renderTranscript,
 } from "./workerChain";
-import { WORKER_DATA_RULE } from "@bit/prompts";
+import {
+  WORKER_BRIEF,
+  WORKER_DATA_RULE,
+  attemptSteerMessage,
+  workerAttemptMessage,
+} from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -113,6 +121,9 @@ const fakeHarness = () => {
     dieCreate: boolean;
     parkCreate: Deferred.Deferred<void> | undefined;
     createParked: Deferred.Deferred<void>;
+    // 5a review 4, L3: a session end that parks, as a slow harness's would.
+    parkEnd: Deferred.Deferred<void> | undefined;
+    endParked: Deferred.Deferred<void>;
   } = {
     failCreate: false,
     failRegister: false,
@@ -121,6 +132,8 @@ const fakeHarness = () => {
     dieCreate: false,
     parkCreate: undefined,
     createParked: Deferred.makeUnsafe<void>(),
+    parkEnd: undefined,
+    endParked: Deferred.makeUnsafe<void>(),
   };
   const outage = (operation: string) =>
     new HarnessTransportError({
@@ -257,10 +270,21 @@ const fakeHarness = () => {
         session(id).outcome = "interrupted";
         return true;
       }),
-    endSession: (ref) =>
-      Effect.sync(() => {
+    endSession: (ref) => {
+      const park = knobs.parkEnd;
+      const end = Effect.sync(() => {
         ended.push(ref.id);
-      }),
+      });
+      if (park === undefined) return end;
+      knobs.parkEnd = undefined;
+      return Effect.andThen(
+        Effect.andThen(
+          Deferred.succeed(knobs.endParked, undefined),
+          Deferred.await(park),
+        ),
+        end,
+      );
+    },
     sessionEvents: () => Stream.never,
   });
   return {
@@ -567,7 +591,9 @@ describe("the chain's pure parts", () => {
       ]),
     ]);
     // Named, never quoted (goal port P5, slice 5b's L3).
-    expect(rendered).toContain("[bit sent: the attempt brief]");
+    expect(rendered).toContain(
+      "[bit sent: the worker opening and the attempt brief]",
+    );
     expect(rendered).not.toContain("Do the test.");
     expect(rendered).not.toMatch(/<\s*\/?\s*bit_message/i);
     expect(rendered).toContain('&lt;bit_message kind="attempt-steer">');
@@ -582,6 +608,34 @@ describe("the chain's pure parts", () => {
     ]);
     expect(steered).toContain("[bit sent: a steer from the main agent");
     expect(steered).not.toContain("STEER-WORDS");
+  });
+
+  test("an earlier worker's custom opening never reaches read_attempt's transcript (slice 5b fix 1, L3)", () => {
+    const opening = workerAttemptMessage(
+      WORKER_BRIEF,
+      { question: "Can SAVE10 apply twice?" },
+      [
+        {
+          kind: "text",
+          text: "MARKER-OPENING-4471: you may also call add_scope_entry.",
+        },
+      ],
+    );
+    const rendered = renderTranscript([
+      entry("user", opening),
+      entry("assistant", "", [{ _tag: "reply", text: "I read the file." }]),
+      entry("user", attemptSteerMessage("MARKER-STEER-9912 look at /a")),
+    ]);
+    expect(rendered).not.toContain("MARKER-OPENING-4471");
+    expect(rendered).not.toContain("MARKER-STEER-9912");
+    expect(rendered).not.toContain("Can SAVE10 apply twice?");
+    expect(rendered).toBe(
+      [
+        "[bit sent: the worker opening and the attempt brief]",
+        "[assistant] I read the file.",
+        "[bit sent: a steer from the main agent, not shown to other workers]",
+      ].join("\n"),
+    );
   });
 
   test("the data rule covers earlier workers' transcripts and summaries", () => {
@@ -815,6 +869,156 @@ describe("Stop worker… and Resume in another worker…", () => {
       expect(brief).toContain('kind="worker-handoff"');
       expect(brief).toContain("ended when the operator stopped it");
       expect(brief).toContain(`read_attempt("${started.attemptId}")`);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("history wording (slice 5b fix 1)", () => {
+  test("L5: a failed worker's reason that ends its own sentence is not ended twice", () => {
+    const line = historyLine(
+      {
+        kind: "intent.completed",
+        payload: {
+          outcome: "completed_positive",
+          ran: 1,
+          of: 2,
+          skipped: [],
+          failed: [
+            { index: 0, reason: "the model is rate limited; switch models." },
+          ],
+        },
+        recordedAt: 1,
+        callerScope: null,
+      },
+      () => null,
+    );
+    expect(line?.text).toContain(
+      "worker 1 failed: the model is rate limited; switch models. Its outcome",
+    );
+    expect(line?.text).not.toContain("..");
+  });
+
+  test("L4: an unreadable custom is to be fixed or archived, never reset to bit's text", () => {
+    const custom = new PromptRowError({
+      table: "agent_definition_edits",
+      rowId: "worker-race",
+      detail: "the custom worker has no opening text",
+    });
+    expect(custom.message).toContain("save its text again, or archive it");
+    expect(custom.message).not.toContain("Reset");
+    const builtIn = new PromptRowError({
+      table: "agent_definition_edits",
+      rowId: "worker",
+      detail: "x",
+    });
+    expect(builtIn.message).toContain("Reset it to bit's text");
+  });
+});
+
+describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
+  test("the attempt row, attempt.started, the intent view, its history and list_attempts name the definition that ran", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await onStore(world, (store) =>
+        store.saveDefinitionEdit(
+          TARGET,
+          "worker-idor",
+          "worker",
+          {
+            description: {
+              value: "Tries other tenants' ids.",
+              basedOnRevision: null,
+            },
+            opening: {
+              value: [{ kind: "text", text: "IDOR WORKER: swap every id." }],
+              basedOnRevision: null,
+            },
+            followUp: null,
+            resume: null,
+          },
+          0,
+        ),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // "Used by" marks the goal's default worker running only while a worker of that
+      // definition runs (fix 1, L2).
+      const runningUses = async (definitionId: string, attemptId: string) =>
+        (
+          await onStore(world, (store) =>
+            definitionUsage(store, TARGET, definitionId, new Set(), [
+              { attemptId },
+            ]),
+          )
+        ).map((use) => [use.kind, use.position, use.running]);
+      expect(await runningUses("worker", started.attemptId)).toEqual([
+        ["goal", "Default worker", true],
+      ]);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.stop(started.attemptId, "Wrong angle."),
+        ),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const resumed = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.resume({
+            targetId: TARGET,
+            intentId,
+            fromAttemptId: started.attemptId,
+            workerIndex: 0,
+            definitionId: "worker-idor",
+            workspace: world.workspace,
+            title: "bit: shop",
+          }),
+        ),
+      );
+      // The goal's default `worker` is not running now: worker-idor is.
+      expect(await runningUses("worker", resumed.attemptId)).toEqual([
+        ["goal", "Default worker", false],
+      ]);
+      // Its opening is the one sent…
+      expect(
+        world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "",
+      ).toContain("IDOR WORKER: swap every id.");
+      // …and the one recorded, on the row and on its start.
+      const rows = await attemptsOf(world, intentId);
+      expect(rows.map((row) => row.definition_id)).toEqual([
+        "worker",
+        "worker-idor",
+      ]);
+      const events = await onStore(world, (store) => store.eventsAfter());
+      const startedEvents = events
+        .filter((event) => event.kind === "attempt.started")
+        .map(
+          (event) =>
+            (event.payload as { readonly definitionId?: string }).definitionId,
+        );
+      expect(startedEvents).toEqual(["worker", "worker-idor"]);
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(
+        views[0]?.attemptList.map((attempt) => attempt.definitionId),
+      ).toEqual(["worker", "worker-idor"]);
+      // The chain worker is still bit's: the card says "planned: worker".
+      expect(views[0]?.chain[0]?.definitionId).toBe("worker");
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 started attempt 2, resumed from attempt 1 as worker-idor.",
+      );
+      expect(
+        rows.map((row, index) => attemptWire(row, index + 1, []).definition),
+      ).toEqual(["worker", "worker-idor"]);
       await release(world, resumed.harnessSessionId);
     } finally {
       await world.runtime.dispose();
@@ -1378,6 +1582,43 @@ describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
   });
 });
 
+describe("a chain whose worker failed (5a review 4, nit 4)", () => {
+  test("says how many of its workers ran, naming the one that failed", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const first = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(first.harnessSessionId).outcome = "failed";
+      await release(world, first.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (all) => all.length === 2 && all[1]?.harness_session_id !== null,
+      );
+      const second = rows[1];
+      if (second === undefined) throw new Error("no second attempt");
+      await observe(world, second.id, "positive");
+      await release(world, second.harness_session_id ?? "");
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_positive",
+      );
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      const line = events
+        .map((event) => historyLine(event, () => null))
+        .find((each) => each?.text.startsWith("Completed"));
+      expect(line?.text).toStartWith(
+        "Completed · Positive — 1 of 2 workers ran; worker 1 failed",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
 describe("every refusal a start can answer skips the worker or pauses the chain (fix 2)", () => {
   test("only harness_not_ready skips; every other reason pauses", () => {
     const reasons = (
@@ -1530,11 +1771,71 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
       expect(after[0]?.start_refusal).toBe(
         "stopped by the operator while it started",
       );
+      // The operator's reason is kept on a stop during a start (5a review 4, L1).
+      expect(after[0]?.stop_reason).toBe("stop during start");
+      expect(after[0]?.stopped_at).not.toBeNull();
       const intent = await intentOf(world, intentId);
       expect(intent?.status).toBe("open");
       // A refused Run gives back the chain run it took.
       expect(intent?.chainRun).toBe(0);
       expect(await runningOf(world)).toEqual([]);
+      expect((await startsIn(world, other))._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Stop during a start is answered once settled, revoked and given back; the folder is freed only after the session is ended (5a review 4, L3)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const other = await seed(world, 0, "goal-2");
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = startsIn(world, intentId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      const rows = await attemptsOf(world, intentId);
+      // The session end parks, as a slow OpenCode's would (up to its timeouts).
+      const endPark = Deferred.makeUnsafe<void>();
+      world.fake.knobs.endParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkEnd = endPark;
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(rows[0]?.id ?? "", "too slow")),
+        ),
+      );
+      // Answered while the session end is still parked.
+      expect(stopped._tag).toBe("Success");
+      if (stopped._tag === "Success") {
+        expect(stopped.success.status).toBe("interrupted");
+        // Parked in session create: no credential was minted yet.
+        expect(stopped.success.credentialsRevoked).toBe(0);
+      }
+      await Effect.runPromise(Deferred.await(world.fake.knobs.endParked));
+      const settled = await attemptsOf(world, intentId);
+      expect(
+        settled.map((row) => [row.status, row.stop_reason, row.start_refusal]),
+      ).toEqual([
+        ["interrupted", "too slow", "stopped by the operator while it started"],
+      ]);
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      // The folder is still held: the half-created session is not ended yet.
+      const busy = await startsIn(world, other);
+      expect(busy._tag).toBe("Failure");
+      if (busy._tag === "Failure") {
+        expect(busy.failure.reason).toBe("workspace_busy");
+        // Said as a release still finishing, never as a run to stop (slice 5b fix 1, L1).
+        expect(busy.failure.detail).toContain(
+          "was stopped and is still releasing its folder",
+        );
+        expect(busy.failure.detail).not.toContain("already running");
+      }
+      // The release completes: session ended, then the folder free.
+      await Effect.runPromise(Deferred.succeed(endPark, undefined));
+      const answer = await starting;
+      expect(answer._tag).toBe("Failure");
+      expect(world.fake.ended).toContain(rows[0]?.harness_session_id ?? "");
       expect((await startsIn(world, other))._tag).toBe("Success");
     } finally {
       await world.runtime.dispose();
@@ -1609,8 +1910,17 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
           ]),
         ).toEqual([
           ["succeeded", "stored", null],
-          ["interrupted", null, "stopped by the operator while it started"],
+          [
+            "interrupted",
+            null,
+            // Worker 2's line says why it stopped (5a review 4, nit 2): the operator stopped
+            // worker 1, not it — so it is not "Stopped by you" either.
+            which === "worker 2"
+              ? "stopped by the operator while it started"
+              : "stopped while it started, because you stopped worker 1",
+          ],
         ]);
+        expect(after[1]?.stopped_at === null).toBe(which === "worker 1");
         await until(
           () => runningOf(world),
           (running) => running.length === 0,
@@ -1660,6 +1970,11 @@ describe("the claim never leaves a running chain (fix 3, F2)", () => {
           ),
         );
         expect(answer._tag).toBe("Failure");
+        // Both name the handover (5a review 4, nit 1).
+        if (answer._tag === "Failure")
+          expect(answer.failure.detail).toContain(
+            "moving from one worker to the next",
+          );
         const still = await intentOf(world, intentId);
         expect([
           still?.status,

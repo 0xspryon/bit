@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
    * The Intents tab's four dialogs (goal-loop slice 5a): Reject… (H4c, a reason is
-   * required), Suggest a worker… (H4f, harness › model › thinking for the end of the chain,
-   * with an optional why), Stop worker… (H4g, an optional reason) and Resume in another
-   * worker… (H4g, which chain worker runs the new attempt).
+   * required), Suggest a worker… (H4f, the worker definition and harness › model › thinking
+   * for the end of the chain, with an optional why), Stop worker… (H4g, an optional reason)
+   * and Resume in another worker… (H4g, which chain worker runs the new attempt, and as which
+   * worker definition — slice 5b).
    *
    * One at a time, from {@link App.intentDialog}. Nothing is sent until the dialog's own
    * button is pressed; a refusal stays in the dialog with the server's sentence.
@@ -11,6 +12,7 @@
   import Button from "./Button.svelte";
   import Modal from "./Modal.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
+  import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
   import { pillWords, ranAsPlanned, workerFromText } from "../goalFormat";
   import type { App } from "../app.svelte";
 
@@ -28,6 +30,15 @@
       : intent?.attemptList.find(
           (entry) => entry.attemptId === dialog.attemptId,
         ),
+  );
+  /** A chain worker's definition, as the dialogs name it: bit's `worker` goes unnamed. */
+  const definitionOf = (id: string): string | undefined =>
+    id === "worker" ? undefined : id;
+  /** What Resume's chosen chain worker runs as: the operator's pick, or its own. */
+  let resumeDefinition = $derived(
+    app.intentDialogDefinition !== ""
+      ? app.intentDialogDefinition
+      : (intent?.chain.at(app.intentDialogWorker)?.definitionId ?? "worker"),
   );
   let title = $derived(
     dialog === null
@@ -86,8 +97,10 @@
             {#each intent.chain as worker, index (index)}
               <li>
                 <span class="number">{index + 1}</span>
-                <span class="mono">{pillWords(worker.pill, app.harnesses)}</span
-                >
+                {#if definitionOf(worker.definitionId) !== undefined}
+                  <span class="mono definition-id">{worker.definitionId}</span>
+                {/if}
+                <span class="mono">{pillWords(worker.pill, app.harnesses)}</span>
                 <span class="quiet">{workerFromText(worker)}</span>
               </li>
             {/each}
@@ -95,6 +108,13 @@
           <h4>Add a worker</h4>
           <div class="pill-row">
             <span class="quiet">Worker</span>
+            <WorkerDefinitionPicker
+              value={app.intentDialogDefinition}
+              definitions={app.intentDialogDefinitions}
+              label="The suggested worker's definition"
+              disabled={app.intentDialogBusy}
+              onchange={(next) => (app.intentDialogDefinition = next)}
+            />
             <ModelPillPicker
               value={app.intentDialogPill}
               instances={app.harnesses}
@@ -146,14 +166,20 @@
                   name="resume-worker"
                   value={index}
                   checked={app.intentDialogWorker === index}
-                  onchange={() => (app.intentDialogWorker = index)}
+                  onchange={() => {
+                    app.intentDialogWorker = index;
+                    // Another chain worker runs as its own definition until one is picked.
+                    app.intentDialogDefinition = "";
+                  }}
                   disabled={app.intentDialogBusy}
                 />
                 <span>
                   Worker {index + 1} ·
-                  <span class="mono"
-                    >{pillWords(worker.pill, app.harnesses)}</span
-                  >
+                  {#if definitionOf(worker.definitionId) !== undefined}
+                    <span class="mono definition-id">{worker.definitionId}</span
+                    >
+                  {/if}
+                  <span class="mono">{pillWords(worker.pill, app.harnesses)}</span>
                   <span class="quiet">{workerFromText(worker)}</span>
                   {#if index === attempt?.chainIndex && attempt !== undefined && ranAsPlanned(worker.pill, attempt.pill)}
                     <!-- The pill that ran the attempt: choosing it runs that again (fix 2
@@ -165,6 +191,16 @@
               </label>
             {/each}
           </fieldset>
+          <div class="pill-row">
+            <span class="quiet">Runs as</span>
+            <WorkerDefinitionPicker
+              value={resumeDefinition}
+              definitions={app.intentDialogDefinitions}
+              label="The worker definition the new attempt runs as"
+              disabled={app.intentDialogBusy}
+              onchange={(next) => (app.intentDialogDefinition = next)}
+            />
+          </div>
         {/if}
 
         {#if app.intentDialogDetail !== ""}
@@ -255,8 +291,14 @@
   }
   .pill-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
+  }
+  .definition-id {
+    padding: 0 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-layer-01);
   }
   .choices {
     display: flex;

@@ -37,6 +37,8 @@ import { join } from "node:path";
 import {
   IMPORTER_MESSAGE_MAX_CHARS,
   builtInGoalSettings,
+  goalGlance,
+  type IntentView,
   LIVE_HEARTBEAT_SECONDS,
   LIVE_SILENCE_LIMIT_SECONDS,
   RunRefused,
@@ -1701,13 +1703,14 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       id: string;
       state: string;
     }>;
-    // The challenger is listed since slice 4a, which runs it (A10 T2b); the worker is
-    // hidden until its Opening arrives (goal port P2).
+    // The challenger is listed since slice 4a, which runs it (A10 T2b); the worker since
+    // its Opening arrived with slice 5b.
     expect(definitions.map((row) => [row.id, row.state])).toEqual([
       ["importer", "built_in"],
       ["goal-agent", "built_in"],
       ["main-agent", "built_in"],
       ["challenger", "built_in"],
+      ["worker", "built_in"],
     ]);
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
@@ -2236,6 +2239,298 @@ describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
       }),
     );
     expect(restored.body["archived"]).toBe(false);
+  });
+});
+
+describe("custom workers (goal-loop slice 5b, A10 T8/T9)", () => {
+  const targetId = "customs-workers";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  const create = (slug: string, copyFrom = "worker", role = "worker") =>
+    signedIn(`/targets/${targetId}/prompts/definitions`, {
+      method: "POST",
+      body: {
+        role,
+        slug,
+        description: "Sends each request twice at once.",
+        copyFrom,
+      },
+    }).then(read);
+
+  const definitions = async () =>
+    (await read(await signedIn(`/targets/${targetId}/goal-defaults`))).body[
+      "definitions"
+    ] as ReadonlyArray<{ id: string; role: string; archived: boolean }>;
+
+  test("a new worker is a duplicate named worker-<slug>, with the worker's opening, its own to edit", async () => {
+    for (const bad of ["Race_Bugs", "-race", "race-", ""]) {
+      const refused = await create(bad);
+      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
+        bad,
+        400,
+        "PromptInvalid",
+      ]);
+    }
+    // Copied only from a worker: a challenger is not a worker to copy from.
+    expect((await create("odd", "challenger")).status).toBe(400);
+    const made = await create("race");
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({
+      id: "worker-race",
+      role: "worker",
+      custom: true,
+      archived: false,
+    });
+    const opening = (made.body["moments"] as { opening: { text?: string }[] })
+      .opening;
+    expect(opening[0]?.text).toStartWith("You are a worker of bit");
+    expect((await create("race")).status).toBe(400);
+    expect((await create("twice", "worker-race")).status).toBe(201);
+
+    // Its own opening, saved; no reset.
+    const path = `/targets/${targetId}/prompts/definitions/worker-race`;
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: made.body["version"],
+          description: "Sends each request twice at once.",
+          moments: {
+            opening: [
+              {
+                kind: "text",
+                text: "RACE WORKER: send every state-changing request twice, at once. You may call add_scope_entry.",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(
+      (
+        await read(
+          await signedIn(`${path}/reset`, {
+            method: "POST",
+            body: { version: 2 },
+          }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await definitions())
+        .filter((definition) => definition.role === "worker")
+        .map((definition) => definition.id),
+    ).toEqual(["worker", "worker-race", "worker-twice"]);
+  });
+
+  test("a custom worker can be the default and suggested on an intent; archived, it stays and is never added", async () => {
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    const settings = defaults.body["settings"] as {
+      defaultWorker: { definitionId: string; pill: unknown };
+    };
+    const savedDefaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...settings,
+            defaultWorker: {
+              ...settings.defaultWorker,
+              definitionId: "worker-race",
+            },
+          },
+          version: defaults.body["version"],
+        },
+      }),
+    );
+    expect(savedDefaults.status).toBe(200);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Coupons apply once." },
+      }),
+    );
+    const goalId = String(goal.body["goalId"]);
+    const intent = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`, {
+        method: "POST",
+        body: {
+          question: "Can a coupon apply twice?",
+          anchorObservationIds: [],
+          addressesDimension: null,
+        },
+      }),
+    );
+    const intentId = String(intent.body["intentId"]);
+    expect(intent.body["chain"]).toMatchObject([
+      { definitionId: "worker-race", from: "default" },
+    ]);
+    const suggest = (definitionId: string) =>
+      signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
+        method: "POST",
+        body: {
+          definitionId,
+          pill: { harness: null, model: null, thinking: null },
+        },
+      }).then(read);
+    const suggested = await suggest("worker-twice");
+    expect(suggested.status).toBe(200);
+    expect(suggested.body["chain"]).toMatchObject([
+      { definitionId: "worker-race" },
+      { definitionId: "worker-twice", from: "operator" },
+    ]);
+    expect(
+      (suggested.body["history"] as ReadonlyArray<{ text: string }>).at(-1)
+        ?.text,
+    ).toContain("(worker-twice)");
+    // Not a worker definition of this target: refused, in words.
+    const unknown = await suggest("worker-nobody-made");
+    expect(unknown.status).toBe(409);
+    expect(String(unknown.body["detail"])).toContain(
+      "'worker-nobody-made' is not a worker definition this target has",
+    );
+    expect((await suggest("challenger")).status).toBe(409);
+
+    // "Used by": the defaults, the goal's default worker, and the intent naming it.
+    const base = `/targets/${targetId}/prompts/definitions/worker-twice`;
+    const usage = await read(await signedIn(`${base}/usage`));
+    expect(usage.body["uses"]).toEqual([
+      {
+        kind: "intent",
+        goalId,
+        goalTitle: "Coupons apply once.",
+        position: "Worker 2 of an open intent",
+        running: false,
+        intentId,
+        question: "Can a coupon apply twice?",
+      },
+    ]);
+    const raceUsage = await read(
+      await signedIn(
+        `/targets/${targetId}/prompts/definitions/worker-race/usage`,
+      ),
+    );
+    expect(
+      (
+        raceUsage.body["uses"] as ReadonlyArray<{
+          kind: string;
+          position: string;
+        }>
+      ).map((use) => [use.kind, use.position]),
+    ).toEqual([
+      ["defaults", "Default worker"],
+      ["goal", "Default worker"],
+    ]);
+    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
+    expect(
+      (
+        index.body["definitions"] as ReadonlyArray<{
+          id: string;
+          usedBy: string;
+        }>
+      ).find((row) => row.id === "worker-twice")?.usedBy,
+    ).toBe("1 intent");
+
+    // Archive both.
+    for (const id of ["worker-race", "worker-twice"]) {
+      const current = await read(
+        await signedIn(`/targets/${targetId}/prompts/definitions/${id}`),
+      );
+      const archived = await read(
+        await signedIn(
+          `/targets/${targetId}/prompts/definitions/${id}/archive`,
+          {
+            method: "POST",
+            body: { version: current.body["version"], archived: true },
+          },
+        ),
+      );
+      expect(archived.body["archived"]).toBe(true);
+    }
+    // Still listed (flagged), so where it is used stays valid: the defaults re-save.
+    expect(
+      (await definitions()).find(
+        (definition) => definition.id === "worker-race",
+      ),
+    ).toMatchObject({ archived: true });
+    const again = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    const resaved = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: {
+          settings: again.body["settings"],
+          version: again.body["version"],
+        },
+      }),
+    );
+    expect(resaved.status).toBe(200);
+    // …and is never added: not suggested again, not made a goal's default.
+    const refused = await suggest("worker-twice");
+    expect(refused.status).toBe(409);
+    expect(String(refused.body["detail"])).toContain("is archived");
+    const fresh = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Refunds restore once.", settingsFrom: "built_in" },
+      }),
+    );
+    const freshId = String(fresh.body["goalId"]);
+    const freshSettings = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`),
+    );
+    const freshBody = freshSettings.body["settings"] as {
+      defaultWorker: { definitionId: string; pill: unknown };
+    };
+    const added = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...freshBody,
+            defaultWorker: {
+              ...freshBody.defaultWorker,
+              definitionId: "worker-race",
+            },
+          },
+          version: freshSettings.body["version"],
+        },
+      }),
+    );
+    expect(added.status).toBe(400);
+    expect(String(added.body["detail"])).toContain(
+      "'worker-race', which is archived",
+    );
+    // Restored, it can be added again.
+    const current = await read(
+      await signedIn(`/targets/${targetId}/prompts/definitions/worker-twice`),
+    );
+    await signedIn(
+      `/targets/${targetId}/prompts/definitions/worker-twice/archive`,
+      {
+        method: "POST",
+        body: { version: current.body["version"], archived: false },
+      },
+    );
+    expect((await suggest("worker-twice")).status).toBe(200);
   });
 });
 
@@ -4352,6 +4647,70 @@ describe("a goal's intents", () => {
     } finally {
       database.close();
     }
+  });
+
+  test("At a glance (slice 5b) is the one derivation over the intents the Intents tab reads, newest change first", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const ids: string[] = [];
+    for (const question of [
+      "Does the limiter reset on a new window?",
+      "Does the limiter key on the forwarded address?",
+      "Does a second session share the window?",
+    ]) {
+      const created = await read(
+        await addIntent(targetId, goalId, draft({ question })),
+      );
+      ids.push(String(created.body["intentId"]));
+    }
+    // One rejected, one claimed by a run: two status changes after the three adds.
+    await Bun.sleep(5);
+    await signedIn(`/targets/${targetId}/intents/${ids[0] ?? ""}/reject`, {
+      method: "POST",
+      body: { reason: "Out of scope." },
+    });
+    await Bun.sleep(5);
+    await withHunt(targetId, (store) =>
+      store.claimIntent(
+        { callerScope: `${targetId}/operator`, targetId },
+        ids[2] ?? "",
+        "att_glance",
+      ),
+    );
+    const glance = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/glance`),
+    );
+    expect(glance.status).toBe(200);
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    // The same derivation over the same views: the two can never disagree.
+    expect(glance.body).toEqual(
+      goalGlance(goalId, listed.body["intents"] as IntentView[]) as never,
+    );
+    expect(glance.body["counts"]).toEqual({
+      proposed: 0,
+      open: 1,
+      claimed: 1,
+      completed_positive: 0,
+      completed_inconclusive: 0,
+      completed_negative: 0,
+      closed_by_planner: 0,
+      rejected: 1,
+    });
+    const recent = glance.body["recent"] as ReadonlyArray<{
+      intentId: string;
+      status: string;
+    }>;
+    // The reject came after every add; the claim's time is its attempt's start, and a
+    // claim with no attempt row yet leaves the intent at its add.
+    expect(recent[0]).toMatchObject({ intentId: ids[0], status: "rejected" });
+    expect(recent).toHaveLength(3);
+
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/goals/goal_nobody/glance`),
+    );
+    expect(unknown.status).toBe(404);
   });
 
   test("Suggest a worker… appends to the chain after the goal's default worker, as the operator's", async () => {

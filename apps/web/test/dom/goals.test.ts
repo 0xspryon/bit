@@ -857,11 +857,12 @@ describe("a goal's Settings tab (H6)", () => {
       "Intents per round",
       "New intents need my approval",
       "End as not met",
+      "Default worker",
     ]) {
       expect(fieldOf(live), live).not.toBeNull();
       expect(saysLater(live), live).toBe(false);
     }
-    for (const later of ["Default worker", "Plan automatically"]) {
+    for (const later of ["Plan automatically"]) {
       expect(fieldOf(later), later).not.toBeNull();
       expect(saysLater(later), later).toBe(true);
     }

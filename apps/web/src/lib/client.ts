@@ -960,6 +960,14 @@ export const server = {
       ),
     ),
 
+  /** Overview's At a glance for one goal (goal-loop slice 5b, A9 H1). */
+  goalGlance: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalGlance({ params: { targetId, goalId } }),
+      ),
+    ),
+
   /**
    * The observations under one goal, as a digest to pick an anchor and a dimension from.
    * Not the record: see `GoalObservationView`.

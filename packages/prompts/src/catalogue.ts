@@ -28,12 +28,13 @@
  *   answer the planner's question (Overview's Answer, slice 4b), and the worker chain's
  *   next-worker handoff and handoff summary request (slice 5a).
  *
- * ## Custom challengers (goal-loop slice 4a)
+ * ## Custom challengers and workers (goal-loop slices 4a, 5b)
  *
- * A target may duplicate a challenger into a custom one named `challenger-<slug>` (A10 T9).
- * It has the built-in challenger's role, moments, variables and locked blocks — only its
- * description and its text are its own — so {@link customChallengerSpec} builds its spec from
- * the built-in's.
+ * A target may duplicate a challenger into a custom one named `challenger-<slug>`, and a
+ * worker into `worker-<slug>` (A10 T9). A custom has its role's built-in moments, variables
+ * and locked blocks — only its description and its text are its own — so
+ * {@link customDefinitionSpec} builds its spec from the built-in's. Its tools are its role's
+ * (`roles.ts`), never anything its text says.
  */
 import {
   CHALLENGER_DEFINITION_ID,
@@ -108,6 +109,8 @@ import {
   SUMMARY_REQUEST_SPEC,
   WORKER_BRIEF,
   WORKER_BRIEF_SPEC,
+  WORKER_OPENING,
+  WORKER_OPENING_SPEC,
   attemptSteerText,
   handoffBriefValues,
   summaryRequestValues,
@@ -248,13 +251,17 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     role: "worker",
     description:
       "Runs one intent against the target and records what it observed.",
-    moments: [],
-    noMomentsNote:
-      "bit sends a worker no opening of its own: what it is told is the Worker attempt brief, or the Next-worker handoff when it continues an intent's chain. Its tools include list_attempts and read_attempt, which read the earlier attempts of its own intent and no other.",
-    // A row with nothing to edit configures nothing (goal port P2, settings-port plan §1.3):
-    // the worker is listed once its Opening arrives, with goal-loop slice 5b. What a worker
-    // is told today is the Worker attempt brief, on Briefs.
-    hiddenUntil: "goal-loop slice 5b",
+    // Its opening is its approach (goal-loop slice 5b): sent first, then the Worker attempt
+    // brief — or the Next-worker handoff when it continues an intent's chain — in one tag.
+    moments: [
+      {
+        moment: "opening",
+        label: "Opening",
+        kind: "worker-attempt",
+        builtIn: WORKER_OPENING,
+        ...WORKER_OPENING_SPEC,
+      },
+    ],
   },
 ];
 
@@ -349,23 +356,52 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   },
 ];
 
+/** The roles a target can make custom definitions of (A10 T9), each with its built-in. */
+export const CUSTOM_ROLES = {
+  challenger: CHALLENGER_DEFINITION_ID,
+  worker: WORKER_DEFINITION_ID,
+} as const;
+
+/** A role that can have customs. */
+export type CustomRole = keyof typeof CUSTOM_ROLES;
+
 /** Whether a definition id names a custom challenger rather than a built-in. */
 export const isCustomChallengerId = (id: string): boolean =>
   id.startsWith(`${CHALLENGER_DEFINITION_ID}-`) &&
   id.length > CHALLENGER_DEFINITION_ID.length + 1;
 
+/** Whether a definition id names a custom worker (`worker-…`) rather than the built-in. */
+export const isCustomWorkerId = (id: string): boolean =>
+  id.startsWith(`${WORKER_DEFINITION_ID}-`) &&
+  id.length > WORKER_DEFINITION_ID.length + 1;
+
+/** The role a custom definition id names by its prefix, or `undefined` for any other id. */
+export const customRoleOf = (id: string): CustomRole | undefined =>
+  isCustomChallengerId(id)
+    ? "challenger"
+    : isCustomWorkerId(id)
+      ? "worker"
+      : undefined;
+
 /**
- * A custom challenger's spec: the built-in challenger's role, moments, variables and blocks,
- * under its own id and description. Its stored opening replaces bit's text in full.
+ * A custom definition's spec: its role's built-in moments, variables and blocks, under its
+ * own id and description. Its stored opening replaces bit's text in full.
  */
-export const customChallengerSpec = (
+export const customDefinitionSpec = (
+  role: CustomRole,
   id: string,
   description: string,
 ): DefinitionSpec => {
-  const base = builtInDefinition(CHALLENGER_DEFINITION_ID);
-  if (base === undefined) throw new Error("bit defines no challenger");
+  const base = builtInDefinition(CUSTOM_ROLES[role]);
+  if (base === undefined) throw new Error(`bit defines no ${role}`);
   return { ...base, id, description };
 };
+
+/** A custom challenger's spec. See {@link customDefinitionSpec}. */
+export const customChallengerSpec = (
+  id: string,
+  description: string,
+): DefinitionSpec => customDefinitionSpec("challenger", id, description);
 
 /** A built-in definition by id, or `undefined`. */
 export const builtInDefinition = (id: string): DefinitionSpec | undefined =>
@@ -702,18 +738,34 @@ export const steerMessage = (directive: string): string =>
     framing: steerText(neutraliseTag(directive)),
   });
 
-/** A worker's attempt brief, as sent. */
+/**
+ * The worker definition's opening, rendered (goal-loop slice 5b): what goes first in a
+ * worker's first message, before its brief. `undefined` renders nothing — the brief alone.
+ */
+const workerOpening = (opening: PromptTemplate | undefined): string =>
+  opening === undefined
+    ? ""
+    : // Its own paragraph: a blank line before the brief (slice 5b fix 1, L8).
+      `${render(opening, momentSpec(WORKER_DEFINITION_ID, "opening"), NO_VALUES).replace(/\s+$/, "")}\n`;
+
+/**
+ * A worker's first message when it claims an intent: its definition's opening (the target's
+ * text for the built-in worker, or a custom worker's own), then the Worker attempt brief, in
+ * one `worker-attempt` tag. Without an opening, the brief alone.
+ */
 export const workerAttemptMessage = (
   template: PromptTemplate,
   input: WorkerBriefInput,
+  opening?: PromptTemplate,
 ): string =>
   wrapBitMessage({
     kind: "worker-attempt",
-    framing: render(
-      template,
-      briefSpec("worker-attempt"),
-      workerBriefValues(input),
-    ),
+    framing: [
+      workerOpening(opening),
+      render(template, briefSpec("worker-attempt"), workerBriefValues(input)),
+    ]
+      .filter((piece) => piece !== "")
+      .join("\n"),
   });
 
 /**
@@ -746,18 +798,27 @@ export const answerQuestionMessage = (
     ),
   });
 
-/** The next worker's message (goal-loop slice 5a): the "Next-worker handoff" brief, in its tag. */
+/**
+ * The next worker's first message (goal-loop slice 5a): its definition's opening (slice 5b),
+ * then the "Next-worker handoff" brief, in one `worker-handoff` tag.
+ */
 export const handoffMessage = (
   template: PromptTemplate,
   input: HandoffBriefInput,
+  opening?: PromptTemplate,
 ): string =>
   wrapBitMessage({
     kind: "worker-handoff",
-    framing: render(
-      template,
-      briefSpec("next-worker-handoff"),
-      handoffBriefValues(input),
-    ),
+    framing: [
+      workerOpening(opening),
+      render(
+        template,
+        briefSpec("next-worker-handoff"),
+        handoffBriefValues(input),
+      ),
+    ]
+      .filter((piece) => piece !== "")
+      .join("\n"),
   });
 
 /** What the finishing worker is asked for its handoff summary (goal-loop slice 5a). */

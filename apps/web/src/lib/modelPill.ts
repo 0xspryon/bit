@@ -134,4 +134,6 @@ export const pillText = (resolved: ResolvedPill): string =>
 
 /** What a challenger's definition menu asks for beyond a pick (A10 T1). */
 export type DefinitionAction =
-  { readonly kind: "edit"; readonly id: string } | { readonly kind: "new" };
+  | { readonly kind: "edit"; readonly id: string }
+  /** New agent definition…, for a challenger (the chain) or a worker (slice 5b). */
+  | { readonly kind: "new"; readonly role?: "challenger" | "worker" };

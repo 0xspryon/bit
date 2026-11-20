@@ -27,7 +27,11 @@ import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import type { HarnessResolver } from "../harness/resolver";
-import type { AttemptRow, ObservationStore } from "../persistence/store";
+import {
+  definitionOfWorker,
+  type AttemptRow,
+  type ObservationStore,
+} from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
 import { McpInvocation } from "./invocation";
@@ -61,6 +65,8 @@ export const AttemptWire = Schema.Struct({
   worker_number: Schema.NullOr(Schema.Int),
   /** What ran: harness › model › thinking. */
   worker: Schema.String,
+  /** The worker definition it ran as: `worker` or a `worker-…` (slice 5b, fix 1). */
+  definition: Schema.String,
   started_at: Schema.String,
   ended_at: Schema.NullOr(Schema.String),
   /** Its own result from what it recorded, or null when it recorded nothing. */
@@ -173,7 +179,7 @@ const resultOf = (outcomes: readonly string[]): string | null =>
         ? "inconclusive"
         : "negative";
 
-const attemptWire = (
+export const attemptWire = (
   row: AttemptRow,
   number: number,
   observations: readonly Observation[],
@@ -184,6 +190,7 @@ const attemptWire = (
   status: row.status,
   worker_number: row.chain_index === null ? null : row.chain_index + 1,
   worker: pillText(attemptPill(row)),
+  definition: row.definition_id ?? definitionOfWorker(row.worker),
   started_at: new Date(row.started_at).toISOString(),
   ended_at: iso(row.ended_at),
   result: resultOf(observations.map((observation) => observation.outcome)),
@@ -198,6 +205,25 @@ const attemptWire = (
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
 });
+
+/**
+ * A steer as `read_attempt` shows it. A steer was the main agent's word to that worker, and
+ * to it alone (goal port P5, slice 5b review 2's L3): a worker reads when one came, never
+ * what it said — a GLM worker 2 read worker 1's steer and acted on it. The main agent, whose
+ * steer it was, reads its words, neutralised.
+ */
+export const steerWire = (
+  steer: { readonly message: string; readonly deliveredAt: number },
+  reader: { readonly _tag: "intent" | "goal" },
+):
+  | { readonly delivered_at: string }
+  | { readonly message: string; readonly delivered_at: string } =>
+  reader._tag === "intent"
+    ? { delivered_at: new Date(steer.deliveredAt).toISOString() }
+    : {
+        message: neutraliseTag(steer.message),
+        delivered_at: new Date(steer.deliveredAt).toISOString(),
+      };
 
 const unavailable = (failure: { readonly message?: string }) =>
   new AttemptReadRefused({
@@ -385,20 +411,7 @@ export const attemptReads = (
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
         })),
-        /*
-         * A steer was the main agent's word to that worker, and to it alone (goal port P5,
-         * slice 5b review 2's L3): a worker reads when one came, never what it said — a GLM
-         * worker 2 read worker 1's steer and acted on it. The main agent, whose steer it
-         * was, reads its words.
-         */
-        steers: found.steers.map((steer) =>
-          scope._tag === "intent"
-            ? { delivered_at: new Date(steer.deliveredAt).toISOString() }
-            : {
-                message: neutraliseTag(steer.message),
-                delivered_at: new Date(steer.deliveredAt).toISOString(),
-              },
-        ),
+        steers: found.steers.map((steer) => steerWire(steer, scope)),
         transcript: transcript.transcript,
         transcript_note: transcript.note,
       };

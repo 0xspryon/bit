@@ -108,6 +108,42 @@
     });
   });
 
+  /**
+   * An intent opened from Overview's Recent intent changes (slice 5b): once its row is
+   * drawn, it is scrolled to and its question button focused — never the page.
+   */
+  $effect(() => {
+    const want = app.intentShown;
+    if (want === null) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.intentShown = null;
+      return;
+    }
+    // All intents (fix 1, L6): the first row once the list is read, else the heading.
+    if (want.intentId === "") {
+      if (app.intentsState !== "ready" && app.intents.length === 0) return;
+      void tick().then(() => {
+        const first = document.querySelector<HTMLElement>(
+          "tr[data-intent] button.expand",
+        );
+        (first ?? document.getElementById("intents-heading"))?.focus();
+        if (app.intentShown === want) app.intentShown = null;
+      });
+      return;
+    }
+    if (!app.intents.some((each) => each.intentId === want.intentId)) return;
+    void tick().then(() => {
+      const row = document.querySelector<HTMLElement>(
+        `tr[data-intent="${CSS.escape(want.intentId)}"]`,
+      );
+      const button = row?.querySelector<HTMLElement>("button.expand");
+      if (button === null || button === undefined) return;
+      row?.scrollIntoView?.({ block: "start" });
+      button.focus();
+      if (app.intentShown === want) app.intentShown = null;
+    });
+  });
+
   /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
   const act = async (intent: IntentView, action: IntentAction) => {
     switch (action) {
@@ -182,7 +218,7 @@
 
 <section aria-labelledby="intents-heading" class="intents">
   <div class="head">
-    <h2 id="intents-heading">Intents</h2>
+    <h2 id="intents-heading" tabindex="-1">Intents</h2>
     <!-- No add button here: the page header's New intent opens this list's form. -->
   </div>
 

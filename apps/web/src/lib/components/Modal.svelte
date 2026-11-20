@@ -27,6 +27,7 @@
     scrimCloses = false,
     closeButton = true,
     width = 560,
+    maxHeight = 640,
     opener = null,
   }: {
     /** The heading, and the dialog's accessible name. */
@@ -51,6 +52,8 @@
     closeButton?: boolean;
     /** The panel's width in px, before the window narrows it. */
     width?: number;
+    /** The panel's tallest, in px, before the window shortens it (slice 5b fix 1, L9). */
+    maxHeight?: number;
     /**
      * The control that opened it, when the caller knows. Otherwise it is whatever has focus
      * as the dialog mounts, which for a refusal that arrives after a request is not always
@@ -116,6 +119,7 @@
           aria-describedby={describedby}
           tabindex="-1"
           style:--modal-width={`${width}px`}
+          style:--modal-max-height={`${maxHeight}px`}
           bind:this={panel}
         >
           <header>
@@ -173,7 +177,7 @@
   .panel {
     position: relative;
     width: min(100%, var(--modal-width));
-    max-height: min(100%, 640px);
+    max-height: min(100%, var(--modal-max-height, 640px));
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border-base);

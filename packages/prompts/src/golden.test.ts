@@ -154,3 +154,44 @@ describe("bit's built-in text renders what the old builders did", () => {
     });
   }
 });
+
+/**
+ * The whole first message a worker receives (goal-loop slice 5b fix 1, L8): its definition's
+ * opening, then the Worker attempt brief, in one tag — for bit's own worker and for a custom
+ * one, whose opening replaces bit's and nothing else. Written when the opening arrived and
+ * compared byte for byte, tag included, so any change to either part shows here.
+ */
+describe("a worker's first message: opening and brief", () => {
+  const input = WORKERS["with-scope"] ?? { question: "?" };
+  const custom = [
+    {
+      kind: "text" as const,
+      text: "You are a race-condition worker. Send every state-changing request twice, at once,\nand compare what each one changed.",
+    },
+  ];
+  for (const [name, opening] of [
+    ["built-in", builtIn("worker", "opening")],
+    ["custom", custom],
+  ] as const) {
+    test(`${name} worker`, async () => {
+      const sent = workerAttemptMessage(
+        builtInBrief("worker-attempt")?.builtIn ?? [],
+        input,
+        opening,
+      );
+      expect(sent).toBe(await golden(`worker-first.${name}`));
+      expect(splitBitMessage(sent)?.kind).toBe("worker-attempt");
+      // The brief follows the opening unchanged: scope, data rule, question last.
+      expect(
+        untagged(sent).endsWith(
+          untagged(
+            workerAttemptMessage(
+              builtInBrief("worker-attempt")?.builtIn ?? [],
+              input,
+            ),
+          ),
+        ),
+      ).toBe(true);
+    });
+  }
+});

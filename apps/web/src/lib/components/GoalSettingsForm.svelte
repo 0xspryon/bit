@@ -34,6 +34,7 @@
   } from "@bit/contracts";
 
   import ModelPillPicker from "./ModelPillPicker.svelte";
+  import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
   import Button from "./Button.svelte";
   import PlannerChainEditor from "./PlannerChainEditor.svelte";
   import type { SettingsRefusal } from "../goalSettings.svelte";
@@ -113,6 +114,8 @@
       previous: settings,
       // The chain as saved: an archived challenger may stay, never be added (fix 1, L3).
       storedChain: settings.plannerChain.map((agent) => agent.definitionId),
+      // The default worker as saved: an archived one may stay, never be chosen (slice 5b).
+      storedDefaultWorker: settings.defaultWorker.definitionId,
     }),
   );
   let problems = $derived(check.problems);
@@ -203,9 +206,6 @@
     briefingCeilingChars === undefined
       ? undefined
       : briefingCeilingChars.toLocaleString("en-US"),
-  );
-  let workers = $derived(
-    definitions.filter((entry) => entry.role === "worker"),
   );
 </script>
 
@@ -420,17 +420,18 @@
         <p>
           Used only when the main agent does not choose a worker for an intent.
         </p>
-        {@render later()}
       </div>
       <div class="control pills">
-        <span
-          class="definition"
-          title={workers.find(
-            (entry) => entry.id === draft.defaultWorker.definitionId,
-          )?.description ??
-            `'${draft.defaultWorker.definitionId}' is not a worker definition this server has.`}
-          >{draft.defaultWorker.definitionId}</span
-        >
+        <!-- The worker definition it runs as (slice 5b): bit's or a custom worker. -->
+        <WorkerDefinitionPicker
+          value={draft.defaultWorker.definitionId}
+          {definitions}
+          disabled={!editable}
+          label="Default worker definition"
+          {ondefinition}
+          onchange={(definitionId) =>
+            edit({ defaultWorker: { ...draft.defaultWorker, definitionId } })}
+        />
         <ModelPillPicker
           value={draft.defaultWorker.pill}
           {instances}

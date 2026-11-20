@@ -99,7 +99,7 @@ const open = async (
 };
 
 describe("Target settings › Agents (A10 T2)", () => {
-  test("lists bit's definitions with role, state, used by and edited; the challenger, New and the filter (slice 4a); not the worker (until 5b)", async () => {
+  test("lists bit's definitions with role, state, used by and edited; the challenger, New and the filter (slice 4a); the worker since 5b", async () => {
     const { app } = await open("agents", "", (fake) => {
       fake.onPrompts = (_b, targetId) =>
         ok(
@@ -121,12 +121,12 @@ describe("Target settings › Agents (A10 T2)", () => {
     const rows = [...document.querySelectorAll("li[data-definition]")].map(
       (row) => row.getAttribute("data-definition"),
     );
-    // The worker has nothing to edit until its Opening arrives (goal port P2): hidden.
     expect(rows).toEqual([
       "importer",
       "goal-agent",
       "main-agent",
       "challenger",
+      "worker",
     ]);
     const page = text();
     expect(page).toContain("These apply to acme-corp only.");
@@ -260,6 +260,7 @@ describe("Target settings › Agents (A10 T2)", () => {
       ["drafts what they missed", "challenger"],
       ["passes ideas", "goal-agent"],
       ["record_imported_asset", "importer"],
+      ["intent against the target", "worker"],
     ] as const) {
       search.value = query;
       search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -601,11 +602,23 @@ describe("the definition editor (A10 T3)", () => {
     ).toBe(true);
   });
 
-  test("the worker is not offered until its opening arrives: its link says when (goal port P2)", async () => {
+  test("the worker's opening (slice 5b): sent before its brief, its tools the role's", async () => {
     await open("agents", "worker");
+    expect(text()).toContain("Sent first in a worker's first message");
     expect(text()).toContain(
-      "bit doesn't run the worker yet, so there is nothing to edit: it arrives with goal-loop slice 5b.",
+      "Its tools are its role's, whatever this text says.",
     );
+    expect(text()).toContain("list_attempts");
+    expect(text()).toContain("record_observation");
+    expect(text()).toContain("You are a worker of bit");
+    click(
+      [...document.querySelectorAll<HTMLElement>(".worker-note a")].find(
+        (link) => text(link) === "Worker attempt brief",
+      ) ?? document.body,
+    );
+    await settle();
+    expect(text()).toContain("Worker attempt brief");
+    expect(text()).toContain("Sent when");
   });
 });
 

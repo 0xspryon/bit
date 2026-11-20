@@ -98,6 +98,7 @@ import {
   StopWorkerDraft,
   SuggestWorkerDraft,
   IntentView,
+  GoalGlanceView,
 } from "./intent";
 import { API_PREFIX, apiPath } from "./http";
 import {
@@ -969,6 +970,12 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * its row, if one was written, is settled `interrupted` and its folder is free.
        */
       "stopped",
+      /**
+       * Resume in another worker… named a worker definition this target cannot run it as
+       * (goal-loop slice 5b): not a worker definition here, or archived and not the chain
+       * worker's own. Nothing was claimed.
+       */
+      "definition_unavailable",
     ]),
     detail: Schema.String,
   },
@@ -2484,6 +2491,21 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: Schema.Struct({ intents: Schema.Array(IntentView) }),
       error: [GoalNotFound, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * Overview's At a glance (goal-loop slice 5b, A9 H1): a count per intent status, the
+     * totals of attempts and observations, and the intents whose status changed last. One
+     * derivation (`goalGlance`) over the same intent views {@link intents} answers, so
+     * Overview and the Intents tab never disagree.
+     */
+    HttpApiEndpoint.get(
+      "goalGlance",
+      "/targets/:targetId/goals/:goalId/glance",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalGlanceView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The observations recorded under one goal, as a digest an anchor can be chosen from.
      *

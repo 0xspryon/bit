@@ -153,7 +153,7 @@ import {
   workerAttemptMessage,
   type HandoffAttemptOutcome,
 } from "@bit/prompts";
-import { briefText } from "../agent/promptTexts";
+import { briefText, workerOpeningText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
@@ -506,6 +506,11 @@ interface Dispatch extends RunInput {
     readonly worker: string;
     readonly resumedFrom: string | null;
   };
+  /**
+   * The worker definition it runs as — the one whose opening `task` begins with — recorded
+   * on its row and its `attempt.started` (goal-loop slice 5b, fix 1, M1).
+   */
+  readonly definitionId: string;
 }
 
 /**
@@ -600,6 +605,11 @@ export interface ResumeInput extends Placement {
   readonly fromAttemptId: string;
   /** Which of the intent's chain workers runs it, 0-based. */
   readonly workerIndex: number;
+  /**
+   * The worker definition it runs as (slice 5b), when not that chain worker's own. Checked
+   * by the caller: an active worker definition of the target, or the chain worker's own.
+   */
+  readonly definitionId?: string | undefined;
 }
 
 export class RunSupervisor extends Context.Service<
@@ -947,6 +957,28 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const startingRuns = new Map<string, { readonly targetId: string }>();
   /**
+   * Why a start was stopped before it ran (5a review 4, L1 and nit 2): the operator's own
+   * Stop worker… on it, with the reason they gave, or the chain step it was started from
+   * being stopped — Stop worker… on the finishing worker — which stops this start with it.
+   * Read once by its cleanup ({@link abandonUnstarted}), then dropped.
+   */
+  /**
+   * A Stop on a start that is still starting (5a review 4, L3): answered once its row is
+   * settled, its credential revoked and its claim given back, rather than once its session
+   * is ended and its folder freed, which follow in the run's own fiber.
+   */
+  const stopAnswers = new Map<string, Deferred.Deferred<void>>();
+  /**
+   * Starts that never ran and are settled, but still hold their folder while their session
+   * is ended (5a review 4, L3): a Run refused meanwhile says so (slice 5b fix 1, L1).
+   */
+  const releasing = new Set<string>();
+  const startStops = new Map<
+    string,
+    | { readonly by: "operator"; readonly reason: string | null }
+    | { readonly by: "chain"; readonly why: string }
+  >();
+  /**
    * One lock per intent, so its chain steps never overlap: the step that follows a
    * settlement (in the attempt's own fiber) and the startup sweep's.
    */
@@ -1051,6 +1083,14 @@ const make = Effect.fnUntraced(function* (options?: {
         held !== undefined &&
         (inheritFrom === undefined || held.attemptId !== inheritFrom)
       ) {
+        // A start that never ran, settled and answered, still ending its half-created
+        // session before it frees the folder (5a review 4, L3): said as that, not as a run
+        // to stop (slice 5b fix 1, L1).
+        if (releasing.has(held.attemptId))
+          return new RunRefused({
+            reason: "workspace_busy",
+            detail: `attempt ${held.attemptId} was stopped and is still releasing its folder ${workspace} (target '${held.targetId}'): its half-started session is being ended. Try again in a moment.`,
+          });
         return new RunRefused({
           reason: "workspace_busy",
           detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: OpenCode registers its MCP endpoint per folder, so a second worker there could record an observation under the wrong attempt. Stop that run, or wait for it to settle, and start this one after.`,
@@ -1213,6 +1253,7 @@ const make = Effect.fnUntraced(function* (options?: {
             harnessSessionId,
             // Its place in the intent's worker chain (goal-loop slice 5a).
             chain: input.chain,
+            definitionId: input.definitionId,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1228,6 +1269,7 @@ const make = Effect.fnUntraced(function* (options?: {
             // record something nobody chose.
             modelOptions: modelOptions ?? null,
             harnessSessionId,
+            definitionId: input.definitionId,
           });
 
     const session = yield* harness.createSession({
@@ -1669,6 +1711,7 @@ const make = Effect.fnUntraced(function* (options?: {
     return {
       attemptId: attempt.id,
       attemptNumber: number === 0 ? attempts.length : number,
+      worker: attempt.chain_index === null ? null : attempt.chain_index + 1,
       outcome: handoffOutcomeOf(attempt, outcomes),
       summary: attempt.handoff_summary ?? undefined,
       summaryMissing:
@@ -1695,41 +1738,80 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly why: string;
       readonly reason: string;
     },
+    /** Gives the intent's claim back (fix 3, F2), before a Stop on it is answered. */
+    releaseClaim: Effect.Effect<void>,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      yield* releaseWorkspace(input.workspace, ids.attemptId);
+      /*
+       * In two halves (5a review 4, L3). First what a Stop on this start is answered after:
+       * the credential revoked, the row settled with the operator's reason, and the claim
+       * given back. Then the slow tidy-up — ending the session (10 s per harness ask), then
+       * freeing the folder — in this same fiber, which is the run's supervised one in the
+       * process's fiber map: it always completes, and a failure is logged, never thrown. The
+       * folder is freed only once the session is ended, so no other run starts in it while
+       * the half-created session could still act there.
+       */
       const grants = yield* credentials
         .revokeAttempt(ids.attemptId)
         .pipe(Effect.orElseSucceed(() => 0));
-      yield* Effect.scoped(
+      const row = yield* Effect.scoped(
         Effect.gen(function* () {
           const store = yield* stores.open(input.targetId);
           const row = yield* store.loadAttempt(ids.attemptId, input.targetId);
           if (row === undefined) {
             sessionRefs.delete(ids.attemptId);
-            return;
+            return undefined;
           }
-          // A session it may already have opened is ended: nothing was prompted into it.
-          yield* endAttemptSession(row);
           if (row.status === "running") {
-            if (end.status === "interrupted")
-              yield* store.recordAttemptStop(ids.attemptId, null);
+            // The operator's own stop, with their reason (L1). A start stopped because the
+            // worker before it was stopped is not one the operator stopped (nit 2): its
+            // line says why instead.
+            const stopped = startStops.get(ids.attemptId);
+            if (end.status === "interrupted" && stopped?.by !== "chain")
+              yield* store.recordAttemptStop(
+                ids.attemptId,
+                stopped?.by === "operator" ? stopped.reason : null,
+              );
             yield* store.settleAttempt(ids.attemptId, end.status);
           }
           yield* store.recordStartRefusal(ids.attemptId, end.why);
+          return row;
         }),
       ).pipe(
         Effect.catchCause((cause) =>
-          Effect.logError(
-            "a start that never ran could not be settled; the startup sweep settles its row",
-            { attemptId: ids.attemptId, cause },
+          Effect.as(
+            Effect.logError(
+              "a start that never ran could not be settled; the startup sweep settles its row",
+              { attemptId: ids.attemptId, cause },
+            ),
+            undefined,
           ),
         ),
       );
+      startStops.delete(ids.attemptId);
       remember(ids.attemptId, {
         status: end.status,
         grants: typeof grants === "number" ? grants : 0,
       });
+      releasing.add(ids.attemptId);
+      yield* releaseClaim;
+      // A Stop on this start is answered now: settled, revoked, the claim back (L3).
+      const waiting = stopAnswers.get(ids.attemptId);
+      if (waiting !== undefined) yield* Deferred.succeed(waiting, undefined);
+
+      // A session it may already have opened is ended: nothing was prompted into it. Then,
+      // and only then, the folder.
+      if (row !== undefined)
+        yield* endAttemptSession(row).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "a start that never ran could not end its session; its credential is revoked",
+              { attemptId: ids.attemptId, cause },
+            ),
+          ),
+        );
+      yield* releaseWorkspace(input.workspace, ids.attemptId);
+      releasing.delete(ids.attemptId);
       yield* Effect.logWarning("a run could not start", {
         attemptId: ids.attemptId,
         reason: end.reason,
@@ -1743,15 +1825,19 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const unstartedEnd = (
     cause: Cause.Cause<unknown>,
+    attemptId: string,
   ): {
     readonly status: "failed" | "interrupted";
     readonly why: string;
     readonly refusal: RunRefused;
   } => {
     if (Cause.hasInterruptsOnly(cause)) {
+      const stopped = startStops.get(attemptId);
       const why = closing
         ? "the server stopped while it started"
-        : "stopped by the operator while it started";
+        : stopped?.by === "chain"
+          ? stopped.why
+          : "stopped by the operator while it started";
       return {
         status: "interrupted",
         why,
@@ -1819,14 +1905,18 @@ const make = Effect.fnUntraced(function* (options?: {
           startHalf(input, ids).pipe(
             Effect.onExit((exit) => {
               if (exit._tag === "Success") return Effect.void;
-              const end = unstartedEnd(exit.cause);
+              const end = unstartedEnd(exit.cause, ids.attemptId);
               return Effect.gen(function* () {
-                yield* abandonUnstarted(input, ids, {
-                  status: end.status,
-                  why: end.why,
-                  reason: end.refusal.reason,
-                });
-                yield* releaseClaim;
+                yield* abandonUnstarted(
+                  input,
+                  ids,
+                  {
+                    status: end.status,
+                    why: end.why,
+                    reason: end.refusal.reason,
+                  },
+                  releaseClaim,
+                );
                 yield* Deferred.fail(gate, end.refusal);
               });
             }),
@@ -2055,6 +2145,7 @@ const make = Effect.fnUntraced(function* (options?: {
       Effect.ensuring(
         Effect.sync(() => {
           startingRuns.delete(ids.attemptId);
+          startStops.delete(ids.attemptId);
         }),
       ),
       /*
@@ -2162,6 +2253,11 @@ const make = Effect.fnUntraced(function* (options?: {
         | { readonly replacesAttemptId: string; readonly note: string }
         | undefined;
       readonly resumedFrom?: string | undefined;
+      /**
+       * The definition the chain worker runs as, when Resume in another worker… chose one
+       * other than its own (slice 5b). Absent: the chain worker's.
+       */
+      readonly definitionId?: string | undefined;
       /** The chain attempt whose folder claim this one takes over (fix 1, H1). */
       readonly inheritWorkspaceFrom?: string | undefined;
       /**
@@ -2256,13 +2352,30 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
         const chain = effectiveChain(intent, settings.settings.defaultWorker);
-        const worker = chain[start.mode.index];
-        if (worker === undefined) {
+        const chainWorker = chain[start.mode.index];
+        if (chainWorker === undefined) {
           return yield* new RunRefused({
             reason: "intent_not_open",
             detail: `intent ${claim.intentId}'s chain has ${String(chain.length)} worker(s); there is no worker ${String(start.mode.index + 1)}`,
           });
         }
+        // Resume in another worker… may run that chain worker as another definition (slice
+        // 5b); its pill stays the chain worker's.
+        const worker =
+          start.definitionId === undefined
+            ? chainWorker
+            : { ...chainWorker, definitionId: start.definitionId };
+        // The worker's definition's opening, as this target has it now (slice 5b): the
+        // built-in worker's (an edit, or bit's) or a custom worker's own. Its tools are the
+        // worker role's whatever it says (`@bit/prompts`' role list).
+        const opening = yield* Effect.result(
+          Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              workerOpeningText(store, input.targetId, worker.definitionId),
+            ),
+          ),
+        );
+        if (opening._tag === "Failure") return yield* refuse(opening.failure);
 
         // The operator's explicit pick, else the chain worker's pill, else the intent's old
         // suggestion (`chooseHarness`). A pill on "the server's default" with no suggestion
@@ -2321,26 +2434,34 @@ const make = Effect.fnUntraced(function* (options?: {
 
         const task =
           start.handoff === undefined
-            ? workerAttemptMessage(template, {
-                question: claim.question,
-                scopeBlock,
-                continuationNote: start.continuation?.note,
-                earlierAttempts: claim.earlierAttempts,
-              })
-            : handoffMessage(template, {
-                thesis: claim.question,
-                conditions: drafts
-                  .map((draft) => draft.conditions)
-                  .filter((text) => text.trim() !== "")
-                  .join("\n"),
-                attemptNumber: start.handoff.attemptNumber,
-                attemptId: start.handoff.attemptId,
-                outcome: start.handoff.outcome,
-                summary: start.handoff.summary,
-                summaryMissing: start.handoff.summaryMissing,
-                lastRequests: start.handoff.lastRequests,
-                scopeBlock,
-              });
+            ? workerAttemptMessage(
+                template,
+                {
+                  question: claim.question,
+                  scopeBlock,
+                  continuationNote: start.continuation?.note,
+                  earlierAttempts: claim.earlierAttempts,
+                },
+                opening.success,
+              )
+            : handoffMessage(
+                template,
+                {
+                  thesis: claim.question,
+                  conditions: drafts
+                    .map((draft) => draft.conditions)
+                    .filter((text) => text.trim() !== "")
+                    .join("\n"),
+                  attemptNumber: start.handoff.attemptNumber,
+                  attemptId: start.handoff.attemptId,
+                  outcome: start.handoff.outcome,
+                  summary: start.handoff.summary,
+                  summaryMissing: start.handoff.summaryMissing,
+                  lastRequests: start.handoff.lastRequests,
+                  scopeBlock,
+                },
+                opening.success,
+              );
 
         const dispatch: Dispatch = {
           ...input,
@@ -2356,6 +2477,7 @@ const make = Effect.fnUntraced(function* (options?: {
             worker: JSON.stringify(worker),
             resumedFrom: start.resumedFrom ?? null,
           },
+          definitionId: worker.definitionId,
           ...(start.continuation === undefined
             ? {}
             : { replaces: start.continuation.replacesAttemptId }),
@@ -2387,7 +2509,19 @@ const make = Effect.fnUntraced(function* (options?: {
           start.handBackTo === undefined
             ? Effect.void
             : Effect.flatMap(Deferred.isDone(gate), (done) =>
-                done ? Effect.void : Fiber.interrupt(fiber),
+                done
+                  ? Effect.void
+                  : Effect.andThen(
+                      Effect.sync(() => {
+                        // Its line names the stop it came from (5a review 4, nit 2).
+                        if (!startStops.has(attemptId))
+                          startStops.set(attemptId, {
+                            by: "chain",
+                            why: `stopped while it started, because you stopped ${start.handoff?.worker == null ? "the worker before it" : `worker ${String(start.handoff.worker)}`}`,
+                          });
+                      }),
+                      Fiber.interrupt(fiber),
+                    ),
               );
         return yield* Effect.raceFirst(
           Deferred.await(gate),
@@ -2585,7 +2719,23 @@ const make = Effect.fnUntraced(function* (options?: {
             summary: null,
             reason: "it recorded a positive result, which completed the intent",
           });
-          yield* complete(store, intent, attempt.id, "completed_positive");
+          // Workers before it that failed or were skipped are said, as the end of a
+          // chain says them (5a review 4, nit 4): "1 of 2 workers ran; worker 1 failed".
+          const coverage = yield* chainCoverage(store, intent);
+          yield* complete(
+            store,
+            intent,
+            attempt.id,
+            "completed_positive",
+            coverage.failed.length + coverage.skipped.length === 0
+              ? undefined
+              : {
+                  ran: coverage.ran - coverage.failed.length,
+                  of: (attempt.chain_index ?? 0) + 1,
+                  skipped: coverage.skipped,
+                  failed: coverage.failed,
+                },
+          );
           return;
         }
 
@@ -2847,6 +2997,60 @@ const make = Effect.fnUntraced(function* (options?: {
    * The chain ran out of workers: the intent completes with the outcome derived from the
    * observations this chain run recorded — or goes back to open when it recorded none.
    */
+  /**
+   * How much of an intent's current chain run ran (fix 2, M-1; 5a review 4, nit 4): how many
+   * of its workers started an attempt, which of those failed every attempt (not a result),
+   * and which were skipped, each with its reason.
+   */
+  const chainCoverage = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+  ) {
+    const attempts = yield* store.attemptsForIntent(intent.intentId);
+    const runRows = attempts.filter(
+      (row) =>
+        row.chain_run === intent.chainRun &&
+        row.chain_index !== null &&
+        row.start_refusal === null,
+    );
+    const ran = new Set(runRows.map((row) => row.chain_index)).size;
+    // Workers every attempt of which failed in this chain run (5a review 4, nit 4): not a
+    // result, so the completed line counts them out, as it does skipped ones.
+    const failed = [...new Set(runRows.map((row) => row.chain_index))]
+      .filter((index): index is number => index !== null)
+      .filter((index) =>
+        runRows
+          .filter((row) => row.chain_index === index)
+          .every((row) => row.status === "failed"),
+      )
+      .map((index) => ({
+        index,
+        reason:
+          runRows.filter((row) => row.chain_index === index).at(-1)?.failure ??
+          null,
+      }));
+    const events = yield* store.intentEvents(intent.intentId);
+    const skipped = events.flatMap((event) => {
+      if (event.kind !== "intent.worker_skipped") return [];
+      const payload = event.payload as {
+        readonly index?: unknown;
+        readonly reason?: unknown;
+        readonly chainRun?: unknown;
+      };
+      return payload.chainRun === intent.chainRun &&
+        typeof payload.index === "number"
+        ? [
+            {
+              index: payload.index,
+              reason:
+                typeof payload.reason === "string" ? payload.reason : null,
+            },
+          ]
+        : [];
+    });
+    return { ran, failed, skipped };
+  });
+
   const finish = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
     intent: StoredIntent,
@@ -2880,36 +3084,7 @@ const make = Effect.fnUntraced(function* (options?: {
     // (fix 2, M-1): an outcome needs at least one that ran, and a partial chain says so.
     const settings = yield* store.goalSettings(intent.goalId);
     const chain = effectiveChain(intent, settings.settings.defaultWorker);
-    const attempts = yield* store.attemptsForIntent(intent.intentId);
-    const ran = new Set(
-      attempts
-        .filter(
-          (row) =>
-            row.chain_run === intent.chainRun &&
-            row.chain_index !== null &&
-            row.start_refusal === null,
-        )
-        .map((row) => row.chain_index),
-    ).size;
-    const events = yield* store.intentEvents(intent.intentId);
-    const skipped = events.flatMap((event) => {
-      if (event.kind !== "intent.worker_skipped") return [];
-      const payload = event.payload as {
-        readonly index?: unknown;
-        readonly reason?: unknown;
-        readonly chainRun?: unknown;
-      };
-      return payload.chainRun === intent.chainRun &&
-        typeof payload.index === "number"
-        ? [
-            {
-              index: payload.index,
-              reason:
-                typeof payload.reason === "string" ? payload.reason : null,
-            },
-          ]
-        : [];
-    });
+    const { ran, failed, skipped } = yield* chainCoverage(store, intent);
     if (ran === 0) {
       yield* store
         .endChain({
@@ -2949,9 +3124,10 @@ const make = Effect.fnUntraced(function* (options?: {
       return;
     }
     yield* complete(store, intent, heldBy, status, {
-      ran,
+      ran: ran - failed.length,
       of: chain.length,
       skipped,
+      failed,
     });
   });
 
@@ -2966,6 +3142,11 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly ran: number;
       readonly of: number;
       readonly skipped: readonly {
+        readonly index: number;
+        readonly reason: string | null;
+      }[];
+      /** Workers that started and failed (nit 4): counted out of `ran`. */
+      readonly failed?: readonly {
         readonly index: number;
         readonly reason: string | null;
       }[];
@@ -3019,7 +3200,7 @@ const make = Effect.fnUntraced(function* (options?: {
           : Effect.fail(
               new RunRefused({
                 reason: "intent_not_open",
-                detail: `intent ${intentId}'s worker chain is moving from one worker to the next right now; it is claimed, and nothing was changed`,
+                detail: handoverDetail(intentId),
               }),
             ),
     );
@@ -3097,6 +3278,17 @@ const make = Effect.fnUntraced(function* (options?: {
       });
     }
     if (intent.status !== "open") {
+      // Claimed by a chain that is moving to its next worker (5a review 4, nit 1): said as
+      // Run says it, rather than as an intent someone else holds.
+      const free = yield* chainLock(input.intentId).withPermitsIfAvailable(1)(
+        Effect.void,
+      );
+      if (intent.status === "claimed" && Option.isNone(free)) {
+        return yield* new RunRefused({
+          reason: "intent_not_open",
+          detail: handoverDetail(input.intentId),
+        });
+      }
       return yield* new RunRefused({
         reason: "intent_not_open",
         detail: `intent ${input.intentId} is ${intent.status}; Resume in another worker… continues an open intent whose worker was stopped or ended uncertain`,
@@ -3130,6 +3322,7 @@ const make = Effect.fnUntraced(function* (options?: {
           mode: { _tag: "continue", index: input.workerIndex },
           handoff,
           resumedFrom: input.fromAttemptId,
+          definitionId: input.definitionId,
         },
       ),
     );
@@ -3290,6 +3483,14 @@ const make = Effect.fnUntraced(function* (options?: {
       });
     }
     const held = supervised.get(attemptId);
+    const trimmed = reason?.trim() ?? "";
+    // Still starting (5a review 4, L1): the reason goes with the stop to the start's cleanup,
+    // which records it — there is no supervised entry to record it on yet.
+    if (held === undefined && startingRuns.has(attemptId))
+      startStops.set(attemptId, {
+        by: "operator",
+        reason: trimmed === "" ? null : trimmed,
+      });
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
     if (held !== undefined && held.ending) held.handoffStopped = true;
@@ -3297,7 +3498,6 @@ const make = Effect.fnUntraced(function* (options?: {
     // The operator's stop is recorded before the interrupt, so the settlement and the chain
     // after it read it as "Stopped by you": the chain does not advance.
     if (held !== undefined && !held.ending) {
-      const trimmed = reason?.trim() ?? "";
       yield* Effect.scoped(
         Effect.flatMap(stores.open(held.targetId), (store) =>
           store.recordAttemptStop(attemptId, trimmed === "" ? null : trimmed),
@@ -3312,9 +3512,28 @@ const make = Effect.fnUntraced(function* (options?: {
       );
     }
     // Still starting, not yet supervised (fix 3, F1): the interrupt stops the start, whose
-    // cleanup settles the row and frees the folder before the fiber ends.
+    // cleanup settles the row and frees the folder before the fiber ends. The Stop is
+    // answered once the row is settled, the credential revoked and the claim given back
+    // (5a review 4, L3); ending the session and freeing the folder go on in the run's own
+    // fiber — or, if the start got past its cleanup, once the fiber is done, as before.
     const starting = startingRuns.get(attemptId);
-    yield* Fiber.interrupt(fiber.value);
+    if (held === undefined && starting !== undefined) {
+      const answered = Deferred.makeUnsafe<void>();
+      stopAnswers.set(attemptId, answered);
+      yield* Effect.forkDetach(Fiber.interrupt(fiber.value));
+      yield* Effect.raceFirst(
+        Deferred.await(answered),
+        Effect.asVoid(Fiber.await(fiber.value)),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            stopAnswers.delete(attemptId);
+          }),
+        ),
+      );
+    } else {
+      yield* Fiber.interrupt(fiber.value);
+    }
     const targetId = held?.targetId ?? starting?.targetId ?? "";
     // The row says what the stop came to; the memory of settlements is the fallback.
     const row =
@@ -3359,6 +3578,10 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 });
 
+/** Why Run or Resume is refused while an intent's chain moves to its next worker. */
+const handoverDetail = (intentId: string): string =>
+  `intent ${intentId}'s worker chain is moving from one worker to the next right now; it is claimed, and nothing was changed`;
+
 /** How long a finishing worker gets to write its handoff summary. */
 export const HANDOFF_SUMMARY_TIMEOUT: Duration.Input = "5 minutes";
 
@@ -3366,6 +3589,8 @@ export const HANDOFF_SUMMARY_TIMEOUT: Duration.Input = "5 minutes";
 interface HandoffSource {
   readonly attemptId: string;
   readonly attemptNumber: number;
+  /** The finishing attempt's chain worker, from 1; `null` outside a chain. */
+  readonly worker: number | null;
   readonly outcome: HandoffAttemptOutcome;
   readonly summary: string | undefined;
   readonly summaryMissing: string | undefined;

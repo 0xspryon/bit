@@ -24,7 +24,6 @@
  * sent as bit's text), the agent chip falls back to bit's definition, and Reset overwrites it.
  */
 import {
-  CHALLENGER_DEFINITION_ID,
   builtInGoalSettings,
   type AgentDefinitionDetail,
   type AgentDefinitionDraft,
@@ -33,7 +32,7 @@ import {
   type AgentView,
   type DefinitionUse as DefinitionUseView,
   type GoalSettings,
-  CHALLENGER_PREFIX,
+  customPrefix,
   definitionSlugProblem,
   goalIsOpen,
   type BriefDetail,
@@ -46,12 +45,16 @@ import {
   type PromptProblem,
   type PromptState,
   type PromptTemplate,
+  type IntentWorker,
 } from "@bit/contracts";
 import {
   BUILT_IN_BRIEFS,
   BUILT_IN_DEFINITIONS,
-  customChallengerSpec,
+  CUSTOM_ROLES,
+  customDefinitionSpec,
   isCustomChallengerId,
+  isCustomWorkerId,
+  type CustomRole,
   briefRevision,
   builtInBrief,
   builtInDefinition,
@@ -159,29 +162,31 @@ export const definitionText = (
     );
   });
 
-/** The text in use on this target for one brief. One read, outside any transaction. */
 /**
- * A challenger stage's opening as this target has it (goal-loop slice 4a): the built-in
- * challenger's (an edit, or bit's), or a custom challenger's own stored text with its locked
- * blocks in step. A custom with no readable opening is refused, so its stage is skipped
- * rather than sent the built-in's words under the custom's name.
+ * The opening of a role that can have customs, as this target has it (goal-loop slices 4a,
+ * 5b): the role's built-in (an edit, or bit's), or a custom's own stored text with its
+ * locked blocks in step. A custom with no readable opening is refused — so a challenger's
+ * stage is skipped, and a worker's start is refused — rather than sent the built-in's words
+ * under the custom's name.
  */
-export const challengerOpeningText = (
+export const customRoleOpeningText = (
   store: Store,
   targetId: string,
+  role: CustomRole,
   definitionId: string,
 ) => {
-  if (definitionId === CHALLENGER_DEFINITION_ID)
+  const builtIn = CUSTOM_ROLES[role];
+  if (definitionId === builtIn)
     return definitionText(store, targetId, definitionId, "opening");
   return Effect.flatMap(
     store.definitionEdit(targetId, definitionId),
     (edit) => {
-      const spec = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
-      if (edit === undefined || edit.role !== "challenger")
+      const spec = momentSpecOf(builtIn, "opening");
+      if (edit === undefined || edit.role !== role || !isCustom(edit))
         return unreadable(
           "agent_definition_edits",
           definitionId,
-          "no custom challenger of that name exists on this target",
+          `no custom ${role} of that name exists on this target`,
         );
       if (edit.unreadable !== undefined)
         return unreadable(
@@ -194,12 +199,32 @@ export const challengerOpeningText = (
         return unreadable(
           "agent_definition_edits",
           definitionId,
-          "the custom challenger has no opening text",
+          `the custom ${role} has no opening text`,
         );
       return Effect.succeed(inStep(stored, spec));
     },
   );
 };
+
+/** A challenger stage's opening as this target has it (goal-loop slice 4a). */
+export const challengerOpeningText = (
+  store: Store,
+  targetId: string,
+  definitionId: string,
+) => customRoleOpeningText(store, targetId, "challenger", definitionId);
+
+/**
+ * A worker's opening as this target has it (goal-loop slice 5b): the built-in worker's (an
+ * edit, or bit's) or a custom worker's own. Read at every start, so an edit applies from the
+ * next worker bit starts, running chains included.
+ */
+export const workerOpeningText = (
+  store: Store,
+  targetId: string,
+  definitionId: string,
+) => customRoleOpeningText(store, targetId, "worker", definitionId);
+
+/** The text in use on this target for one brief. One read, outside any transaction. */
 
 export const briefText = (
   store: Store,
@@ -295,19 +320,27 @@ const builtInDefaultsName = (definitionId: string): boolean => {
   );
 };
 
-/** "Goal defaults · 2 goals", "Built-in defaults", "1 goal", "Not used". */
+/**
+ * "Goal defaults · 2 goals", "Built-in defaults", "1 goal", "2 goals · 1 intent", "Not
+ * used". Intents count only for a worker (slice 5b): open and claimed ones whose chain names it.
+ */
 const usedByWords = (
   definitionId: string,
   use: {
     readonly defaults: boolean;
     readonly defaultsSaved: boolean;
     readonly goals: number;
+    readonly intents: number;
   },
 ) => {
   const goals =
     use.goals === 0
       ? ""
       : `${String(use.goals)} goal${use.goals === 1 ? "" : "s"}`;
+  const intents =
+    use.intents === 0
+      ? ""
+      : `${String(use.intents)} intent${use.intents === 1 ? "" : "s"}`;
   // With no saved defaults, a new goal copies bit's built-in record, so a definition that
   // record names is used by it.
   const defaults = use.defaults
@@ -315,8 +348,8 @@ const usedByWords = (
     : !use.defaultsSaved && builtInDefaultsName(definitionId)
       ? "Built-in defaults"
       : "";
-  if (defaults !== "" && goals !== "") return `${defaults} · ${goals}`;
-  return defaults !== "" ? defaults : goals === "" ? "Not used" : goals;
+  const words = [defaults, goals, intents].filter((part) => part !== "");
+  return words.length === 0 ? "Not used" : words.join(" · ");
 };
 
 /** Who on this target uses a definition, in the index's words (A10 T2). */
@@ -373,15 +406,15 @@ export const promptsIndex = Effect.fnUntraced(function* (
       archived: false,
     });
   }
-  // This target's custom challengers (goal-loop slice 4a), archived ones included: the
-  // index's filter decides what shows.
+  // This target's custom challengers and workers (goal-loop slices 4a, 5b), archived ones
+  // included: the index's filter decides what shows.
   for (const edit of edits.values()) {
     if (!isCustom(edit)) continue;
     const state: PromptState =
       edit.unreadable === undefined ? "edited" : "unreadable";
     definitions.push({
       id: edit.definitionId,
-      role: "challenger",
+      role: customRole(edit),
       description: edit.description?.value ?? "",
       state,
       parts: [
@@ -452,39 +485,53 @@ export const definitionDetail = (
   };
 };
 
-/* ── Custom challengers (goal-loop slice 4a, A10 T8/T9) ────────────────────── */
+/* ── Custom challengers and workers (goal-loop slices 4a, 5b, A10 T8/T9) ───── */
 
-/** Whether a stored row is a custom challenger of this target. */
+/**
+ * Whether a stored row is a custom definition of this target: a `challenger-…` stored as a
+ * challenger, or a `worker-…` stored as a worker. Its role is its row's, and its tools are
+ * that role's — never anything its text says.
+ */
 export const isCustom = (edit: StoredDefinitionEdit): boolean =>
-  edit.role === "challenger" && isCustomChallengerId(edit.definitionId);
+  (edit.role === "challenger" && isCustomChallengerId(edit.definitionId)) ||
+  (edit.role === "worker" && isCustomWorkerId(edit.definitionId));
 
-const challengerBase = (): DefinitionSpec => {
-  const base = builtInDefinition(CHALLENGER_DEFINITION_ID);
-  if (base === undefined) throw new Error("bit defines no challenger");
+/** A custom row's role. Only called on a row {@link isCustom} admits. */
+export const customRole = (edit: StoredDefinitionEdit): CustomRole =>
+  edit.role === "worker" ? "worker" : "challenger";
+
+const roleBase = (role: CustomRole): DefinitionSpec => {
+  const base = builtInDefinition(CUSTOM_ROLES[role]);
+  if (base === undefined) throw new Error(`bit defines no ${role}`);
   return base;
 };
 
-/** A custom challenger's spec, from its row. */
+/** A custom definition's spec, from its row. */
 export const customSpec = (edit: StoredDefinitionEdit): DefinitionSpec =>
-  customChallengerSpec(edit.definitionId, edit.description?.value ?? "");
+  customDefinitionSpec(
+    customRole(edit),
+    edit.definitionId,
+    edit.description?.value ?? "",
+  );
 
 /**
- * A custom challenger as its editor reads it: its own description and opening (bit's
- * challenger text only if the row has none), always `edited`, never reset to a built-in.
+ * A custom definition as its editor reads it: its own description and opening (its role's
+ * built-in text only if the row has none), always `edited`, never reset to a built-in.
  */
 export const customDetail = (
   targetId: string,
   edit: StoredDefinitionEdit,
 ): AgentDefinitionDetail => {
-  const base = challengerBase();
-  const opening = momentSpecOf(CHALLENGER_DEFINITION_ID, "opening");
+  const role = customRole(edit);
+  const base = roleBase(role);
+  const opening = momentSpecOf(CUSTOM_ROLES[role], "opening");
   const state: PromptState =
     edit.unreadable === undefined ? "edited" : "unreadable";
   const stored = edit.moments.opening?.value;
   return {
     targetId,
     id: edit.definitionId,
-    role: "challenger",
+    role,
     description: edit.description?.value ?? "",
     builtInDescription: base.description,
     state,
@@ -529,6 +576,7 @@ export const customParts = (checked: {
  */
 export const newDefinitionProblems = (
   draft: {
+    readonly role: CustomRole;
     readonly slug: string;
     readonly description: string;
     readonly copyFrom: string;
@@ -542,7 +590,7 @@ export const newDefinitionProblems = (
     } => {
   const problems: PromptProblem[] = [];
   const slugProblem = definitionSlugProblem(draft.slug);
-  const id = `${CHALLENGER_PREFIX}${draft.slug}`;
+  const id = `${customPrefix(draft.role)}${draft.slug}`;
   if (slugProblem !== undefined)
     problems.push({ kind: "description", name: "slug", message: slugProblem });
   else if (
@@ -568,51 +616,75 @@ export const newDefinitionProblems = (
       kind: "description",
       message: `The description is one line of at most ${String(MAX_DESCRIPTION_CHARS)} characters.`,
     });
+  // The role's built-in, or an active custom of the same role: the copy always starts with
+  // every locked block and a prompt known to work (A10 T9).
   const source =
-    draft.copyFrom === CHALLENGER_DEFINITION_ID
+    draft.copyFrom === CUSTOM_ROLES[draft.role]
       ? true
       : edits.some(
           (edit) =>
             edit.definitionId === draft.copyFrom &&
             isCustom(edit) &&
+            customRole(edit) === draft.role &&
             !edit.archived,
         );
   if (!source)
     problems.push({
       kind: "description",
       name: "copyFrom",
-      message: `'${draft.copyFrom}' is not a challenger this target has to copy from.`,
+      message: `'${draft.copyFrom}' is not a ${draft.role} this target has to copy from.`,
     });
   return problems.length > 0
     ? { _tag: "invalid", problems }
     : { _tag: "ok", id };
 };
 
-/** Where a definition is used: Goal defaults' chain and each open goal's (A10 T8). */
+/**
+ * Where a definition is used (A10 T8): Goal defaults' chain and default worker, each open
+ * goal's, and — for a worker (slice 5b) — every open or claimed intent whose chain names it.
+ * `runningIntents` are the intents a worker runs now: an archived worker keeps running there.
+ */
 export const definitionUsage = Effect.fnUntraced(function* (
   store: Store,
   targetId: string,
   definitionId: string,
   runningGoals: ReadonlySet<string>,
+  /**
+   * The attempts a worker runs now (slice 5b fix 1, L2): a use is "running" only where a
+   * worker of **this** definition runs — the one its attempt recorded it ran as.
+   */
+  runningAttempts: readonly { readonly attemptId: string }[] = [],
 ) {
   const uses: DefinitionUseView[] = [];
+  // Which goals and intents a worker of this definition runs in right now.
+  const runningHere: { goalId: string; intentId: string }[] = [];
+  for (const running of runningAttempts) {
+    const row = yield* store.loadAttempt(running.attemptId, targetId);
+    if (row === undefined || row.definition_id !== definitionId) continue;
+    const intent = yield* store.intent(row.intent_id);
+    if (intent !== undefined)
+      runningHere.push({ goalId: intent.goalId, intentId: intent.intentId });
+  }
   const named = (settings: GoalSettings) => {
-    const positions: string[] = [];
+    const positions: { readonly position: string; readonly worker: boolean }[] =
+      [];
     settings.plannerChain.forEach((agent, index) => {
       if (agent.definitionId !== definitionId) return;
-      positions.push(
-        index === settings.plannerChain.length - 1
-          ? "Main agent"
-          : `Planner chain · Challenger ${String(index + 1)}`,
-      );
+      positions.push({
+        position:
+          index === settings.plannerChain.length - 1
+            ? "Main agent"
+            : `Planner chain · Challenger ${String(index + 1)}`,
+        worker: false,
+      });
     });
     if (settings.defaultWorker.definitionId === definitionId)
-      positions.push("Default worker");
+      positions.push({ position: "Default worker", worker: true });
     return positions;
   };
   const defaults = yield* store.goalDefaults(targetId);
   if (defaults !== undefined)
-    for (const position of named(defaults.settings))
+    for (const { position } of named(defaults.settings))
       uses.push({
         kind: "defaults",
         goalId: null,
@@ -624,17 +696,62 @@ export const definitionUsage = Effect.fnUntraced(function* (
     if (!goalIsOpen(goal.status)) continue;
     const stored = yield* Effect.result(store.goalSettings(goal.goalId));
     if (stored._tag === "Failure") continue;
-    for (const position of named(stored.success.settings))
+    for (const { position, worker } of named(stored.success.settings))
       uses.push({
         kind: "goal",
         goalId: goal.goalId,
         goalTitle: goal.title,
         position,
-        running: runningGoals.has(goal.goalId),
+        // A chain stage runs while the goal's round does; a default worker while a worker
+        // of this definition runs one of the goal's intents.
+        running: worker
+          ? runningHere.some((each) => each.goalId === goal.goalId)
+          : runningGoals.has(goal.goalId),
       });
+  }
+  for (const intent of yield* store.intentsNaming(targetId, definitionId)) {
+    const workers = chainWorkersOf(intent.workers);
+    const suggested = chainWorkersOf(intent.suggested_workers);
+    // The chain as it runs: the main agent's workers (the goal's default worker when it
+    // chose none — counted under the goal above), then the operator's suggested ones.
+    const chain: readonly (IntentWorker | undefined)[] = [
+      ...(workers.length === 0 ? [undefined] : workers),
+      ...suggested,
+    ];
+    const numbers = chain.flatMap((worker, index) =>
+      worker?.definitionId === definitionId ? [index + 1] : [],
+    );
+    uses.push({
+      kind: "intent",
+      goalId: intent.goal_id,
+      goalTitle: intent.goal_title,
+      position: `${numbers.length === 1 ? "Worker" : "Workers"} ${numbers.join(", ")} of a${intent.status === "open" ? "n open" : " claimed"} intent`,
+      running: runningHere.some((each) => each.intentId === intent.intent_id),
+      intentId: intent.intent_id,
+      question: intent.question,
+    });
   }
   return uses;
 });
+
+/** An intent's stored workers (JSON), as far as they read; a row that does not, none. */
+const chainWorkersOf = (json: string | null): readonly IntentWorker[] => {
+  if (json === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (each): each is IntentWorker =>
+            typeof each === "object" &&
+            each !== null &&
+            typeof (each as { definitionId?: unknown }).definitionId ===
+              "string",
+        )
+      : [];
+  } catch {
+    return [];
+  }
+};
 
 /** One brief as its editor reads it. */
 export const briefDetail = (
@@ -918,13 +1035,14 @@ export const agentDefinitionsFor = (
         description:
           byId.get(definition.id)?.description?.value ?? definition.description,
       })),
-      // This target's custom challengers (goal-loop slice 4a). An archived one is listed
-      // too, so a chain that already names it stays valid; pickers leave it out.
+      // This target's custom challengers and workers (goal-loop slices 4a, 5b). An archived
+      // one is listed too, so a chain that already names it stays valid; pickers leave it
+      // out.
       ...edits
         .filter((edit) => isCustom(edit) && edit.unreadable === undefined)
         .map((edit) => ({
           id: edit.definitionId,
-          role: "challenger" as const,
+          role: customRole(edit),
           description: edit.description?.value ?? "",
           builtIn: false,
           archived: edit.archived,
@@ -970,3 +1088,25 @@ export const importerAgentsFor = (
       }));
     }),
   );
+
+/**
+ * Why a worker definition cannot be put on an intent here, or `undefined` when it can (goal-
+ * loop slice 5b): Suggest a worker…, Resume in another worker… and the main agent's
+ * `add_intent` all check it. It must be a worker definition this target has — the built-in
+ * or one of its customs — and an archived one is refused unless `kept`: an archived worker
+ * keeps running where it already is, and is never added anywhere new.
+ */
+export const workerChoiceProblem = (
+  definitions: readonly AgentDefinitionView[],
+  definitionId: string,
+  kept = false,
+): string | undefined => {
+  const definition = definitions.find(
+    (each) => each.id === definitionId && each.role === "worker",
+  );
+  if (definition === undefined)
+    return `'${definitionId}' is not a worker definition this target has.`;
+  if (definition.archived && !kept)
+    return `'${definitionId}' is archived: it keeps running where it is already used, but it cannot be added anywhere new. Restore it in Target settings › Agents first.`;
+  return undefined;
+};

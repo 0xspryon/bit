@@ -85,22 +85,26 @@ export const lastRequestsOf = (entries: readonly MessageEntry[]): string =>
 export const TRANSCRIPT_MAX_CHARS = 24_000;
 
 /**
- * An attempt's transcript as text for `read_attempt`: each message's words, and each tool
- * call with its result, oldest first. Over {@link TRANSCRIPT_MAX_CHARS} the oldest part is
- * cut and the cut is said.
+ * What a bit message of one kind was, in a transcript another worker reads: what it was,
+ * never its text. Since slice 5b a worker's first message carries its definition's opening
+ * ahead of the brief or the handoff.
  */
-/** What a bit message of one kind was, in a transcript another worker reads. */
 const bitKindWords = (kind: string): string =>
   kind === "worker-attempt"
-    ? "the attempt brief"
+    ? "the worker opening and the attempt brief"
     : kind === "worker-handoff"
-      ? "the handoff from the worker before"
+      ? "the worker opening and the handoff from the worker before"
       : kind === "handoff-summary-request"
         ? "the handoff summary request"
         : kind === "attempt-steer"
           ? "a steer from the main agent, not shown to other workers"
           : kind;
 
+/**
+ * An attempt's transcript as text for `read_attempt`: each message's words, and each tool
+ * call with its result, oldest first. Over {@link TRANSCRIPT_MAX_CHARS} the oldest part is
+ * cut and the cut is said.
+ */
 export const renderTranscript = (entries: readonly MessageEntry[]): string => {
   const lines: string[] = [];
   for (const entry of entries) {

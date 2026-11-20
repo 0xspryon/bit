@@ -449,6 +449,12 @@ export interface SettingsCheckScope {
    * refused. Absent: no such check (a view of what is stored, a copy from defaults).
    */
   readonly storedChain?: readonly string[] | undefined;
+  /**
+   * The default worker's definition id as last stored (goal-loop slice 5b): an archived
+   * worker may stay the default where it already is, but a save that would MAKE it the
+   * default is refused. Absent: no such check.
+   */
+  readonly storedDefaultWorker?: string | undefined;
 }
 
 /** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
@@ -581,6 +587,19 @@ export const goalSettingsCheck = (
     add(
       "defaultWorker.definitionId",
       `The default worker names the worker definition ${quoted(settings.defaultWorker.definitionId)}, which this target does not have.`,
+    );
+  } else if (
+    scope.storedDefaultWorker !== undefined &&
+    scope.storedDefaultWorker !== settings.defaultWorker.definitionId &&
+    catalogue?.definitions.some(
+      (definition) =>
+        definition.id === settings.defaultWorker.definitionId &&
+        definition.archived,
+    ) === true
+  ) {
+    add(
+      "defaultWorker.definitionId",
+      `The default worker names ${quoted(settings.defaultWorker.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be made a default. Restore it in Target settings › Agents first.`,
     );
   }
   if (catalogue !== undefined) {
@@ -860,9 +879,9 @@ export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 export const AgentDefinitionView = Schema.Struct({
   id: Schema.String,
   role: AgentDefinitionRole,
-  /** What the definition does, for the challenger menu: the only place it shows. */
+  /** What the definition does, for the challenger and worker pickers. */
   description: Schema.String,
-  /** Built into bit, as opposed to a target's own custom (`challenger-…`). */
+  /** Built into bit, as opposed to a target's own custom (`challenger-…`, `worker-…`). */
   builtIn: Schema.Boolean,
   /**
    * Hidden from pickers and new chains (A10 T8). Still listed, so a chain that already names
