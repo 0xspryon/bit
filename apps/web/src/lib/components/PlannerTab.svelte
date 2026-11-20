@@ -490,7 +490,9 @@
                 <span class="step-name">{stageLabel(each)}</span>
                 <span class="step-definition">{each.definitionId}</span>
                 <span class="step-model"
-                  >{stageModel(each)} · {stageStatusWord(each.status)}</span
+                  >{stageModel(each, app.harnesses)} · {stageStatusWord(
+                    each.status,
+                  )}</span
                 >
               </span>
             </button>
@@ -641,7 +643,7 @@
                             )}.
                           {/if}
                           {#if intent.workers.length > 0}
-                            Worker: {workersText(intent.workers)}.
+                            Worker: {workersText(intent.workers, app.harnesses)}.
                           {/if}
                         </dd>
                         {#if intent.closure !== null}

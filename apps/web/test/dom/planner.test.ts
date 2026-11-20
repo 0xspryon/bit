@@ -21,6 +21,7 @@ import {
   planRoundView,
   promptsIndexView,
   roundNarration,
+  harnessInstance,
 } from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -49,11 +50,12 @@ const stage = (over: Partial<RoundStageView>): RoundStageView => ({
   kind: "challenger",
   definitionId: "challenger",
   brief: "Narrow each draft.",
-  requested: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+  requested: { harness: "pi", model: "openai/gpt-5.6-luna", thinking: null },
+  // Pi records its provenance as provider + model; its catalogue spells `provider/model`.
   ran: {
-    instanceId: "opencode",
+    instanceId: "pi",
     providerId: "openai",
-    modelId: "gpt-6.1-terra",
+    modelId: "gpt-5.6-luna",
     thinking: null,
   },
   status: "done",
@@ -90,6 +92,13 @@ const CHAINED: PlanRoundView = planRoundView({
       kind: "main",
       definitionId: "main-agent",
       brief: "",
+      requested: { harness: null, model: "claude-opus-5", thinking: "high" },
+      ran: {
+        instanceId: "claude-code",
+        providerId: "anthropic",
+        modelId: "claude-opus-5",
+        thinking: "high",
+      },
       given: { drafts: 1, suggestions: 0 },
       drafts: 0,
     }),
@@ -111,6 +120,54 @@ const openPlanner = async (
   goals: GoalView[] = [GOAL],
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
+  // A Claude Code instance (the first configured) and Pi, in their own words (goal port P3).
+  fake.onHarnesses = () =>
+    ok([
+      harnessInstance({
+        models: [
+          { id: "claude-sonnet-5" },
+          {
+            id: "claude-opus-5",
+            label: "Claude Opus 5",
+            optionDescriptors: [
+              {
+                id: "effort",
+                label: "Thinking",
+                type: "select" as const,
+                options: [
+                  { id: "default", label: "Default", isDefault: true },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      harnessInstance({
+        instanceId: "pi",
+        driver: "pi",
+        displayName: "Pi",
+        isDefault: false,
+        defaultModel: "openai/gpt-5.6-luna",
+        models: [
+          {
+            id: "openai/gpt-5.6-luna",
+            label: "GPT-5.6 Luna",
+            optionDescriptors: [
+              {
+                id: "thinkingLevel",
+                label: "Thinking",
+                type: "select" as const,
+                options: [
+                  { id: "default", label: "Pi's default", isDefault: true },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ]);
   fake.onGoals = () => ok({ goals });
   fake.onGoal = (_b, _t, goalId) =>
     ok(goals.find((each) => each.goalId === goalId) ?? goalView({ goalId }));
@@ -158,8 +215,8 @@ const openPlanner = async (
             {
               definitionId: "worker",
               pill: {
-                harness: "opencode",
-                model: "gpt-6.1-terra",
+                harness: "pi",
+                model: "openai/gpt-5.6-luna",
                 thinking: null,
               },
               from: "stage",
@@ -235,9 +292,11 @@ describe("the Planner tab (A9 H3, H3b)", () => {
       text(each),
     );
     expect(steps).toEqual([
-      "Challenger 1 challenger gpt-6.1-terra · done",
-      "Challenger 2 challenger-boundary gpt-6.1-terra · skipped after a failure",
-      "Main agent main-agent gpt-6.1-terra · done",
+      // What each ran on (else asked for), in the app's words: instance, model label,
+      // level label (goal port P3).
+      "Challenger 1 challenger Pi › GPT-5.6 Luna › Pi's default (full access) · done",
+      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Pi's default (full access) · skipped after a failure",
+      "Main agent main-agent Claude Code › Claude Opus 5 › High · done",
     ]);
     // The main agent is selected by default (the last stage, none running).
     expect(text(document.querySelector(".marker") ?? document)).toBe(
@@ -273,7 +332,7 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(promoted).toContain("Kept it, narrowed to checkout.");
     expect(promoted).toContain("Needs your approval: it changes an order.");
     expect(promoted).toContain(
-      "Worker: opencode › gpt-6.1-terra (as stage 1 ran).",
+      "Worker: Pi › GPT-5.6 Luna › Pi's default (full access) (as stage 1 ran).",
     );
     expect(promoted).toContain(
       "Attempt att_6, Attempt att_7 · under: customer and partner accounts, lab, read-only",
@@ -405,7 +464,8 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
   test("Active hides an archived custom; Archived and All show it with Restore", async () => {
     await openAgents();
     expect(rows()).toBe(
-      "importer,goal-agent,main-agent,challenger,worker,challenger-boundary",
+      // The worker is hidden until slice 5b (goal port P2).
+      "importer,goal-agent,main-agent,challenger,challenger-boundary",
     );
     expect(text(button("Archived"))).toBe("Archived 1");
     click(button("Archived"));
@@ -414,7 +474,7 @@ describe("custom challengers on Target settings › Agents (A10 T8, T9)", () => 
     expect(text()).toContain("Restore");
     click(button("All"));
     await settle();
-    expect(rows().split(",").length).toBe(7);
+    expect(rows().split(",").length).toBe(6);
   });
 
   test("New agent definition checks the slug as it is typed, then creates and opens the editor", async () => {

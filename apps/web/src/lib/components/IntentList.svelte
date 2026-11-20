@@ -263,7 +263,7 @@
             {/if}
             {#if intent.workers.length > 0}
               <dt>Workers</dt>
-              <dd>{workersText(intent.workers)}</dd>
+              <dd>{workersText(intent.workers, app.harnesses)}</dd>
             {/if}
             {#if intent.status === "closed_by_planner" && intent.closure !== null}
               <dt>Closed</dt>

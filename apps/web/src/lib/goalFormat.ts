@@ -8,12 +8,15 @@
 import type {
   GoalStatus,
   GoalView,
+  HarnessInstanceView,
   IntentStatus,
   IntentView,
   PlanRoundView,
   RoundDisposition,
   RoundStatus,
 } from "@bit/contracts";
+
+import { pillText, resolvePill } from "./modelPill";
 
 /**
  * What a goal is called: its title, which is the goal itself (A8). A goal has no separate
@@ -138,14 +141,17 @@ export const suggestionText = (
   return parts.length === 0 ? null : parts.join(" · ");
 };
 
-/** An intent's workers, in order: "OpenCode · claude-opus-5 (from stage 2), then …". */
-export const workersText = (workers: IntentView["workers"]): string =>
+/**
+ * An intent's workers, in order, each as its pill reads — "Claude Code › Claude Opus 5 › High
+ * (as stage 2 ran), then …" — in the words the rest of the app uses (goal port P3).
+ */
+export const workersText = (
+  workers: IntentView["workers"],
+  harnesses: readonly HarnessInstanceView[] = [],
+): string =>
   workers
     .map((worker) => {
-      const where =
-        [worker.pill.harness, worker.pill.model, worker.pill.thinking]
-          .filter((part): part is string => part !== null)
-          .join(" › ") || "the server's default";
+      const where = pillText(resolvePill(worker.pill, harnesses));
       return worker.from === "default"
         ? `${where} (the default worker)`
         : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;

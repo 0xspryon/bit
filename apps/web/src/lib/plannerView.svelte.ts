@@ -7,14 +7,17 @@
  * each keyed by what it was read for, so an answer that lands after the selection moved is
  * never shown under the wrong stage.
  */
-import type {
-  IntentView,
-  PlanRoundView,
-  RoundDraftView,
-  RoundNarration,
-  RoundStageView,
-  StageBriefingView,
+import {
+  catalogueEntryOf,
+  type HarnessInstanceView,
+  type IntentView,
+  type PlanRoundView,
+  type RoundDraftView,
+  type RoundNarration,
+  type RoundStageView,
+  type StageBriefingView,
 } from "@bit/contracts";
+import { pillText, resolvePill } from "./modelPill";
 
 import type { App } from "./app.svelte";
 
@@ -185,13 +188,35 @@ export const stageStatusWord = (status: RoundStageView["status"]): string => {
   }
 };
 
-/** What a stage ran on, else what it asked for. */
-export const stageModel = (stage: RoundStageView): string =>
-  stage.ran?.modelId ??
-  stage.requested.model ??
-  (stage.requested.harness === null
-    ? "the server's default model"
-    : `${stage.requested.harness}'s default model`);
+/**
+ * What a stage ran on, else what it asked for, as its pill reads: `instance › model ›
+ * thinking` in the words the rest of the app uses — the instance's name, the model's label
+ * (follow-ups A), the level's label (goal port P3). The row records the model as provenance
+ * (`provider` + `model`); Pi's catalogue spells it `provider/model`, so that spelling is
+ * tried where the bare one is not listed.
+ */
+export const stageModel = (
+  stage: RoundStageView,
+  harnesses: readonly HarnessInstanceView[] = [],
+): string => {
+  const ran = stage.ran;
+  if (ran === null) return pillText(resolvePill(stage.requested, harnesses));
+  const models = harnesses.find(
+    (entry) => entry.instanceId === ran.instanceId,
+  )?.models;
+  const spelled = `${ran.providerId}/${ran.modelId}`;
+  const model =
+    catalogueEntryOf(models, ran.modelId) === undefined &&
+    catalogueEntryOf(models, spelled) !== undefined
+      ? spelled
+      : ran.modelId;
+  return pillText(
+    resolvePill(
+      { harness: ran.instanceId, model, thinking: ran.thinking },
+      harnesses,
+    ),
+  );
+};
 
 /**
  * The marker over a stage's transcript: what it was given (H3). "Challenger 2 · fresh

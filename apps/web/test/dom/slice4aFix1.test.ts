@@ -401,7 +401,8 @@ describe("Target settings › Agents after fix 1 (M1, L8, L9, decision 5)", () =
     expect(byLabel("Archive challenger-boundary").textContent?.trim()).toBe(
       "Archive",
     );
-    click(byText("All 7"));
+    // Six: the worker is hidden until slice 5b (goal port P2).
+    click(byText("All 6"));
     await settle();
     expect(byLabel("Restore challenger-race-v1").textContent?.trim()).toBe(
       "Restore",
@@ -427,7 +428,8 @@ describe("Target settings › Agents after fix 1 (M1, L8, L9, decision 5)", () =
     click(byLabel("Archive challenger-boundary"));
     await settle();
     await confirmArchive();
-    expect(focusedName()).toBe("worker");
+    // The challenger: the worker is hidden until slice 5b (goal port P2).
+    expect(focusedName()).toBe("challenger");
   });
 
   test("Restore that empties the Archived list puts focus on the filter (M1)", async () => {
@@ -443,7 +445,7 @@ describe("Target settings › Agents after fix 1 (M1, L8, L9, decision 5)", () =
 
   test("Restore under All keeps the row and puts focus on its new Archive (M1)", async () => {
     await openAgents([{ id: "challenger-race-v1", archived: true }]);
-    click(byText("All 6"));
+    click(byText("All 5"));
     await settle();
     click(byLabel("Restore challenger-race-v1"));
     await settle();
