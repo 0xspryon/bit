@@ -643,7 +643,10 @@
                             )}.
                           {/if}
                           {#if intent.workers.length > 0}
-                            Worker: {workersText(intent.workers, app.harnesses)}.
+                            Worker: {workersText(
+                              intent.workers,
+                              app.harnesses,
+                            )}.
                           {/if}
                         </dd>
                         {#if intent.closure !== null}

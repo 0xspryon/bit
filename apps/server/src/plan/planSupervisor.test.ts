@@ -2845,7 +2845,11 @@ describe("a round runs its chain", () => {
                     {
                       definitionId: "challenger",
                       brief: "On an instance that is gone.",
-                      pill: { harness: "cc-removed", model: null, thinking: null },
+                      pill: {
+                        harness: "cc-removed",
+                        model: null,
+                        thinking: null,
+                      },
                     },
                     ...stored.settings.plannerChain,
                   ],

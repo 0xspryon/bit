@@ -1257,10 +1257,7 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
       await Effect.runPromise(
         harness.prompt(
           ref.id,
-          script([
-            { tool: "bit_read_drafts", args: {} },
-            { text: "read" },
-          ]),
+          script([{ tool: "bit_read_drafts", args: {} }, { text: "read" }]),
           { _tag: "steer", urgency: "queued", messageId: "msg-after" },
         ),
       );

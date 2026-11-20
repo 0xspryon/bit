@@ -122,7 +122,12 @@ describe("Target settings › Agents (A10 T2)", () => {
       (row) => row.getAttribute("data-definition"),
     );
     // The worker has nothing to edit until its Opening arrives (goal port P2): hidden.
-    expect(rows).toEqual(["importer", "goal-agent", "main-agent", "challenger"]);
+    expect(rows).toEqual([
+      "importer",
+      "goal-agent",
+      "main-agent",
+      "challenger",
+    ]);
     const page = text();
     expect(page).toContain("These apply to acme-corp only.");
     expect(page).toContain("Planner main agent");

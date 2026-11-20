@@ -410,7 +410,10 @@ export const startupRefusal = (
       : Cause.isDieReason(reason)
         ? reason.defect
         : undefined;
-    if (value instanceof DatabaseError && value.cause instanceof ForeignDataFolder)
+    if (
+      value instanceof DatabaseError &&
+      value.cause instanceof ForeignDataFolder
+    )
       return value.reason;
   }
   return undefined;

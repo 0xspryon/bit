@@ -683,7 +683,10 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
     if (message === undefined) return entry;
     // An opener started from links alone carries no words of the operator's: its framing
     // is shown, untagged, as it was before the tag existed.
-    if (message.words !== undefined || message.kinds.includes("importer.opening"))
+    if (
+      message.words !== undefined ||
+      message.kinds.includes("importer.opening")
+    )
       return { ...entry, text: message.words ?? message.framing };
     // Any other entry that is all bit's — a restart's continuation, sent inside the resume
     // tag — is bit speaking, never the operator: drawn as bit's note (goal port P2 review).

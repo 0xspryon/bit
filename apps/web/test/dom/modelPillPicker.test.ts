@@ -190,7 +190,7 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     expect(minWidth(short)).toBe("7ch");
   });
 
-  test("squeezed, the level keeps its whole label: a chain row at 1024 reads \"Pi's default\" (goal port P2 review)", () => {
+  test('squeezed, the level keeps its whole label: a chain row at 1024 reads "Pi\'s default" (goal port P2 review)', () => {
     const levelMinWidth = (chip: Element) =>
       chip.querySelector<HTMLElement>(".thinking")?.style.minWidth;
     const atDefault = mount({
