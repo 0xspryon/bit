@@ -85,7 +85,6 @@ const line = (over: Partial<LiveItem>): LiveItem => ({
   output: null,
   callId: null,
   outcome: null,
-  model: null,
   ...over,
 });
 
