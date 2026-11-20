@@ -404,6 +404,7 @@ const world = (options?: {
     readonly switchAnswer?:
       Effect.Effect<void, HarnessTransportError> | undefined;
     readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
+    readonly harness?: AgentHarness["Service"] | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
