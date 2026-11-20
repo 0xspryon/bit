@@ -100,7 +100,8 @@
                 {#if definitionOf(worker.definitionId) !== undefined}
                   <span class="mono definition-id">{worker.definitionId}</span>
                 {/if}
-                <span class="mono">{pillWords(worker.pill, app.harnesses)}</span>
+                <span class="mono">{pillWords(worker.pill, app.harnesses)}</span
+                >
                 <span class="quiet">{workerFromText(worker)}</span>
               </li>
             {/each}
@@ -179,7 +180,9 @@
                     <span class="mono definition-id">{worker.definitionId}</span
                     >
                   {/if}
-                  <span class="mono">{pillWords(worker.pill, app.harnesses)}</span>
+                  <span class="mono"
+                    >{pillWords(worker.pill, app.harnesses)}</span
+                  >
                   <span class="quiet">{workerFromText(worker)}</span>
                   {#if index === attempt?.chainIndex && attempt !== undefined && ranAsPlanned(worker.pill, attempt.pill)}
                     <!-- The pill that ran the attempt: choosing it runs that again (fix 2

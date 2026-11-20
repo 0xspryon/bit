@@ -3488,9 +3488,7 @@ const fleetHandlers = HttpApiBuilder.group(
                 {
                   goalAgent: false,
                   previous: defaults?.settings,
-                  ...storedNames(
-                    defaults?.settings ?? builtInGoalSettings(),
-                  ),
+                  ...storedNames(defaults?.settings ?? builtInGoalSettings()),
                 },
               );
               return yield* store.saveGoalSettingsAsDefaults(

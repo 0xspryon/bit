@@ -258,7 +258,9 @@
                   {/if}
                   ·
                 {/if}
-                <span class="mono">{pillWords(attempt.pill, app.harnesses)}</span>
+                <span class="mono"
+                  >{pillWords(attempt.pill, app.harnesses)}</span
+                >
                 · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
                 {#if attempt.resumedFrom !== null}
                   {@const from = intent.attemptList.find(
