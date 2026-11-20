@@ -606,6 +606,46 @@ describe("the chain's pure parts", () => {
     expect(plain[0]?.pill).toEqual(defaults.pill);
   });
 
+  test("a suggestion that only repeats the default worker's own instance keeps the default's model and thinking (goal port P7, P6 review L1)", () => {
+    const defaults = {
+      definitionId: "worker",
+      pill: { harness: "pi-main", model: "openai/model-x", thinking: "high" },
+    };
+    const chainOf = (suggestion: {
+      instanceId: string | null;
+      model: string | null;
+      modelOptions: null;
+    }) =>
+      effectiveChain(
+        { workers: [], suggestedWorkers: [], suggestion },
+        defaults,
+      )[0]?.pill;
+    // add_intent with only suggested_instance_id: nothing different from the pill.
+    expect(
+      chainOf({ instanceId: "pi-main", model: null, modelOptions: null }),
+    ).toEqual(defaults.pill);
+    // The same instance and the pill's own model: nothing different either.
+    expect(
+      chainOf({
+        instanceId: "pi-main",
+        model: "openai/model-x",
+        modelOptions: null,
+      }),
+    ).toEqual(defaults.pill);
+    // Another model on the same instance says something: it wins, without the level.
+    expect(
+      chainOf({
+        instanceId: "pi-main",
+        model: "openai/model-y",
+        modelOptions: null,
+      }),
+    ).toEqual({ harness: "pi-main", model: "openai/model-y", thinking: null });
+    // Another instance wins, as before.
+    expect(
+      chainOf({ instanceId: "claude-code", model: null, modelOptions: null }),
+    ).toEqual({ harness: "claude-code", model: null, thinking: null });
+  });
+
   test("how an attempt that ended is told to the next worker", () => {
     expect(
       handoffOutcomeOf({ status: "succeeded", stopped_at: null }, []),

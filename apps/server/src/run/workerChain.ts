@@ -34,6 +34,18 @@ import {
 import type { AttemptRow, StoredIntent } from "../persistence/store";
 
 /**
+ * Whether a suggestion only repeats the default pill (goal port P7, P6 review L1): the same
+ * instance, and no model or the pill's own. The pill then stays whole, model and thinking
+ * included — a suggestion that says nothing different must not drop what the goal chose.
+ */
+const addsNothing = (
+  suggestion: StoredIntent["suggestion"],
+  pill: ModelPill,
+): boolean =>
+  suggestion.instanceId === pill.harness &&
+  (suggestion.model === null || suggestion.model === pill.model);
+
+/**
  * A goal-default worker of an intent that suggested an instance of its own runs on that
  * suggestion (goal port P6): the more specific choice wins. The suggestion's model goes
  * with it, and the default pill's thinking does not — a level is per model. D3/D4 apply to
@@ -44,7 +56,9 @@ export const withIntentSuggestion = (
   intent: Pick<StoredIntent, "suggestion">,
   worker: IntentWorker,
 ): IntentWorker =>
-  worker.from === "default" && intent.suggestion.instanceId !== null
+  worker.from === "default" &&
+  intent.suggestion.instanceId !== null &&
+  !addsNothing(intent.suggestion, worker.pill)
     ? {
         ...worker,
         pill: {
