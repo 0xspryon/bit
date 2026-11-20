@@ -1257,11 +1257,73 @@ export function runMigrations<R = never>(
   DatabaseError,
   SqlClient.SqlClient | R
 > {
-  return SqliteMigrator.run(options).pipe(
+  return journalGuard(options.loader).pipe(
+    Effect.andThen(SqliteMigrator.run(options)),
     Effect.catchCause((cause) =>
       Effect.fail(migrationFailure(cause as Cause.Cause<unknown>)),
     ),
   );
+}
+
+interface JournalEntry {
+  readonly migration_id: number;
+  readonly name: string;
+}
+
+/**
+ * Refuses, before anything is applied, a database whose journal this build did not write.
+ *
+ * **Why the migrator alone is not enough.** `Migrator.run` reads only the *highest* id the
+ * journal holds and skips every id at or below it; it never compares names. A database
+ * from another line of bit — the goal-loop branch, whose `0004` is `goal_loop_goals` where
+ * this chain's is `import_session_process_gone`, and whose journal runs to `0013` — would
+ * be taken as current, skip every migration this build added under the same numbers, and
+ * fail later on a column or CHECK it never got, half-read and possibly half-written.
+ *
+ * So every `(id, name)` pair in the journal has to be one the chain declares. A pair it
+ * does not — a name it gives another id, an id it does not have, an id above its newest —
+ * is refused in one sentence that names the database file and the foreign entry, and the
+ * file is left exactly as it was. A fresh database (no journal yet) passes, and so does
+ * one that is merely behind: its pairs are all known and the migrator applies the rest.
+ *
+ * Shared by the hunt and control chains, through {@link runMigrations}.
+ */
+// A function declaration, so it is hoisted: `migrate` above is built at module load.
+function journalGuard<R>(loader: SqliteMigrator.Loader<R>) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const journals = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'`;
+    if (journals.length === 0) return;
+    const journal = yield* sql<JournalEntry>`
+      SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+    const known = yield* loader;
+    const foreign = journal.filter(
+      (entry) =>
+        !known.some(
+          ([id, name]) => id === entry.migration_id && name === entry.name,
+        ),
+    );
+    const first = foreign[0];
+    if (first === undefined) return;
+    const files = yield* sql<{ readonly name: string; readonly file: string }>`
+      PRAGMA database_list`;
+    const path = files.find((row) => row.name === "main")?.file ?? "";
+    // SQLite reports an in-memory database's file as the empty string.
+    const file = path === "" ? "an in-memory database" : path;
+    const label = (id: number, name: string) =>
+      `${String(id).padStart(4, "0")}_${name}`;
+    const newest = known.reduce<readonly [number, string] | undefined>(
+      (latest, [id, name]) =>
+        latest === undefined || id > latest[0] ? [id, name] : latest,
+      undefined,
+    );
+    return yield* new DatabaseError({
+      operation: "migrate",
+      reason: `${file} was written by another build of bit: its migration journal holds ${label(first.migration_id, first.name)}${foreign.length > 1 ? ` (and ${String(foreign.length - 1)} more)` : ""}, which this build's chain${newest === undefined ? "" : ` (through ${label(newest[0], newest[1])})`} does not have, so it is left untouched — start this server on a fresh data folder`,
+      cause: foreign,
+    });
+  });
 }
 
 /** Renders whichever channel the migrator actually used as one typed failure. */

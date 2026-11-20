@@ -43,7 +43,12 @@ import { SqlClient } from "effect/sql";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
-import { MIGRATIONS, migrate, runMigrations } from "./migrations";
+import {
+  MIGRATIONS,
+  migrate,
+  migrationLoader,
+  runMigrations,
+} from "./migrations";
 import { DatabaseError, sqliteLayer } from "./sql";
 
 const directories: string[] = [];
@@ -1022,6 +1027,110 @@ describe("a failing migration", () => {
     expect(failure._tag).toBe("Failure");
     if (failure._tag === "Failure") {
       expect((failure.failure as DatabaseError).reason).toContain("Duplicates");
+    }
+  });
+});
+
+describe("a database another build of bit wrote (journal guard, goal port S1)", () => {
+  /**
+   * The journal of a goal-loop data folder, as that branch writes it: the first three
+   * entries are this chain's, then its own `0004` onwards, which this chain gives other
+   * names or does not have. The SQL of those entries is beside the point, so they are
+   * no-ops: what the guard reads is the journal.
+   */
+  const goalLoopLoader = SqliteMigrator.fromRecord({
+    ...Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => Number(key.slice(0, 4)) < 4),
+    ),
+    "0004_goal_loop_goals": Effect.void,
+    "0005_prompt_edits": Effect.void,
+    "0013_critical_action_claims": Effect.void,
+  });
+
+  const journalAt = (path: string) =>
+    withSql(path, (sql) =>
+      Effect.map(journalOf(sql), (rows) =>
+        rows.map((row) => `${String(row.migration_id)}_${row.name}`),
+      ),
+    );
+
+  test("a goal-loop-shaped hunt database is refused by name, and left exactly as it was", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, goalLoopLoader))._tag).toBe("Success");
+    const before = await journalAt(path);
+    const tablesBefore = await withSql(path, tablesOf);
+
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(migrate.pipe(Effect.provide(sqliteLayer(path)))),
+      ),
+    );
+
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
+      expect(error).toBeInstanceOf(DatabaseError);
+      expect(error.operation).toBe("migrate");
+      // One sentence: the file, the first foreign entry, and what to do.
+      expect(error.reason).toContain(path);
+      expect(error.reason).toContain("0004_goal_loop_goals (and 2 more)");
+      expect(error.reason).toContain("fresh data folder");
+    }
+    // Nothing of this chain's ran: no `0004_import_session_process_gone` in the journal,
+    // and no table changed.
+    expect(await journalAt(path)).toEqual(before);
+    expect(await withSql(path, tablesOf)).toEqual(tablesBefore);
+  });
+
+  test("an id above the newest this chain has is refused too, though every lower entry is ours", async () => {
+    const path = newDatabasePath();
+    await withSql(path, () => migrate);
+    const ahead = SqliteMigrator.fromRecord({
+      ...MIGRATIONS,
+      "0099_from_a_later_build": Effect.void,
+    });
+    expect((await runChain(path, ahead))._tag).toBe("Success");
+    const outcome = await runChain(path, migrationLoader);
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      expect((outcome.failure as DatabaseError).reason).toContain(
+        "0099_from_a_later_build",
+      );
+    }
+  });
+
+  test("a database merely behind this chain is migrated forward, not refused", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => Number(key.slice(0, 4)) < 3),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(before)))._tag,
+    ).toBe("Success");
+    const outcome = await runChain(path, migrationLoader);
+    expect(outcome._tag).toBe("Success");
+    expect(await journalAt(path)).toEqual(
+      HUNT_CHAIN.map(([id, name]) => `${String(id)}_${name}`),
+    );
+  });
+
+  test("a control database with a foreign entry is refused by name", async () => {
+    const path = newDatabasePath();
+    const foreign = SqliteMigrator.fromRecord({
+      ...CONTROL_MIGRATIONS,
+      "0002_from_another_build": Effect.void,
+    });
+    expect((await runChain(path, foreign))._tag).toBe("Success");
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(migrateControl.pipe(Effect.provide(sqliteLayer(path)))),
+      ),
+    );
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      expect(outcome.failure.reason).toContain(path);
+      expect(outcome.failure.reason).toContain("0002_from_another_build");
+      expect(outcome.failure.reason).toContain("0001_control_baseline");
     }
   });
 });
