@@ -7,7 +7,14 @@
  * does with what the SDK says, and what it asks the SDK for.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,6 +38,8 @@ import {
 } from "./claudeCodeClient";
 import { InstanceId } from "./identity";
 import { readLearnedModelNames } from "./learnedModelNames";
+import { workerHistorySdk } from "./claudeHistory";
+import { liveClaudeCodeSdk } from "./claudeCodeClient";
 
 interface Script {
   readonly messages?: readonly SDKMessage[];
@@ -667,6 +676,100 @@ describe("an aliasing provider's model spellings", () => {
     );
     expect(usage.model).toBe("sonnet");
     expect(usage.window).toBe(200_000);
+  });
+});
+
+describe("an instance's session whose prompts are all bit's tagged messages (goal port P2, b383679)", () => {
+  /*
+   * Every message bit sends begins with `<bit_message kind="…">`, and the Agent SDK's
+   * `firstPrompt` skips a user message that looks like a tag (`sdk-firstprompt-skips-
+   * tagged-messages`). On a `configDir` instance the history is read by the worker, in a
+   * child started on the instance's folder (`claudeHistory.ts`), so the transcript check
+   * that keeps such a session resumable has to go through it too. Real worker, real SDK, a
+   * transcript laid out as the CLI lays it out under a throwaway config folder.
+   */
+  const SESSION = "00000000-0000-4000-8000-0000000000b3";
+  const scratch = mkdtempSync(join(tmpdir(), "bit-tagged-resume-"));
+  const configDir = join(scratch, "config");
+  const project = join(configDir, "projects", "-tmp-ws");
+  mkdirSync(project, { recursive: true });
+  const entry = (
+    uuid: string,
+    parent: string | null,
+    type: "user" | "assistant",
+    content: unknown,
+  ) =>
+    JSON.stringify({
+      parentUuid: parent,
+      isSidechain: false,
+      type,
+      message:
+        type === "user"
+          ? { role: "user", content }
+          : {
+              model: "glm-5.3-flash",
+              id: `msg_${uuid.slice(-4)}`,
+              type: "message",
+              role: "assistant",
+              content,
+              stop_reason: "end_turn",
+            },
+      uuid,
+      timestamp: "2026-11-20T09:00:00.000Z",
+      cwd: "/tmp/ws",
+      sessionId: SESSION,
+      version: "2.1.310",
+    });
+  writeFileSync(
+    join(project, `${SESSION}.jsonl`),
+    [
+      entry(
+        "00000000-0000-4000-9000-0000000000b1",
+        null,
+        "user",
+        '<bit_message kind="importer.opening">\nrules\n\nTHE OPERATOR\'S MESSAGE FOLLOWS.\n</bit_message>\n\nimport acme',
+      ),
+      entry(
+        "00000000-0000-4000-9000-0000000000b2",
+        "00000000-0000-4000-9000-0000000000b1",
+        "assistant",
+        [{ type: "text", text: "Imported." }],
+      ),
+      entry(
+        "00000000-0000-4000-9000-0000000000b3",
+        "00000000-0000-4000-9000-0000000000b2",
+        "user",
+        '<bit_message kind="importer.resume">\nthe server restarted\n</bit_message>',
+      ),
+      // The CLI's own tail entry, as it writes one after each prompt: what makes the SDK
+      // report the session at all (`summary` falls back to it) while `firstPrompt` stays
+      // absent.
+      JSON.stringify({
+        type: "last-prompt",
+        lastPrompt: '<bit_message kind="importer.resume">',
+        leafUuid: "00000000-0000-4000-9000-0000000000b3",
+        sessionId: SESSION,
+      }),
+    ].join("\n") + "\n",
+  );
+
+  test("the SDK itself reads no first prompt in it, through the instance's worker", async () => {
+    const info = await workerHistorySdk(liveClaudeCodeSdk, {
+      configDir,
+    }).sessionInfo(SESSION, {});
+    expect(info).toBeDefined();
+    expect(info?.firstPrompt).toBeUndefined();
+  });
+
+  test("and the instance still calls it resumable, in the folder it ran in", async () => {
+    try {
+      const answer = await withHarness({ ...ZAI, configDir }, (harness) =>
+        harness.sessionContinuation(SESSION),
+      );
+      expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
 
