@@ -23,7 +23,14 @@ import { ImporterConversationView } from "@bit/contracts";
 import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 
+import { attachmentReader, withAttachmentLines } from "../harness/attachments";
 import { HarnessTransportError } from "../harness/errors";
+import {
+  PiTranscriptError,
+  parsePiSession,
+  piMessageEntries,
+} from "../harness/piTranscript";
+import { uploadsFolderIn } from "../upload/uploads";
 import { PI_DRIVER } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
@@ -405,6 +412,92 @@ describe("the operator's words, with this server's framing taken off", () => {
       messages: [entry({ type: "user", text: merged })],
     });
     expect(bodies(view)).toEqual(["first ask\nsecond ask"]);
+    expect(view.note).toContain("Your messages are shown as you wrote them");
+  });
+
+  test("a Pi session's entries, read from its file, are split by the tag too (goal port P2, H14)", async () => {
+    // Pi stores what bit sent as the user message's text, attachment lines included, and
+    // the replay reads it back through the driver's own reader (`piTranscript.ts`): the
+    // tag has to survive that, and the operator's words come back without bit's framing
+    // or the lines.
+    const uploads = uploadsFolderIn(importDirectory(TARGET, IMPORT));
+    const opener = withAttachmentLines(
+      assembleImporterPrompt({
+        targetName: "Acme Corp",
+        links: [],
+        message: "first ask",
+      }),
+      [
+        {
+          kind: "file",
+          name: "policy.pdf",
+          path: `${uploads}/policy.pdf`,
+          mediaType: "application/pdf",
+        },
+      ],
+      uploads,
+    );
+    const resume = assembleImporterResumePrompt({ message: "second ask" });
+    const line = (id: string, parent: string | null, message: unknown) =>
+      JSON.stringify({
+        type: "message",
+        id,
+        parentId: parent,
+        timestamp: "2026-11-20T10:00:01.000Z",
+        message,
+      });
+    const text = [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: SESSION,
+        timestamp: "2026-11-20T10:00:00.000Z",
+        cwd: importDirectory(TARGET, IMPORT),
+      }),
+      line("e1", null, {
+        role: "user",
+        content: [{ type: "text", text: opener }],
+        timestamp: 1,
+      }),
+      line("e2", "e1", {
+        role: "assistant",
+        content: [{ type: "text", text: "first answer" }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6-luna",
+        stopReason: "stop",
+        timestamp: 2,
+      }),
+      line("e3", "e2", { role: "user", content: resume, timestamp: 3 }),
+    ].join("\n");
+    const file = parsePiSession(text, "pi.jsonl");
+    if (file instanceof PiTranscriptError) throw file;
+    const piEntries = piMessageEntries(file, {
+      reader: attachmentReader({ uploadsFolder: uploads }),
+      steerIds: () => undefined,
+    });
+    // Bit's framing is still in the entries Pi's reader hands on: the split is the replay's.
+    expect(
+      piEntries[0]?.text.startsWith('<bit_message kind="importer.opening">'),
+    ).toBe(true);
+    const view = await read({
+      resolver: HarnessResolver.fromEntries([
+        {
+          instance: { ...STUB_INSTANCE, driver: PI_DRIVER },
+          harness: stubHarness({
+            messages: () => Effect.succeed(piEntries),
+            sessionStatus: () =>
+              Effect.die(
+                "the replay must not ask how a session's last turn ended",
+              ),
+          }),
+        },
+      ]),
+    });
+    expect(bodies(view)).toEqual(["first ask", "first answer", "second ask"]);
+    expect(view.items[0]?.attachments?.map((each) => each.name)).toEqual([
+      "policy.pdf",
+    ]);
     expect(view.note).toContain("Your messages are shown as you wrote them");
   });
 
