@@ -435,6 +435,33 @@ describe("the operator's words, with this server's framing taken off", () => {
     expect(bit?.body).not.toContain("<bit_message");
   });
 
+  test("a restart's continuation that opened a fresh session replays as bit's note, not as the opener's framing or the operator's words (goal port P4, L2)", async () => {
+    const note = continuationMessage({ kind: "importer", importId: IMPORT });
+    const view = await read({
+      messages: [
+        entry({
+          type: "user",
+          text: assembleImporterPrompt({
+            targetName: "Acme Corp",
+            links: [],
+            message: note,
+            earlierPages: ["https://example.com/scope"],
+            fromBit: true,
+          }),
+        }),
+        entry({ text: "carrying on" }),
+      ],
+    });
+    expect(view.items.map((item) => item.kind)).toEqual([
+      "turn.other",
+      "turn.reply",
+    ]);
+    const bit = view.items[0];
+    expect(bit?.headline).toBe("bit");
+    expect(bit?.body?.startsWith("[bit] This server restarted")).toBe(true);
+    expect(bit?.body).not.toContain("continues an earlier session");
+  });
+
   test("two tagged follow-ups Claude Code merged into one entry are both trimmed (L9)", async () => {
     const framing = [{ kind: "text" as const, text: "Cite every page." }];
     const merged = [

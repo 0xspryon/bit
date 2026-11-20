@@ -51,6 +51,11 @@ export interface ImporterPromptInput {
    * non-empty.
    */
   readonly earlierPages?: readonly string[] | undefined;
+  /**
+   * `message` is bit's own (a restart's continuation into a session that could not be
+   * resumed), so it goes inside bit's tag rather than after it as the operator's words.
+   */
+  readonly fromBit?: boolean | undefined;
 }
 
 const DATA_RULE = {

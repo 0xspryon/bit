@@ -3519,6 +3519,36 @@ describe("a reopen that resumes", () => {
     await restarted.dispose();
   });
 
+  test("a restart continuation into a session the harness swept opens a fresh one, and its note is bit's, inside the opener's tag (goal port P4, L2)", async () => {
+    const { built, runtime, started } = await importWith([PAGE_GOOD], {
+      links: [PAGE_GOOD],
+    });
+    if (started._tag !== "started") throw new Error("the import did not start");
+    // `holds` left empty: nothing to resume.
+    await runtime.dispose();
+
+    const restarted = ManagedRuntime.make(built.layer);
+    const message = continuationMessage({
+      kind: "importer",
+      importId: started.importId,
+    });
+    const continued = await sendTo(restarted, started.importId, message, true);
+    expect(continued._tag).toBe("Success");
+    if (continued._tag !== "Success") return;
+    await built.script.done;
+    expect(continued.success.conversation).toBe("opened");
+
+    const prompt = built.script.prompts.at(-1) ?? "";
+    // Nothing after the tag: the note is not the operator's words.
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    const split = splitBitMessage(prompt);
+    expect(split?.kind).toBe("importer.opening");
+    expect(split?.framing.endsWith(message)).toBe(true);
+    // The opener's rules are still there: a fresh session has not read them.
+    expect(prompt).toContain(SCOPE_IMPORT_DATA_NOT_INSTRUCTIONS);
+    await restarted.dispose();
+  });
+
   test("a session the harness resolves somewhere this server does not gate is not resumed", async () => {
     const { built, runtime, started } = await importWith([PAGE_GOOD], {
       links: [PAGE_GOOD],

@@ -521,10 +521,18 @@ export const attemptContinuationNote = (input: {
  * (`assembleImporterResumePrompt`, `assembleGoalResumePrompt`) says the authority part, so
  * this says the rest.
  */
+/**
+ * The first words of every {@link continuationMessage}. A replay finds bit's note by them
+ * where the note had to open a fresh session and so sits below an opener's framing, which
+ * is otherwise drawn as the opener (goal port P4, L2). A test holds the two together.
+ */
+export const CONTINUATION_FIRST_LINE =
+  "[bit] This server restarted while you were working";
+
 export const continuationMessage = (subject: ContinuationSubject): string =>
   subject.kind === "importer"
     ? [
-        `[bit] This server restarted while you were working, so your last turn was cut off`,
+        `${CONTINUATION_FIRST_LINE}, so your last turn was cut off`,
         `part-way through. Nothing you were in the middle of finished.`,
         ``,
         `Carry on from where you were. Call read_scope first: everything you recorded before`,
@@ -533,7 +541,7 @@ export const continuationMessage = (subject: ContinuationSubject): string =>
         `repeating the work.`,
       ].join("\n")
     : [
-        `[bit] This server restarted while you were working, so your last turn was cut off`,
+        `${CONTINUATION_FIRST_LINE}, so your last turn was cut off`,
         `part-way through. Nothing you were in the middle of finished.`,
         ``,
         `Tell the operator briefly where this goal stands and what the restart interrupted,`,

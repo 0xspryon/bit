@@ -380,15 +380,38 @@ export const importerOpeningMessage = (
   template: PromptTemplate,
   input: ImporterPromptInput,
 ): string =>
-  wrapBitMessage({
-    kind: "importer.opening",
-    framing: render(
+  openingWith(
+    "importer.opening",
+    render(
       template,
       momentSpec(IMPORTER_DEFINITION_ID, "opening"),
       importerOpeningValues(input),
     ),
-    operatorMessage: input.message,
-  });
+    input.message,
+    input.fromBit === true ? "bit" : "operator",
+  );
+
+/**
+ * An opening's tag, with the message after it as the operator's words — or, when the
+ * message is **bit's own** (a restart's continuation that had to open a fresh session,
+ * because the earlier one could not be resumed), that note inside the tag below the framing,
+ * neutralised, so a replay draws it as bit's and never as the operator's (goal port P4, L2).
+ */
+const openingWith = (
+  kind: BitMessageKind,
+  framing: string,
+  message: string | undefined,
+  from: "operator" | "bit",
+): string =>
+  from === "bit" && message !== undefined
+    ? wrapBitMessage({
+        kind,
+        framing:
+          framing === ""
+            ? neutraliseTag(message)
+            : `${framing}\n\n${neutraliseTag(message)}`,
+      })
+    : wrapBitMessage({ kind, framing, operatorMessage: message });
 
 /** A later message into an importer session: its framing, if any, then the operator's words. */
 export const importerFollowUpMessage = (
@@ -436,20 +459,25 @@ export const importerResumeMessage = (
       });
 };
 
-/** The goal agent's opening, with the operator's first message after the tag. */
+/**
+ * The goal agent's opening, with the operator's first message after the tag — or bit's own
+ * note inside it, as {@link importerOpeningMessage} does.
+ */
 export const goalOpeningMessage = (
   template: PromptTemplate,
   input: GoalOpeningInput & { readonly message: string },
+  from: "operator" | "bit" = "operator",
 ): string =>
-  wrapBitMessage({
-    kind: "goal-agent.opening",
-    framing: render(
+  openingWith(
+    "goal-agent.opening",
+    render(
       template,
       momentSpec(GOAL_AGENT_DEFINITION_ID, "opening"),
       goalOpeningValues(input),
     ),
-    operatorMessage: input.message,
-  });
+    input.message,
+    from,
+  );
 
 /**
  * The first message into a goal session this process resumed: the resume text, then the

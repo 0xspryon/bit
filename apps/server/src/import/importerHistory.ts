@@ -89,6 +89,7 @@ import { operatorWordsOf, type ImporterPromptInput } from "@bit/prompts";
  */
 export const BIT_MARKER = "bit";
 import { agentById, type AgentDefinition } from "../agent/registry";
+import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 import {
   SESSION_NOT_FOUND_TAG,
   type AgentHarness,
@@ -681,6 +682,18 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
   const trimmed = fetched.success.map((entry, index) => {
     const message = split[index];
     if (message === undefined) return entry;
+    // A restart's continuation that had to open a fresh session sits inside the opener's
+    // tag, below its framing: bit's note, from its first line on (goal port P4, L2).
+    const note =
+      message.words === undefined
+        ? message.framing.indexOf(CONTINUATION_FIRST_LINE)
+        : -1;
+    if (note >= 0)
+      return {
+        ...entry,
+        text: message.framing.slice(note),
+        marker: BIT_MARKER,
+      };
     // An opener started from links alone carries no words of the operator's: its framing
     // is shown, untagged, as it was before the tag existed.
     if (

@@ -1311,6 +1311,9 @@ export class ScopeImporter extends Context.Service<
                     links,
                     message: request.message,
                     earlierPages: carried.added,
+                    // A continuation that could not resume the session opens a fresh
+                    // one: the note is still bit's, inside the tag (goal port P4, L2).
+                    fromBit: request.messageFromBit,
                   }),
             // Pinned to the entry, so every later message is framed by the agent that
             // opened it.

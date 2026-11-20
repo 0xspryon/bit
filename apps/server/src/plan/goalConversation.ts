@@ -970,12 +970,18 @@ const make = Effect.fnUntraced(function* () {
            */
           openingPrompt: () =>
             resume === undefined
-              ? goalOpeningMessage(texts.success.opening, {
-                  goalId: input.goalId,
-                  targetName,
-                  objective: goal.title,
-                  message: input.text,
-                })
+              ? goalOpeningMessage(
+                  texts.success.opening,
+                  {
+                    goalId: input.goalId,
+                    targetName,
+                    objective: goal.title,
+                    message: input.text,
+                  },
+                  // A continuation whose session could not be resumed still speaks as
+                  // bit, inside the tag (goal port P4, L2).
+                  input.fromBit === true ? "bit" : "operator",
+                )
               : goalResumeMessage(
                   texts.success.resume,
                   input.text,
