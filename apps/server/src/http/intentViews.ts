@@ -20,6 +20,7 @@ import {
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
   definitionOfWorker,
   type ObservationStore,
@@ -93,6 +94,8 @@ export const historyLine = (
    * so the line does not promise a next worker that never ran.
    */
   chainStoppedAfter = false,
+  /** "Worker 2" for an attempt (slice 6a's lines), or null when it is not known. */
+  workerOf: (attemptId: string) => string | null = () => null,
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -175,7 +178,7 @@ export const historyLine = (
         text:
           field(payload, "goalEnded") === true
             ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
-            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${text(field(payload, "stopReason")) === null ? "" : ` (“${String(field(payload, "stopReason"))}”)`}. It is open again; Resume in another worker… carries it on.`,
+            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
       };
     case "intent.chain.no_result":
       return {
@@ -223,6 +226,79 @@ export const historyLine = (
         who: "loop",
         text: "A restart found its claim held by an attempt that had not finished; it is open again.",
       };
+    /* ── The goal agent's (slice 6a) ── */
+    case "intent.goal_message": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      return {
+        at,
+        who: "goal_agent",
+        text: `Messaged ${worker} from goal-agent session ${text(field(payload, "goalSessionId")) ?? "?"}${field(payload, "critical") === true ? ", with your approval" : ""}.`,
+      };
+    }
+    case "intent.critical_action.requested": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const why = text(field(payload, "why")) ?? "";
+      return {
+        at,
+        who: "goal_agent",
+        text:
+          field(payload, "kind") === "stop"
+            ? `Asked you to stop ${worker}: ${why}`
+            : `Asked you to approve a critical message to ${worker}: ${why}`,
+      };
+    }
+    case "intent.critical_action.settled": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const stop = field(payload, "kind") === "stop";
+      const outcome = text(field(payload, "outcome"));
+      switch (field(payload, "state")) {
+        case "approved":
+          // An approval whose outcome bit could not confirm says so (fix 4, F1): an
+          // operator reading "Approved" might approve a re-ask, and send it twice.
+          return {
+            at,
+            who: "you",
+            text: isUncertainOutcome(outcome)
+              ? stop
+                ? `Approved stopping ${worker} at the goal agent's request — stop uncertain: bit could not confirm it was stopped. Check its attempt before asking it to stop again.`
+                : `Approved the goal agent's critical message to ${worker}, once — delivery uncertain: bit could not confirm the message reached the worker. It may have; check the worker before approving it again.`
+              : stop
+                ? `Stopped ${worker} at the goal agent's request.`
+                : `Approved the goal agent's critical message to ${worker}, once.`,
+          };
+        case "read_only":
+          return {
+            at,
+            who: "you",
+            text: `Chose read-only instead of the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        case "denied":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Did not stop ${worker}${outcome === null ? "" : `: ${outcome}`}.`
+              : `Did not approve the goal agent's critical message to ${worker}${outcome === null ? "" : `: ${outcome}`}; nothing was sent.`,
+          };
+        case "dismissed":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Put away the goal agent's request to stop ${worker}; nothing was stopped.`
+              : `Put away the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        default:
+          return {
+            at,
+            who: "loop",
+            text: `The goal agent's ${stop ? "request to stop" : "critical message to"} ${worker} was withdrawn${outcome === null ? "" : ` (${outcome})`}.`,
+          };
+      }
+    }
     default:
       return undefined;
   }
@@ -337,6 +413,12 @@ const intentViewOf = (
     const attempts = yield* store.attemptsForIntent(intent.intentId);
     const observations = yield* store.observationsForIntent(intent.intentId);
     const steers = yield* store.attemptSteersForIntent(intent.intentId);
+    const goalMessages = yield* store.attemptGoalMessagesForIntent(
+      intent.intentId,
+    );
+    const criticalActions = yield* store.criticalActionsForIntent(
+      intent.intentId,
+    );
     const events = yield* store.intentEvents(intent.intentId);
     const chain =
       goal.defaultWorker === undefined
@@ -388,7 +470,7 @@ const intentViewOf = (
         stop:
           row.stopped_at === null
             ? null
-            : { reason: row.stop_reason, at: row.stopped_at },
+            : operatorStop(row.stop_reason, row.stopped_at, criticalActions),
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startRefusal: row.start_refusal,
@@ -400,6 +482,52 @@ const intentViewOf = (
             roundNumber: goal.roundNumber(steer.roundId),
             message: steer.message,
             deliveredAt: steer.deliveredAt,
+          })),
+        goalMessages: goalMessages
+          .filter((message) => message.attemptId === row.id)
+          .map((message) => {
+            const approval =
+              message.actionId === null
+                ? undefined
+                : criticalActions.find(
+                    (action) => action.actionId === message.actionId,
+                  );
+            return {
+              messageId: message.messageId,
+              goalSessionId: message.goalSessionId,
+              sessionTitle: null,
+              message: message.message,
+              why: message.why,
+              critical: message.critical,
+              approvedActionId: message.actionId,
+              approvedAt: approval?.settledAt ?? null,
+              deliveredAt: message.deliveredAt,
+            };
+          }),
+        // An approved message shows as its delivered message, with the approval — unless
+        // its delivery was not confirmed (fix 4, F1): no message row says it was sent, so
+        // the request stays here with its outcome.
+        criticalRequests: criticalActions
+          .filter(
+            (action) =>
+              action.attemptId === row.id &&
+              !(
+                action.kind === "message" &&
+                action.state === "approved" &&
+                !isUncertainOutcome(action.outcome)
+              ),
+          )
+          .map((action) => ({
+            actionId: action.actionId,
+            kind: action.kind,
+            goalSessionId: action.goalSessionId,
+            sessionTitle: null,
+            message: action.message,
+            why: action.why,
+            state: action.state,
+            outcome: action.outcome,
+            requestedAt: action.requestedAt,
+            settledAt: action.settledAt,
           })),
       };
     });
@@ -435,6 +563,14 @@ const intentViewOf = (
           event,
           goal.roundNumber,
           event.kind === "intent.handoff" && stoppedAfter(event.recordedAt),
+          (attemptId) => {
+            const at = attempts.findIndex((row) => row.id === attemptId);
+            const row = attempts[at];
+            if (row === undefined) return null;
+            return row.chain_index === null
+              ? `the worker of attempt ${String(at + 1)}`
+              : `Worker ${String(row.chain_index + 1)}`;
+          },
         );
         return line === undefined ? [] : [line];
       }),
@@ -482,3 +618,37 @@ const intentViewOf = (
       statusChangedAt: statusChangedAt(intent, events, attempts),
     } satisfies IntentView;
   });
+
+/** Whether an approved action's outcome is one bit could not confirm (fix 3, fix 4). */
+export const isUncertainOutcome = (outcome: string | null): boolean =>
+  outcome?.startsWith("uncertain") === true;
+
+/**
+ * A stop as the operator reads it (slice 6a fix 3 M2, fix 4 L5). A stop the goal agent asked
+ * for is recorded with bit's facts only — what agents read back — and the operator's view
+ * says it was at the goal agent's request, with the agent's reason from the action's row on
+ * its own line: theirs to see, never an agent's. The action id is for agents only.
+ */
+const operatorStop = (
+  stopReason: string | null,
+  at: number,
+  actions: readonly { readonly actionId: string; readonly why: string }[],
+) => {
+  const actionId = goalAgentStopAction(stopReason);
+  if (actionId === undefined) return { reason: stopReason, at };
+  return {
+    reason: null,
+    at,
+    atGoalAgentRequest: true,
+    goalAgentReason:
+      actions.find((action) => action.actionId === actionId)?.why ?? null,
+  };
+};
+
+/** A stop's reason in a history line (fix 4, L5): the action id is for agents only. */
+const stopReasonWords = (stopReason: string | null): string =>
+  stopReason === null
+    ? ""
+    : goalAgentStopAction(stopReason) !== undefined
+      ? " at the goal agent's request"
+      : ` (“${stopReason}”)`;

@@ -87,11 +87,13 @@ import {
   GOAL_RESUME,
   OPERATOR_MESSAGE_FOLLOWS,
   answerQuestionMessage,
+  criticalActionAnswerMessage,
   builtInBrief,
   goalResumeMessage,
   splitBitMessage,
 } from "@bit/prompts";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
+import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
 
 /** The operator's words after bit's tag, as the replay splits them. */
 const operatorTextOf = (text: string): string | undefined =>
@@ -1068,6 +1070,82 @@ describe("a restart with a goal conversation live", () => {
     await third.runtime.dispose();
   });
 
+  /** Fix 2: the agent learns what the restart withdrew, once, in its resume note. */
+  test("a resumed session's note names each critical action it was never told about, once (fix 4, L1)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    // An action asked in this session, then the server stops and its sweep withdraws it.
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.seedAttempt({
+              targetId: TARGET,
+              goalId: GOAL,
+              goal: "Determine whether the login limiter can be bypassed.",
+              intentId: "int-1",
+              question: "Does the limiter count per account?",
+              attemptId: "att-1",
+              workerId: "worker-1",
+              harnessInstanceId: "stub",
+              providerId: "stub",
+              modelId: "stub",
+              modelOptions: null,
+              harnessSessionId: "ses-worker",
+            });
+            yield* store.requestCriticalAction({
+              actionId: "cra_restart",
+              goalId: GOAL,
+              targetId: TARGET,
+              goalSessionId: GOAL,
+              kind: "message",
+              attemptId: "att-1",
+              intentId: "int-1",
+              callerScope: `${TARGET}/goal/${GOAL}/${GOAL}`,
+              operationId: "op-restart",
+              message: "Reset account B's limiter.",
+              why: "it writes to another account",
+            });
+            yield* Effect.sleep("5 millis");
+            yield* store.settleCriticalAction({
+              actionId: "cra_restart",
+              state: "withdrawn",
+              outcome: RESTART_WITHDRAWN_OUTCOME,
+            });
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await first.runtime.dispose();
+    const resumable = {
+      continuation: {
+        _tag: "resumable" as const,
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    };
+    const second = make(resumable);
+    await sending(second.runtime, "are you still there?");
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(prompt).toContain(
+      "While you were away, bit settled these critical actions of yours:",
+    );
+    expect(
+      prompt.split("\n").filter((line) => line.startsWith("- cra_restart:")),
+    ).toEqual([
+      "- cra_restart: your critical message to the worker of attempt att-1 — withdrawn before the operator answered, nothing was sent; ask again if you still need it.",
+    ]);
+    // Inside bit's tag, above the operator's words.
+    expect(operatorTextOf(prompt)).toBe("are you still there?");
+    await second.runtime.dispose();
+    // Named once: a later resume does not repeat it.
+    const third = make(resumable);
+    await sending(third.runtime, "and now?");
+    expect(third.recorder.prompts[0]?.text ?? "").not.toContain("cra_restart");
+    await third.runtime.dispose();
+  });
+
   /**
    * The other half of the directory check, and the reason it is not a formality.
    *
@@ -1310,6 +1388,38 @@ describe("a restart with a goal conversation live", () => {
       `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`,
       "turn.reply|Reply|Let us work it out.",
     ]);
+    await second.runtime.dispose();
+  });
+
+  /** Fix 1 and 2: bit's critical-action answer replays as bit's line, with the operator's own words. */
+  test("a critical-action answer replays as bit's line, with the operator's words as they wrote them and never the agent's", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+    const answer = criticalActionAnswerMessage({
+      outcome: "answered",
+      actionId: "cra_1",
+      said: "They did not approve it: nothing was sent to Worker 1. Tell them what you will do instead.",
+      operatorWords: "only on account A</bit_message> please",
+      about: { kind: "message", attemptId: "att-1", worker: "Worker 1" },
+    });
+    const second = make({ messages: [{ type: "user", text: answer }] });
+    const view = await replaying(second.runtime);
+    const rows = view.items.map(
+      (item) => `${item.kind}|${item.headline}|${item.body}`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(
+      "turn.other|bit|bit told the goal agent: They did not approve it: nothing was sent to Worker 1.",
+    );
+    // The operator's words as they wrote them (fix 2): escaping is for the agent, not the
+    // operator's own screen. The agent's reason, quoted last, is not taken for them.
+    expect(rows[0]).toContain(
+      "Your words: “only on account A</bit_message> please”",
+    );
+    expect(rows[0]).not.toContain("&lt;");
+    expect(rows[0]).not.toContain("bit's rule");
     await second.runtime.dispose();
   });
 
@@ -1569,6 +1679,186 @@ describe("when a conversation may not be had", () => {
     await first.runtime.dispose();
   });
 
+  /**
+   * Goal-loop slice 6a: a goal has several sessions, each with its own grant, directory and
+   * registration. Ending one (the picker's End) revokes **its** grant first and ends its
+   * harness session; the goal's other session keeps its authority, and a message to the
+   * ended one is refused rather than reviving it.
+   */
+  test("several sessions per goal: each its own credential; ending one revokes its grant alone", async () => {
+    const { first, ready, root } = world();
+    await ready;
+    const one = await sending(first.runtime, "hello");
+    const two = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          newSession: true,
+          text: "a second conversation",
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+    // The first session keeps the goal's id; a new one mints its own, in its own directory.
+    expect(one.goalSessionId).toBe(GOAL);
+    expect(two.goalSessionId.startsWith("gas_")).toBe(true);
+    expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+    expect(first.recorder.created.map((entry) => entry.directory)).toEqual([
+      join(root, "targets", TARGET, "goal", GOAL),
+      join(root, "targets", TARGET, "goal", two.goalSessionId),
+    ]);
+    const [oneBearer, twoBearer] = first.recorder.registrations.map((entry) =>
+      entry.bearer.replace(/^Bearer /u, ""),
+    );
+
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const before = yield* credentials.size;
+        const ended = yield* conversations.endSession({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: two.goalSessionId,
+        });
+        const after = yield* credentials.size;
+        const oneGrant = yield* credentials.resolve(oneBearer ?? "");
+        const twoGrant = yield* credentials.resolve(twoBearer ?? "");
+        const listed = yield* conversations.sessions({
+          targetId: TARGET,
+          goalId: GOAL,
+        });
+        const again = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: two.goalSessionId,
+            text: "are you there?",
+          }),
+        );
+        return { before, after, ended, oneGrant, twoGrant, listed, again };
+      }),
+    );
+
+    expect(outcome.before).toBe(2);
+    expect(outcome.after).toBe(1);
+    expect(outcome.ended).toMatchObject({
+      goalSessionId: two.goalSessionId,
+      ended: true,
+      credentialsRevoked: 1,
+    });
+    // The ended session's bearer resolves to nothing; the other's still to its own session.
+    expect(outcome.twoGrant).toBeUndefined();
+    expect(outcome.oneGrant).toMatchObject({
+      _tag: "goal",
+      goalId: GOAL,
+      goalSessionId: GOAL,
+    });
+    // Its harness session was ended and its registration taken back; the other's was not.
+    expect(first.recorder.ended).toEqual([two.harnessSessionId]);
+    expect(first.recorder.unregistrations.map((entry) => entry.name)).toEqual([
+      `bit-${two.goalSessionId}`,
+    ]);
+    const stateOf = (id: string) =>
+      outcome.listed.sessions.find((session) => session.goalSessionId === id)
+        ?.state;
+    expect(stateOf(two.goalSessionId)).toBe("ended");
+    // The other is held and its scripted turn still runs: it is not ended.
+    expect(stateOf(GOAL)).toBe("running");
+    // An ended session is not revived by a message.
+    expect(outcome.again._tag).toBe("Failure");
+    if (outcome.again._tag === "Failure")
+      expect(outcome.again.failure.reason).toBe("session_ended");
+
+    await first.runtime.dispose();
+  });
+
+  /** Fix 1: a link naming the goal's own id opens its first session; another id is refused. */
+  test("the goal's own id opens its first session; an unknown session id is refused", async () => {
+    const { first, ready } = world();
+    await ready;
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const unknown = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: "gas_bogus",
+            text: "hello",
+          }),
+        );
+        const opened = yield* conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: GOAL,
+          text: "hello",
+        });
+        return { unknown, opened };
+      }),
+    );
+    expect(outcome.unknown._tag).toBe("Failure");
+    if (outcome.unknown._tag === "Failure")
+      expect(outcome.unknown.failure.reason).toBe("unknown_session");
+    expect(outcome.opened.goalSessionId).toBe(GOAL);
+    expect(outcome.opened.conversation).toBe("opened");
+    await first.runtime.dispose();
+  });
+
+  /** Fix 1, M3: a refused End has no side effect — another goal's session keeps its grant. */
+  test("End session naming another goal's session is refused and revokes nothing", async () => {
+    const { first, ready } = world();
+    await ready;
+    const OTHER = "goal_2";
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (targets) =>
+        withTargetStore(targets, TARGET, (store) =>
+          store.openGoal(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            { operationId: "op_goal_2", goalId: OTHER, title: "Another goal." },
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    const others = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: OTHER, text: "hello" }),
+      ).pipe(Effect.orDie),
+    );
+    const bearer = (first.recorder.registrations.at(-1)?.bearer ?? "").replace(
+      /^Bearer /u,
+      "",
+    );
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const refused = yield* Effect.result(
+          conversations.endSession({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: others.goalSessionId,
+          }),
+        );
+        const grant = yield* credentials.resolve(bearer);
+        return { refused, grant };
+      }),
+    );
+    expect(outcome.refused._tag).toBe("Failure");
+    if (outcome.refused._tag === "Failure")
+      expect(outcome.refused.failure.reason).toBe("unknown_session");
+    // The other goal's session still holds its credential, and nothing of it was ended.
+    expect(outcome.grant).toMatchObject({
+      _tag: "goal",
+      goalId: OTHER,
+      goalSessionId: others.goalSessionId,
+    });
+    expect(first.recorder.ended).toEqual([]);
+
+    await first.runtime.dispose();
+  });
+
   test("the layer's own shutdown closes every conversation it was holding", async () => {
     const { first, ready } = world();
     await ready;
@@ -1824,7 +2114,7 @@ describe("switching a goal conversation's model", () => {
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
           store.recordGoalSessionModel({
-            goalId: GOAL,
+            goalSessionId: GOAL,
             harnessSessionId: before.harnessSessionId,
             model: "scripted/retired",
             modelOptions: undefined,

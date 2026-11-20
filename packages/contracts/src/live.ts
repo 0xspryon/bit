@@ -491,6 +491,11 @@ export const LiveItem = Schema.Struct({
    */
   goalId: Schema.NullOr(Schema.String),
   /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
    * The scope import this item belongs to, when it is part of an importer **conversation**.
    *
    * The fourth sibling, and the importer chat's filter: an importer session is keyed by
@@ -888,6 +893,11 @@ export const LiveUsage = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
   /** When the harness said it, in epoch milliseconds. Not an ordering key. */
   at: EpochMillis,
@@ -916,6 +926,11 @@ export const LiveTurnEnded = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
   at: EpochMillis,
 });
@@ -953,6 +968,11 @@ export const LiveConnection = Schema.Struct({
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),
+  /**
+   * The goal-agent session it belongs to, beside `goalId` (goal-loop slice 6a): a goal
+   * has several, and only this says which chat shows it. Absent or null elsewhere.
+   */
+  goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   importId: Schema.NullOr(Schema.String),
   at: EpochMillis,
 });

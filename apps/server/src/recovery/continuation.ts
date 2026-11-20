@@ -183,7 +183,15 @@ export const ContinuationSubject = Schema.Union([
      */
     importId: Schema.String,
   }),
-  Schema.Struct({ kind: Schema.Literal("goal"), goalId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("goal"),
+    goalId: Schema.String,
+    /**
+     * The goal-agent session cut off mid-turn (slice 6a, goal port P7): a goal has several.
+     * Absent on a row queued before them, whose one session has the goal's own id.
+     */
+    goalSessionId: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type ContinuationSubject = typeof ContinuationSubject.Type;
 
@@ -253,7 +261,10 @@ export const describeSubject = (subject: ContinuationSubject): string => {
     case "attempt":
       return `worker attempt ${subject.attemptId} (intent ${subject.intentId})`;
     case "goal":
-      return `goal conversation ${subject.goalId}`;
+      return subject.goalSessionId === undefined ||
+        subject.goalSessionId === subject.goalId
+        ? `goal conversation ${subject.goalId}`
+        : `goal conversation ${subject.goalId} (session ${subject.goalSessionId})`;
     case "importer":
       return `importer conversation ${subject.importId}`;
   }

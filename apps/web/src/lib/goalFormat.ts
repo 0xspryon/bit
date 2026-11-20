@@ -582,9 +582,76 @@ export const budgetLine = (
  * "Needs your attention", with the number of open planner questions when there are any
  * (A9 H1d; goal-loop slice 4b): "Needs your attention · 2 questions".
  */
+/** A goal-agent session's state, as the picker says it (A9 H2b, goal-loop slice 6a). */
+export const sessionStateLabel = (
+  state: "needs_attention" | "running" | "idle" | "ended",
+): string => {
+  switch (state) {
+    case "needs_attention":
+      return "Needs your attention";
+    case "running":
+      return "Running";
+    case "idle":
+      return "Idle";
+    case "ended":
+      return "Ended";
+  }
+};
+
+/**
+ * When a session was last active, as H2b says it: "today 05:39", "yesterday", or the date.
+ * `now` is a parameter so a test can hold the day still.
+ */
+export const sessionWhen = (at: number, now: number = Date.now()): string => {
+  const then = new Date(at);
+  const today = new Date(now);
+  const day = (date: Date) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day(today) - day(then)) / 86_400_000);
+  if (days === 0)
+    return `today ${then.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  if (days === 1) return "yesterday";
+  return then.toLocaleDateString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+  });
+};
+
+/**
+ * A goal-agent session's name in the picker: its title, or "Session N" by when it was
+ * opened (the oldest is 1), since bit gives sessions no title of its own.
+ */
+export const sessionName = (
+  session: { readonly goalSessionId: string; readonly title: string | null },
+  all: readonly { readonly goalSessionId: string; readonly openedAt: number }[],
+): string => {
+  if (session.title !== null && session.title.trim() !== "")
+    return session.title;
+  const order = [...all].sort((a, b) => a.openedAt - b.openedAt);
+  const at = order.findIndex(
+    (each) => each.goalSessionId === session.goalSessionId,
+  );
+  return at < 0 ? "Session" : `Session ${String(at + 1)}`;
+};
+
 export const attentionLine = (
-  goal: Pick<GoalView, "openPlannerQuestions">,
-): string =>
-  goal.openPlannerQuestions > 0
-    ? `Needs your attention · ${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`
-    : "Needs your attention";
+  goal: Pick<GoalView, "openPlannerQuestions"> &
+    Partial<Pick<GoalView, "pendingCriticalActions">>,
+): string => {
+  const parts = [
+    ...(goal.openPlannerQuestions > 0
+      ? [
+          `${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`,
+        ]
+      : []),
+    // A critical action a goal-agent session asks you to approve (slice 6a).
+    ...((goal.pendingCriticalActions ?? 0) > 0
+      ? [
+          `${String(goal.pendingCriticalActions)} critical ${goal.pendingCriticalActions === 1 ? "action" : "actions"}`,
+        ]
+      : []),
+  ];
+  return parts.length === 0
+    ? "Needs your attention"
+    : `Needs your attention · ${parts.join(" · ")}`;
+};

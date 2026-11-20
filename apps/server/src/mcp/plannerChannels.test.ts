@@ -157,6 +157,7 @@ class Seeded extends Context.Service<
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL,
+        goalSessionId: GOAL,
       });
       return Seeded.of({
         roundToken: Redacted.value(round.token),

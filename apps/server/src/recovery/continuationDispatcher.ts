@@ -126,8 +126,10 @@ export interface ContinuationDecided {
  * - **An import whose authority the operator ended.** `ended_reason: 'operator'` is the one
  *   ending that is final (`0027`), its tools refuse every write, and `ScopeImporter.send`
  *   refuses it — so queueing one would be queueing a refusal.
- * - **A goal that is not `active`.** Its agent's writes would all be refused
- *   (`checkGoalAuthority`), so the turn could only disappoint.
+ * - **A goal-agent session with no turn in flight** (slice 6a, goal port P7): dormant after
+ *   a restart, reopened by the operator's next message. A goal has several sessions; each
+ *   has its own turn mark, and only one cut off mid-turn is continued — the rule above,
+ *   per session. An ended session, or a session of a goal that is not running, is not.
  *
  * Every skip is returned with its sentence rather than dropped, because "why did my session
  * not carry on" is the question this whole slice has to be able to answer.
@@ -338,14 +340,35 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       yield* consumeMark(session.harnessSessionId);
     }
 
-    /* The goal conversations: one per goal, the latest session each, same bound. */
-    const goals = yield* store.goalSessionsForTarget(input.targetId);
+    /*
+     * The goal-agent sessions (slice 6a: several per goal), each on its own mark, same
+     * bound. Those with a turn marked in flight are asked about first, so the bound never
+     * passes over a session cut off mid-turn for idle ones (goal port P7).
+     */
+    const goals = [
+      ...(yield* store.goalSessionsForTarget(input.targetId)),
+    ].sort(
+      (one, other) =>
+        Number(inFlight.has(other.harnessSessionId)) -
+        Number(inFlight.has(one.harnessSessionId)),
+    );
     for (const session of goals.slice(0, CONTINUATION_SESSIONS_ASKED)) {
       looked.add(session.harnessSessionId);
       const subject: ContinuationSubject = {
         kind: "goal",
         goalId: session.goalId,
+        goalSessionId: session.goalSessionId,
       };
+      if (session.endedAt !== null) {
+        yield* consumeMark(session.harnessSessionId);
+        decided.push({
+          subject,
+          harnessSessionId: session.harnessSessionId,
+          outboxId: undefined,
+          detail: `goal-agent session ${session.goalSessionId} was ended, so nothing is continued in it`,
+        });
+        continue;
+      }
       if (session.goalStatus !== "running" && session.goalStatus !== "paused") {
         yield* consumeMark(session.harnessSessionId);
         decided.push({
@@ -387,7 +410,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       }
       yield* queue({
         subject,
-        subjectId: session.goalId,
+        subjectId: session.goalSessionId,
         harnessSessionId: session.harnessSessionId,
         harnessInstanceId: session.harnessInstanceId,
         observed: report.observed,
@@ -398,8 +421,8 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
 
     /*
      * The marks no conversation above accounts for (P4 review 2, L4): a session past
-     * {@link CONTINUATION_SESSIONS_ASKED}, a goal's earlier session that a fresh one has
-     * since replaced, a conversation whose record is gone. Nothing will ever ask about them,
+     * {@link CONTINUATION_SESSIONS_ASKED}, a goal-agent session whose harness session a
+     * fresh one has since replaced, a conversation whose record is gone. Nothing will ever ask about them,
      * so they are cleared here, deliberately, rather than lie in the table for ever — and a
      * conversation that later reopens one of those sessions writes a fresh mark of its own.
      * Only a mark written by the time this pass read them: one a message wrote since is that

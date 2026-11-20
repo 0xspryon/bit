@@ -471,6 +471,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   pinned: false,
   attention: { needed: false, reasons: [] },
   openPlannerQuestions: 0,
+  pendingCriticalActions: 0,
   updatedAt: AT,
   ...over,
 });
@@ -732,6 +733,7 @@ export const goalConversationView = (
 ): GoalConversationView => ({
   targetId: "acme-corp",
   goalId: "goal_1",
+  goalSessionId: null,
   harnessSessionId: null,
   live: false,
   source: "absent",
@@ -750,6 +752,7 @@ export const goalTurnAccepted = (
 ): GoalTurnAccepted => ({
   targetId: "acme-corp",
   goalId: "goal_1",
+  goalSessionId: "goal_1",
   harnessSessionId: "ses_goal_1",
   instanceId: "opencode",
   providerId: "openai",
@@ -1397,8 +1400,37 @@ export class FakeServer implements ServerClient {
     baseUrl: string,
     targetId: string,
     goalId: string,
+    goalSessionId?: string,
   ) => Answer<"goalConversation"> = (_baseUrl, targetId, goalId) =>
     ok(goalConversationView({ targetId, goalId }));
+
+  /** A goal's sessions (slice 6a): none, by default. */
+  onGoalSessions: (
+    ...args: Parameters<ServerClient["goalSessions"]>
+  ) => Answer<"goalSessions"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, sessions: [] });
+
+  /** New session (slice 6a): a fresh session, opened. */
+  onNewGoalSession: (
+    ...args: Parameters<ServerClient["newGoalSession"]>
+  ) => Answer<"newGoalSession"> = (_baseUrl, targetId, goalId) =>
+    ok(goalTurnAccepted({ targetId, goalId, goalSessionId: "gas_new" }));
+
+  /** End session (slice 6a). */
+  onEndGoalSession: (
+    ...args: Parameters<ServerClient["endGoalSession"]>
+  ) => Answer<"endGoalSession"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    goalSessionId,
+  ) =>
+    ok({
+      goalSessionId,
+      ended: true,
+      credentialsRevoked: 1,
+      withdrawnCritical: 0,
+    });
 
   onSendGoalMessage: (
     ...args: Parameters<ServerClient["sendGoalMessage"]>
@@ -1923,6 +1955,7 @@ export class FakeServer implements ServerClient {
     ok({
       targetId,
       goalId,
+      goalSessionId: "gas_answer",
       harnessSessionId: "ses_goal",
       instanceId: "opencode",
       providerId: "openai",
@@ -2160,10 +2193,28 @@ export class FakeServer implements ServerClient {
   rounds = (baseUrl: string) =>
     this.record("rounds", [baseUrl], () => this.onRounds(baseUrl));
 
-  goalConversation = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalConversation", [baseUrl, targetId, goalId], () =>
-      this.onGoalConversation(baseUrl, targetId, goalId),
+  goalConversation = (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId?: string,
+  ) =>
+    this.record(
+      "goalConversation",
+      goalSessionId === undefined
+        ? [baseUrl, targetId, goalId]
+        : [baseUrl, targetId, goalId, goalSessionId],
+      () => this.onGoalConversation(baseUrl, targetId, goalId, goalSessionId),
     );
+
+  goalSessions = (...args: Parameters<ServerClient["goalSessions"]>) =>
+    this.record("goalSessions", args, () => this.onGoalSessions(...args));
+
+  newGoalSession = (...args: Parameters<ServerClient["newGoalSession"]>) =>
+    this.record("newGoalSession", args, () => this.onNewGoalSession(...args));
+
+  endGoalSession = (...args: Parameters<ServerClient["endGoalSession"]>) =>
+    this.record("endGoalSession", args, () => this.onEndGoalSession(...args));
 
   sendGoalMessage = (...args: Parameters<ServerClient["sendGoalMessage"]>) =>
     this.record("sendGoalMessage", args, () => this.onSendGoalMessage(...args));

@@ -105,6 +105,7 @@ import {
   FiberMap,
   Layer,
   Option,
+  PubSub,
   Redacted,
   Semaphore,
   Stream,
@@ -147,6 +148,7 @@ import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
 import {
   attemptSteerMessage,
+  goalAgentWorkerMessage,
   handoffMessage,
   renderScopeBlock,
   summaryRequestMessage,
@@ -157,9 +159,11 @@ import { briefText, workerOpeningText } from "../agent/promptTexts";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
+  AttemptSettlements,
   AttemptSteerRefused,
   type AttemptSteerInput,
   type AttemptSteered,
+  type GoalWorkerMessageInput,
 } from "./steering";
 
 export {
@@ -683,6 +687,15 @@ export class RunSupervisor extends Context.Service<
       input: AttemptSteerInput,
     ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
     /**
+     * A goal-agent session's message into a running attempt of its own goal (goal-loop
+     * slice 6a, `message_worker`): the steer's delivery — preemptive, under the attempt's
+     * lock — then recorded with the session. A critical one arrives here only once the
+     * operator chose Approve once (`plan/criticalActions.ts`).
+     */
+    readonly goalMessage: (
+      input: GoalWorkerMessageInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+    /**
      * The startup half of "the chain survives a restart": every intent whose chain is
      * waiting on a settled attempt is driven on from its stored position. Each target comes
      * with its workspace and the sessions' title.
@@ -796,6 +809,13 @@ export class RunSupervisor extends Context.Service<
           }),
         ),
       steer: (input) =>
+        Effect.fail(
+          new AttemptSteerRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
             reason: "not_running",
@@ -924,6 +944,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const resolver = yield* HarnessResolver;
   const stores = yield* TargetStores;
   const credentials = yield* McpCredentials;
+  /** Where each settled attempt is announced (slice 6a fix 1), when the process has it. */
+  const settlementsHub = yield* Effect.serviceOption(AttemptSettlements);
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
@@ -1978,6 +2000,14 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
             });
             remember(ids.attemptId, settled);
+            // Whoever waits on this attempt running hears it settled (slice 6a fix 1: a
+            // critical action about it is withdrawn at once).
+            if (Option.isSome(settlementsHub))
+              yield* PubSub.publish(settlementsHub.value.published, {
+                targetId: input.targetId,
+                attemptId: ids.attemptId,
+                status: settled.status,
+              });
             if (!started) {
               /*
                * Supervised but never answered as started (fix 3, F1): a refused prompt, or
@@ -3533,6 +3563,117 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   });
 
+  const goalMessage: RunSupervisor["Service"]["goalMessage"] = Effect.fn(
+    "RunSupervisor.goalMessage",
+  )(function* (input) {
+    const held = supervised.get(input.attemptId);
+    if (held === undefined || held.targetId !== input.targetId) {
+      return yield* new AttemptSteerRefused({
+        reason: "not_running",
+        detail: `attempt ${input.attemptId} is not running, so there is nothing to message; nothing was sent or recorded`,
+      });
+    }
+    if (held.goalId !== input.goalId) {
+      return yield* new AttemptSteerRefused({
+        reason: "other_goal",
+        detail: `attempt ${input.attemptId} works another goal's intent; a goal agent messages only its own goal's workers, and nothing was sent or recorded`,
+      });
+    }
+    return yield* held.lock.withPermit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (held.ending) {
+            return yield* new AttemptSteerRefused({
+              reason: "not_running",
+              detail: `attempt ${input.attemptId} is finishing, so the message could not reach it; nothing was sent or recorded`,
+            });
+          }
+          const store = yield* stores.open(input.targetId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new AttemptSteerRefused({
+                  reason: "not_delivered",
+                  detail: `the target's database could not be opened: ${failure.message}`,
+                }),
+            ),
+          );
+          // A retry of a message already delivered answers it again, sends nothing.
+          const before = yield* Effect.result(
+            store.attemptGoalMessageById(input.messageId),
+          );
+          if (before._tag === "Success" && before.success !== undefined) {
+            return {
+              attemptId: input.attemptId,
+              intentId: held.intentId,
+              messageId: input.messageId,
+              deliveredAt: before.success.deliveredAt,
+              delivered: false,
+            } satisfies AttemptSteered;
+          }
+          // Deliver first, preemptively: it lands at the worker's next step boundary.
+          const accepted = yield* Effect.result(
+            held.harness.prompt(
+              held.harnessSessionId,
+              goalAgentWorkerMessage(input.message, input.actionId !== null),
+              {
+                _tag: "steer",
+                urgency: "preemptive",
+                messageId: input.messageId,
+              },
+            ),
+          );
+          if (accepted._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a harness would not take a goal agent's message into a running attempt",
+              { attemptId: input.attemptId, detail: accepted.failure.message },
+            );
+            return yield* new AttemptSteerRefused({
+              reason: "not_delivered",
+              detail: `the harness did not take the message: ${accepted.failure.message}; nothing was recorded`,
+            });
+          }
+          held.steered = true;
+          // Then record: only a message the harness took is on the attempt.
+          const recorded = yield* Effect.result(
+            store.recordAttemptGoalMessage({
+              messageId: input.messageId,
+              attemptId: input.attemptId,
+              intentId: held.intentId,
+              goalId: input.goalId,
+              targetId: input.targetId,
+              goalSessionId: input.goalSessionId,
+              callerScope: input.callerScope,
+              operationId: input.operationId,
+              message: input.message,
+              why: input.why,
+              actionId: input.actionId,
+            }),
+          );
+          if (recorded._tag === "Failure") {
+            yield* Effect.logError(
+              "a goal agent's message reached a worker but could not be recorded",
+              { attemptId: input.attemptId, detail: String(recorded.failure) },
+            );
+          }
+          yield* Effect.logInfo("a goal agent messaged a worker attempt", {
+            attemptId: input.attemptId,
+            goalSessionId: input.goalSessionId,
+            critical: input.actionId !== null,
+            delivered: accepted.success.delivered,
+          });
+          return {
+            attemptId: input.attemptId,
+            intentId: held.intentId,
+            messageId: input.messageId,
+            deliveredAt:
+              recorded._tag === "Success" ? recorded.success : Date.now(),
+            delivered: accepted.success.delivered,
+          } satisfies AttemptSteered;
+        }),
+      ),
+    );
+  });
+
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
     "RunSupervisor.resumeChains",
   )(function* (targets) {
@@ -3656,6 +3797,7 @@ const make = Effect.fnUntraced(function* (options?: {
     stop,
     resume,
     steer,
+    goalMessage,
     resumeChains,
     running: Effect.sync(() =>
       [...supervised.values()].map((held): RunningAttempt => ({

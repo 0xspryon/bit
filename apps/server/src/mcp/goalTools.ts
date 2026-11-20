@@ -60,7 +60,7 @@ import {
   type Observation,
   type OpenQuestion,
 } from "@bit/contracts";
-import { Context, Effect, Layer, Schema, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 
@@ -78,6 +78,7 @@ import {
 } from "../briefing/goalBriefing";
 import { derivedMessageId } from "../harness/messageId";
 import { ObservationStore } from "../persistence/store";
+import { pillText } from "../run/workerChain";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 /*
  * `PlanRefused` from the **contract** rather than from `plan/planSupervisor`, which
@@ -94,6 +95,21 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
  */
 import type { PlanSupervisor, SteerAttempt } from "../plan/planSupervisor";
 import type { RoundOpener } from "../plan/roundOpener";
+import type { GoalCriticalActions } from "../plan/criticalActions";
+import {
+  AttemptSteerRefused,
+  type AttemptSteered,
+  type GoalWorkerMessageInput,
+} from "../run/steering";
+import { HarnessResolver as HarnessResolverTag } from "../harness/resolver";
+import {
+  attemptReads,
+  attemptWire,
+  observationConditions,
+  ReadAttempt,
+  type AttemptWire,
+} from "./attemptReads";
+import { AGENT_REASON_MAX_CHARS, neutraliseTag, oneLine } from "@bit/prompts";
 
 /**
  * The two planning operations the goal agent's tools reach, and nothing else.
@@ -118,6 +134,36 @@ export class GoalPlanning extends Context.Service<
   {
     readonly steer: PlanSupervisor["Service"]["steer"];
     readonly openRound: RoundOpener["Service"]["open"];
+    /**
+     * A message into a running worker of the goal, sent at once (slice 6a): the critical
+     * actions' `messageNow`, which checks the operation id's receipt in both tables (fix 2,
+     * F1) and then sends through the run supervisor. Never reached for a critical message —
+     * that goes to {@link requestCritical} and waits for the operator.
+     */
+    readonly messageWorker: (
+      input: GoalWorkerMessageInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+    /**
+     * A critical action into the session's dock (slice 6a, `plan/criticalActions.ts`). Its
+     * refusal is matched by tag: this file takes no value from `plan/`.
+     */
+    readonly requestCritical: (
+      input: Parameters<GoalCriticalActions["Service"]["request"]>[0],
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<GoalCriticalActions["Service"]["request"]>>,
+      {
+        readonly _tag: "CriticalActionRefused";
+        readonly reason:
+          | "unknown_attempt"
+          | "other_goal"
+          | "not_running"
+          | "session_not_held"
+          | "unavailable"
+          | "conflict"
+          | "ended";
+        readonly detail: string;
+      }
+    >;
   }
 >()("bit/mcp/GoalPlanning") {
   /**
@@ -141,6 +187,19 @@ export class GoalPlanning extends Context.Service<
               "this server has no agent harness, so there is nothing to run a planner round in: either the harness HARNESS names could not be started, or it was switched off with HARNESS=0",
           }),
         ),
+      messageWorker: (input) =>
+        Effect.fail(
+          new AttemptSteerRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      requestCritical: (input) =>
+        Effect.fail({
+          _tag: "CriticalActionRefused",
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+        } as const),
     }),
   );
 }
@@ -221,6 +280,10 @@ export class GoalBriefingCeiling extends Context.Service<
  * - `unknown_question` / `question_not_open` — `answer_planner_question` on a question this
  *   goal does not have, or one already answered (goal-loop slice 4b).
  * - `invalid` — intents named that are not this goal's.
+ * - `unknown_attempt` / `not_yours` — an attempt this target does not hold, or one of
+ *   another goal (slice 6a: `read_attempt`, `message_worker`, `request_worker_stop`).
+ * - `not_running` — the attempt is not running, so there is no worker to message or stop.
+ * - `not_delivered` — the harness did not take the message; nothing was recorded.
  */
 export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
   "GoalToolRefused",
@@ -236,6 +299,10 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "unknown_question",
       "question_not_open",
       "invalid",
+      "unknown_attempt",
+      "not_yours",
+      "not_running",
+      "not_delivered",
     ]),
     detail: Schema.String,
   },
@@ -724,6 +791,152 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── Workers (goal-loop slice 6a) ────────────────────────────────────────────── */
+
+/** The most a message to a worker may hold. */
+export const WORKER_MESSAGE_MAX_CHARS = 4_000;
+
+export const MESSAGE_WORKER_DESCRIPTION = [
+  "Send one message into a RUNNING attempt of this goal: a question for its worker, a",
+  "narrower check, something the operator wants it to look at. It lands at the worker's",
+  "next step and is recorded on the attempt, with your session. Only running attempts of",
+  "this goal can be messaged (list_attempts says which are running).",
+  "",
+  "Set critical: true when what you ask would change data, touch another account than the",
+  "worker's own, or go beyond the intent's conditions, and say why in one line. A",
+  "critical message is NOT sent now: bit asks the operator in their question dock, tagged",
+  "Critical action, and this call answers status 'awaiting_operator'. You are told their",
+  "choice in a message from bit: Approve once sends exactly this message; Read-only",
+  "instead means you must not ask the worker for a write; Deny or their own words means",
+  "nothing was sent. An approval covers this one message only.",
+].join("\n");
+
+export const MessageWorkerArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry sends nothing a second time.",
+  }),
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The running attempt, as list_attempts names it.",
+  }),
+  message: Schema.NonEmptyString.check(
+    Schema.isMaxLength(WORKER_MESSAGE_MAX_CHARS),
+  ).annotate({
+    description: "What the worker should take into account, in full sentences.",
+  }),
+  critical: Schema.Boolean.annotate({
+    description:
+      "true when it would change data, touch another account, or go beyond the intent's conditions: the operator must approve it first.",
+  }),
+  why: Schema.NonEmptyString.check(
+    Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+  ).annotate({
+    description:
+      "One line on why you send it; for a critical message, why it is critical. The operator reads it. Line breaks are joined into one line.",
+  }),
+});
+
+export const MessageWorkerOutcome = Schema.Struct({
+  attempt_id: Schema.String,
+  /** `delivered` — sent and recorded; `awaiting_operator` — a critical message, not sent. */
+  status: Schema.Literals(["delivered", "awaiting_operator"]),
+  /** The critical action waiting on the operator, for a critical message. */
+  action_id: Schema.NullOr(Schema.String),
+  /** False on a retry that sent nothing again. */
+  delivered: Schema.Boolean,
+  /** What happened, in a sentence to pass on. */
+  said: Schema.String,
+});
+
+export const MessageWorker = Tool.make("message_worker", {
+  description: MESSAGE_WORKER_DESCRIPTION,
+  parameters: MessageWorkerArgs,
+  success: MessageWorkerOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+export const REQUEST_WORKER_STOP_DESCRIPTION = [
+  "Ask the operator to stop a RUNNING worker of this goal. You cannot stop one yourself:",
+  "only the operator stops a worker. bit asks them in their question dock, tagged Critical",
+  'action — "Stop Worker N on …? — <your reason>" — and stops it only on their yes,',
+  "recording the reason. This call answers at once that they were asked; you are told",
+  "what they chose in a message from bit. Do not say the worker stopped until then.",
+].join("\n");
+
+export const RequestWorkerStop = Tool.make("request_worker_stop", {
+  description: REQUEST_WORKER_STOP_DESCRIPTION,
+  parameters: Schema.Struct({
+    operation_id: Schema.NonEmptyString.annotate({
+      description:
+        "Stable operation identity. An exact retry asks nothing a second time.",
+    }),
+    attempt_id: Schema.NonEmptyString.annotate({
+      description: "The running attempt, as list_attempts names it.",
+    }),
+    reason: Schema.NonEmptyString.check(
+      Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+    ).annotate({
+      description:
+        "Why it should stop, in one line. The operator reads it. Line breaks are joined into one line.",
+    }),
+  }),
+  success: Schema.Struct({
+    attempt_id: Schema.String,
+    status: Schema.Literal("awaiting_operator"),
+    action_id: Schema.String,
+    said: Schema.String,
+  }),
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** One intent, as `read_graph` gives it. */
+export const GraphIntentWire = Schema.Struct({
+  intent_id: Schema.String,
+  question: Schema.String,
+  status: Schema.String,
+  anchored_to: Schema.Array(Schema.String),
+  addresses_dimension: Schema.NullOr(Schema.String),
+  /** The workers chosen to run it, in order: `definition (harness › model › thinking)`. */
+  chain: Schema.Array(Schema.String),
+  /** The chain's next worker (0-based) while it runs, or null. */
+  chain_next: Schema.NullOr(Schema.Int),
+});
+
+export const GraphObservationWire = Schema.Struct({
+  observation_id: Schema.String,
+  intent_id: Schema.NullOr(Schema.String),
+  tested_claim: Schema.String,
+  outcome: Schema.String,
+  conditions: Schema.String,
+});
+
+export const ReadGraphOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  objective: Schema.String,
+  graph_sequence: Schema.Int,
+  intents: Schema.Array(GraphIntentWire),
+  observations: Schema.Array(GraphObservationWire),
+  attempts: Schema.Array(Schema.Any),
+  /** The size of this answer, held to the goal briefing's ceiling. */
+  size_chars: Schema.Int,
+});
+
+export const ReadGraph = Tool.make("read_graph", {
+  description: [
+    "One read of this goal's graph: its intents (status, anchors, the dimension each",
+    "addresses, its chain of workers), its observations (claim, outcome, conditions) and",
+    "its attempts (status, worker, definition). Read-only. Held to the same ceiling as",
+    "get_goal_briefing: a goal whose graph is over it is refused briefing_too_large, and",
+    "then list_intents, list_observations and list_attempts read it in parts.",
+  ].join("\n"),
+  parameters: Tool.EmptyParams,
+  success: ReadGraphOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /**
  * The goal agent's whole tool surface.
  *
@@ -739,9 +952,13 @@ export const GoalToolkit = roleToolkit("goal", {
   wake_planner: WakePlanner,
   send_planner_note: SendPlannerNote,
   answer_planner_question: AnswerPlannerQuestion,
+  message_worker: MessageWorker,
+  request_worker_stop: RequestWorkerStop,
   get_goal_briefing: GetGoalBriefing,
+  read_graph: ReadGraph,
   list_intents: ListIntents,
   list_attempts: ListAttempts,
+  read_attempt: ReadAttempt,
   list_observations: ListObservations,
   list_open_questions: ListOpenQuestions,
 });
@@ -868,6 +1085,39 @@ const storeDetail = (error: { readonly _tag: string }): string => {
   return "no detail";
 };
 
+/** A worker message's refusal, as one the agent can tell the operator. */
+const steerRefusal = (failure: AttemptSteerRefused): GoalToolRefused =>
+  failure.reason === "other_goal"
+    ? refused("not_yours", failure.detail)
+    : failure.reason === "not_running"
+      ? refused("not_running", failure.detail)
+      : failure.reason === "not_delivered"
+        ? refused("not_delivered", failure.detail)
+        : refused("conflict", failure.detail);
+
+/** A critical action's refusal: nothing was asked. */
+const criticalRefusal = (failure: {
+  readonly reason: string;
+  readonly detail: string;
+}): GoalToolRefused => {
+  switch (failure.reason) {
+    case "unknown_attempt":
+      return refused("unknown_attempt", failure.detail);
+    case "other_goal":
+      return refused("not_yours", failure.detail);
+    case "not_running":
+      return refused("not_running", failure.detail);
+    case "session_not_held":
+      return refused("harness_unavailable", failure.detail);
+    case "conflict":
+      return refused("conflict", failure.detail);
+    case "ended":
+      return refused("goal_ended", failure.detail);
+    default:
+      return refused("unavailable", failure.detail);
+  }
+};
+
 /** Borrows the caller's own target store for one tool call. */
 const onCallersStore = <A>(
   stores: TargetStores["Service"],
@@ -932,6 +1182,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
     // The configured ceiling, read once here rather than per call: it is a constant for the
     // life of the process and the figure `get_goal_briefing` refuses by.
     const briefingCeiling = yield* GoalBriefingCeiling;
+    // `read_attempt`'s transcript, through this graph's resolver when there is one.
+    const resolver = yield* Effect.serviceOption(HarnessResolverTag).pipe(
+      Effect.map(Option.getOrUndefined),
+    );
+    const reads = attemptReads(stores, resolver);
 
     /**
      * One permit per `(caller scope, operation id)`, held for the length of one steer.
@@ -1156,6 +1411,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   urgency,
                   messageId,
                   operationId: input.operation_id,
+                  // A queued steer records the session that sent it (slice 6a).
+                  goalSessionId: caller.goalSessionId,
                 }),
               );
               if (attempt._tag === "Failure") {
@@ -1410,6 +1667,165 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               recovery_disposition: attempt.recovery_disposition,
             })),
           };
+        }),
+
+        /*
+         * `read_attempt` for the goal agent (slice 6a): the 5a reader, scoped by the
+         * credential to this goal's attempts (`mcp/attemptReads.ts`). Its refusals are the
+         * reader's own, which the shared tool declares.
+         */
+        read_attempt: reads.read_attempt,
+
+        /**
+         * `message_worker` (slice 6a). A message not marked critical is delivered now, through
+         * the attempt steer's mechanism, and recorded with this session only once the harness
+         * took it. **A critical one is never delivered here**: it becomes a pending critical
+         * action in this session's dock, and only the operator's Approve once sends it.
+         */
+        message_worker: Effect.fn("message_worker")(function* (input) {
+          const caller = yield* goalCaller();
+          // One line, at the boundary (fix 2, F4): the agent's reason is stored, shown and
+          // quoted back as one line, so it can never open a paragraph of bit's.
+          const why = oneLine(input.why);
+          if (input.critical) {
+            const asked = yield* planning
+              .requestCritical({
+                caller,
+                kind: "message",
+                attemptId: input.attempt_id,
+                message: input.message,
+                why,
+                operationId: input.operation_id,
+              })
+              .pipe(Effect.mapError(criticalRefusal));
+            const settled = asked.action.state !== "pending";
+            return {
+              attempt_id: input.attempt_id,
+              status: "awaiting_operator" as const,
+              action_id: asked.action.actionId,
+              delivered: false,
+              said: settled
+                ? `This critical message (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}. Nothing more was sent.`
+                : `Nothing has been sent yet. The operator is asked in their question dock whether to send this message to ${asked.worker}; you will be told their choice in a message from bit. Do not send it again.`,
+            };
+          }
+          const messageId = derivedMessageId(
+            caller.callerScope,
+            input.operation_id,
+          );
+          const sent = yield* planning
+            .messageWorker({
+              targetId: caller.targetId,
+              goalId: caller.goalId,
+              goalSessionId: caller.goalSessionId,
+              attemptId: input.attempt_id,
+              message: input.message,
+              why,
+              actionId: null,
+              callerScope: caller.callerScope,
+              operationId: input.operation_id,
+              messageId,
+            })
+            .pipe(Effect.mapError(steerRefusal));
+          return {
+            attempt_id: sent.attemptId,
+            status: "delivered" as const,
+            action_id: null,
+            delivered: sent.delivered,
+            said: sent.delivered
+              ? "Delivered: it lands at the worker's next step, and it is recorded on the attempt."
+              : "Already delivered under this operation id; nothing was sent again.",
+          };
+        }),
+
+        /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
+        request_worker_stop: Effect.fn("request_worker_stop")(
+          function* (input) {
+            const caller = yield* goalCaller();
+            const asked = yield* planning
+              .requestCritical({
+                caller,
+                kind: "stop",
+                attemptId: input.attempt_id,
+                message: null,
+                // One line, at the boundary (fix 2, F4).
+                why: oneLine(input.reason),
+                operationId: input.operation_id,
+              })
+              .pipe(Effect.mapError(criticalRefusal));
+            return {
+              attempt_id: input.attempt_id,
+              status: "awaiting_operator" as const,
+              action_id: asked.action.actionId,
+              said:
+                asked.action.state === "pending"
+                  ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
+                  : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
+            };
+          },
+        ),
+
+        /**
+         * `read_graph` (slice 6a): intents, observations and attempts in one read, every
+         * agent-written string neutralised, held to the briefing's ceiling.
+         */
+        read_graph: Effect.fn("read_graph")(function* () {
+          const caller = yield* goalCaller();
+          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
+            Effect.all({
+              goal: store.loadGoal(caller.goalId),
+              intents: store.intentsForGoal(caller.goalId),
+              observations: store.observationsForGoal(caller.goalId),
+              attempts: store.attemptsForGoal(caller.goalId),
+              sequence: store.currentSequence,
+            }),
+          );
+          const numbers = new Map<string, number>();
+          const attempts: AttemptWire[] = read.attempts.map((row) => {
+            const number = (numbers.get(row.intent_id) ?? 0) + 1;
+            numbers.set(row.intent_id, number);
+            return attemptWire(
+              row,
+              number,
+              read.observations.filter(
+                (observation) => observation.provenance.attemptId === row.id,
+              ),
+            );
+          });
+          const answer = {
+            goal_id: caller.goalId,
+            objective: neutraliseTag(read.goal?.title ?? ""),
+            graph_sequence: read.sequence,
+            intents: read.intents.map((intent) => ({
+              intent_id: intent.intentId,
+              question: neutraliseTag(intent.question),
+              status: intent.status,
+              anchored_to: intent.anchoredTo,
+              addresses_dimension: intent.addressesDimension,
+              chain: [...intent.workers, ...intent.suggestedWorkers].map(
+                (worker) => `${worker.definitionId} (${pillText(worker.pill)})`,
+              ),
+              chain_next: intent.chainNext,
+            })),
+            observations: [...read.observations]
+              .sort((left, right) => left.sequence - right.sequence)
+              .map((observation) => ({
+                observation_id: observation.observationId,
+                intent_id: observation.provenance.intentId ?? null,
+                tested_claim: neutraliseTag(observation.testedClaim),
+                outcome: observation.outcome,
+                conditions: neutraliseTag(observationConditions(observation)),
+              })),
+            attempts,
+          };
+          const size = JSON.stringify(answer).length;
+          if (size > briefingCeiling.maxChars) {
+            return yield* refused(
+              "briefing_too_large",
+              `this goal's graph reads as ${String(size)} characters, over this server's ceiling of ${String(briefingCeiling.maxChars)} (GOAL_BRIEFING_MAX_CHARS); read it in parts with list_intents, list_observations and list_attempts`,
+            );
+          }
+          return { ...answer, size_chars: size };
         }),
 
         list_observations: Effect.fn("list_observations")(function* () {

@@ -500,6 +500,8 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
         ? []
         : yield* Effect.forEach(running, reconcileRound);
     yield* abandonQueuedSteers(options.startedBefore);
+    // The critical actions a stopped server left pending are swept by their own service
+    // (`plan/criticalActions.ts`, slice 6a fix 2), under each action's permit and claim.
     return reconciled;
   },
 );

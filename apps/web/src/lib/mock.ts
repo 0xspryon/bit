@@ -68,6 +68,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     pinned: false,
     attention: { needed: false, reasons: [] },
     openPlannerQuestions: 0,
+    pendingCriticalActions: 0,
     updatedAt: 1_700_000_000_000,
   },
   {
@@ -94,6 +95,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     pinned: false,
     attention: { needed: false, reasons: [] },
     openPlannerQuestions: 0,
+    pendingCriticalActions: 0,
     updatedAt: 1_699_500_000_000,
   },
 ];

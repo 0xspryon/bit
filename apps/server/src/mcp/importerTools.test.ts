@@ -172,6 +172,7 @@ class Seeded extends Context.Service<
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL,
+        goalSessionId: GOAL,
       });
 
       // An import that has ended, with a live credential still in hand: what a grant whose

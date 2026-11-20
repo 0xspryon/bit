@@ -65,6 +65,8 @@ import {
   isBitOnlyKind,
   operatorWordsOf,
   type BitMessagePiece,
+  CRITICAL_OPERATOR_WORDS_PREFIX,
+  restoreTag,
 } from "@bit/prompts";
 import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 import type { HarnessResolver } from "../harness/resolver";
@@ -86,6 +88,7 @@ export interface RecordedGoalSession {
 const empty = (input: {
   readonly targetId: string;
   readonly goalId: string;
+  readonly goalSessionId: string | null;
   readonly harnessSessionId: string | null;
   readonly live: boolean;
   readonly source: "pending" | "forgotten" | "none" | "absent";
@@ -94,6 +97,7 @@ const empty = (input: {
 }): GoalConversationView => ({
   targetId: input.targetId,
   goalId: input.goalId,
+  goalSessionId: input.goalSessionId,
   harnessSessionId: input.harnessSessionId,
   live: input.live,
   source: input.source,
@@ -152,6 +156,8 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   readonly resolver: HarnessResolver["Service"] | undefined;
   readonly targetId: string;
   readonly goalId: string;
+  /** The goal-agent session read (slice 6a), or null when the goal has none yet. */
+  readonly goalSessionId: string | null;
   /** The session recorded for this goal, or `undefined` if none ever was. */
   readonly recorded: RecordedGoalSession | undefined;
   /** The session **this process** is holding for this goal, if any. */
@@ -176,7 +182,12 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
 }) {
   const at = Date.now();
   const limit = input.limit ?? GOAL_NARRATION_READ_LIMIT;
-  const base = { targetId: input.targetId, goalId: input.goalId, at };
+  const base = {
+    targetId: input.targetId,
+    goalId: input.goalId,
+    goalSessionId: input.goalSessionId,
+    at,
+  };
 
   if (input.recorded === undefined) {
     return empty({
@@ -297,7 +308,11 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    */
   const { items, blank } = projectReplay({
     entries: trimmed,
-    subject: { _tag: "goal", goalId: input.goalId },
+    subject: {
+      _tag: "goal",
+      goalId: input.goalId,
+      goalSessionId: input.goalSessionId ?? input.goalId,
+    },
     harnessSessionId: sessionId,
     users: "operator",
     fallbackAt: at,
@@ -306,6 +321,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
     return {
       targetId: input.targetId,
       goalId: input.goalId,
+      goalSessionId: input.goalSessionId,
       harnessSessionId: sessionId,
       live,
       // Still `harness`, not `none`: the harness **does** hold this session and did answer
@@ -338,6 +354,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   return {
     targetId: input.targetId,
     goalId: input.goalId,
+    goalSessionId: input.goalSessionId,
     harnessSessionId: sessionId,
     live,
     source: "harness",
@@ -472,7 +489,9 @@ const bitAndOperatorEntries = (
     bitLine(
       piece.messageKind === "answer-question"
         ? answerBriefLine(id === undefined ? undefined : questions?.get(id))
-        : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+        : piece.messageKind === "critical-action-answer"
+          ? criticalAnswerLine(piece.framing)
+          : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -481,4 +500,36 @@ const bitAndOperatorEntries = (
   if (last !== undefined && entry.parts.length > 0)
     out[out.length - 1] = { ...last, parts: entry.parts };
   return out;
+};
+
+/**
+ * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's own
+ * sentence as bit's line — the second line of an answer, or the one line of a withdrawal
+ * (`criticalActionAnswerMessage`) — and the operator's own words, from the line that starts
+ * with their prefix, as they wrote them: the escaping is for the agent's eyes (fix 2).
+ */
+const criticalAnswerLine = (framing: string): string => {
+  const lines = framing.split("\n");
+  const first = lines[0]?.trim() ?? "";
+  if (first.startsWith("Your critical action "))
+    return `bit told the goal agent: ${restoreTag(first)}`;
+  const said = lines[1]?.trim() ?? "";
+  const at = lines.findIndex((line) =>
+    line.startsWith(CRITICAL_OPERATOR_WORDS_PREFIX),
+  );
+  const own =
+    at < 0
+      ? ""
+      : restoreTag(
+          lines
+            .slice(at)
+            .join("\n")
+            .slice(CRITICAL_OPERATOR_WORDS_PREFIX.length)
+            .trim(),
+        );
+  const line =
+    said === ""
+      ? "bit told the goal agent what you chose on its critical action."
+      : `bit told the goal agent: ${restoreTag(said)}`;
+  return own === "" ? line : `${line} Your words: “${own}”`;
 };

@@ -580,6 +580,7 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
             harnessInstanceId: "opencode",
@@ -592,7 +593,7 @@ describe("the conversations a restart interrupted", () => {
     // The attempt has no session (`unbound`), so the goal conversation is the only thing
     // owed a turn.
     expect(outcome.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: GOAL },
+      { kind: "goal", goalId: GOAL, goalSessionId: GOAL },
     ]);
   });
 
@@ -607,6 +608,7 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
             harnessInstanceId: "opencode",
@@ -647,6 +649,7 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal_idle",
             harnessInstanceId: "opencode",
@@ -692,6 +695,7 @@ describe("the conversations a restart interrupted", () => {
           }
           yield* store.recordGoalSession({
             goalId: "goal_busy",
+            goalSessionId: "goal_busy",
             targetId: TARGET,
             harnessSessionId: "ses_busy",
             harnessInstanceId: "opencode",
@@ -699,6 +703,7 @@ describe("the conversations a restart interrupted", () => {
           });
           yield* store.recordGoalSession({
             goalId: "goal_idle",
+            goalSessionId: "goal_idle",
             targetId: TARGET,
             harnessSessionId: "ses_idle",
             harnessInstanceId: "opencode",
@@ -717,7 +722,65 @@ describe("the conversations a restart interrupted", () => {
         }),
     });
     expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: "goal_busy" },
+      { kind: "goal", goalId: "goal_busy", goalSessionId: "goal_busy" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+  });
+
+  /*
+   * Goal port P7 (slice 6a on main): a goal has several goal-agent sessions, each with its
+   * own turn mark. Only the one cut off mid-turn is continued, into that session; an idle
+   * one stays dormant, and an ended one is never reopened, its mark taken away.
+   */
+  test("of one goal's several goal-agent sessions only the one with a turn in flight is continued, into that session (goal port P7)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: {
+        ses_a: "abandoned",
+        ses_b: "abandoned",
+        ses_c: "abandoned",
+      },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* store.openGoal(host, {
+            operationId: "op_goal_many",
+            goalId: "goal_many",
+            title: "Objective goal_many.",
+          });
+          for (const [goalSessionId, harnessSessionId] of [
+            ["goal_many", "ses_a"],
+            ["gas_busy", "ses_b"],
+            ["gas_ended", "ses_c"],
+          ] as const) {
+            yield* store.recordGoalSession({
+              goalId: "goal_many",
+              goalSessionId,
+              targetId: TARGET,
+              harnessSessionId,
+              harnessInstanceId: "opencode",
+              model: "anthropic/claude-sonnet-5",
+            });
+          }
+          yield* inFlight(store, "ses_b");
+          // Ended mid-turn: its mark outlived the end, and is still not continued.
+          yield* inFlight(store, "ses_c");
+          yield* store.endGoalSession("gas_ended", "operator");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_many", goalSessionId: "gas_busy" },
     ]);
     expect(outcome.marks).toEqual([]);
   });
@@ -765,6 +828,7 @@ describe("the conversations a restart interrupted", () => {
           });
           yield* store.recordGoalSession({
             goalId: "goal_swap",
+            goalSessionId: "goal_swap",
             targetId: TARGET,
             harnessSessionId: "ses_old",
             harnessInstanceId: "opencode",
@@ -774,6 +838,7 @@ describe("the conversations a restart interrupted", () => {
           // A fresh session replaced the first one; the first's mark was never settled.
           yield* store.recordGoalSession({
             goalId: "goal_swap",
+            goalSessionId: "goal_swap",
             targetId: TARGET,
             harnessSessionId: "ses_new",
             harnessInstanceId: "opencode",
@@ -808,7 +873,7 @@ describe("the conversations a restart interrupted", () => {
         }),
     });
     expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: "goal_swap" },
+      { kind: "goal", goalId: "goal_swap", goalSessionId: "goal_swap" },
     ]);
     expect(outcome.marks).toEqual([]);
     expect(outcome.late).toEqual(["ses_late"]);
@@ -846,6 +911,7 @@ describe("the conversations a restart interrupted", () => {
           });
           yield* store.recordGoalSession({
             goalId: "goal_bound",
+            goalSessionId: "goal_bound",
             targetId: TARGET,
             harnessSessionId: "ses_new",
             harnessInstanceId: "opencode",
@@ -865,7 +931,7 @@ describe("the conversations a restart interrupted", () => {
         }),
     });
     expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: "goal_bound" },
+      { kind: "goal", goalId: "goal_bound", goalSessionId: "goal_bound" },
     ]);
     expect(outcome.marks).toEqual(["ses_orphan"]);
   });
@@ -910,6 +976,7 @@ describe("the conversations a restart interrupted", () => {
             });
             yield* store.recordGoalSession({
               goalId,
+              goalSessionId: goalId,
               targetId: TARGET,
               harnessSessionId: `ses_goal_${String(at)}`,
               harnessInstanceId: "opencode",
@@ -1120,6 +1187,7 @@ describe("what a continued worker is handed", () => {
           yield* seedAttempt(store, "ats_1");
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal",
             harnessInstanceId: "opencode",

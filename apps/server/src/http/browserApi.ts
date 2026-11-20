@@ -196,6 +196,9 @@ import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
 import { ScopeImporter } from "../import/scopeImporter";
 import { GoalConversations } from "../plan/goalConversation";
+import { GoalCriticalActions } from "../plan/criticalActions";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
+import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor } from "../plan/planSupervisor";
 import { roundNarration } from "../plan/roundNarration";
 import { liveTranscript } from "../run/liveTranscript";
@@ -697,6 +700,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
   },
   intentStatus: goal.intentStatus,
   openPlannerQuestions: goal.openPlannerQuestions,
+  pendingCriticalActions: goal.pendingCriticalActions,
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
@@ -1551,13 +1555,16 @@ const fleetHandlers = HttpApiBuilder.group(
     // second instance built inside the router's memo map would be a second set of sessions
     // whose grants the first one could not close.
     const conversations = yield* GoalConversations;
+    // Critical actions (slice 6a): answered from the goal chat's dock, by question id.
+    const critical = yield* GoalCriticalActions;
     /**
      * Answer's briefs already sent, by target, goal and question (goal port P4 review, low):
-     * the goal-chat session each went into (`undefined` while the send is in flight) and how
-     * many earlier answers the question had then. A second Answer is refused while the
-     * question is still open, nothing was reopened since, and that same session is still the
-     * goal's live conversation — so a double click or a second tab does not deliver the brief
-     * twice. After a restart, a new session or a Reopen, Answer sends it again.
+     * the goal-agent session each opened (`undefined` while the send is in flight) and how
+     * many earlier answers the question had then. Answer opens a new goal-agent session with
+     * the brief (slice 6a); a second Answer is refused while the question is still open,
+     * nothing was reopened since, and the session the first one opened is still held — so a
+     * double click or a second tab does not open two sessions with the same brief. After a
+     * restart, that session's end or a Reopen, Answer opens another.
      */
     const answerBriefs = new Map<
       string,
@@ -2029,17 +2036,60 @@ const fleetHandlers = HttpApiBuilder.group(
        * together are what a browser tab believes it is looking at.
        */
       stopRun: Effect.fn(function* ({ params, payload }) {
-        const stopped = yield* supervisor.stop(
-          params.attemptId,
-          payload?.reason,
-        );
+        /*
+         * Whether the goal agent's stop request, approved by the operator, stopped it first
+         * (slice 6a fix 4, L4): the first stop recorded on an attempt is its stop, so this
+         * one and its reason were not recorded, and the operator is told rather than left
+         * to think their own reason is on the attempt.
+         */
+        const approvedAgentStop = Effect.gen(function* () {
+          const found = yield* withTargetStore(
+            stores,
+            params.targetId,
+            (store) =>
+              Effect.gen(function* () {
+                const attempt = yield* store.loadAttempt(
+                  params.attemptId,
+                  params.targetId,
+                );
+                const actionId = goalAgentStopAction(
+                  attempt?.stop_reason ?? null,
+                );
+                if (attempt === undefined || actionId === undefined)
+                  return undefined;
+                return yield* store.criticalAction(actionId);
+              }),
+          );
+          return found?.settledAt ?? found?.claimedAt ?? undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        const stopped = yield* supervisor
+          .stop(params.attemptId, payload?.reason)
+          .pipe(
+            Effect.catchTag("RunRefused", (refused) =>
+              refused.reason !== "unknown_attempt"
+                ? Effect.fail(refused)
+                : Effect.flatMap(approvedAgentStop, (approvedAt) =>
+                    Effect.fail(
+                      approvedAt === undefined
+                        ? refused
+                        : new RunRefused({
+                            reason: "unknown_attempt",
+                            detail: `This worker was already stopped at the goal agent's request, with your approval at ${new Date(approvedAt).toISOString().slice(11, 16)} UTC. Nothing more was stopped, and your reason was not recorded.`,
+                          }),
+                    ),
+                  ),
+            ),
+          );
         if (stopped.targetId !== "" && stopped.targetId !== params.targetId) {
           return yield* new RunRefused({
             reason: "unknown_attempt",
             detail: `${params.attemptId} is running against target '${stopped.targetId}', not '${params.targetId}'`,
           });
         }
-        return stopped;
+        const approvedAt = yield* approvedAgentStop;
+        return approvedAt === undefined
+          ? stopped
+          : { ...stopped, alreadyStoppedAtGoalAgentRequest: approvedAt };
       }),
 
       /** Every run this process is supervising. See the contract for why it is not scoped. */
@@ -2603,6 +2653,7 @@ const fleetHandlers = HttpApiBuilder.group(
           ...read.goals.map((goal) => ({
             _tag: "goal" as const,
             goalId: goal.goalId,
+            goalSessionId: goal.goalSessionId,
           })),
           ...read.importers.flatMap((session) =>
             session.importIds.map((importId) => ({
@@ -3596,7 +3647,11 @@ const fleetHandlers = HttpApiBuilder.group(
           );
         }
         // Idempotent, never fails, and a goal with no session held here closes nothing.
-        yield* conversations.close(params.goalId);
+        yield* conversations.closeGoal(params.goalId);
+        // Its pending critical actions are withdrawn (slice 6a fix 1) — after its end is
+        // recorded, which refuses any new one (fix 2) — and nothing is sent or stopped for
+        // an ended goal; an answer after it is refused.
+        yield* critical.withdrawForGoal(row.targetId, params.goalId);
         return goalView(ended);
       }),
 
@@ -4190,13 +4245,62 @@ const fleetHandlers = HttpApiBuilder.group(
        * "absent"` is a goal nobody has talked to, which is a different fact from a
        * conversation whose words are gone.
        */
-      goalConversation: Effect.fn(function* ({ params }) {
+      goalConversation: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.replay({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
         });
+      }),
+
+      /** A goal's goal-agent sessions, for the Chat tab's picker (slice 6a, A9 H2b). */
+      goalSessions: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* conversations.sessions({
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
+      }),
+
+      /** New session (A9 H2b): a fresh goal-agent session with this first message. */
+      newGoalSession: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const { draft, uploads } = yield* messageWithFiles(
+          payload,
+          GoalMessageDraft,
+          uploadLimitsOf(config),
+        );
+        return yield* conversations.send({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          newSession: true,
+          text: draft.text,
+          ...(uploads.length === 0 ? {} : { uploads }),
+        });
+      }),
+
+      /** Ends one goal-agent session from the picker (slice 6a). */
+      endGoalSession: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const began = Date.now();
+        const ended = yield* conversations.endSession({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          goalSessionId: params.goalSessionId,
+        });
+        // Its pending critical actions, after its end is recorded (fix 2, F2): each under
+        // its permit, and never one an Approve once or a Stop worker already claimed.
+        const withdrawn = yield* critical.withdrawForSession(
+          row.targetId,
+          params.goalSessionId,
+          began,
+        );
+        return { ...ended, withdrawnCritical: withdrawn };
       }),
 
       /**
@@ -4220,7 +4324,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * nameable here — and a goal this target does not hold is a `404` before a session is
        * opened for it.
        */
-      sendGoalMessage: Effect.fn(function* ({ params, payload }) {
+      sendGoalMessage: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         const { draft, uploads } = yield* messageWithFiles(
@@ -4231,6 +4335,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return yield* conversations.send({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           text: draft.text,
           ...(uploads.length === 0 ? {} : { uploads }),
           ...(draft.urgency === undefined ? {} : { urgency: draft.urgency }),
@@ -4243,34 +4348,58 @@ const fleetHandlers = HttpApiBuilder.group(
        * A goal this target does not hold is a `404` before anything is asked; the rest is
        * {@link GoalConversations.stopTurn}'s.
        */
-      stopGoalTurn: Effect.fn(function* ({ params }) {
+      stopGoalTurn: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.stopTurn({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
         });
       }),
 
-      /** Answers the goal agent's question (goal-loop slice 4b): its dock in the goal chat. */
-      answerGoalQuestion: Effect.fn(function* ({ params, payload }) {
+      /**
+       * Answers the question in the goal chat's dock (goal-loop slice 4b): the agent's own,
+       * or — by its `cra_` id — a critical action of the session (slice 6a), which bit
+       * answers itself and acts on only here.
+       */
+      answerGoalQuestion: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isCriticalActionId(params.questionId)) {
+          return yield* critical.answer({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            actionId: params.questionId,
+            answers: payload.answers,
+          });
+        }
         return yield* conversations.answerQuestion({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           questionId: params.questionId,
           answers: payload.answers,
         });
       }),
 
-      /** Dismisses the goal agent's question: it is told the operator declined. */
-      dismissGoalQuestion: Effect.fn(function* ({ params }) {
+      /** Dismisses the dock's question: nothing of a critical action is sent or stopped. */
+      dismissGoalQuestion: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isCriticalActionId(params.questionId)) {
+          return yield* critical.dismiss({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            actionId: params.questionId,
+          });
+        }
         return yield* conversations.dismissQuestion({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           questionId: params.questionId,
         });
       }),
@@ -4284,10 +4413,9 @@ const fleetHandlers = HttpApiBuilder.group(
 
       /**
        * Answer on a planner question (H1): the "Answer the planner's question" brief, as this
-       * target has it, goes to the goal agent, which records the answer the operator confirms.
-       * V2(slice 6): a goal with several sessions sends it into a NEW goal-agent session, as
-       * the design says; until then it goes into the current conversation, opening one if
-       * none is open. Nothing is recorded as answered here.
+       * target has it, opens a NEW goal-agent session (slice 6a, as the design says), whose
+       * agent records the answer the operator confirms. Its id is in the answer, and the
+       * Chat tab opens on it. Nothing is recorded as answered here.
        */
       answerPlannerQuestion: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
@@ -4330,12 +4458,12 @@ const fleetHandlers = HttpApiBuilder.group(
           sent !== undefined &&
           sent.reopens === reopens &&
           (sent.sessionId === undefined ||
-            conversations.live(params.goalId)?.sessionId === sent.sessionId)
+            conversations.live(sent.sessionId) !== undefined)
         ) {
           return yield* new PlannerQuestionRefused({
             questionId: params.questionId,
             reason: "already_sent",
-            detail: `Answer for planner question #${String(question.number)} was already sent to the goal chat's current conversation, and no answer is recorded yet, so it was not sent again. Carry on in the goal chat.`,
+            detail: `Answer for planner question #${String(question.number)} was already sent to a goal-agent session that is still open, and no answer is recorded yet, so it was not sent again. Carry on in that session of the goal chat.`,
           });
         }
         const claim: {
@@ -4347,6 +4475,8 @@ const fleetHandlers = HttpApiBuilder.group(
           .send({
             targetId: row.targetId,
             goalId: params.goalId,
+            // Answer opens a new goal-agent session with the brief (slice 6a, A9).
+            newSession: true,
             bitMessage: true,
             text: answerQuestionMessage(read.template, {
               questionId: question.questionId,
@@ -4364,7 +4494,7 @@ const fleetHandlers = HttpApiBuilder.group(
               Effect.sync(() => {
                 if (answerBriefs.get(key) !== claim) return;
                 if (exit._tag === "Success") {
-                  claim.sessionId = exit.value.harnessSessionId;
+                  claim.sessionId = exit.value.goalSessionId;
                 } else {
                   answerBriefs.delete(key);
                 }
@@ -4419,12 +4549,13 @@ const fleetHandlers = HttpApiBuilder.group(
        * the pinned harness, the catalogue, the live session, the row — is
        * {@link GoalConversations.switchModel}'s.
        */
-      switchGoalModel: Effect.fn(function* ({ params, payload }) {
+      switchGoalModel: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.switchModel({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           model: payload.model,
           ...(payload.modelOptions === undefined
             ? {}

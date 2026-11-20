@@ -229,6 +229,8 @@ export interface QuestionSubjectIds {
   readonly attemptId: string | null;
   readonly roundId: string | null;
   readonly goalId: string | null;
+  /** Which goal-agent session, beside `goalId` (slice 6a). */
+  readonly goalSessionId?: string | null | undefined;
   readonly importId: string | null;
 }
 
@@ -244,7 +246,14 @@ export const pendingQuestionView = (input: {
   fields: input.question.fields,
   askedAt: input.question.askedAt ?? null,
   answerability: input.answerability,
-  ...input.subject,
+  ...(input.question.tag === undefined ? {} : { tag: input.question.tag }),
+  attemptId: input.subject.attemptId,
+  roundId: input.subject.roundId,
+  goalId: input.subject.goalId,
+  ...(input.subject.goalSessionId === undefined
+    ? {}
+    : { goalSessionId: input.subject.goalSessionId }),
+  importId: input.subject.importId,
 });
 
 /** The id a question read back from a transcript is named by: its tool call. */

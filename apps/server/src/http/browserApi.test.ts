@@ -90,6 +90,7 @@ import type { NarrationDetail } from "../harness/agentHarness";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
+import { GoalCriticalActions } from "../plan/criticalActions";
 import { PlanSupervisor } from "../plan/planSupervisor";
 import {
   AttemptSteerRefused,
@@ -232,6 +233,13 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
           detail: `attempt ${input.attemptId} is not running in this suite`,
         }),
       ),
+    goalMessage: (input) =>
+      Effect.fail(
+        new AttemptSteerRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this suite`,
+        }),
+      ),
     resumeChains: () => Effect.succeed(0),
   }),
 );
@@ -289,7 +297,11 @@ const recordUploads = (
 const conversationsClosed: string[] = [];
 
 /** Every whole message of bit's a route gave a goal's agent (slice 4b's Answer). */
-const bitMessagesSent: { goalId: string; text: string }[] = [];
+const bitMessagesSent: {
+  goalId: string;
+  text: string;
+  newSession: boolean;
+}[] = [];
 
 /**
  * `GoalConversations.unavailable`, with each `close` recorded — and a message of bit's
@@ -303,10 +315,15 @@ const conversationsRecordingClose = Layer.effect(
       send: (input) =>
         input.bitMessage === true
           ? Effect.sync(() => {
-              bitMessagesSent.push({ goalId: input.goalId, text: input.text });
+              bitMessagesSent.push({
+                goalId: input.goalId,
+                text: input.text,
+                newSession: input.newSession === true,
+              });
               return {
                 targetId: input.targetId,
                 goalId: input.goalId,
+                goalSessionId: `gas_test_${input.goalId}`,
                 harnessSessionId: "ses_goal_test",
                 instanceId: "stub",
                 providerId: "stub",
@@ -318,13 +335,19 @@ const conversationsRecordingClose = Layer.effect(
               };
             })
           : base.send(input),
-      // A goal a brief was sent to holds that conversation, as a live one does.
-      live: (goalId) =>
-        bitMessagesSent.some((sent) => sent.goalId === goalId) &&
-        !conversationsClosed.includes(goalId)
-          ? { sessionId: "ses_goal_test", model: "stub/stub" }
-          : base.live(goalId),
-      close: (goalId) =>
+      // A goal-agent session a brief opened is held, as a live one is, until its goal is
+      // closed.
+      live: (goalSessionId) => {
+        const goalId = goalSessionId.startsWith("gas_test_")
+          ? goalSessionId.slice("gas_test_".length)
+          : undefined;
+        return goalId !== undefined &&
+          bitMessagesSent.some((sent) => sent.goalId === goalId) &&
+          !conversationsClosed.includes(goalId)
+          ? { sessionId: "ses_goal_test", model: "stub/stub", goalId }
+          : base.live(goalSessionId);
+      },
+      closeGoal: (goalId) =>
         Effect.sync(() => {
           conversationsClosed.push(goalId);
         }),
@@ -396,6 +419,7 @@ const endpoint = Layer.unwrap(
         uploadMaxTotalBytes: SUITE_UPLOAD_MAX_TOTAL_BYTES,
       }).pipe(
         Layer.provide(BrowserSessions.layer),
+        Layer.provide(GoalCriticalActions.unavailable),
         // No harness in this suite, so no import can be started. `unavailable` refuses one
         // by name, which is exactly what a server without a harness answers — and keeps
         // `createTarget` on one code path, since D15 makes a failed import a value rather
@@ -1129,6 +1153,7 @@ describe("a workspace that would contain the target's own fleet directory", () =
             workspaceRoot: ownWorkspaceRoot,
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(ownPassword)),
+            Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
             Layer.provide(ownFleet),
@@ -4192,6 +4217,7 @@ describe("what a goal refusal is allowed to claim", () => {
     attemptCount: 0,
     observationCount: 0,
     openPlannerQuestions: 0,
+    pendingCriticalActions: 0,
     intentStatus: {
       proposed: 0,
       open: 0,
@@ -5311,6 +5337,7 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     );
     expect(goal.body).toMatchObject({
       openPlannerQuestions: 1,
+      pendingCriticalActions: 0,
       attention: { needed: true, reasons: ["planner_questions"] },
     });
   });
@@ -5327,6 +5354,8 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     expect(answered.status).toBe(202);
     const sent = bitMessagesSent.slice(before);
     expect(sent.map((each) => each.goalId)).toEqual([goalId]);
+    // Into a new goal-agent session (slice 6a).
+    expect(sent[0]?.newSession).toBe(true);
     const text = sent[0]?.text ?? "";
     expect(text.startsWith('<bit_message kind="answer-question">')).toBe(true);
     expect(text).toContain("Is acct_7731 a test account?");
@@ -5340,7 +5369,7 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     );
   });
 
-  test("a second Answer into the same live conversation is refused, not delivered twice; after a Reopen the brief goes again and quotes the earlier answer (goal port P4 review, lows)", async () => {
+  test("a second Answer while the session the first opened is held is refused, not delivered twice; after a Reopen the brief goes again and quotes the earlier answer (goal port P4 review, lows)", async () => {
     const { goalId, questionId } = await seeded();
     const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`;
     const before = bitMessagesSent.length;
@@ -5886,6 +5915,7 @@ describe("a live connection that has nothing to say", () => {
             // not the heartbeat ever fired — which is the one thing being measured.
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(password)),
+            Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
             Layer.provide(ownFleet),
@@ -7481,9 +7511,17 @@ describe("a target's agent sessions", () => {
       );
       database.run(
         `INSERT INTO goal_sessions (
-           goal_id, target_id, harness_session_id, harness_instance_id, opened_at
-         ) VALUES (?, ?, ?, 'claude-code', ?)`,
-        [`goal_${tag}`, targetId, `ses_goal_${tag}`, base + 20],
+           id, goal_id, target_id, harness_session_id, harness_instance_id, opened_at,
+           last_active_at
+         ) VALUES (?, ?, ?, ?, 'claude-code', ?, ?)`,
+        [
+          `goal_${tag}`,
+          `goal_${tag}`,
+          targetId,
+          `ses_goal_${tag}`,
+          base + 20,
+          base + 20,
+        ],
       );
       database.run(
         `INSERT INTO intents (id, goal_id, target_id, question, created_at)

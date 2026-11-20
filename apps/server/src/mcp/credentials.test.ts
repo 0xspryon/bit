@@ -50,6 +50,7 @@ const GOAL: GoalBinding = {
   _tag: "goal",
   targetId: "target-1",
   goalId: "goal-1",
+  goalSessionId: "goal-1",
 };
 
 /** One registry, in one scope, against the real clock. */
@@ -92,7 +93,8 @@ describe("what a credential is minted from", () => {
 
     expect(outcome.attempt.grant.callerScope).toBe("target-1/att_1");
     expect(outcome.round.grant.callerScope).toBe("target-1/round/rnd_1");
-    expect(outcome.goal.grant.callerScope).toBe("target-1/goal/goal-1");
+    // The session after the goal (slice 6a): a goal has several, each its own scope.
+    expect(outcome.goal.grant.callerScope).toBe("target-1/goal/goal-1/goal-1");
   });
 
   test("no two kinds of binding produce the same scope", async () => {
@@ -112,6 +114,7 @@ describe("what a credential is minted from", () => {
         _tag: "goal",
         targetId,
         goalId: identifier.newGoalId(),
+        goalSessionId: identifier.newGoalId(),
       }),
       operatorScope(targetId),
     ]);
@@ -161,7 +164,7 @@ describe("what a credential is minted from", () => {
     });
     expect(outcome.goal).toEqual({
       ...GOAL,
-      callerScope: "target-1/goal/goal-1",
+      callerScope: "target-1/goal/goal-1/goal-1",
     });
     expect(outcome.attempt).not.toHaveProperty("issuedAt");
     expect(outcome.goal).not.toHaveProperty("expiresAt");

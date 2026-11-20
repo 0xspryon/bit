@@ -6472,7 +6472,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       // read the note as one.
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,
@@ -6588,7 +6588,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       ]);
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,
@@ -6707,7 +6707,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       ]);
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,

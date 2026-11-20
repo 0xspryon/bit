@@ -40,6 +40,8 @@ describe("goalGlance", () => {
             resumedFrom: null,
             startRefusal: null,
             steers: [],
+            goalMessages: [],
+            criticalRequests: [],
           },
         ],
       }),

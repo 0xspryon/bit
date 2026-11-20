@@ -153,6 +153,7 @@ class GoalCredential extends Context.Service<
         _tag: "goal",
         targetId: "target-1",
         goalId: "goal-1",
+        goalSessionId: "goal-1",
       }),
     ),
   );

@@ -47,6 +47,18 @@
  * record the disposition that explains what it concluded. The two authorities are revoked
  * by the two things that own them.
  *
+ * ## Several sessions per goal (goal-loop slice 6a)
+ *
+ * A goal has several goal-agent sessions at once, each with its own harness session,
+ * credential, MCP registration and directory (`targets/<t>/goal/<sessionId>/`). The registry
+ * is keyed by the **goal-agent session id**, not the goal: switching sessions in the picker
+ * ends nothing, and ending one (`endSession`) revokes that one's credential alone. The one
+ * session a goal had before migration `0011` keeps the goal's id as its session id, so its
+ * directory and caller scope are unchanged. After a restart every session is dormant: the
+ * next message to it reopens it (a resume when the harness still holds it, else a fresh
+ * session that says so). A message naming no session goes to the goal's most recently
+ * active open session, or opens the first.
+ *
  * ## No idle timeout, and that is a decision rather than an omission
  *
  * The brief offers `GOAL_SESSION_IDLE_TIMEOUT_MS` "if you need one". Nothing here needs
@@ -61,6 +73,10 @@
 import {
   ConversationModelRefused,
   GoalConversationRefused,
+  GoalSessionRefused,
+  type GoalSessionEnded,
+  type GoalSessionsView,
+  type GoalSessionView,
   type ConversationModelDraft,
   type ConversationModelSwitched,
   type ConversationStopRefused,
@@ -75,7 +91,7 @@ import {
   goalIsOpen,
   questionAnswersProblem,
 } from "@bit/contracts";
-import { Context, Effect, Layer, type Duration } from "effect";
+import { Context, Effect, Layer, Semaphore, type Duration } from "effect";
 
 import type { AgentHarness, HarnessFailure } from "../harness/agentHarness";
 import type { QuestionNotPending } from "../harness/errors";
@@ -83,6 +99,7 @@ import { pendingQuestionView } from "../harness/questions";
 import {
   makeLiveAgentSessions,
   type LiveAgentSession,
+  type LiveStatus,
 } from "../harness/liveAgentSessions";
 import {
   resolveSessionModelOptions,
@@ -104,6 +121,7 @@ import {
   type SessionReopen,
 } from "../harness/sessionReopen";
 import { FleetStore, isRoleDirectoryId } from "../persistence/fleet";
+import type { StoredGoalSession } from "../persistence/goalSessionStore";
 import { McpCredentials } from "../mcp/credentials";
 import { TargetStores } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
@@ -111,6 +129,8 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
+import { newGoalSessionId } from "../persistence/identifier";
+import { cameOf, criticalActionQuestion } from "./criticalQuestion";
 import { definitionText } from "../agent/promptTexts";
 import { conversationTurnMarks } from "../conversation/turnMarks";
 import { goalConversationNarration } from "./goalNarration";
@@ -130,6 +150,8 @@ import { uploadsFolderIn, type ReadUpload } from "../upload/uploads";
 type LiveConversation = LiveAgentSession<{
   readonly providerId: string;
   readonly modelId: string;
+  /** The goal the session belongs to: the registry's id is the goal-agent session's. */
+  readonly goalId: string;
 }>;
 
 /** No question of this goal's agent is waiting: answered, dismissed, withdrawn, or let go. */
@@ -245,6 +267,13 @@ export class GoalConversations extends Context.Service<
     readonly send: (input: {
       readonly targetId: string;
       readonly goalId: string;
+      /**
+       * The goal-agent session the message is for (slice 6a). Absent: the goal's most
+       * recently active open session, or a new one when it has none.
+       */
+      readonly goalSessionId?: string | undefined;
+      /** New session (A9 H2b): open a fresh session with this first message. */
+      readonly newSession?: boolean | undefined;
       /** The operator's words, trimmed by the payload decoder and otherwise untouched. */
       readonly text: string;
       /**
@@ -276,6 +305,7 @@ export class GoalConversations extends Context.Service<
     readonly answerQuestion: (input: {
       readonly targetId: string;
       readonly goalId: string;
+      readonly goalSessionId?: string | undefined;
       readonly questionId: string;
       readonly answers: QuestionAnswers;
     }) => Effect.Effect<QuestionSettled, QuestionRefused>;
@@ -283,6 +313,7 @@ export class GoalConversations extends Context.Service<
     readonly dismissQuestion: (input: {
       readonly targetId: string;
       readonly goalId: string;
+      readonly goalSessionId?: string | undefined;
       readonly questionId: string;
     }) => Effect.Effect<QuestionSettled, QuestionRefused>;
     /**
@@ -294,6 +325,8 @@ export class GoalConversations extends Context.Service<
     readonly replay: (input: {
       readonly targetId: string;
       readonly goalId: string;
+      /** Absent: the goal's most recently active session. */
+      readonly goalSessionId?: string | undefined;
       readonly limit?: number | undefined;
       readonly fetchTimeout?: Duration.Input | undefined;
     }) => Effect.Effect<GoalConversationView>;
@@ -305,9 +338,42 @@ export class GoalConversations extends Context.Service<
      * harness, and it is the one place a goal conversation's model is known — `goal_sessions`
      * does not record it. An entry still being opened is reported: it holds a credential.
      */
-    readonly live: (
-      goalId: string,
-    ) => { readonly sessionId: string; readonly model: string } | undefined;
+    readonly live: (goalSessionId: string) =>
+      | {
+          readonly sessionId: string;
+          readonly model: string;
+          readonly goalId: string;
+        }
+      | undefined;
+    /** Every session this process holds for one goal (slice 6a), in no order. */
+    readonly liveForGoal: (goalId: string) => readonly {
+      readonly goalSessionId: string;
+      readonly sessionId: string;
+      readonly model: string;
+    }[];
+    /** Whether a held session's turn is running, from the registry. */
+    readonly status: (goalSessionId: string) => Effect.Effect<LiveStatus>;
+    /**
+     * A goal's goal-agent sessions for the picker (slice 6a, A9 H2b), most recently active
+     * first, each with its state. Never fails: a store that cannot be read lists none.
+     */
+    readonly sessions: (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+    }) => Effect.Effect<GoalSessionsView>;
+    /**
+     * Ends one goal-agent session (the picker's End session): its grant is revoked first,
+     * the row records `operator`, its pending critical actions are withdrawn (nothing of them
+     * is sent), and its turn is cut and its harness session ended. Its transcript stays the
+     * harness's. Ending one never touches the goal's other sessions.
+     */
+    readonly endSession: (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly goalSessionId: string;
+    }) => Effect.Effect<GoalSessionEnded, GoalSessionRefused>;
+    /** Closes every session this process holds for one goal (the goal ended). */
+    readonly closeGoal: (goalId: string) => Effect.Effect<void>;
     /**
      * Gives up on one goal's conversation: interrupts its narration, closes its scope and
      * revokes its credential. Idempotent, and safe for a goal with no live conversation.
@@ -317,7 +383,7 @@ export class GoalConversations extends Context.Service<
      * because "the authority ends when something closes it" is a claim a test has to be
      * able to make.
      */
-    readonly close: (goalId: string) => Effect.Effect<void>;
+    readonly close: (goalSessionId: string) => Effect.Effect<void>;
     /**
      * Stops the turn running in one goal's conversation, and keeps the conversation (A6 F5).
      *
@@ -329,6 +395,7 @@ export class GoalConversations extends Context.Service<
     readonly stopTurn: (input: {
       readonly targetId: string;
       readonly goalId: string;
+      readonly goalSessionId?: string | undefined;
     }) => Effect.Effect<ConversationStopped, ConversationStopRefused>;
     /**
      * Moves one goal's conversation onto another model of its harness, or other options of
@@ -347,6 +414,7 @@ export class GoalConversations extends Context.Service<
       input: {
         readonly targetId: string;
         readonly goalId: string;
+        readonly goalSessionId?: string | undefined;
       } & ConversationModelDraft,
     ) => Effect.Effect<ConversationModelSwitched, ConversationModelRefused>;
   }
@@ -393,12 +461,19 @@ export class GoalConversations extends Context.Service<
             }),
           ),
         replay: (input) =>
-          recordedSession(stores, input.targetId, input.goalId).pipe(
+          recordedSession(
+            stores,
+            input.targetId,
+            input.goalId,
+            input.goalSessionId,
+          ).pipe(
             Effect.flatMap((recorded) =>
               goalConversationNarration({
                 resolver: undefined,
                 targetId: input.targetId,
                 goalId: input.goalId,
+                goalSessionId:
+                  recorded?.goalSessionId ?? input.goalSessionId ?? null,
                 recorded,
                 liveSessionId: undefined,
                 ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -406,6 +481,20 @@ export class GoalConversations extends Context.Service<
             ),
           ),
         live: () => undefined,
+        liveForGoal: () => [],
+        status: () => Effect.succeed({ _tag: "not_live" } as const),
+        sessions: (input) => listSessions(stores, input, () => undefined),
+        endSession: (input) =>
+          endRecorded(stores, input).pipe(
+            Effect.map((ended) => ({
+              goalSessionId: input.goalSessionId,
+              ended: ended.ended,
+              credentialsRevoked: 0,
+              // The critical-action service withdraws them, after this (fix 2).
+              withdrawnCritical: 0,
+            })),
+          ),
+        closeGoal: () => Effect.void,
         close: () => Effect.void,
         answerQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
         dismissQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
@@ -444,9 +533,16 @@ const recordedSession = (
   stores: TargetStores["Service"],
   targetId: string,
   goalId: string,
+  goalSessionId?: string | undefined,
 ) =>
   stores.open(targetId).pipe(
-    Effect.flatMap((store) => store.goalSession(goalId)),
+    Effect.flatMap((store) =>
+      goalSessionId === undefined
+        ? store.goalSession(goalId)
+        : Effect.map(store.goalSessionById(goalSessionId), (row) =>
+            row === undefined || row.goalId !== goalId ? undefined : row,
+          ),
+    ),
     Effect.scoped,
     Effect.catchCause((cause) =>
       Effect.andThen(
@@ -456,6 +552,116 @@ const recordedSession = (
         ),
         Effect.succeed(undefined),
       ),
+    ),
+  );
+
+/** One session row as the picker shows it, with what only this process knows. */
+const sessionView = (
+  row: StoredGoalSession,
+  goalOpen: boolean,
+  held: { readonly running: boolean; readonly waiting: boolean } | undefined,
+  pendingCritical: number,
+): GoalSessionView => ({
+  goalSessionId: row.goalSessionId,
+  goalId: row.goalId,
+  title: null,
+  state:
+    row.endedAt !== null || !goalOpen
+      ? "ended"
+      : pendingCritical > 0 || held?.waiting === true
+        ? "needs_attention"
+        : held?.running === true
+          ? "running"
+          : "idle",
+  live: held !== undefined,
+  harnessSessionId: row.harnessSessionId,
+  harnessInstanceId: row.harnessInstanceId,
+  model: row.model,
+  openedAt: row.openedAt,
+  lastActiveAt: row.lastActiveAt,
+  endedAt: row.endedAt ?? null,
+  pendingCritical,
+});
+
+/**
+ * A goal's sessions for the picker. `held` says, for a session this process holds, whether
+ * its turn runs and whether its agent waits on a question.
+ */
+const listSessions = (
+  stores: TargetStores["Service"],
+  input: { readonly targetId: string; readonly goalId: string },
+  held: (
+    goalSessionId: string,
+  ) =>
+    | Effect.Effect<{ readonly running: boolean; readonly waiting: boolean }>
+    | undefined,
+): Effect.Effect<GoalSessionsView> =>
+  stores.open(input.targetId).pipe(
+    Effect.flatMap((store) =>
+      Effect.all({
+        goal: store.loadGoal(input.goalId),
+        rows: store.goalSessionsForGoal(input.goalId),
+        pending: store.pendingCriticalActions({ goalId: input.goalId }),
+      }),
+    ),
+    Effect.scoped,
+    Effect.flatMap(({ goal, rows, pending }) =>
+      Effect.forEach(rows, (row) =>
+        Effect.gen(function* () {
+          const status = held(row.goalSessionId);
+          const state = status === undefined ? undefined : yield* status;
+          return sessionView(
+            row,
+            goal !== undefined && goalIsOpen(goal.status),
+            state,
+            pending.filter(
+              (action) => action.goalSessionId === row.goalSessionId,
+            ).length,
+          );
+        }),
+      ),
+    ),
+    Effect.map((sessions) => ({ goalId: input.goalId, sessions })),
+    Effect.catchCause((cause) =>
+      Effect.as(
+        Effect.logWarning("a goal's sessions could not be read", {
+          goalId: input.goalId,
+          cause,
+        }),
+        { goalId: input.goalId, sessions: [] },
+      ),
+    ),
+  );
+
+/** Records a session's end in the store: answers whether this ended it. */
+const endRecorded = (
+  stores: TargetStores["Service"],
+  input: {
+    readonly targetId: string;
+    readonly goalId: string;
+    readonly goalSessionId: string;
+  },
+): Effect.Effect<{ readonly ended: boolean }, GoalSessionRefused> =>
+  stores.open(input.targetId).pipe(
+    Effect.flatMap((store) =>
+      Effect.gen(function* () {
+        const row = yield* store.goalSessionById(input.goalSessionId);
+        if (row === undefined || row.goalId !== input.goalId)
+          return yield* new GoalSessionRefused({
+            reason: "unknown_session",
+            detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}`,
+          });
+        return yield* store.endGoalSession(input.goalSessionId, "operator");
+      }),
+    ),
+    Effect.scoped,
+    Effect.mapError((failure) =>
+      failure._tag === "GoalSessionRefused"
+        ? failure
+        : new GoalSessionRefused({
+            reason: "store_unavailable",
+            detail: `the session's end could not be recorded: ${failure.message}`,
+          }),
     ),
   );
 
@@ -492,21 +698,25 @@ const make = Effect.fnUntraced(function* () {
       issue: (input) =>
         credentials.issueWithoutExpiry({
           // A goal agent, said rather than implied: the registry takes a tagged binding,
-          // and only a goal binding may be issued without a clock expiry.
+          // and only a goal binding may be issued without a clock expiry. One grant per
+          // goal-agent session (slice 6a): the registry's id is the session's.
           _tag: "goal",
           targetId: input.targetId,
-          goalId: input.id,
+          goalId: input.meta.goalId,
+          goalSessionId: input.id,
         }),
-      revokeStray: credentials.revokeGoal,
-      // What a restart reads to tell a chat cut off mid-turn from an idle one (M2).
+      // This session's grants only: ending one session leaves the goal's others theirs.
+      revokeStray: credentials.revokeGoalSession,
+      // What a restart reads to tell a session cut off mid-turn from an idle one (P4 fix
+      // 1, M2): every goal-agent session of a goal has its own mark (goal port P7).
       turns: conversationTurnMarks(stores, "goal conversation"),
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",
         strayCredential:
           "a goal credential outlived its session's scope and had to be revoked explicitly; the scope that acquired it should have done that",
-        closed: "a goal conversation was closed",
-        idKey: "goalId",
+        closed: "a goal-agent session was closed",
+        idKey: "goalSessionId",
       },
     },
   );
@@ -524,6 +734,14 @@ const make = Effect.fnUntraced(function* () {
    * `refused` so the next message opens a fresh one. The scope importer's conversation
    * delivers through the same call, which is why it is there rather than here.
    */
+  /** Marks a session active now, for the picker's order. A failure only costs the order. */
+  const touch = (targetId: string, goalSessionId: string) =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) => store.touchGoalSession(goalSessionId)),
+      Effect.scoped,
+      Effect.catchCause(() => Effect.void),
+    );
+
   const deliverInto = Effect.fnUntraced(function* (
     entry: LiveConversation,
     text: string,
@@ -539,9 +757,11 @@ const make = Effect.fnUntraced(function* () {
       sessions.deliver(entry, text, urgency, uploads),
     );
     if (accepted._tag === "Failure") return yield* refuse(accepted.failure);
+    yield* touch(entry.targetId, entry.id);
     return {
       targetId: entry.targetId,
-      goalId: entry.id,
+      goalId: entry.meta.goalId,
+      goalSessionId: entry.id,
       harnessSessionId: entry.sessionId,
       instanceId: entry.instanceId,
       providerId: entry.meta.providerId,
@@ -571,6 +791,7 @@ const make = Effect.fnUntraced(function* () {
     readonly harness: AgentHarness["Service"];
     readonly targetId: string;
     readonly goalId: string;
+    readonly goalSessionId: string;
     readonly sessionId: string;
   }) {
     // Block deltas coalesced into partial updates for the live chat, and published
@@ -581,7 +802,11 @@ const make = Effect.fnUntraced(function* () {
         publish: (entry) =>
           narrations.publish({
             targetId: input.targetId,
-            subject: { _tag: "goal", goalId: input.goalId },
+            subject: {
+              _tag: "goal",
+              goalId: input.goalId,
+              goalSessionId: input.goalSessionId,
+            },
             harnessSessionId: input.sessionId,
             entry,
           }),
@@ -616,7 +841,8 @@ const make = Effect.fnUntraced(function* () {
       stores.open(entry.targetId).pipe(
         Effect.flatMap((store) =>
           store.recordGoalSession({
-            goalId: entry.id,
+            goalSessionId: entry.id,
+            goalId: entry.meta.goalId,
             targetId: entry.targetId,
             harnessSessionId: entry.sessionId,
             harnessInstanceId: entry.instanceId,
@@ -665,6 +891,8 @@ const make = Effect.fnUntraced(function* () {
   const goalReopen = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
     readonly goalId: string;
+    /** The session's directory is named after it (slice 6a): `goal/<goalSessionId>/`. */
+    readonly goalSessionId: string;
     readonly session: {
       readonly harnessSessionId: string;
       readonly harnessInstanceId: string | null;
@@ -703,11 +931,11 @@ const make = Effect.fnUntraced(function* () {
       }),
       directoryWords: "goal directories",
     });
-    if (reopen._tag === "resume" && reopen.roleId !== input.goalId) {
+    if (reopen._tag === "resume" && reopen.roleId !== input.goalSessionId) {
       return {
         reopen: {
           _tag: "fresh",
-          detail: `the harness resolves session ${input.session.harnessSessionId} in goal ${reopen.roleId}'s directory rather than in ${input.goalId}'s, and a conversation is only resumed behind its own goal's gate`,
+          detail: `the harness resolves session ${input.session.harnessSessionId} in directory ${reopen.roleId} rather than in goal-agent session ${input.goalSessionId}'s, and a conversation is only resumed behind its own session's gate`,
         } as const satisfies SessionReopen,
         harness: undefined,
       };
@@ -715,7 +943,28 @@ const make = Effect.fnUntraced(function* () {
     return { reopen, harness: resolved.success.harness };
   });
 
-  const send: GoalConversations["Service"]["send"] = Effect.fn(
+  /**
+   * One permit per goal for a message that names no session (slice 6a): it goes to the
+   * goal's most recently active open session, or opens the first — and two such messages at
+   * once must not each open one. The registry's own permit is per session id, and a session
+   * opened for an unnamed message has no id until it is minted here, so the choice and the
+   * open are made under this. Bounded by the goals this process has been sent messages for.
+   */
+  const defaultPermits = new Map<string, Semaphore.Semaphore>();
+  const defaultPermit = (goalId: string): Semaphore.Semaphore => {
+    const held = defaultPermits.get(goalId);
+    if (held !== undefined) return held;
+    const made = Semaphore.makeUnsafe(1);
+    defaultPermits.set(goalId, made);
+    return made;
+  };
+
+  const send: GoalConversations["Service"]["send"] = (input) =>
+    input.goalSessionId !== undefined || input.newSession === true
+      ? sendResolved(input)
+      : defaultPermit(input.goalId).withPermit(sendResolved(input));
+
+  const sendResolved: GoalConversations["Service"]["send"] = Effect.fn(
     "GoalConversations.send",
   )(function* (input) {
     /**
@@ -736,7 +985,7 @@ const make = Effect.fnUntraced(function* () {
         Effect.flatMap((store) =>
           Effect.all({
             goal: store.loadGoal(input.goalId),
-            session: store.goalSession(input.goalId),
+            sessions: store.goalSessionsForGoal(input.goalId),
           }),
         ),
         Effect.scoped,
@@ -767,7 +1016,51 @@ const make = Effect.fnUntraced(function* () {
      * never an instruction to follow. An unpreambled entry falls through to the permit
      * below, which the opener holds until the prompt has been accepted.
      */
-    const existing = sessions.ready(input.goalId);
+    /*
+     * Which of the goal's sessions this message is for (slice 6a): the one named, or —
+     * naming none — the most recently active open one, or a new one. New session always
+     * mints one. A named session that is not this goal's, or that was ended, is refused:
+     * an ended session is not revived.
+     */
+    const named =
+      input.goalSessionId === undefined
+        ? undefined
+        : read.success.sessions.find(
+            (row) => row.goalSessionId === input.goalSessionId,
+          );
+    // The goal's own id names its first session (fix 1): a link to it before anybody has
+    // talked to the goal opens that first session rather than being refused.
+    const firstByName =
+      input.goalSessionId === input.goalId &&
+      read.success.sessions.length === 0;
+    if (
+      input.goalSessionId !== undefined &&
+      named === undefined &&
+      !firstByName
+    ) {
+      return yield* new GoalConversationRefused({
+        reason: "unknown_session",
+        detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}; nothing was sent`,
+      });
+    }
+    if (named !== undefined && named.endedAt !== null) {
+      return yield* new GoalConversationRefused({
+        reason: "session_ended",
+        detail: `goal-agent session ${named.goalSessionId} was ended, so it takes no further message; nothing was sent. Start a new session instead.`,
+      });
+    }
+    const chosenRow =
+      input.newSession === true
+        ? undefined
+        : (named ?? read.success.sessions.find((row) => row.endedAt === null));
+    // A goal's first session is named after the goal — as the one session a goal had
+    // before 0011 is — so its directory is `goal/<goalId>/` as it always was; every later
+    // one mints `gas_…`.
+    const goalSessionId =
+      chosenRow?.goalSessionId ??
+      (read.success.sessions.length === 0 ? input.goalId : newGoalSessionId());
+
+    const existing = sessions.ready(goalSessionId);
     if (existing !== undefined) {
       return yield* deliverInto(
         existing,
@@ -795,8 +1088,8 @@ const make = Effect.fnUntraced(function* () {
      * the operator cannot see. The brief's requirement is that the next message **opens a
      * new session and says so**, and this is both halves of it.
      */
-    const priorUnavailable = read.success.session !== undefined;
-    const priorSession = read.success.session;
+    const priorUnavailable = chosenRow !== undefined;
+    const priorSession = chosenRow;
     /**
      * What the resume decision was, once `prepare` has made it.
      *
@@ -807,12 +1100,14 @@ const make = Effect.fnUntraced(function* () {
      * and a joiner never reaches either.
      */
     let resumed: SessionReopen | undefined = undefined;
+    /** The critical actions the resume note named, marked told once it reached the session. */
+    let namedInResume: readonly string[] = [];
     return yield* sessions.open<
       GoalTurnAccepted,
       GoalConversationRefused,
       never
     >({
-      id: input.goalId,
+      id: goalSessionId,
       joined: (raced) =>
         deliverInto(
           raced,
@@ -852,7 +1147,7 @@ const make = Effect.fnUntraced(function* () {
          */
         const current = yield* Effect.result(
           stores.open(input.targetId).pipe(
-            Effect.flatMap((store) => store.goalSession(input.goalId)),
+            Effect.flatMap((store) => store.goalSessionById(goalSessionId)),
             Effect.scoped,
           ),
         );
@@ -901,6 +1196,13 @@ const make = Effect.fnUntraced(function* () {
           settings._tag === "Success"
             ? settings.success.settings.goalAgent
             : undefined;
+        // Ended while this message waited on the permit: not revived.
+        if (current.success?.endedAt != null) {
+          return yield* new GoalConversationRefused({
+            reason: "session_ended",
+            detail: `goal-agent session ${goalSessionId} was ended, so it takes no further message; nothing was sent. Start a new session instead.`,
+          });
+        }
         const recorded = current.success ?? priorSession;
         const reopen =
           recorded === undefined
@@ -908,6 +1210,7 @@ const make = Effect.fnUntraced(function* () {
             : yield* goalReopen({
                 targetId: input.targetId,
                 goalId: input.goalId,
+                goalSessionId,
                 session: recorded,
               });
         resumed = reopen?.reopen;
@@ -983,6 +1286,38 @@ const make = Effect.fnUntraced(function* () {
           reopen?.reopen._tag === "resume"
             ? reopen.reopen.sessionId
             : undefined;
+        /*
+         * What was settled without this session being told (fix 2 to 4, L1): settled while
+         * it was dormant, or by a server that stopped before bit's answer reached it. Named in
+         * its resume note, one line each, and marked told once the session opened on it, so
+         * each is named once.
+         */
+        const settledByRestart =
+          resume === undefined || recorded === undefined
+            ? []
+            : yield* stores.open(input.targetId).pipe(
+                Effect.flatMap((store) =>
+                  store.criticalActionsUntold(goalSessionId),
+                ),
+                Effect.scoped,
+                Effect.map((rows) =>
+                  rows.flatMap((row) => {
+                    const came = cameOf(row);
+                    return came === undefined
+                      ? []
+                      : [
+                          {
+                            actionId: row.actionId,
+                            kind: row.kind,
+                            attemptId: row.attemptId,
+                            came,
+                          },
+                        ];
+                  }),
+                ),
+                Effect.orElseSucceed(() => []),
+              );
+        namedInResume = settledByRestart.map((action) => action.actionId);
         return {
           targetId: input.targetId,
           harness,
@@ -1001,9 +1336,11 @@ const make = Effect.fnUntraced(function* () {
           // Claude Code is offered `AskUserQuestion` (A7-Q). V2(slice 6): the goal chat's
           // rebuild on the shared shell takes over the dock with the importer's re-check.
           operatorQuestions: true,
+          // One directory per goal-agent session (slice 6a), named after it: the importer's
+          // and a stage's rule, because OpenCode's MCP set is per directory.
           ensureDirectory: fleet.ensureGoalDirectory(
             input.targetId,
-            input.goalId,
+            goalSessionId,
           ),
           // Passed so the containment check can refuse a goal directory inside the
           // engagement folder. `undefined` says this target has no folder.
@@ -1013,6 +1350,7 @@ const make = Effect.fnUntraced(function* () {
               harness,
               targetId: input.targetId,
               goalId: input.goalId,
+              goalSessionId,
               sessionId,
             }),
           /*
@@ -1043,7 +1381,12 @@ const make = Effect.fnUntraced(function* () {
                         targetName,
                         objective: goal.title,
                       })
-                    : goalResumeMessage(texts.success.resume)
+                    : goalResumeMessage(
+                        texts.success.resume,
+                        undefined,
+                        "operator",
+                        settledByRestart,
+                      )
                 }\n\n${input.text}`
               : resume === undefined
                 ? goalOpeningMessage(
@@ -1062,22 +1405,34 @@ const make = Effect.fnUntraced(function* () {
                     texts.success.resume,
                     input.text,
                     input.fromBit === true ? "bit" : "operator",
+                    settledByRestart,
                   ),
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,
+            goalId: input.goalId,
           },
         };
       }),
       opened: (entry) =>
         Effect.gen(function* () {
           const carriedOn = resumed?._tag === "resume";
+          // The resume note reached the session: what it named is told (fix 4, L1).
+          if (namedInResume.length > 0)
+            yield* stores.open(input.targetId).pipe(
+              Effect.flatMap((store) =>
+                store.markCriticalActionsTold(namedInResume),
+              ),
+              Effect.scoped,
+              Effect.ignore,
+            );
           yield* Effect.logInfo(
             carriedOn
               ? "a goal conversation was resumed"
               : "a goal conversation was opened",
             {
               goalId: input.goalId,
+              goalSessionId,
               targetId: input.targetId,
               sessionId: entry.sessionId,
               instanceId: entry.instanceId,
@@ -1088,6 +1443,7 @@ const make = Effect.fnUntraced(function* () {
           return {
             targetId: input.targetId,
             goalId: input.goalId,
+            goalSessionId,
             harnessSessionId: entry.sessionId,
             instanceId: entry.instanceId,
             providerId: entry.meta.providerId,
@@ -1101,8 +1457,10 @@ const make = Effect.fnUntraced(function* () {
             note: carriedOn
               ? `The server process that opened this conversation is no longer running, so the authority behind it was gone — but the conversation itself was not: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
               : priorUnavailable
-                ? `This goal had a conversation on session ${read.success.session?.harnessSessionId ?? "an earlier session"}, which this server process no longer holds — a restart ends an authority period, because the agent's credential lives only in memory — and the conversation itself could not be carried on either: ${resumed?.detail ?? "the harness was not asked"}. A new conversation has been opened and the agent in it has not read any of the previous one.`
-                : "This is the first message on this goal, so a conversation was opened for it: the agent has the goal's objective and its own tools, and has not read anything else yet.",
+                ? `This session was on harness session ${chosenRow?.harnessSessionId ?? "an earlier session"}, which this server process no longer holds — a restart ends an authority period, because the agent's credential lives only in memory — and the harness no longer holds its earlier context either: ${resumed?.detail ?? "the harness was not asked"}. The session carries on in a new harness session, and the agent in it has not read anything above.`
+                : read.success.sessions.length === 0
+                  ? "This is the first message on this goal, so a conversation was opened for it: the agent has the goal's objective and its own tools, and has not read anything else yet."
+                  : "A new session was opened for this goal: the agent has the goal's objective and its own tools, and has not read this goal's other sessions.",
             acceptedAt: Date.now(),
             ...(entry.openedWith.length === 0
               ? {}
@@ -1112,6 +1470,74 @@ const make = Effect.fnUntraced(function* () {
     });
   });
 
+  /**
+   * The session a request names, or — naming none — the goal's most recently active one
+   * (the browser before slice 6a, and the API's default). `undefined`: the goal has none.
+   */
+  const sessionIdFor = (input: {
+    readonly targetId: string;
+    readonly goalId: string;
+    readonly goalSessionId?: string | undefined;
+  }) =>
+    input.goalSessionId !== undefined
+      ? Effect.succeed<string | undefined>(input.goalSessionId)
+      : Effect.map(
+          recordedSession(stores, input.targetId, input.goalId),
+          (row) => row?.goalSessionId,
+        );
+
+  /** A held session of this goal and target, by id. */
+  const heldOf = (input: {
+    readonly targetId: string;
+    readonly goalId: string;
+    readonly goalSessionId: string | undefined;
+  }) => {
+    if (input.goalSessionId === undefined) return undefined;
+    const held = sessions.get(input.goalSessionId);
+    return held === undefined ||
+      held.targetId !== input.targetId ||
+      held.meta.goalId !== input.goalId
+      ? undefined
+      : held;
+  };
+
+  /** The oldest critical action this session waits on, as the dock's question. */
+  const criticalPending = (
+    targetId: string,
+    goalSessionId: string,
+    harnessSessionId: string,
+  ) =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) =>
+        Effect.gen(function* () {
+          const pending = yield* store.pendingCriticalActions({
+            goalSessionId,
+          });
+          // The oldest one nobody claimed (fix 3, M1), as the critical actions' own
+          // `oldestOpen` serves it: a claimed row is being acted on, and no answer to it
+          // would be taken.
+          const action = pending.find((each) => each.claim === null);
+          if (action === undefined) return undefined;
+          const intent = yield* store.intent(action.intentId);
+          const attempts = yield* store.attemptsForIntent(action.intentId);
+          const at = attempts.findIndex((row) => row.id === action.attemptId);
+          const row = attempts[at];
+          return criticalActionQuestion({
+            action,
+            harnessSessionId,
+            intentQuestion: intent?.question ?? "",
+            workerNumber:
+              row === undefined || row.chain_index === null
+                ? null
+                : row.chain_index + 1,
+            attemptNumber: at < 0 ? null : at + 1,
+          });
+        }),
+      ),
+      Effect.scoped,
+      Effect.orElseSucceed(() => undefined),
+    );
+
   const replay: GoalConversations["Service"]["replay"] = Effect.fn(
     "GoalConversations.replay",
   )(function* (input) {
@@ -1119,8 +1545,11 @@ const make = Effect.fnUntraced(function* () {
       stores,
       input.targetId,
       input.goalId,
+      input.goalSessionId,
     );
-    const here = sessions.get(input.goalId);
+    const goalSessionId =
+      recorded?.goalSessionId ?? input.goalSessionId ?? undefined;
+    const here = heldOf({ ...input, goalSessionId });
     /*
      * Where this conversation's files are stored (A6 F9): `uploads/` in the goal's own
      * directory, the only one a goal conversation runs or resumes in (see `reopen`). The
@@ -1131,7 +1560,10 @@ const make = Effect.fnUntraced(function* () {
     try {
       uploadsFolder = uploadsFolderIn(
         here?.directory ??
-          fleet.paths.goalDirectory(input.targetId, input.goalId),
+          fleet.paths.goalDirectory(
+            input.targetId,
+            goalSessionId ?? input.goalId,
+          ),
       );
     } catch {
       uploadsFolder = undefined;
@@ -1148,6 +1580,7 @@ const make = Effect.fnUntraced(function* () {
       resolver,
       targetId: input.targetId,
       goalId: input.goalId,
+      goalSessionId: goalSessionId ?? null,
       recorded,
       liveSessionId: here?.sessionId,
       uploadsFolder,
@@ -1164,8 +1597,15 @@ const make = Effect.fnUntraced(function* () {
     });
     // The question the agent waits on, when this server holds its session (slice 4b). A
     // conversation it does not hold offers none: its request died with the old process.
-    // V2(slice 6): read the transcript's last question as the importer does.
-    if (here === undefined) return view;
+    // V2: read the transcript's last question as the importer does.
+    if (here === undefined || goalSessionId === undefined) return view;
+    // A critical action of this session waits first (slice 6a): it is bit's, in the dock.
+    const critical = yield* criticalPending(
+      input.targetId,
+      goalSessionId,
+      here.sessionId,
+    );
+    if (critical !== undefined) return { ...view, question: critical };
     const pending = yield* Effect.result(
       here.harness.pendingQuestions(here.sessionId),
     );
@@ -1183,6 +1623,7 @@ const make = Effect.fnUntraced(function* () {
                 attemptId: null,
                 roundId: null,
                 goalId: input.goalId,
+                goalSessionId,
                 importId: null,
               },
               answerability: "live",
@@ -1192,9 +1633,11 @@ const make = Effect.fnUntraced(function* () {
 
   const answerQuestion: GoalConversations["Service"]["answerQuestion"] =
     Effect.fn("GoalConversations.answerQuestion")(function* (input) {
-      const held = sessions.get(input.goalId);
-      if (held === undefined || held.targetId !== input.targetId)
-        return yield* notWaiting(input.questionId);
+      const held = heldOf({
+        ...input,
+        goalSessionId: yield* sessionIdFor(input),
+      });
+      if (held === undefined) return yield* notWaiting(input.questionId);
       const asked = yield* held.harness
         .pendingQuestions(held.sessionId)
         .pipe(Effect.mapError(questionRefusal(input.questionId, "answer")));
@@ -1218,9 +1661,11 @@ const make = Effect.fnUntraced(function* () {
 
   const dismissQuestion: GoalConversations["Service"]["dismissQuestion"] =
     Effect.fn("GoalConversations.dismissQuestion")(function* (input) {
-      const held = sessions.get(input.goalId);
-      if (held === undefined || held.targetId !== input.targetId)
-        return yield* notWaiting(input.questionId);
+      const held = heldOf({
+        ...input,
+        goalSessionId: yield* sessionIdFor(input),
+      });
+      if (held === undefined) return yield* notWaiting(input.questionId);
       yield* held.harness
         .dismissQuestion(held.sessionId, input.questionId)
         .pipe(Effect.mapError(questionRefusal(input.questionId, "dismiss")));
@@ -1231,6 +1676,8 @@ const make = Effect.fnUntraced(function* () {
     "GoalConversations.switchModel",
   )(function* (input) {
     const what = `goal ${input.goalId}'s conversation`;
+    // The session named, or the goal's most recently active one (slice 6a).
+    const goalSessionId = (yield* sessionIdFor(input)) ?? input.goalId;
     // Read inside the claim, for the answer and for the uncertain answer's sentence. A
     // holder rather than two `let`s, which narrowing would read as never assigned.
     const decided: {
@@ -1246,13 +1693,13 @@ const make = Effect.fnUntraced(function* () {
       });
     const applied = yield* Effect.result(
       sessions.switchModel({
-        id: input.goalId,
+        id: goalSessionId,
         prepare: Effect.gen(function* () {
           const read = yield* stores.open(input.targetId).pipe(
             Effect.flatMap((store) =>
               Effect.all({
                 goal: store.loadGoal(input.goalId),
-                session: store.goalSession(input.goalId),
+                session: store.goalSessionById(goalSessionId),
               }),
             ),
             Effect.scoped,
@@ -1272,7 +1719,8 @@ const make = Effect.fnUntraced(function* () {
               detail: `goal ${input.goalId} is ${goal.status}, so its conversation takes no further turn and there is no model to switch.`,
             });
           }
-          const session = read.session;
+          const session =
+            read.session?.goalId === input.goalId ? read.session : undefined;
           if (session === undefined || session.harnessInstanceId === null) {
             return yield* new ConversationModelRefused({
               reason: "no_session",
@@ -1301,6 +1749,7 @@ const make = Effect.fnUntraced(function* () {
             meta: () => ({
               providerId: provenance.providerId,
               modelId: provenance.modelId,
+              goalId: input.goalId,
             }),
             record: (entry: LiveConversation | undefined) =>
               changed
@@ -1309,7 +1758,7 @@ const make = Effect.fnUntraced(function* () {
                       // The session the row named when this switch was decided, which under
                       // the permit is the one any live entry was recorded on.
                       store.recordGoalSessionModel({
-                        goalId: input.goalId,
+                        goalSessionId,
                         harnessSessionId: session.harnessSessionId,
                         model: checked.model,
                         modelOptions: checked.options,
@@ -1365,7 +1814,7 @@ const make = Effect.fnUntraced(function* () {
       });
     }
     return modelSwitched({
-      conversationId: input.goalId,
+      conversationId: goalSessionId,
       checked: answer.checked,
       applied: applied.success,
       changed: answer.changed,
@@ -1377,13 +1826,96 @@ const make = Effect.fnUntraced(function* () {
   )(function* (input) {
     // Named as the operator sees it from its own chat, never by its id (A6 U6 review).
     const what = "this conversation";
-    const found = yield* sessions
-      .interrupt(input.goalId)
-      .pipe(Effect.mapError((failure) => turnStopRefusal(failure, what)));
-    // The route has checked the goal is this target's; a live entry of another target
-    // cannot exist under a goal id, which names one goal of one target.
-    return turnStopped({ found, conversationId: input.goalId, what });
+    const goalSessionId = yield* sessionIdFor(input);
+    const held = heldOf({ ...input, goalSessionId });
+    const found =
+      held === undefined
+        ? ({ _tag: "not_live" } as const)
+        : yield* sessions
+            .interrupt(held.id)
+            .pipe(Effect.mapError((failure) => turnStopRefusal(failure, what)));
+    return turnStopped({
+      found,
+      conversationId: goalSessionId ?? input.goalId,
+      what,
+    });
   });
+
+  const sessionsOf: GoalConversations["Service"]["sessions"] = (input) =>
+    listSessions(stores, input, (goalSessionId) => {
+      const held = sessions.get(goalSessionId);
+      if (held === undefined || held.meta.goalId !== input.goalId)
+        return undefined;
+      return Effect.gen(function* () {
+        const status = yield* sessions.status(goalSessionId);
+        const asked = yield* Effect.result(
+          held.harness.pendingQuestions(held.sessionId),
+        );
+        return {
+          running: status._tag === "live" && status.running,
+          waiting: asked._tag === "Success" && asked.success.length > 0,
+        };
+      });
+    });
+
+  const endSession: GoalConversations["Service"]["endSession"] = Effect.fn(
+    "GoalConversations.endSession",
+  )(function* (input) {
+    /*
+     * Ownership before anything else (fix 1, M3): a session that is not this goal's in this
+     * target is refused with no side effect — its grant untouched. Then the authority: this
+     * session's grant is revoked, so no tool call of its lands after the operator ended it.
+     * Then the row, then the session is closed — its turn cut, its MCP registration taken
+     * back and its harness session ended.
+     *
+     * Its pending critical actions are not withdrawn here (fix 2, F2): the caller asks the
+     * critical-action service to, after this, where each withdrawal takes the action's
+     * permit and loses to an Approve once already delivering. The ended row refuses any new
+     * action, so that withdrawal sees every one.
+     */
+    const owned = yield* stores.open(input.targetId).pipe(
+      Effect.flatMap((store) => store.goalSessionById(input.goalSessionId)),
+      Effect.scoped,
+      Effect.mapError(
+        (failure) =>
+          new GoalSessionRefused({
+            reason: "store_unavailable",
+            detail: `the session could not be read (${failure.message}); nothing was ended`,
+          }),
+      ),
+    );
+    if (
+      owned === undefined ||
+      owned.goalId !== input.goalId ||
+      owned.targetId !== input.targetId
+    ) {
+      return yield* new GoalSessionRefused({
+        reason: "unknown_session",
+        detail: `no goal-agent session ${input.goalSessionId} is recorded on goal ${input.goalId}; nothing was ended or revoked`,
+      });
+    }
+    const revoked = yield* credentials.revokeGoalSession(input.goalSessionId);
+    const recorded = yield* endRecorded(stores, input);
+    yield* sessions.close(input.goalSessionId, "operator");
+    yield* Effect.logInfo("a goal-agent session was ended by the operator", {
+      goalId: input.goalId,
+      goalSessionId: input.goalSessionId,
+      revoked,
+    });
+    return {
+      goalSessionId: input.goalSessionId,
+      ended: recorded.ended,
+      credentialsRevoked: revoked,
+      withdrawnCritical: 0,
+    } satisfies GoalSessionEnded;
+  });
+
+  /** The ids this process holds for one goal. */
+  const heldForGoal = (goalId: string) =>
+    sessions.ids().flatMap((id) => {
+      const held = sessions.get(id);
+      return held === undefined || held.meta.goalId !== goalId ? [] : [held];
+    });
 
   return GoalConversations.of({
     send,
@@ -1392,14 +1924,33 @@ const make = Effect.fnUntraced(function* () {
     stopTurn,
     answerQuestion,
     dismissQuestion,
+    sessions: sessionsOf,
+    endSession,
+    status: (goalSessionId) => sessions.status(goalSessionId),
     // The surface's intentional close. The goal surface records no ending of its own (the
     // goal's status is its authority), so the reason reaches nothing yet.
-    close: (goalId) => sessions.close(goalId, "operator"),
-    live: (goalId) => {
-      const held = sessions.get(goalId);
+    close: (goalSessionId) => sessions.close(goalSessionId, "operator"),
+    closeGoal: (goalId) =>
+      Effect.forEach(
+        heldForGoal(goalId),
+        (held) => sessions.close(held.id, "operator"),
+        { discard: true },
+      ),
+    live: (goalSessionId) => {
+      const held = sessions.get(goalSessionId);
       return held === undefined
         ? undefined
-        : { sessionId: held.sessionId, model: held.model };
+        : {
+            sessionId: held.sessionId,
+            model: held.model,
+            goalId: held.meta.goalId,
+          };
     },
+    liveForGoal: (goalId) =>
+      heldForGoal(goalId).map((held) => ({
+        goalSessionId: held.id,
+        sessionId: held.sessionId,
+        model: held.model,
+      })),
   });
 });

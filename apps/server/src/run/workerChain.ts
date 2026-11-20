@@ -139,7 +139,11 @@ const bitKindWords = (kind: string): string =>
         ? "the handoff summary request"
         : kind === "attempt-steer"
           ? "a steer from the main agent, not shown to other workers"
-          : kind;
+          : kind === "goal-agent-message"
+            ? "a message from the goal agent, not shown to other workers"
+            : kind === "critical-action-answer"
+              ? "an answer to a goal agent's critical action"
+              : kind;
 
 /**
  * An attempt's transcript as text for `read_attempt`: each message's words, and each tool

@@ -64,6 +64,10 @@ export const GOAL_ATTENTION_WORDS = "Needs your attention";
 /** What `unionAgentSessions` needs from the four reads and from this process's registries. */
 export interface AgentSessionSources {
   readonly goals: readonly {
+    /** The goal-agent session (slice 6a): a goal has several, each its own row. */
+    readonly goalSessionId?: string | undefined;
+    /** When it was ended from the picker, or null while it is open. */
+    readonly endedAt?: number | null | undefined;
     readonly goalId: string;
     readonly goalName: string;
     readonly harnessSessionId: string;
@@ -80,9 +84,9 @@ export interface AgentSessionSources {
      */
     readonly attention?: { readonly needed: boolean } | undefined;
   }[];
-  /** The goal conversation registry's answer for one goal, or `undefined` when not held. */
+  /** The goal conversation registry's answer for one session, or `undefined` when not held. */
   readonly goalLive: (
-    goalId: string,
+    goalSessionId: string,
   ) => { readonly sessionId: string; readonly model: string } | undefined;
   readonly importers: readonly {
     /** The agent definition the session runs as (`import_sessions.agent_id`). */
@@ -205,16 +209,28 @@ export const unionAgentSessions = (
   const instanceRun = sources.instanceRun ?? (() => true);
 
   const goals = sources.goals.map((goal): AgentSessionRow => {
-    const held = sources.goalLive(goal.goalId);
+    // One row per goal-agent session (slice 6a); a row from before 0011 is keyed by its goal.
+    const goalSessionId = goal.goalSessionId ?? goal.goalId;
+    const held = sources.goalLive(goalSessionId);
+    const endedHere = goal.endedAt !== undefined && goal.endedAt !== null;
     // The registry holds a session; the index names the one the goal's conversation was last
     // opened on. They agree whenever the registry holds anything (opening records the id), and
     // a mismatch would be a held session that is not the indexed one — not live *as listed*.
-    const live = held !== undefined && held.sessionId === goal.harnessSessionId;
-    const doing = newest([activity({ _tag: "goal", goalId: goal.goalId })]);
+    const live =
+      !endedHere &&
+      held !== undefined &&
+      held.sessionId === goal.harnessSessionId;
+    const subjectOf = {
+      _tag: "goal",
+      goalId: goal.goalId,
+      goalSessionId,
+    } as const;
+    const doing = newest([activity(subjectOf)]);
     return {
       definition: definitionLabel(GOAL_AGENT_DEFINITION_ID),
       kind: "goal",
-      key: `goal:${goal.goalId}`,
+      key: `goal:${goalSessionId}`,
+      goalSessionId,
       sessionId: goal.harnessSessionId,
       subject: goal.goalName,
       subjectId: goal.goalId,
@@ -226,15 +242,18 @@ export const unionAgentSessions = (
       // A goal conversation has no ending of its own: the goal's status is its authority and
       // ending a goal interrupts nothing (`plan/goalConversation.ts`). So a goal row is live
       // or dormant, never ended.
-      state: live ? "live" : "dormant",
+      // Ended from the picker (slice 6a) is final, like an importer's operator end.
+      state: live ? "live" : endedHere ? "ended" : "dormant",
       detail: null,
       tally: null,
       surface: { section: "goals", place: "Conversation", gone: false },
       lastActivityAt: Math.max(goal.openedAt, doing?.at ?? 0),
       activity: doing,
       waiting:
-        (live ? waitingOn({ _tag: "goal", goalId: goal.goalId }) : undefined) ??
-        (goal.attention?.needed === true ? GOAL_ATTENTION_WORDS : null),
+        (live ? waitingOn(subjectOf) : undefined) ??
+        (goal.attention?.needed === true && !endedHere
+          ? GOAL_ATTENTION_WORDS
+          : null),
       // A conversation this server does not hold has ended only if its goal has: a met goal
       // completed it, an abandoned one stopped it, and a message to either is refused
       // (`plan/goalConversation.ts` answers `goal_not_active`). An active goal's conversation
@@ -242,14 +261,17 @@ export const unionAgentSessions = (
       // and a message carries it on.
       outcome: live
         ? null
-        : goal.goalStatus === "completed_met" ||
-            goal.goalStatus === "completed_not_met"
-          ? "completed"
-          : goal.goalStatus === "ended"
-            ? "stopped"
-            : null,
+        : endedHere
+          ? "stopped"
+          : goal.goalStatus === "completed_met" ||
+              goal.goalStatus === "completed_not_met"
+            ? "completed"
+            : goal.goalStatus === "ended"
+              ? "stopped"
+              : null,
       resumable:
         !live &&
+        !endedHere &&
         (goal.goalStatus === undefined ||
           goal.goalStatus === "running" ||
           goal.goalStatus === "paused"),

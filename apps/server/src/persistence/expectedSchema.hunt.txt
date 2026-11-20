@@ -2,6 +2,8 @@
 CREATE INDEX asset_discoveries_intent_idx ON asset_discoveries(intent_id)
 ## index asset_imports_source_idx (on asset_imports)
 CREATE INDEX asset_imports_source_idx ON asset_imports(source_url)
+## index attempt_goal_messages_attempt_idx (on attempt_goal_messages)
+CREATE INDEX attempt_goal_messages_attempt_idx ON attempt_goal_messages(attempt_id, delivered_at)
 ## index attempt_recoveries_attempt_idx (on attempt_recoveries)
 CREATE INDEX attempt_recoveries_attempt_idx ON attempt_recoveries(attempt_id)
 ## index attempt_steers_goal_idx (on attempt_steers)
@@ -22,6 +24,14 @@ CREATE INDEX events_kind_idx ON events(kind)
 CREATE UNIQUE INDEX events_sequence_idx ON events(sequence)
 ## index events_subject_idx (on events)
 CREATE INDEX events_subject_idx ON events(subject_id, sequence)
+## index goal_critical_actions_attempt_idx (on goal_critical_actions)
+CREATE INDEX goal_critical_actions_attempt_idx ON goal_critical_actions(attempt_id, requested_at)
+## index goal_critical_actions_goal_idx (on goal_critical_actions)
+CREATE INDEX goal_critical_actions_goal_idx ON goal_critical_actions(goal_id, state)
+## index goal_sessions_goal_idx (on goal_sessions)
+CREATE INDEX goal_sessions_goal_idx ON goal_sessions(goal_id, last_active_at)
+## index goal_sessions_target_idx (on goal_sessions)
+CREATE INDEX goal_sessions_target_idx ON goal_sessions(target_id, last_active_at)
 ## index goals_target_status_idx (on goals)
 CREATE INDEX goals_target_status_idx ON goals(target_id, status)
 ## index import_sessions_target_idx (on import_sessions)
@@ -78,6 +88,8 @@ CREATE TABLE asset_imports ( asset_id TEXT NOT NULL REFERENCES assets(id), opera
 CREATE TABLE asset_scope_labels ( asset_id TEXT PRIMARY KEY REFERENCES assets(id), state TEXT NOT NULL, reason TEXT, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, CHECK (state IN ('in', 'out')) )
 ## table assets (on assets)
 CREATE TABLE assets ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, kind TEXT NOT NULL, identity TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, scheme TEXT, method TEXT, path TEXT, first_seen_at INTEGER NOT NULL, UNIQUE (target_id, kind, identity), CHECK ( (kind = 'host' AND scheme IS NULL AND method IS NULL AND path IS NULL) OR (kind = 'endpoint' AND scheme IS NOT NULL AND method IS NOT NULL AND path IS NOT NULL) ) )
+## table attempt_goal_messages (on attempt_goal_messages)
+CREATE TABLE attempt_goal_messages ( message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT NOT NULL CHECK (length(message) > 0), why TEXT NOT NULL, critical INTEGER NOT NULL CHECK (critical IN (0, 1)), action_id TEXT REFERENCES goal_critical_actions(id), delivered_at INTEGER NOT NULL, CHECK ((critical = 1) = (action_id IS NOT NULL)) )
 ## table attempt_recoveries (on attempt_recoveries)
 CREATE TABLE attempt_recoveries ( attempt_id TEXT NOT NULL REFERENCES attempts(id), observed_status TEXT NOT NULL, prior_status TEXT NOT NULL, resulting_status TEXT NOT NULL, disposition TEXT NOT NULL, detail TEXT NOT NULL, harness_session_id TEXT, fence_before INTEGER NOT NULL, fence_after INTEGER NOT NULL, observations_at_recovery INTEGER NOT NULL, first_reconciled_at INTEGER NOT NULL, last_reconciled_at INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (attempt_id, observed_status, prior_status, resulting_status, disposition, fence_before, fence_after) )
 ## table attempt_steers (on attempt_steers)
@@ -96,10 +108,12 @@ CREATE TABLE draft_suggestions ( id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REF
 CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL )
 ## table events (on events)
 CREATE TABLE events ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, caller_scope TEXT, intent_id TEXT REFERENCES intents(id), attempt_id TEXT REFERENCES attempts(id), operation TEXT NOT NULL, operation_id TEXT, subject_id TEXT NOT NULL, recorded_at INTEGER NOT NULL )
+## table goal_critical_actions (on goal_critical_actions)
+CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, agent_told_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
 ## table goal_defaults (on goal_defaults)
 CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
 ## table goal_sessions (on goal_sessions)
-CREATE TABLE goal_sessions ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, opened_at INTEGER NOT NULL, model TEXT , model_options TEXT)
+CREATE TABLE "goal_sessions" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT, model_options TEXT, opened_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')), CHECK ((ended_at IS NULL) = (ended_reason IS NULL)) )
 ## table goals (on goals)
 CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER, ended_round_id TEXT)
 ## table host_scope_labels (on host_scope_labels)
@@ -194,6 +208,19 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   port INTEGER notnull=1 default=- pk=0
   scheme TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+## columns attempt_goal_messages
+  action_id TEXT notnull=0 default=- pk=0
+  attempt_id TEXT notnull=1 default=- pk=0
+  caller_scope TEXT notnull=1 default=- pk=0
+  critical INTEGER notnull=1 default=- pk=0
+  delivered_at INTEGER notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  goal_session_id TEXT notnull=1 default=- pk=0
+  message TEXT notnull=1 default=- pk=0
+  message_id TEXT notnull=0 default=- pk=1
+  operation_id TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  why TEXT notnull=1 default=- pk=0
 ## columns attempt_recoveries
   attempt_id TEXT notnull=1 default=- pk=1
   detail TEXT notnull=1 default=- pk=0
@@ -291,6 +318,25 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   sequence INTEGER notnull=1 default=- pk=0
   subject_id TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+## columns goal_critical_actions
+  agent_told_at INTEGER notnull=0 default=- pk=0
+  attempt_id TEXT notnull=1 default=- pk=0
+  caller_scope TEXT notnull=1 default=- pk=0
+  claim TEXT notnull=0 default=- pk=0
+  claimed_at INTEGER notnull=0 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  goal_session_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  intent_id TEXT notnull=1 default=- pk=0
+  kind TEXT notnull=1 default=- pk=0
+  message TEXT notnull=0 default=- pk=0
+  operation_id TEXT notnull=1 default=- pk=0
+  outcome TEXT notnull=0 default=- pk=0
+  requested_at INTEGER notnull=1 default=- pk=0
+  settled_at INTEGER notnull=0 default=- pk=0
+  state TEXT notnull=1 default='pending' pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  why TEXT notnull=1 default=- pk=0
 ## columns goal_defaults
   settings TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=0 default=- pk=1
@@ -298,9 +344,13 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   updated_by TEXT notnull=1 default=- pk=0
   version INTEGER notnull=1 default=- pk=0
 ## columns goal_sessions
-  goal_id TEXT notnull=0 default=- pk=1
+  ended_at INTEGER notnull=0 default=- pk=0
+  ended_reason TEXT notnull=0 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
   harness_instance_id TEXT notnull=0 default=- pk=0
   harness_session_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  last_active_at INTEGER notnull=1 default=- pk=0
   model TEXT notnull=0 default=- pk=0
   model_options TEXT notnull=0 default=- pk=0
   opened_at INTEGER notnull=1 default=- pk=0
@@ -557,6 +607,13 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## structure assets
   index sqlite_autoindex_assets_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_assets_2 unique=1 origin=u partial=0 cols=target_id/asc/BINARY/key|kind/asc/BINARY/key|identity/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure attempt_goal_messages
+  index attempt_goal_messages_attempt_idx unique=0 origin=c partial=0 cols=attempt_id/asc/BINARY/key|delivered_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_attempt_goal_messages_1 unique=1 origin=pk partial=0 cols=message_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk action_id -> goal_critical_actions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_session_id -> goal_sessions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure attempt_recoveries
   index attempt_recoveries_attempt_idx unique=0 origin=c partial=0 cols=attempt_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_attempt_recoveries_1 unique=1 origin=pk partial=0 cols=attempt_id/asc/BINARY/key|observed_status/asc/BINARY/key|prior_status/asc/BINARY/key|resulting_status/asc/BINARY/key|disposition/asc/BINARY/key|fence_before/asc/BINARY/key|fence_after/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -595,10 +652,21 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_events_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure goal_critical_actions
+  index goal_critical_actions_attempt_idx unique=0 origin=c partial=0 cols=attempt_id/asc/BINARY/key|requested_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index goal_critical_actions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|state/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_critical_actions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_critical_actions_2 unique=1 origin=u partial=0 cols=caller_scope/asc/BINARY/key|operation_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_session_id -> goal_sessions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_defaults
   index sqlite_autoindex_goal_defaults_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure goal_sessions
-  index sqlite_autoindex_goal_sessions_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index goal_sessions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|last_active_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index goal_sessions_target_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|last_active_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_sessions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goals
   index goals_target_status_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl

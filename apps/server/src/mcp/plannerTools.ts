@@ -1694,7 +1694,12 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               Effect.mapError(
                 (refusal) =>
                   new SteerAttemptRefused({
-                    reason: refusal.reason,
+                    // `conflict` is the goal agent's receipt (slice 6a fix 2); a planner's
+                    // steer never meets it, and its nearest word is this.
+                    reason:
+                      refusal.reason === "conflict"
+                        ? "already_steered"
+                        : refusal.reason,
                     detail: refusal.detail,
                   }),
               ),

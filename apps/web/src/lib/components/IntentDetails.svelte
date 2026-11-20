@@ -38,6 +38,36 @@
   let { app, intent, id }: { app: App; intent: IntentView; id: string } =
     $props();
 
+  /** What came of a goal agent's critical request (slice 6a), in a few words. */
+  const criticalOutcome = (
+    request: IntentView["attemptList"][number]["criticalRequests"][number],
+  ): string => {
+    const stop = request.kind === "stop";
+    switch (request.state) {
+      case "pending":
+        return "waiting on you";
+      case "approved":
+        // An approval bit could not confirm says so (slice 6a fix 4, F1).
+        if (request.outcome?.startsWith("uncertain") === true)
+          return stop
+            ? "stop uncertain: bit could not confirm it was stopped"
+            : "delivery uncertain: bit could not confirm it reached the worker. It may have; check the worker before approving it again";
+        return stop ? "stopped by you" : "approved by you";
+      case "read_only":
+        return "you chose read-only instead; nothing was sent";
+      case "denied":
+        return stop
+          ? "you did not stop it"
+          : `you did not approve it; nothing was sent${request.outcome === null ? "" : ` (${request.outcome})`}`;
+      case "dismissed":
+        return stop
+          ? "put away; nothing was stopped"
+          : "put away; nothing was sent";
+      case "withdrawn":
+        return `withdrawn${request.outcome === null ? "" : `: ${request.outcome}`}`;
+    }
+  };
+
   /**
    * Focus on a just-started attempt once it is listed here (fix 1, L5): Resume in another
    * worker… and Start run take away the control that was pressed, and focus must land on
@@ -290,13 +320,23 @@
               <p class="quiet">Conditions: {attempt.conditions}</p>
             {/if}
             {#if attempt.stop !== null}
-              <p class="quiet">
-                Stopped by you{attempt.stop.reason === null
-                  ? ""
-                  : ` — “${attempt.stop.reason}”`}, {whenText(attempt.stop.at)}.
+              <p class="quiet stop-line">
+                Stopped by you{attempt.stop.atGoalAgentRequest === true
+                  ? " at the goal agent's request"
+                  : attempt.stop.reason === null
+                    ? ""
+                    : ` — “${attempt.stop.reason}”`}, {whenText(
+                  attempt.stop.at,
+                )}.
                 <!-- A start that never ran has no transcript (5a review 4, L2). -->
                 {#if attempt.startRefusal === null}Its transcript stays.{/if}
               </p>
+              {#if attempt.stop.atGoalAgentRequest === true && (attempt.stop.goalAgentReason ?? "") !== ""}
+                <!-- The goal agent's reason, on its own line (slice 6a fix 4, L5). -->
+                <p class="quiet stop-reason">
+                  Its reason: {attempt.stop.goalAgentReason}
+                </p>
+              {/if}
             {/if}
             {#if attempt.startRefusal !== null}
               <p class="quiet">Could not start: {attempt.startRefusal}</p>
@@ -346,6 +386,52 @@
                   {/each}
                 </ul>
               </details>
+            {/if}
+            {#if attempt.goalMessages.length > 0}
+              <!-- Messages from goal-agent sessions (slice 6a), with the approval when critical. -->
+              <ul class="steers goal-messages">
+                {#each attempt.goalMessages as message (message.messageId)}
+                  <li>
+                    <span class="quiet"
+                      >Message from the goal agent (session {message.sessionTitle ??
+                        message.goalSessionId}) · {whenText(
+                        message.deliveredAt,
+                      )}{message.critical
+                        ? ` · critical, approved by you once${message.approvedAt === null ? "" : ` ${whenText(message.approvedAt)}`}`
+                        : ""}</span
+                    >
+                    <p>{message.message}</p>
+                    {#if message.why.trim() !== ""}
+                      <p class="quiet">Why: {message.why}</p>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if attempt.criticalRequests.length > 0}
+              <!-- Stop requests and critical messages that were not sent (slice 6a). -->
+              <ul class="steers critical-requests">
+                {#each attempt.criticalRequests as request (request.actionId)}
+                  <li>
+                    <span class="quiet"
+                      >{request.kind === "stop"
+                        ? "Stop requested by the goal agent"
+                        : request.state === "approved"
+                          ? "Message from the goal agent: delivery uncertain"
+                          : "Critical message asked by the goal agent"} (session {request.sessionTitle ??
+                        request.goalSessionId}) · {whenText(
+                        request.requestedAt,
+                      )} · {criticalOutcome(request)}</span
+                    >
+                    {#if request.message !== null}
+                      <p>{request.message}</p>
+                    {/if}
+                    <p class="quiet">
+                      {request.kind === "stop" ? "Reason" : "Why"}: {request.why}
+                    </p>
+                  </li>
+                {/each}
+              </ul>
             {/if}
             <div class="attempt-actions">
               {#if attempt.startRefusal === null}
@@ -415,7 +501,9 @@
                 ? "You"
                 : line.who === "planner"
                   ? "Planner"
-                  : "Agent loop"}</span
+                  : line.who === "goal_agent"
+                    ? "Goal agent"
+                    : "Agent loop"}</span
             >
             <span>{historyText(line, app.harnesses)}</span>
             <span class="quiet when">{whenText(line.at)}</span>

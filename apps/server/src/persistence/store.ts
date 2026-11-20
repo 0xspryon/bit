@@ -122,6 +122,10 @@ import {
   makeWorkerChainOperations,
   type WorkerChainOperations,
 } from "./workerChainStore";
+import {
+  makeGoalSessionOperations,
+  type GoalSessionOperations,
+} from "./goalSessionStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -353,6 +357,13 @@ export interface GoalCaller {
   readonly callerScope: string;
   readonly targetId: string;
   readonly goalId: string;
+  /**
+   * The goal-agent session this credential was minted for (goal-loop slice 6a). A goal has
+   * several; each holds its own grant, so ending one revokes its grant alone, and every
+   * note, steer, worker message and stop request records the session that sent it — through
+   * this, and through the caller scope it is part of.
+   */
+  readonly goalSessionId: string;
 }
 
 /**
@@ -434,6 +445,7 @@ export type CallerIdentity =
       readonly _tag: "goal";
       readonly targetId: string;
       readonly goalId: string;
+      readonly goalSessionId: string;
     }
   | {
       readonly _tag: "importer";
@@ -530,7 +542,9 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
       // as the round's own, which would credit a challenger's writes to the main agent.
       return `${binding.targetId}/challenger/${binding.roundId}/${String(binding.stage)}`;
     case "goal":
-      return `${binding.targetId}/goal/${binding.goalId}`;
+      // The session after the goal (slice 6a): `goalIdFromScope` still reads the goal, and
+      // `goalSessionIdFromScope` the session. A scope written before 0011 has no session.
+      return `${binding.targetId}/goal/${binding.goalId}/${binding.goalSessionId}`;
     case "importer":
       return `${binding.targetId}/import/${binding.importId}`;
   }
@@ -587,8 +601,28 @@ export const goalIdFromScope = (
   if (callerScope === null) return undefined;
   const at = callerScope.indexOf(GOAL_SCOPE_SEGMENT);
   if (at < 0) return undefined;
-  const goalId = callerScope.slice(at + GOAL_SCOPE_SEGMENT.length);
-  return goalId === "" ? undefined : goalId;
+  const goalId = callerScope
+    .slice(at + GOAL_SCOPE_SEGMENT.length)
+    .split("/", 1)[0];
+  return goalId === undefined || goalId === "" ? undefined : goalId;
+};
+
+/**
+ * Reads the goal-agent session out of a goal agent's caller scope (goal-loop slice 6a), or
+ * `undefined` when it is not a goal agent's or was written before sessions had ids (0011):
+ * those came from the goal's one session, whose id is the goal's own.
+ */
+export const goalSessionIdFromScope = (
+  callerScope: string | null,
+): string | undefined => {
+  if (callerScope === null) return undefined;
+  const at = callerScope.indexOf(GOAL_SCOPE_SEGMENT);
+  if (at < 0) return undefined;
+  const [goalId, sessionId] = callerScope
+    .slice(at + GOAL_SCOPE_SEGMENT.length)
+    .split("/", 2);
+  if (goalId === undefined || goalId === "") return undefined;
+  return sessionId === undefined || sessionId === "" ? goalId : sessionId;
 };
 
 /** The reserved segment the scope importer's caller scope is namespaced by. */
@@ -884,6 +918,8 @@ export interface StoredGoal {
   readonly attention: GoalAttention;
   /** Planner questions waiting on the operator (goal-loop slice 4b). */
   readonly openPlannerQuestions: number;
+  /** Critical actions waiting on the operator in its goal-agent sessions (slice 6a). */
+  readonly pendingCriticalActions: number;
   /** The latest moment the goal, an intent, an attempt or a round under it moved. */
   readonly updatedAt: number;
   /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
@@ -915,12 +951,15 @@ export const goalAttention = (
   status: GoalStatus,
   counts: IntentStatusCounts,
   openPlannerQuestions = 0,
+  pendingCriticalActions = 0,
 ): GoalAttention => {
   if (status !== "running") return { needed: false, reasons: [] };
   const reasons: GoalAttention["reasons"][number][] = [];
   const open = counts.proposed + counts.open + counts.claimed;
   if (open > 0 && counts.proposed * 2 > open) reasons.push("approvals");
   if (openPlannerQuestions > 0) reasons.push("planner_questions");
+  // A critical action a goal-agent session asked for (slice 6a), until it is answered.
+  if (pendingCriticalActions > 0) reasons.push("critical_actions");
   return { needed: reasons.length > 0, reasons };
 };
 
@@ -1529,6 +1568,7 @@ const GoalRow = Schema.Struct({
   rejected_count: Schema.Int,
   closed_count: Schema.Int,
   open_questions_count: Schema.Int,
+  pending_critical_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
 });
@@ -1578,6 +1618,8 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND intents.status = 'closed_by_planner') AS closed_count,
     (SELECT COUNT(*) FROM planner_questions WHERE planner_questions.goal_id = goals.id
        AND planner_questions.state = 'open') AS open_questions_count,
+    (SELECT COUNT(*) FROM goal_critical_actions WHERE goal_critical_actions.goal_id = goals.id
+       AND goal_critical_actions.state = 'pending') AS pending_critical_count,
     goals.pinned AS pinned,
     MAX(
       goals.created_at,
@@ -1630,8 +1672,10 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
       row.status,
       intentStatus,
       row.open_questions_count,
+      row.pending_critical_count,
     ),
     openPlannerQuestions: row.open_questions_count,
+    pendingCriticalActions: row.pending_critical_count,
     updatedAt: row.updated_at,
   };
 };
@@ -2607,6 +2651,10 @@ const makeStore = Effect.fnUntraced(function* () {
   });
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({
+    appendEvent,
+  });
+  /** A goal's goal-agent sessions, critical actions and worker messages (slice 6a). */
+  const goalSessionOperations = yield* makeGoalSessionOperations({
     appendEvent,
   });
 
@@ -7583,52 +7631,31 @@ const makeStore = Effect.fnUntraced(function* () {
     );
   });
 
-  /* ── The goal agent's session, and the two writes it makes ─────────────────── */
-
-  const selectGoalSession = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: Schema.Struct({
-      harness_session_id: Schema.String,
-      harness_instance_id: Schema.NullOr(Schema.String),
-      model: Schema.NullOr(Schema.String),
-      model_options: Schema.NullOr(jsonModelOptions),
-      opened_at: Schema.Finite,
-    }),
-    execute: (goalId) =>
-      sql`SELECT harness_session_id, harness_instance_id, model, model_options, opened_at
-          FROM goal_sessions WHERE goal_id = ${goalId}`,
-  });
+  /* ── The goal agent's sessions (goal-loop slice 6a: several per goal) ───── */
 
   /**
-   * The harness session this goal's conversation was last opened on, if any.
+   * A goal's most recently active goal-agent session, if any (`goalSessionStore.ts`).
    *
-   * **A hint about somebody else's storage, exactly as {@link plannerLineage} is**, and the
-   * same caution applies twice over: the id names a session in the harness's own store,
-   * which can be cleared without ours changing, and the *credential* that made that session
-   * able to do anything died with the process that minted it. So a row here says "a
-   * conversation was opened on this goal", never "a conversation is live".
-   *
-   * `undefined` means nobody has ever talked to this goal, which is a different answer from
-   * a row whose session the harness has forgotten — and
-   * `plan/goalConversation.ts` reports the two differently because an operator does
-   * different things about them.
+   * **A hint about somebody else's storage**: the id names a session in the harness's own
+   * store, and the credential that made it able to do anything died with the process that
+   * minted it. `undefined` means nobody has ever talked to this goal.
    */
   const goalSession = Effect.fn("ObservationStore.goalSession")(function* (
     goalId: string,
   ) {
-    const row = yield* selectGoalSession(goalId).pipe(
-      Effect.mapError(lift("goal_sessions", goalId)),
-    );
-    return Option.match(row, {
-      onNone: () => undefined,
-      onSome: (value) => ({
-        harnessSessionId: value.harness_session_id,
-        harnessInstanceId: value.harness_instance_id,
-        model: value.model,
-        modelOptions: value.model_options,
-        openedAt: value.opened_at,
-      }),
-    });
+    const sessions = yield* goalSessionOperations.goalSessionsForGoal(goalId);
+    const newest = sessions[0];
+    return newest === undefined
+      ? undefined
+      : {
+          goalSessionId: newest.goalSessionId,
+          harnessSessionId: newest.harnessSessionId,
+          harnessInstanceId: newest.harnessInstanceId,
+          model: newest.model,
+          modelOptions: newest.modelOptions,
+          openedAt: newest.openedAt,
+          endedAt: newest.endedAt,
+        };
   });
 
   const upsertConversationTurn = SqlSchema.findOne({
@@ -7719,113 +7746,30 @@ const makeStore = Effect.fnUntraced(function* () {
     ) as ReadonlySet<string>;
   });
 
-  /**
-   * Records which session a goal's conversation is on, replacing any earlier one.
-   *
-   * An upsert for {@link recordPlannerLineage}'s reason: there is exactly one current
-   * answer per goal, and a session this process can no longer reach is replaced by the one
-   * the next message opens. **The replaced id is not kept**, and that is deliberate rather
-   * than an omission — a history of sessions would be the first step towards storing the
-   * conversation, which this build does not do (the goal and planner flow's decision 15),
-   * and nothing reads it.
-   */
-  const recordGoalSession = Effect.fn("ObservationStore.recordGoalSession")(
-    function* (input: {
-      readonly goalId: string;
-      readonly targetId: string;
-      readonly harnessSessionId: string;
-      readonly harnessInstanceId: string | null;
-      readonly model: string;
-      readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
-    }) {
-      const now = yield* Clock.currentTimeMillis;
-      // `0015`'s encoding, so this column and `import_sessions.model_options` compare byte
-      // for byte.
-      const modelOptions = canonicalModelOptions(input.modelOptions ?? null);
-      yield* sql`INSERT INTO goal_sessions (
-            goal_id, target_id, harness_session_id, harness_instance_id, model,
-            model_options, opened_at
-          ) VALUES (
-            ${input.goalId}, ${input.targetId}, ${input.harnessSessionId},
-            ${input.harnessInstanceId}, ${input.model},
-            ${modelOptions === null ? null : JSON.stringify(modelOptions)}, ${now}
-          )
-          ON CONFLICT(goal_id) DO UPDATE SET
-            harness_session_id = excluded.harness_session_id,
-            harness_instance_id = excluded.harness_instance_id,
-            model = excluded.model,
-            model_options = excluded.model_options,
-            opened_at = excluded.opened_at`.pipe(
-        Effect.mapError(asDatabaseError("query")),
-      );
-    },
-  );
-
-  /**
-   * Records that a goal's conversation was switched to another model of its harness (A6
-   * F4), answering whether the row named that session.
-   *
-   * Only the model and its options: the harness instance is pinned to the conversation and
-   * the session is the one the switch was made on. **Guarded by the session id**, so a
-   * switch that was decided against one session cannot rewrite the row of another that an
-   * open recorded since — `false` says nothing was written. One statement, so one implicit
-   * transaction; the harness has already been asked by the time this runs, never inside it.
-   */
-  const recordGoalSessionModel = Effect.fn(
-    "ObservationStore.recordGoalSessionModel",
-  )(function* (input: {
-    readonly goalId: string;
-    readonly harnessSessionId: string;
-    readonly model: string;
-    readonly modelOptions: readonly ModelOptionSelection[] | undefined;
-  }) {
-    const rows = yield* updateGoalSessionModel(input).pipe(
-      Effect.mapError(lift("goal_sessions", input.goalId)),
-    );
-    return rows.length > 0;
-  });
-
-  const updateGoalSessionModel = SqlSchema.findAll({
-    Request: Schema.Struct({
-      goalId: Schema.String,
-      harnessSessionId: Schema.String,
-      model: Schema.String,
-      modelOptions: Schema.UndefinedOr(Schema.Array(ModelOptionSelection)),
-    }),
-    Result: Schema.Struct({ goal_id: Schema.String }),
-    execute: (request) => {
-      const modelOptions = canonicalModelOptions(request.modelOptions ?? null);
-      return sql`UPDATE goal_sessions
-          SET model = ${request.model},
-              model_options = ${modelOptions === null ? null : JSON.stringify(modelOptions)}
-          WHERE goal_id = ${request.goalId}
-            AND harness_session_id = ${request.harnessSessionId}
-          RETURNING goal_id`;
-    },
-  });
-
   /* ── Two more kinds of session, listed for "Agent sessions" (S8) ───────────── */
 
   const GoalSessionListRow = Schema.Struct({
+    goal_session_id: Schema.String,
     goal_id: Schema.String,
     title: Schema.String,
     proposed_count: Schema.Int,
     open_count: Schema.Int,
     claimed_count: Schema.Int,
     open_questions_count: Schema.Int,
+    /** The goal's critical actions waiting on the operator, every session's. */
+    goal_critical_count: Schema.Int,
+    /** This session's own. */
+    session_critical_count: Schema.Int,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
     /** `provider/model`, or `NULL` on a row written before `0030`. */
     model: Schema.NullOr(Schema.String),
     opened_at: Schema.Finite,
+    last_active_at: Schema.Finite,
+    ended_at: Schema.NullOr(Schema.Finite),
     /**
-     * The goal's own status, read along the join this already makes (S7).
-     *
-     * The session list does not show it — a goal conversation is live or dormant and never
-     * ended (`http/agentSessions.ts`) — but the restart sweep needs it: a conversation on a
-     * goal that has ended must not be continued, because its agent's every
-     * write would be refused and the turn could only disappoint. Read here rather than in a
-     * second query, because the join to `goals` is already paid for.
+     * The goal's own status, read along the join this already makes (S7): a session on a
+     * goal that has ended takes no further turn.
      */
     status: Schema.String,
   });
@@ -7834,7 +7778,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: GoalSessionListRow,
     execute: (targetId) =>
-      sql`SELECT s.goal_id AS goal_id, g.title AS title,
+      sql`SELECT s.id AS goal_session_id, s.goal_id AS goal_id, g.title AS title,
                  (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
                     AND intents.status = 'proposed') AS proposed_count,
                  (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
@@ -7844,23 +7788,28 @@ const makeStore = Effect.fnUntraced(function* () {
                  (SELECT COUNT(*) FROM planner_questions
                    WHERE planner_questions.goal_id = g.id
                      AND planner_questions.state = 'open') AS open_questions_count,
+                 (SELECT COUNT(*) FROM goal_critical_actions c
+                   WHERE c.goal_id = g.id AND c.state = 'pending') AS goal_critical_count,
+                 (SELECT COUNT(*) FROM goal_critical_actions c
+                   WHERE c.goal_session_id = s.id AND c.state = 'pending')
+                   AS session_critical_count,
                  s.harness_session_id AS harness_session_id,
                  s.harness_instance_id AS harness_instance_id,
                  s.model AS model,
-                 s.opened_at AS opened_at, g.status AS status
+                 s.opened_at AS opened_at, s.last_active_at AS last_active_at,
+                 s.ended_at AS ended_at, g.status AS status
           FROM goal_sessions s
           JOIN goals g ON g.id = s.goal_id
           WHERE s.target_id = ${targetId}
-          ORDER BY s.opened_at DESC, s.goal_id DESC`,
+          ORDER BY s.last_active_at DESC, s.opened_at DESC, s.id DESC`,
   });
 
   /**
-   * The goal conversations a target has opened, newest first: one per goal, because
-   * `goal_sessions` keeps the latest session only.
+   * The goal-agent sessions a target has opened, most recently active first: several per
+   * goal since slice 6a, each its own row on Agent sessions.
    *
-   * **An index of the harness's storage, as {@link goalSession} is.** A row says a
-   * conversation was opened on that goal, never that one is live. Its model is recorded
-   * (`0030`); a row written before that holds none, and reads `null` rather than a guess.
+   * **An index of the harness's storage, as {@link goalSession} is.** A row says a session
+   * was opened, never that one is live.
    */
   const goalSessionsForTarget = Effect.fn(
     "ObservationStore.goalSessionsForTarget",
@@ -7869,13 +7818,17 @@ const makeStore = Effect.fnUntraced(function* () {
       Effect.mapError(lift("goal_sessions", targetId)),
     );
     return rows.map((row) => ({
+      goalSessionId: row.goal_session_id,
       goalId: row.goal_id,
       goalName: row.title,
       harnessSessionId: row.harness_session_id,
       harnessInstanceId: row.harness_instance_id,
       model: row.model,
       openedAt: row.opened_at,
+      lastActiveAt: row.last_active_at,
+      endedAt: row.ended_at,
       goalStatus: row.status,
+      pendingCritical: row.session_critical_count,
       // The one derivation ({@link goalAttention}), so Agent sessions' Needs you agrees
       // with the Goals list and the goal header. An unknown status needs nothing.
       attention: Schema.is(GoalStatus)(row.status)
@@ -7892,6 +7845,7 @@ const makeStore = Effect.fnUntraced(function* () {
               rejected: 0,
             },
             row.open_questions_count,
+            row.goal_critical_count,
           )
         : { needed: false, reasons: [] },
     }));
@@ -10416,6 +10370,7 @@ const makeStore = Effect.fnUntraced(function* () {
     roundNotes: channelOperations.roundNotes,
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
+    ...goalSessionOperations,
     closeDraft,
     reopenIntent,
     approveIntent,
@@ -10497,11 +10452,9 @@ const makeStore = Effect.fnUntraced(function* () {
     markSteersDelivered,
     markSteersNotDelivered,
     goalSession,
-    recordGoalSession,
     openConversationTurn,
     settleConversationTurn,
     openConversationTurns,
-    recordGoalSessionModel,
     goalSessionsForTarget,
     workerSessionsForTarget,
     plannerSessionsForTarget,
@@ -10579,7 +10532,8 @@ export class ObservationStore extends Context.Service<
     PromptOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
-    WorkerChainOperations & {
+    WorkerChainOperations &
+    GoalSessionOperations & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice
        * 4a): records an intent `closed_by_planner` from the draft's thesis, citing attempts
@@ -11281,13 +11235,14 @@ export class ObservationStore extends Context.Service<
         DatabaseError | StoredRowError
       >;
       /**
-       * The harness session this goal's conversation was last opened on.
+       * A goal's most recently active goal-agent session (slice 6a: one of several).
        *
        * A hint about the harness's storage, never a claim that a conversation is live: the
        * credential that made the session able to act died with the process that minted it.
        */
       readonly goalSession: (goalId: string) => Effect.Effect<
         | {
+            readonly goalSessionId: string;
             readonly harnessSessionId: string;
             readonly harnessInstanceId: string | null;
             /** `null` on a row written before `0030`; never a guess. */
@@ -11295,9 +11250,10 @@ export class ObservationStore extends Context.Service<
             /** What the model is set to (`0003`); `null` for nothing chosen. */
             readonly modelOptions: readonly ModelOptionSelection[] | null;
             readonly openedAt: number;
+            readonly endedAt: number | null;
           }
         | undefined,
-        DatabaseError | StoredRowError
+        DatabaseError
       >;
       /**
        * Marks a turn in flight on a goal chat's or an importer chat's session (`0010`, goal
@@ -11322,42 +11278,25 @@ export class ObservationStore extends Context.Service<
         ReadonlySet<string>,
         DatabaseError | StoredRowError
       >;
-      /** Records which session a goal's conversation is on, replacing any earlier one. */
-      readonly recordGoalSession: (input: {
-        readonly goalId: string;
-        readonly targetId: string;
-        readonly harnessSessionId: string;
-        readonly harnessInstanceId: string | null;
-        /** `provider/model`, as the live registry reports it. */
-        readonly model: string;
-        /** The resolved selections the session is opened with. See `0003`. */
-        readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
-      }) => Effect.Effect<void, DatabaseError>;
       /**
-       * Records a goal conversation's switch to another model of its harness (A6 F4), for the
-       * session the switch was made on. `false` when the row names no such session.
-       */
-      readonly recordGoalSessionModel: (input: {
-        readonly goalId: string;
-        readonly harnessSessionId: string;
-        readonly model: string;
-        readonly modelOptions: readonly ModelOptionSelection[] | undefined;
-      }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
-      /**
-       * The goal conversations a target has opened, newest first (S8). Records of opening, not
-       * of liveness. `model` is what the conversation ran on, or `null` for a row written before
-       * `0030`, which recorded none.
+       * The goal-agent sessions a target has opened, most recently active first (S8; several
+       * per goal since slice 6a). Records of opening, not of liveness.
        */
       readonly goalSessionsForTarget: (targetId: string) => Effect.Effect<
         readonly {
+          readonly goalSessionId: string;
           readonly goalId: string;
           readonly goalName: string;
           readonly harnessSessionId: string;
           readonly harnessInstanceId: string | null;
           readonly model: string | null;
           readonly openedAt: number;
+          readonly lastActiveAt: number;
+          readonly endedAt: number | null;
           /** The goal's status, for the restart sweep. See {@link GoalSessionListRow}. */
           readonly goalStatus: string;
+          /** This session's critical actions waiting on the operator. */
+          readonly pendingCritical: number;
           /** Whether the goal needs the operator: {@link goalAttention}, for Needs you. */
           readonly attention: GoalAttention;
         }[],

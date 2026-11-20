@@ -1644,7 +1644,12 @@ describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
             },
           );
           const issued = yield* credentials
-            .issue({ _tag: "goal", targetId: TARGET, goalId: GOAL_PI_CHAT })
+            .issue({
+              _tag: "goal",
+              targetId: TARGET,
+              goalId: GOAL_PI_CHAT,
+              goalSessionId: GOAL_PI_CHAT,
+            })
             .pipe(Scope.provide(grantScope));
           return {
             token: Redacted.value(issued.token),
@@ -1744,6 +1749,7 @@ describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
           ]),
           targetId: TARGET,
           goalId: GOAL_PI_CHAT,
+          goalSessionId: GOAL_PI_CHAT,
           recorded: {
             harnessSessionId: ref.id,
             harnessInstanceId: "pi-test",
