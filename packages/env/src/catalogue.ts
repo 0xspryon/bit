@@ -74,6 +74,13 @@ export interface EnvEntry<T, HasDefault extends boolean = boolean> {
   readonly description: string;
   readonly secret: boolean;
   readonly bitOnly: boolean;
+  /**
+   * Another variable that, set to anything but the empty string, makes this one **not
+   * read at all**: its value is `undefined` and a malformed one is not a problem, since
+   * nothing would act on it. Only on an entry with no default. `ignoredSettings` says which
+   * were set and ignored, for the startup line that says so.
+   */
+  readonly ignoredWhenSet?: string;
   /** Phantom: the value's type, carried for {@link Settings}. */
   readonly _value?: T;
 }
@@ -231,7 +238,8 @@ const PORT = entry<number, true>({
  * by name. The mapping and its reasons are on `apps/server/src/run/model.ts`. An entry
  * this build does not have **stops startup**: a typo in a deployment variable that quietly
  * ran a different agent than the operator named is the kind of thing nobody finds until
- * they read the evidence.
+ * they read the evidence. **Not read at all while `HARNESS_INSTANCES` is set** (that file
+ * names the instances then), so a malformed value is only reported as ignored.
  */
 const HARNESS = entry<readonly HarnessChoice[], false>({
   name: "HARNESS",
@@ -241,6 +249,9 @@ const HARNESS = entry<readonly HarnessChoice[], false>({
     "Harnesses to drive, comma-separated in preference order (opencode, claude-code; 0 for none). Unset: all.",
   secret: false,
   bitOnly: true,
+  // The instance file names the harnesses then, so this one is not read: a typo in a
+  // variable nothing acts on must not stop the server (goal port P1 review, L4).
+  ignoredWhenSet: "HARNESS_INSTANCES",
 });
 
 /**

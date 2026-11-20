@@ -190,6 +190,13 @@ export const loadSettings = <const K extends SettingKey>(
     const problems: EnvironmentProblem[] = [];
     for (const key of keys) {
       const entry: EnvEntry<unknown> = CATALOGUE[key];
+      if (
+        entry.ignoredWhenSet !== undefined &&
+        nonEmpty(environment[entry.ignoredWhenSet]) !== undefined
+      ) {
+        settings[key] = undefined;
+        continue;
+      }
       const read = yield* Effect.result(
         Config.option(configOf(entry)).parse(provider),
       );
@@ -211,6 +218,43 @@ export const loadSettings = <const K extends SettingKey>(
     }
     return settings as Settings<K>;
   });
+
+/** A variable that was set but not read, because the one it gives way to is set. */
+export interface IgnoredSetting {
+  readonly name: string;
+  /** What it was set to; absent for a secret. */
+  readonly value: string | undefined;
+  /** The variable whose being set made this one ignored. */
+  readonly because: string;
+}
+
+/**
+ * The named entries that are set but not read, because their `ignoredWhenSet` variable is
+ * set ({@link EnvEntry.ignoredWhenSet}): what a startup line says it ignored. Reads only.
+ */
+export const ignoredSettings = (
+  keys: readonly SettingKey[],
+  options: Pick<LoadOptions, "environment"> = {},
+): readonly IgnoredSetting[] => {
+  const environment = options.environment ?? process.env;
+  return keys.flatMap((key) => {
+    const entry: EnvEntry<unknown> = CATALOGUE[key];
+    const value = environment[entry.name];
+    if (
+      entry.ignoredWhenSet === undefined ||
+      value === undefined ||
+      nonEmpty(environment[entry.ignoredWhenSet]) === undefined
+    )
+      return [];
+    return [
+      {
+        name: entry.name,
+        value: entry.secret ? undefined : value,
+        because: entry.ignoredWhenSet,
+      },
+    ];
+  });
+};
 
 /**
  * {@link expectedOf}, plus the entries of a list that are not choices: "'opencod' is not

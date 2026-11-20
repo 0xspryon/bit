@@ -96,7 +96,7 @@
  * credential registry is a closed door, not an open one.
  */
 import { API_PREFIX } from "@bit/contracts";
-import { ALL_KEYS, CATALOGUE, settingsOrExit } from "@bit/env";
+import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
 import { Context, Effect, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
@@ -1469,9 +1469,14 @@ const program = Effect.gen(function* () {
     INSTANCE_CONFIG === undefined
       ? `  harness (HARNESS): ${renderSelection(SELECTED_HARNESS)}`
       : `  harness instances (${HARNESS_INSTANCES_SETTING}): ${SETTINGS.harnessInstances ?? ""}, ${String(INSTANCE_CONFIG.length)} configured${
-          SETTINGS.harness === undefined
-            ? ""
-            : ` — HARNESS='${SETTINGS.harness.join(",")}' is ignored while ${HARNESS_INSTANCES_SETTING} is set`
+          // Not read at all while the file is set, so a malformed one is named here
+          // rather than stopping startup (as before the goal port; P1 review, L4).
+          ignoredSettings(ALL_KEYS)
+            .map(
+              (ignored) =>
+                ` — ${ignored.name}='${ignored.value ?? ""}' is ignored while ${ignored.because} is set`,
+            )
+            .join("")
         }`,
   );
   // A model with no `reportedAs` is named by what its sessions report, which is kept in

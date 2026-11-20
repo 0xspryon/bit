@@ -31,6 +31,17 @@
  * It reads files as text on purpose. Importing a module would start a server or open a
  * database, and `turbo.json` is configuration with no module to import. Every path is
  * resolved from `import.meta.dir` so the test does not depend on the working directory.
+ *
+ * ## Why it walks the whole server and not only `main.ts`
+ *
+ * It once read `main.ts` alone, which is the composition root and *nearly* the only place
+ * this process reads its environment — and the exception is the one that proves the point.
+ * `policy/claudeCodeGate.ts` read `CLAUDE_CONFIG_DIR` (until the policy gate was removed,
+ * 2026-11-06), which is absent from `passThroughEnv` and was therefore invisible to exactly
+ * the test written to make that class of gap visible. A variable read in an imported module
+ * is as unreachable under `bun run dev` as one read in `main.ts`, so the enumeration is over
+ * the modules rather than over one file, and what the test guarantees matches what its name
+ * claims. The same reasoning is why the web app and the contracts package are walked too.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";

@@ -14,6 +14,7 @@ import {
 import {
   ALL_KEYS,
   EnvironmentError,
+  ignoredSettings,
   loadSettings,
   loadSettingsSync,
 } from "./load";
@@ -197,6 +198,30 @@ describe("a malformed variable stops startup", () => {
       ).toEqual([name]);
       expect(error.message).toContain(`${name}='${value}'`);
     }
+  });
+
+  test("HARNESS is not read while HARNESS_INSTANCES is set, so a bad one stops nothing (P1 review, L4)", () => {
+    const environment = {
+      HARNESS: "opencod",
+      HARNESS_INSTANCES: "/etc/bit/instances.json",
+    };
+    const settings = load(environment);
+    expect(settings.harness).toBeUndefined();
+    expect(settings.harnessInstances).toBe("/etc/bit/instances.json");
+    expect(ignoredSettings(ALL_KEYS, { environment })).toEqual([
+      { name: "HARNESS", value: "opencod", because: "HARNESS_INSTANCES" },
+    ]);
+    // A good one is not read either: the file names the instances.
+    expect(
+      load({ ...environment, HARNESS: "claude-code" }).harness,
+    ).toBeUndefined();
+    // Without the file it is read, and refused, as before.
+    expect(
+      refusal({ HARNESS: "opencod", HARNESS_INSTANCES: "" }).message,
+    ).toContain("HARNESS='opencod'");
+    expect(
+      ignoredSettings(ALL_KEYS, { environment: { HARNESS: "0" } }),
+    ).toEqual([]);
   });
 
   test("CONTINUATION that is neither on nor off is a refusal, not a skipped pass", () => {
