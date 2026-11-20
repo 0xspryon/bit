@@ -1390,7 +1390,6 @@ describe.skipIf(!hasPi)("the main agent on Pi (goal port P4)", () => {
           });
           const note = yield* store.sendNote(
             {
-              _tag: "goal",
               callerScope: `${TARGET}/goal/${GOAL_PI_MAIN}`,
               targetId: TARGET,
               goalId: GOAL_PI_MAIN,
