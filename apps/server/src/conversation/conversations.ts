@@ -119,6 +119,7 @@ import type { NarrationSubject, RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import type { WorkerUrls } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
+import type { ConversationTurnMarks } from "./turnMarks";
 
 /**
  * One period's authority, as its owner mints and revokes it (review 1 of slice 2): the owner
@@ -152,6 +153,8 @@ export interface ConversationRole {
   readonly revokePeriod: (period: ConversationPeriod) => Effect.Effect<number>;
   /** The log lines, in the owner's own words. */
   readonly words: LiveSessionRole<unknown>["words"];
+  /** The durable mark of a turn in flight (`LiveSessionRole.turns`), for a restart. */
+  readonly turns?: ConversationTurnMarks;
 }
 
 /** A store's failure, as a binding's row reads answer it. */
@@ -619,6 +622,9 @@ export const makeConversations = <
         issue: (input) => binding.role.issue(periodOf(input.id, input)),
         revokeStray: (id, entry) =>
           binding.role.revokePeriod(periodOf(id, entry)),
+        ...(binding.role.turns === undefined
+          ? {}
+          : { turns: binding.role.turns }),
         afterClose: (entry, reason) =>
           Effect.andThen(
             // What the session held queued went with it, and is not this process's to

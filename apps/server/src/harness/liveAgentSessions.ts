@@ -251,6 +251,17 @@ export interface LiveSessionRole<Meta> {
     entry: LiveAgentSession<Meta>,
     reason: LiveSessionCloseReason,
   ) => Effect.Effect<void>;
+  /**
+   * The durable mark of a turn in flight (goal port P4 fix 1, M2), for a conversation a
+   * restart may owe a continuation: `open` before each message goes to the harness,
+   * `settled` once the harness says the session went idle, or when the session is closed for
+   * any reason but a server stop. A stop leaves it, which is the whole point: a restart
+   * finds the mark only on a session whose turn the stop cut off. Neither may fail.
+   */
+  readonly turns?: {
+    readonly open: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
+    readonly settled: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
+  };
   /** The log lines, in the surface's own words. */
   readonly words: {
     readonly unregisterRefused: string;
@@ -713,6 +724,13 @@ export const makeLiveAgentSessions = <Meta>(
     const live = new Map<string, LiveAgentSession<Meta>>();
 
     /**
+     * Set when the layer finalizer starts closing every session: this server is stopping.
+     * From then on nothing takes a turn mark away (`LiveSessionRole.turns`), so a restart
+     * finds the mark on exactly the sessions whose turn the stop cut off.
+     */
+    let stopping = false;
+
+    /**
      * One permit per id, held while a session is being opened for it.
      *
      * It covers the whole of "decide there is nothing, then build it", with the check
@@ -801,6 +819,11 @@ export const makeLiveAgentSessions = <Meta>(
         },
       );
       yield* Scope.close(entry.scope, Exit.void);
+      // A close that is not this server stopping ends whatever turn was in flight here, so
+      // a restart owes it nothing. A stop leaves the mark for the restart to find.
+      if (reason !== "shutdown" && !stopping && role.turns !== undefined) {
+        yield* role.turns.settled(entry);
+      }
       if (!current) {
         yield* Effect.logDebug(
           "a stale close found a newer session, or none, under the same id; only its own scope was closed",
@@ -903,11 +926,27 @@ export const makeLiveAgentSessions = <Meta>(
           Effect.gen(function* () {
             for (;;) {
               const epoch = state.epoch;
-              yield* Effect.result(entry.harness.waitForIdle(entry.sessionId));
+              const idle = yield* Effect.result(
+                entry.harness.waitForIdle(entry.sessionId),
+              );
               if (state.epoch === epoch) {
                 state.busy = false;
                 state.followUps = 0;
                 state.watching = false;
+                /*
+                 * The durable mark goes only on an idle the harness reported for a session
+                 * this process still holds and is not stopping: a wait that ends because
+                 * the session is being ended, or the server is going down, is not the turn
+                 * finishing (goal port P4 fix 1, M2).
+                 */
+                if (
+                  idle._tag === "Success" &&
+                  !stopping &&
+                  !ended.has(entry.scope) &&
+                  role.turns !== undefined
+                ) {
+                  yield* role.turns.settled(entry);
+                }
                 return;
               }
             }
@@ -922,10 +961,16 @@ export const makeLiveAgentSessions = <Meta>(
     // bounded by the control timeout, and a shutdown against a harness that has stopped
     // answering would otherwise wait for that timeout once per session (A6 F5 review).
     yield* Effect.addFinalizer(() =>
-      Effect.forEach(
-        [...live.values()],
-        (entry) => closeSession(entry, "shutdown"),
-        { concurrency: SHUTDOWN_CLOSE_CONCURRENCY, discard: true },
+      Effect.andThen(
+        // From here on an idle is the stop's doing, not a turn finishing: the marks stay.
+        Effect.sync(() => {
+          stopping = true;
+        }),
+        Effect.forEach(
+          [...live.values()],
+          (entry) => closeSession(entry, "shutdown"),
+          { concurrency: SHUTDOWN_CLOSE_CONCURRENCY, discard: true },
+        ),
       ),
     );
 
@@ -1153,6 +1198,7 @@ export const makeLiveAgentSessions = <Meta>(
                   if (plan.beforePrompt !== undefined)
                     yield* plan.beforePrompt(entry);
 
+                  if (role.turns !== undefined) yield* role.turns.open(entry);
                   const prompted = yield* Effect.result(
                     harness.prompt(
                       entry.sessionId,
@@ -1237,6 +1283,7 @@ export const makeLiveAgentSessions = <Meta>(
             ? []
             : yield* storeUploads(entry.directory, uploads);
         const messageId = crypto.randomUUID().replaceAll("-", "");
+        if (role.turns !== undefined) yield* role.turns.open(entry);
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,

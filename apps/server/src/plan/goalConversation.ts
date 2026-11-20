@@ -112,6 +112,7 @@ import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
 import { definitionText } from "../agent/promptTexts";
+import { conversationTurnMarks } from "../conversation/turnMarks";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
 import { uploadsFolderIn, type ReadUpload } from "../upload/uploads";
@@ -497,6 +498,8 @@ const make = Effect.fnUntraced(function* () {
           goalId: input.id,
         }),
       revokeStray: credentials.revokeGoal,
+      // What a restart reads to tell a chat cut off mid-turn from an idle one (M2).
+      turns: conversationTurnMarks(stores, "goal conversation"),
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",

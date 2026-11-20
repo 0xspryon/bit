@@ -68,6 +68,8 @@ import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
 import { continuationMessage } from "../recovery/continuation";
+import { enqueueContinuations } from "../recovery/continuationDispatcher";
+import { HarnessSessionStatus } from "../recovery/harnessStatus";
 import {
   STUB_INSTANCE,
   recordModelSwitches,
@@ -76,7 +78,7 @@ import {
 } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
-import { operatorScope } from "../persistence/store";
+import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
@@ -2035,6 +2037,91 @@ describe("a message's files (A6 F9)", () => {
   });
 });
 
+/**
+ * An SDK for the real Claude Code driver that records what the CLI was sent and answers
+ * each message with a reply and a result, as the CLI does; a message `hang` picks is left
+ * with no result, as a turn still running is. Transcripts are read by the real
+ * `getSessionMessages` (`liveClaudeCodeSdk`).
+ */
+const recordingClaudeSdk = (script?: {
+  readonly hang?: ((content: unknown) => boolean) | undefined;
+}) => {
+  const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
+  const sdk: ClaudeCodeSdk = {
+    ...liveClaudeCodeSdk,
+    query: ({ prompt, options }) => {
+      let wake: (() => void) | undefined;
+      const queue: unknown[] = [];
+      let closed = false;
+      void (async () => {
+        for await (const message of prompt) {
+          sent.push({
+            sessionId: String(options.sessionId ?? options.resume ?? ""),
+            cwd: String(options.cwd ?? ""),
+            content: message.message.content,
+          });
+          queue.push(message);
+          wake?.();
+        }
+      })();
+      const query: HarnessQuery = {
+        setMcpServers: async () => ({}),
+        interrupt: async () => undefined,
+        stopTask: async () => undefined,
+        getContextUsage: async () => ({ maxTokens: 200_000 }),
+        setModel: async () => undefined,
+        applyFlagSettings: async () => undefined,
+        close: () => {
+          closed = true;
+          wake?.();
+        },
+        [Symbol.asyncIterator]: async function* () {
+          const sessionId = String(options.sessionId ?? options.resume ?? "");
+          for (;;) {
+            while (queue.length === 0 && !closed) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+              });
+            }
+            if (closed) return;
+            const next = queue.shift() as {
+              readonly message: { readonly content: unknown };
+            };
+            if (script?.hang?.(next.message.content) === true) continue;
+            yield {
+              type: "assistant",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "Let us work it out." }],
+              },
+              parent_tool_use_id: null,
+              session_id: sessionId,
+              uuid: "00000000-0000-4000-8000-00000000fffe",
+            } as unknown as SDKMessage;
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              duration_ms: 1,
+              duration_api_ms: 1,
+              num_turns: 1,
+              result: "done",
+              total_cost_usd: 0,
+              usage: { input_tokens: 1, output_tokens: 1 },
+              modelUsage: {},
+              permission_denials: [],
+              session_id: sessionId,
+              uuid: "00000000-0000-4000-8000-00000000ffff",
+            } as unknown as SDKMessage;
+          }
+        },
+      };
+      return query;
+    },
+  };
+  return { sdk, sent };
+};
+
 /* ── Answer into a new session, on the real drivers (goal port P4 fix 1, M1) ───── */
 
 /** One planner question on the world's goal, asked by a round of its own. */
@@ -2114,76 +2201,7 @@ describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1
     const configDir = mkdtempSync(join(tmpdir(), "bit-answer-cc-"));
     const previous = process.env["CLAUDE_CONFIG_DIR"];
     process.env["CLAUDE_CONFIG_DIR"] = configDir;
-    const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
-    const sdk: ClaudeCodeSdk = {
-      ...liveClaudeCodeSdk,
-      query: ({ prompt, options }) => {
-        let wake: (() => void) | undefined;
-        const queue: unknown[] = [];
-        let closed = false;
-        void (async () => {
-          for await (const message of prompt) {
-            sent.push({
-              sessionId: String(options.sessionId ?? options.resume ?? ""),
-              cwd: String(options.cwd ?? ""),
-              content: message.message.content,
-            });
-            queue.push(message);
-            wake?.();
-          }
-        })();
-        const query: HarnessQuery = {
-          setMcpServers: async () => ({}),
-          interrupt: async () => undefined,
-          stopTask: async () => undefined,
-          getContextUsage: async () => ({ maxTokens: 200_000 }),
-          setModel: async () => undefined,
-          applyFlagSettings: async () => undefined,
-          close: () => {
-            closed = true;
-            wake?.();
-          },
-          [Symbol.asyncIterator]: async function* () {
-            const sessionId = String(options.sessionId ?? options.resume ?? "");
-            for (;;) {
-              while (queue.length === 0 && !closed) {
-                await new Promise<void>((resolve) => {
-                  wake = resolve;
-                });
-              }
-              if (closed) return;
-              queue.shift();
-              yield {
-                type: "assistant",
-                message: {
-                  role: "assistant",
-                  content: [{ type: "text", text: "Let us work it out." }],
-                },
-                parent_tool_use_id: null,
-                session_id: sessionId,
-                uuid: "00000000-0000-4000-8000-00000000fffe",
-              } as unknown as SDKMessage;
-              yield {
-                type: "result",
-                subtype: "success",
-                is_error: false,
-                duration_ms: 1,
-                duration_api_ms: 1,
-                num_turns: 1,
-                result: "done",
-                total_cost_usd: 0,
-                usage: { input_tokens: 1, output_tokens: 1 },
-                modelUsage: {},
-                permission_denials: [],
-                session_id: sessionId,
-                uuid: "00000000-0000-4000-8000-00000000ffff",
-              } as unknown as SDKMessage;
-            }
-          },
-        };
-        return query;
-      },
-    };
+    const { sdk, sent } = recordingClaudeSdk();
     const harnessScope = await Effect.runPromise(Scope.make());
     try {
       const context = await Effect.runPromise(
@@ -2330,4 +2348,209 @@ describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1
     },
     60_000,
   );
+});
+
+/* ── A turn in flight, marked for a restart (goal port P4 fix 1, M2) ─────────────── */
+
+/** The sessions with a turn marked in flight, as a restart would read them. */
+const marksIn = (runtime: ChatRuntime) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.map(store.openConversationTurns(), (marks) => [...marks]),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
+/** What the restart's queueing pass decides for the goal chat, the harness answering `abandoned`. */
+const restartDecides = (runtime: ChatRuntime, sessionId: string) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        enqueueContinuations({ targetId: TARGET, attempts: [] }).pipe(
+          Effect.provideService(ObservationStore, store),
+          Effect.provide(
+            HarnessSessionStatus.fromAnswers({ [sessionId]: "abandoned" }),
+          ),
+        ),
+      ),
+    ).pipe(
+      Effect.map(({ decided }) =>
+        decided
+          .filter((entry) => entry.subject.kind === "goal")
+          .map((entry) => (entry.outboxId === undefined ? "none" : "queued")),
+      ),
+      Effect.orDie,
+    ),
+  );
+
+/** Polls until `check` holds, for a mark taken away by the watcher a moment after idle. */
+const eventually = async (check: () => Promise<boolean>, ms = 5_000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return check();
+};
+
+/**
+ * One goal chat through a stop, on a real driver: an idle chat or one mid-turn, and the
+ * server killed (the store as it stands, nothing closed) or stopped (the layer closed with
+ * every session, as `SIGTERM` closes it). Answers the marks a restart finds and what it
+ * decides for the chat.
+ */
+const throughAStop = async (input: {
+  readonly harness: AgentHarness["Service"];
+  readonly goalMcp?: string | undefined;
+  readonly message: string;
+  readonly busy: boolean;
+  readonly stop: "SIGKILL" | "SIGTERM";
+  /** Resolves once the turn has reached the model, for a turn left running. */
+  readonly reached: () => boolean;
+}) => {
+  const { first, make, ready } = world({
+    harness: input.harness,
+    goalMcp: input.goalMcp,
+  });
+  await ready;
+  const accepted = await sending(first.runtime, input.message);
+  const sessionId = accepted.harnessSessionId;
+  if (input.busy) {
+    expect(await eventually(async () => input.reached())).toBe(true);
+    expect(await marksIn(first.runtime)).toEqual([sessionId]);
+  } else {
+    await Effect.runPromise(input.harness.waitForIdle(sessionId));
+    expect(
+      await eventually(async () => (await marksIn(first.runtime)).length === 0),
+    ).toBe(true);
+  }
+  // A kill runs nothing, so the restart reads the store as it stands with the first
+  // process still holding everything; a stop closes the first process's layer first.
+  if (input.stop === "SIGTERM") await first.runtime.dispose();
+  const restart = make({ harness: input.harness });
+  const marks = await marksIn(restart.runtime);
+  const decided = await restartDecides(restart.runtime, sessionId);
+  const after = await marksIn(restart.runtime);
+  await restart.runtime.dispose();
+  if (input.stop === "SIGKILL") await first.runtime.dispose();
+  return { sessionId, marks, decided, after };
+};
+
+describe("a goal chat's turn in flight is marked durably for a restart (goal port P4 fix 1, M2)", () => {
+  test("a message is marked before it goes, the mark goes when the turn is idle, and a message the harness refuses leaves none", async () => {
+    const { first, ready } = world();
+    await ready;
+    const accepted = await sending(first.runtime, "what is running?");
+    expect(
+      await eventually(async () => (await marksIn(first.runtime)).length === 0),
+    ).toBe(true);
+    expect(accepted.harnessSessionId).toBe("ses_1");
+    await first.runtime.dispose();
+
+    const refusing = world({ promptFails: true });
+    await refusing.ready;
+    await refusing.first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        Effect.result(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hi" }),
+        ),
+      ),
+    );
+    expect(await marksIn(refusing.first.runtime)).toEqual([]);
+    await refusing.first.runtime.dispose();
+  });
+
+  for (const stop of ["SIGKILL", "SIGTERM"] as const) {
+    for (const busy of [false, true]) {
+      test(`on Claude Code, ${busy ? "mid-turn" : "idle"} at ${stop}: ${busy ? "the mark survives and the chat is owed the note" : "no mark, nothing owed"}`, async () => {
+        const configDir = mkdtempSync(join(tmpdir(), "bit-turns-cc-"));
+        const { sdk, sent } = recordingClaudeSdk({
+          hang: (content) => JSON.stringify(content).includes("STAY-BUSY"),
+        });
+        const harnessScope = await Effect.runPromise(Scope.make());
+        try {
+          const context = await Effect.runPromise(
+            Layer.buildWithScope(
+              claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+              harnessScope,
+            ),
+          );
+          const harness = Context.get(context, AgentHarness);
+          const outcome = await throughAStop({
+            harness,
+            message: busy ? "STAY-BUSY: look at the export route" : "hello",
+            busy,
+            stop,
+            reached: () => sent.length > 0,
+          });
+          expect(outcome.marks).toEqual(busy ? [outcome.sessionId] : []);
+          expect(outcome.decided).toEqual([busy ? "queued" : "none"]);
+          // Consumed once the continuation is queued: a later restart does not owe it again.
+          expect(outcome.after).toEqual([]);
+        } finally {
+          await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+          rmSync(configDir, { recursive: true, force: true });
+        }
+      }, 30_000);
+
+      test.skipIf(!hasPi)(
+        `on Pi, ${busy ? "mid-turn" : "idle"} at ${stop}: ${busy ? "the mark survives and the chat is owed the note" : "no mark, nothing owed"}`,
+        async () => {
+          const model = startFakeModel();
+          const piRoot = mkdtempSync(join(tmpdir(), "bit-turns-pi-"));
+          const agentDir = join(piRoot, "agent");
+          mkdirSync(agentDir, { recursive: true });
+          writeFileSync(
+            join(agentDir, "models.json"),
+            fakeModelsJson(model.url),
+          );
+          const endpoint = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch: () =>
+              Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+          });
+          const harnessScope = await Effect.runPromise(Scope.make());
+          try {
+            const context = await Effect.runPromise(
+              Layer.buildWithScope(
+                piHarness({
+                  instanceId: InstanceId.make("pi-test"),
+                  displayName: "Pi test",
+                  agentDir,
+                  defaultModel: "fake/fake-1",
+                  recordDirectory: join(piRoot, "records"),
+                  stopBounds: {
+                    terminateGrace: 1_000,
+                    killGrace: 1_000,
+                    poll: 25,
+                  },
+                }),
+                harnessScope,
+              ),
+            );
+            const harness = Context.get(context, AgentHarness);
+            const outcome = await throughAStop({
+              harness,
+              goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+              message: `SCRIPT:${JSON.stringify(busy ? [{ hang: true }] : [{ text: "nothing is running" }])}`,
+              busy,
+              stop,
+              reached: () => model.requests.length > 0,
+            });
+            expect(outcome.marks).toEqual(busy ? [outcome.sessionId] : []);
+            expect(outcome.decided).toEqual([busy ? "queued" : "none"]);
+            expect(outcome.after).toEqual([]);
+          } finally {
+            await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+            await model.stop();
+            await endpoint.stop(true);
+            rmSync(piRoot, { recursive: true, force: true });
+          }
+        },
+        60_000,
+      );
+    }
+  }
 });

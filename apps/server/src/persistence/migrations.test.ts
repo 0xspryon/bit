@@ -328,6 +328,7 @@ describe("a fresh database", () => {
       "attempts",
       "brief_edits",
       "command_receipts",
+      "conversation_turns",
       "draft_suggestions",
       "effect_sql_migrations",
       "events",
@@ -682,6 +683,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [7, "planner_chain"],
       [8, "round_steers"],
       [9, "planner_channels"],
+      [10, "conversation_turns"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -1573,5 +1575,61 @@ describe("a database another build of bit wrote (journal guard, goal port S1)", 
       expect(outcome.failure.reason).toContain("0002_from_another_build");
       expect(outcome.failure.reason).toContain("0001_control_baseline");
     }
+  });
+});
+
+describe("0010: the conversation turns in flight (goal port P4 fix 1, M2)", () => {
+  /** The chain as it stood before `0010`: a database from slice 4b. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0010"),
+    ),
+  );
+
+  test("a database with goal sessions migrates with no turn marked, and a mark is written, rewritten and taken away", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goal_sessions (
+            goal_id, target_id, harness_session_id, opened_at
+          ) VALUES ('g-1', 't', 'ses-1', 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const migrated = yield* store.openConversationTurns();
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-1",
+          targetId: "t",
+        });
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-1",
+          targetId: "t",
+        });
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-2",
+          targetId: "t",
+        });
+        const marked = yield* store.openConversationTurns();
+        yield* store.settleConversationTurn("ses-1");
+        // Taking away a mark nobody wrote is not an error.
+        yield* store.settleConversationTurn("ses-unknown");
+        const after = yield* store.openConversationTurns();
+        return {
+          migrated: [...migrated],
+          marked: [...marked].sort(),
+          after: [...after],
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual({
+      migrated: [],
+      marked: ["ses-1", "ses-2"],
+      after: ["ses-2"],
+    });
   });
 });

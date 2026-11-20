@@ -1163,6 +1163,30 @@ describe("the session index", () => {
     await runtime.dispose();
   });
 
+  /*
+   * Goal port P4 fix 1, M2: the importer's turn is marked in flight while it runs and the
+   * mark goes when the session is idle, so a restart after the import finished owes the
+   * conversation nothing. The goal chat's suite has the in-flight half on both drivers.
+   */
+  test("a finished import leaves no turn marked in flight, so a restart owes it nothing (M2)", async () => {
+    const { runtime, view } = await importWith([PAGE_GOOD]);
+    expect(view?.status).toBe("finished");
+    let marks: string[] = ["unread"];
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      marks = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.map(store.openConversationTurns(), (open) => [...open]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      if (marks.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(marks).toEqual([]);
+    await runtime.dispose();
+  });
+
   test("a session that never opened is recorded but not listed", async () => {
     const { built, runtime, view } = await importWith([PAGE_GOOD], {
       failCreate: true,

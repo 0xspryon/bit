@@ -175,6 +175,7 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import { newImportId } from "../persistence/identifier";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { conversationTurnMarks } from "../conversation/turnMarks";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
@@ -835,6 +836,8 @@ export class ScopeImporter extends Context.Service<
               closed: "a scope import's session was closed",
               idKey: "importId",
             },
+            // What a restart reads to tell a chat cut off mid-turn from an idle one (M2).
+            turns: conversationTurnMarks(stores, "importer conversation"),
           },
           // The owner is the target's Auto-load chat: one per target.
           ownerOf: (opened) => opened.targetId,

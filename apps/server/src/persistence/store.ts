@@ -7396,6 +7396,54 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * Marks a turn in flight on one conversation's harness session (`0010`): written before
+   * a message goes to the harness, so a server that dies the instant after has the mark.
+   * Writing it again moves `opened_at` on and changes nothing else.
+   */
+  const openConversationTurn = Effect.fn("ObservationStore.openConversationTurn")(
+    function* (input: {
+      readonly harnessSessionId: string;
+      readonly targetId: string;
+    }) {
+      const now = yield* Clock.currentTimeMillis;
+      yield* sql`INSERT INTO conversation_turns (harness_session_id, target_id, opened_at)
+          VALUES (${input.harnessSessionId}, ${input.targetId}, ${now})
+          ON CONFLICT(harness_session_id) DO UPDATE SET
+            opened_at = excluded.opened_at`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+    },
+  );
+
+  /** Takes a session's turn mark away: it went idle, or nothing more is owed for it. */
+  const settleConversationTurn = Effect.fn(
+    "ObservationStore.settleConversationTurn",
+  )(function* (harnessSessionId: string) {
+    yield* sql`DELETE FROM conversation_turns
+        WHERE harness_session_id = ${harnessSessionId}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+  });
+
+  const selectOpenConversationTurns = SqlSchema.findAll({
+    Request: Schema.Undefined,
+    Result: Schema.Struct({ harness_session_id: Schema.String }),
+    execute: () => sql`SELECT harness_session_id FROM conversation_turns`,
+  });
+
+  /** The harness sessions with a turn marked in flight, for the restart's continuation. */
+  const openConversationTurns = Effect.fn(
+    "ObservationStore.openConversationTurns",
+  )(function* () {
+    const rows = yield* selectOpenConversationTurns(undefined).pipe(
+      Effect.mapError(lift("conversation_turns", "*")),
+    );
+    return new Set(
+      rows.map((row) => row.harness_session_id),
+    ) as ReadonlySet<string>;
+  });
+
+  /**
    * Records which session a goal's conversation is on, replacing any earlier one.
    *
    * An upsert for {@link recordPlannerLineage}'s reason: there is exactly one current
@@ -10151,6 +10199,9 @@ const makeStore = Effect.fnUntraced(function* () {
     markSteersNotDelivered,
     goalSession,
     recordGoalSession,
+    openConversationTurn,
+    settleConversationTurn,
+    openConversationTurns,
     recordGoalSessionModel,
     goalSessionsForTarget,
     workerSessionsForTarget,
@@ -10944,6 +10995,24 @@ export class ObservationStore extends Context.Service<
             readonly openedAt: number;
           }
         | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Marks a turn in flight on a goal chat's or an importer chat's session (`0010`, goal
+       * port P4 fix 1): written before the message goes to the harness, taken away when the
+       * session goes idle, left by a server stop.
+       */
+      readonly openConversationTurn: (input: {
+        readonly harnessSessionId: string;
+        readonly targetId: string;
+      }) => Effect.Effect<void, DatabaseError>;
+      /** Takes one session's turn mark away. A session with none is not an error. */
+      readonly settleConversationTurn: (
+        harnessSessionId: string,
+      ) => Effect.Effect<void, DatabaseError>;
+      /** Every session with a turn marked in flight on this target. */
+      readonly openConversationTurns: () => Effect.Effect<
+        ReadonlySet<string>,
         DatabaseError | StoredRowError
       >;
       /** Records which session a goal's conversation is on, replacing any earlier one. */

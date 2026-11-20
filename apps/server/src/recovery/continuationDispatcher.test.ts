@@ -39,6 +39,7 @@ import { CONTINUATION_SESSIONS_ASKED } from "./continuationDispatcher";
 import {
   dispatchContinuations,
   enqueueContinuations,
+  type ContinuationDecided,
   type ContinuationDispatched,
   type ContinuationRouting,
 } from "./continuationDispatcher";
@@ -160,12 +161,15 @@ const boot = <A>(input: {
   readonly answers: Readonly<Record<string, HarnessObservedStatus>>;
   readonly routing: (store: ObservationStore["Service"]) => ContinuationRouting;
   readonly policy?: ContinuationPolicy | undefined;
+  /** Told each session the harness is asked about, for a test that it was not asked. */
+  readonly onAsk?: ((sessionId: string) => void) | undefined;
   readonly before?: (
     store: ObservationStore["Service"],
   ) => Effect.Effect<unknown, never, ObservationStore>;
   readonly after: (input: {
     readonly store: ObservationStore["Service"];
     readonly swept: readonly Reconciliation[];
+    readonly decided: readonly ContinuationDecided[];
     readonly dispatched: readonly ContinuationDispatched[];
   }) => Effect.Effect<A, never, ObservationStore>;
 }): Promise<A> =>
@@ -175,18 +179,41 @@ const boot = <A>(input: {
         const store = yield* ObservationStore;
         if (input.before !== undefined) yield* input.before(store);
         const swept = yield* reconcileUnsettledAttempts();
-        yield* enqueueContinuations({ targetId: TARGET, attempts: swept });
+        const { decided } = yield* enqueueContinuations({
+          targetId: TARGET,
+          attempts: swept,
+        });
         const dispatched = yield* dispatchContinuations({
           targetId: TARGET,
           policy: input.policy ?? ON,
           routing: input.routing(store),
         });
-        return yield* input.after({ store, swept, dispatched });
+        return yield* input.after({ store, swept, decided, dispatched });
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             ObservationStore.layer(input.path),
-            HarnessSessionStatus.fromAnswers(input.answers),
+            input.onAsk === undefined
+              ? HarnessSessionStatus.fromAnswers(input.answers)
+              : Layer.effect(
+                  HarnessSessionStatus,
+                  Effect.map(
+                    Effect.provide(
+                      Effect.gen(function* () {
+                        return yield* HarnessSessionStatus;
+                      }),
+                      HarnessSessionStatus.fromAnswers(input.answers),
+                    ),
+                    (scripted) =>
+                      HarnessSessionStatus.of({
+                        end: scripted.end,
+                        of: (sessionId, instanceId) => {
+                          if (sessionId !== null) input.onAsk?.(sessionId);
+                          return scripted.of(sessionId, instanceId);
+                        },
+                      }),
+                  ),
+                ),
             McpCredentials.layer,
           ),
         ),
@@ -405,11 +432,21 @@ describe("what a restart owes a continuation", () => {
 /* ── The two conversations ───────────────────────────────────────────────────── */
 
 describe("the conversations a restart interrupted", () => {
+  /** A turn marked in flight on a session, as a stop that cut it off leaves it (`0010`). */
+  const inFlight = (store: ObservationStore["Service"], sessionId = SESSION) =>
+    store
+      .openConversationTurn({ harnessSessionId: sessionId, targetId: TARGET })
+      .pipe(Effect.orDie);
+
   const withImportSession = (
     store: ObservationStore["Service"],
-    options?: { readonly ended?: "operator" | "shutdown" | undefined },
+    options?: {
+      readonly ended?: "operator" | "shutdown" | undefined;
+      readonly idle?: boolean | undefined;
+    },
   ) =>
     Effect.gen(function* () {
+      if (options?.idle !== true) yield* inFlight(store);
       yield* store.recordImportSession({
         importId: "imp_1",
         targetId: TARGET,
@@ -494,6 +531,7 @@ describe("the conversations a restart interrupted", () => {
             harnessInstanceId: "opencode",
             model: "anthropic/claude-sonnet-5",
           });
+          yield* inFlight(store);
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
@@ -534,6 +572,117 @@ describe("the conversations a restart interrupted", () => {
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
     expect(outcome).toEqual([]);
+  });
+
+  /*
+   * Goal port P4 fix 1, M2: a conversation records no outcome, so the harness answers
+   * `abandoned` for an idle one too. Only a session whose turn mark survived the stop is
+   * owed the note; an idle goal chat once told "your last turn was cut off" opened a planner
+   * round by itself.
+   */
+  test("an idle goal conversation and an idle importer conversation are not continued, and the harness is not asked about them (M2)", async () => {
+    const path = newDatabasePath();
+    const asked: string[] = [];
+    const outcome = await boot({
+      path,
+      answers: { [SESSION]: "abandoned", ses_goal_idle: "abandoned" },
+      onAsk: (sessionId) => asked.push(sessionId),
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* seedAttempt(store, "ats_1", null);
+          yield* store.recordGoalSession({
+            goalId: GOAL,
+            targetId: TARGET,
+            harnessSessionId: "ses_goal_idle",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* withImportSession(store, { idle: true });
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched, decided }) =>
+        Effect.gen(function* () {
+          const rows = yield* store
+            .continuationRequests({ includeCancelled: true })
+            .pipe(Effect.orDie);
+          return { dispatched, decided, queued: rows.length };
+        }),
+    });
+    expect(outcome.dispatched).toEqual([]);
+    expect(outcome.queued).toBe(0);
+    expect(asked).not.toContain(SESSION);
+    expect(asked).not.toContain("ses_goal_idle");
+    const sentences = outcome.decided
+      .filter((entry) => entry.subject.kind !== "attempt")
+      .map((entry) => entry.detail);
+    expect(sentences).toHaveLength(2);
+    for (const sentence of sentences)
+      expect(sentence).toContain("no turn was in flight");
+  });
+
+  test("of two goal chats only the one with a turn in flight is continued, and its mark is consumed once queued (M2)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: { ses_busy: "abandoned", ses_idle: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          for (const goalId of ["goal_busy", "goal_idle"]) {
+            yield* store.openGoal(host, {
+              operationId: `op_${goalId}`,
+              goalId,
+              title: `Objective ${goalId}.`,
+            });
+          }
+          yield* store.recordGoalSession({
+            goalId: "goal_busy",
+            targetId: TARGET,
+            harnessSessionId: "ses_busy",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_idle",
+            targetId: TARGET,
+            harnessSessionId: "ses_idle",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_busy");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [...(yield* store.openConversationTurns().pipe(Effect.orDie))],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_busy" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+  });
+
+  test("a turn mark on a session the harness could not be asked about is kept for the next boot (M2)", async () => {
+    const path = newDatabasePath();
+    const outcome = await boot({
+      path,
+      answers: { [SESSION]: "unreachable" },
+      routing: recordingRouting().make,
+      before: (store) => withImportSession(store),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [...(yield* store.openConversationTurns().pipe(Effect.orDie))],
+          };
+        }),
+    });
+    expect(outcome.dispatched).toEqual([]);
+    expect(outcome.marks).toEqual([SESSION]);
   });
 
   /**
@@ -581,6 +730,7 @@ describe("the conversations a restart interrupted", () => {
               harnessInstanceId: "opencode",
               model: "anthropic/claude-sonnet-5",
             });
+            yield* inFlight(store, `ses_goal_${String(at)}`);
           }
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
@@ -790,6 +940,12 @@ describe("what a continued worker is handed", () => {
             harnessInstanceId: "opencode",
             model: "anthropic/claude-sonnet-5",
           });
+          yield* store
+            .openConversationTurn({
+              harnessSessionId: "ses_goal",
+              targetId: TARGET,
+            })
+            .pipe(Effect.orDie);
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });

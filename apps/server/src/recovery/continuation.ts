@@ -20,6 +20,13 @@
  * for it. Nobody will ever write that outcome, so the work was interrupted mid-turn; and
  * the conversation is still there, which is what makes it continuable.
  *
+ * **For a conversation that is half the answer** (goal port P4 fix 1, M2). A goal chat or
+ * an importer chat records no outcome, so every one of them reads `abandoned` after a
+ * restart, idle or not, and an idle one told "your last turn was cut off" makes work up (a
+ * goal agent opened a planner round by itself). So a conversation is asked about only when
+ * its turn mark (`conversation_turns`, `0010`) survived the stop: written before each
+ * message goes to the harness, taken away when the session goes idle, left by a stop.
+ *
  * Every other answer is left alone, and the ones worth naming are the ones that look
  * continuable and are not:
  *
@@ -507,6 +514,14 @@ export const attemptContinuationNote = (input: {
   ].join("\n");
 
 /**
+ * The first words of every {@link continuationMessage}. A replay finds bit's note by them
+ * where the note had to open a fresh session and so sits below an opener's framing, which
+ * is otherwise drawn as the opener (goal port P4, L2). A test holds the two together.
+ */
+export const CONTINUATION_FIRST_LINE =
+  "[bit] This server restarted while you were working";
+
+/**
  * The synthetic message a resumed conversation is continued with (S7.1).
  *
  * **It is written as this server speaking, and it is marked.** It arrives in the
@@ -521,14 +536,6 @@ export const attemptContinuationNote = (input: {
  * (`assembleImporterResumePrompt`, `assembleGoalResumePrompt`) says the authority part, so
  * this says the rest.
  */
-/**
- * The first words of every {@link continuationMessage}. A replay finds bit's note by them
- * where the note had to open a fresh session and so sits below an opener's framing, which
- * is otherwise drawn as the opener (goal port P4, L2). A test holds the two together.
- */
-export const CONTINUATION_FIRST_LINE =
-  "[bit] This server restarted while you were working";
-
 export const continuationMessage = (subject: ContinuationSubject): string =>
   subject.kind === "importer"
     ? [

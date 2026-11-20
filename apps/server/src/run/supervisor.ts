@@ -654,14 +654,6 @@ export class RunSupervisor extends Context.Service<
 }
 
 /**
- * Collapses everything the start half can fail with into one typed refusal.
- *
- * The call sites below produce four error types from three subsystems, and the HTTP
- * surface needs one. The mapping keeps the distinction that matters to an operator — is
- * this target's database the problem, or the harness, or my request — and discards the
- * ones that only matter to us, which go to the log with their structure intact.
- */
-/**
  * What an attempt's refusal adds when it named an instance this server does not configure.
  * The resolver's own sentence stops at the instances it does drive, because a planner
  * stage or a goal chat is refused with it too and has no attempt to be pinned.
@@ -669,6 +661,14 @@ export class RunSupervisor extends Context.Service<
 export const ATTEMPT_PINNED_SENTENCE =
   "An attempt is pinned to the instance it started on, so a run on a different harness is a new attempt rather than a retarget.";
 
+/**
+ * Collapses everything the start half can fail with into one typed refusal.
+ *
+ * The call sites below produce four error types from three subsystems, and the HTTP
+ * surface needs one. The mapping keeps the distinction that matters to an operator — is
+ * this target's database the problem, or the harness, or my request — and discards the
+ * ones that only matter to us, which go to the log with their structure intact.
+ */
 const refuse = (error: {
   readonly _tag: string;
   readonly message?: string;

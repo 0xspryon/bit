@@ -1555,6 +1555,23 @@ const plannerChannels = statements(
 );
 
 /**
+ * `0010` — the conversation turns in flight (goal port P4 fix 1, M2): one row per harness
+ * session of a goal chat or an importer chat while a turn bit sent into it has not gone
+ * idle. Written before the message goes to the harness, deleted when the harness says the
+ * session went idle, and **left alone by a server stop**, so it is what a restart reads to
+ * tell a chat cut off mid-turn (owed the restart note) from one that was idle (owed nothing).
+ * A conversation records no outcome of its own, and the harness answers the same
+ * `abandoned` for both.
+ */
+const conversationTurns = statements(
+  `CREATE TABLE conversation_turns (
+     harness_session_id TEXT PRIMARY KEY CHECK (length(harness_session_id) > 0),
+     target_id TEXT NOT NULL,
+     opened_at INTEGER NOT NULL
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1582,6 +1599,7 @@ export const MIGRATIONS: Record<
   "0007_planner_chain": plannerChain,
   "0008_round_steers": roundSteers,
   "0009_planner_channels": plannerChannels,
+  "0010_conversation_turns": conversationTurns,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

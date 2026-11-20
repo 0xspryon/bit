@@ -82,6 +82,8 @@ CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES 
 CREATE TABLE brief_edits ( target_id TEXT NOT NULL, brief_id TEXT NOT NULL CHECK (length(brief_id) > 0), text TEXT, based_on_revision TEXT, version INTEGER NOT NULL CHECK (version >= 1), edited_at INTEGER NOT NULL, edited_by TEXT NOT NULL CHECK (length(edited_by) > 0), PRIMARY KEY (target_id, brief_id) )
 ## table command_receipts (on command_receipts)
 CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL, operation TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL )
+## table conversation_turns (on conversation_turns)
+CREATE TABLE conversation_turns ( harness_session_id TEXT PRIMARY KEY CHECK (length(harness_session_id) > 0), target_id TEXT NOT NULL, opened_at INTEGER NOT NULL )
 ## table draft_suggestions (on draft_suggestions)
 CREATE TABLE draft_suggestions ( id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES round_drafts(id), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), text TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table effect_sql_migrations (on effect_sql_migrations)
@@ -233,6 +235,10 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   operation_id TEXT notnull=1 default=- pk=0
   request_hash TEXT notnull=1 default=- pk=0
   result TEXT notnull=1 default=- pk=0
+## columns conversation_turns
+  harness_session_id TEXT notnull=0 default=- pk=1
+  opened_at INTEGER notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
 ## columns draft_suggestions
   created_at INTEGER notnull=1 default=- pk=0
   draft_id TEXT notnull=1 default=- pk=0
@@ -534,6 +540,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## structure command_receipts
   index command_receipts_scope_idx unique=0 origin=c partial=0 cols=caller_scope/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_command_receipts_1 unique=1 origin=pk partial=0 cols=key/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure conversation_turns
+  index sqlite_autoindex_conversation_turns_1 unique=1 origin=pk partial=0 cols=harness_session_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure draft_suggestions
   index draft_suggestions_draft_idx unique=0 origin=c partial=0 cols=draft_id/asc/BINARY/key|created_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_draft_suggestions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
