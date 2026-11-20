@@ -348,12 +348,13 @@ const newWorld = async (options: {
           prompt: (sessionId, text, delivery, attachments) =>
             delivery !== undefined
               ? realPi.prompt(sessionId, text, delivery, attachments)
-              : Effect.andThen(
+              : Effect.tap(
                   realPi.prompt(sessionId, text, delivery, attachments),
-                  Effect.andThen(
-                    Effect.sync(parkOpening.entered),
-                    Effect.promise(() => parkOpening.gate),
-                  ),
+                  () =>
+                    Effect.andThen(
+                      Effect.sync(parkOpening.entered),
+                      Effect.promise(() => parkOpening.gate),
+                    ),
                 ),
         };
   const cli = recordingSdk(options.ccHangs ?? (() => false));
