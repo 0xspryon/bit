@@ -1,0 +1,971 @@
+/**
+ * The worker chain (goal-loop slice 5a) on main's harnesses (goal port P5): a real
+ * `pi --mode rpc` on the scripted model (`harness/piFakeModel.ts`), in a systemd user scope
+ * of its own when the user manager can give one, and the real Claude Code driver over an SDK
+ * that records what the CLI was sent. `run/workerChain.test.ts` holds the chain's rules
+ * against a scripted harness; this file holds what only a real driver can show:
+ *
+ * - a chain of a Pi worker then a Claude Code worker: worker 1's handoff summary is asked in
+ *   its **own** Pi session (the same process, its conversation above the request), worker 2
+ *   on Claude Code starts from it, the intent reaches its derived outcome, and every session,
+ *   scope and credential of the intent is gone;
+ * - a chain worker on "the server's default" runs on the **first configured** instance
+ *   (D4), and a worker on an instance this server no longer configures is skipped with a
+ *   reason that names it (D3);
+ * - `steer_attempt` reaches a running worker as a Pi `steer` on Pi and as a Send now
+ *   (`priority: "now"`) on Claude Code, and is recorded only after the harness took it;
+ * - a Pi worker whose process dies mid-run settles without advancing the chain, and its
+ *   folder is free for the next run.
+ *
+ * Skipped with `pi` missing, as the other real-Pi suites are.
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+
+import { AgentHarness } from "../harness/agentHarness";
+import {
+  claudeCodeHarness,
+  liveClaudeCodeSdk,
+  type ClaudeCodeSdk,
+  type HarnessQuery,
+} from "../harness/claudeCodeClient";
+import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import {
+  fakeModelsJson,
+  startFakeModel,
+  type FakeModel,
+} from "../harness/piFakeModel";
+import { HarnessResolver } from "../harness/resolver";
+import {
+  piScopePrefix,
+  probeUserScopes,
+  type ScopeAvailability,
+} from "../harness/userScopes";
+import { McpCredentials } from "../mcp/credentials";
+import { FleetStore } from "../persistence/fleet";
+import { multiCaseInput } from "../persistence/fixtures";
+import { callerScopeOf, type ObservationStore } from "../persistence/store";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { RunNarrations } from "./narration";
+import { RunSupervisor, WorkerEndpoints, type RunInput } from "./supervisor";
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+const hasUserManager =
+  spawnSync("systemctl", ["--user", "is-system-running"], { stdio: "ignore" })
+    .error === undefined;
+
+const TARGET = "shop";
+const PI = "pi-test";
+const CC = "cc-test";
+/** This run's own scope prefix, so nothing here touches another's scope. */
+const PREFIX = piScopePrefix(`wcd${randomBytes(3).toString("hex")}`);
+
+const systemctl = (...args: string[]) =>
+  spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
+
+/** The scopes listed under a prefix that are still active. */
+const activeScopes = (prefix: string): string[] =>
+  (
+    systemctl(
+      "list-units",
+      "--all",
+      "--plain",
+      "--no-legend",
+      "--full",
+      `${prefix}*`,
+    ).stdout ?? ""
+  )
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([unit, , active]) =>
+        unit?.startsWith(prefix) === true && active === "active",
+    )
+    .map(([unit]) => unit ?? "");
+
+const sweep = () => {
+  const units = activeScopes(PREFIX);
+  if (units.length === 0) return;
+  systemctl("stop", ...units);
+  systemctl("reset-failed", ...units);
+};
+
+let model: FakeModel;
+let root: string;
+let agentDir: string;
+let containment: ScopeAvailability | undefined;
+let endpoint: ReturnType<typeof Bun.serve> | undefined;
+/** Every bearer the Pi extension presented to bit's worker endpoint, in order. */
+const bearers: string[] = [];
+
+beforeAll(async () => {
+  if (!hasPi) return;
+  model = startFakeModel();
+  root = mkdtempSync(join(tmpdir(), "bit-chain-drivers-"));
+  agentDir = join(root, "agent");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+  containment = hasUserManager
+    ? await Effect.runPromise(probeUserScopes(PREFIX))
+    : undefined;
+  // bit's worker endpoint, as far as the Pi extension needs it at load: its tool list.
+  endpoint = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => {
+      bearers.push(
+        (request.headers.get("authorization") ?? "").replace(/^Bearer /, ""),
+      );
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
+    },
+  });
+});
+
+afterEach(() => {
+  if (hasUserManager) sweep();
+});
+
+afterAll(async () => {
+  if (!hasPi) return;
+  if (hasUserManager) sweep();
+  await model.stop();
+  await endpoint?.stop(true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+const S = (steps: readonly unknown[]): string =>
+  `SCRIPT:${JSON.stringify(steps)}`;
+
+/* ── The Claude Code CLI, recorded ───────────────────────────────────────────── */
+
+interface SentToCli {
+  readonly sessionId: string;
+  readonly content: string;
+  readonly priority: string | undefined;
+}
+
+/**
+ * An SDK for the real Claude Code driver that records every message the CLI was sent with
+ * its `priority`, and answers each with a reply and a result; a message `hang` picks gets no
+ * result, as a turn still running does. `interrupt` ends the running turn `interrupted`.
+ */
+const recordingSdk = (hang: (content: string) => boolean) => {
+  const sent: SentToCli[] = [];
+  const sdk: ClaudeCodeSdk = {
+    ...liveClaudeCodeSdk,
+    query: ({ prompt, options }) => {
+      const sessionId = String(options.sessionId ?? options.resume ?? "");
+      let wake: (() => void) | undefined;
+      const queue: {
+        content: string;
+        interrupt?: true;
+        now?: boolean;
+      }[] = [];
+      let closed = false;
+      void (async () => {
+        for await (const message of prompt) {
+          const content = JSON.stringify(message.message.content);
+          sent.push({
+            sessionId,
+            content,
+            priority: (message as { priority?: string }).priority,
+          });
+          queue.push({
+            content,
+            now: (message as { priority?: string }).priority === "now",
+          });
+          wake?.();
+        }
+      })();
+      const result = (subtype: string): SDKMessage =>
+        ({
+          type: "result",
+          subtype,
+          is_error: subtype !== "success",
+          duration_ms: 1,
+          duration_api_ms: 1,
+          num_turns: 1,
+          result: "done",
+          errors: subtype === "success" ? undefined : ["interrupted"],
+          total_cost_usd: 0,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          modelUsage: {},
+          permission_denials: [],
+          session_id: sessionId,
+          uuid: crypto.randomUUID(),
+        }) as unknown as SDKMessage;
+      const query: HarnessQuery = {
+        setMcpServers: async () => ({}),
+        interrupt: async () => {
+          queue.push({ content: "", interrupt: true });
+          wake?.();
+        },
+        stopTask: async () => undefined,
+        getContextUsage: async () => ({ maxTokens: 200_000 }),
+        setModel: async () => undefined,
+        applyFlagSettings: async () => undefined,
+        close: () => {
+          closed = true;
+          wake?.();
+        },
+        [Symbol.asyncIterator]: async function* () {
+          let running = false;
+          for (;;) {
+            while (queue.length === 0 && !closed) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+              });
+            }
+            if (closed) return;
+            const next = queue.shift();
+            if (next === undefined) continue;
+            if (next.interrupt === true) {
+              if (running) {
+                running = false;
+                yield result("error_during_execution");
+              }
+              continue;
+            }
+            // A Send now cuts the running turn, which ends on what it had written.
+            if (running && next.now === true) {
+              running = false;
+              yield result("success");
+            }
+            if (hang(next.content)) {
+              running = true;
+              continue;
+            }
+            yield {
+              type: "assistant",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "I looked at the route." }],
+              },
+              parent_tool_use_id: null,
+              session_id: sessionId,
+              uuid: crypto.randomUUID(),
+            } as unknown as SDKMessage;
+            running = false;
+            yield result("success");
+          }
+        },
+      };
+      return query;
+    },
+  };
+  return { sdk, sent };
+};
+
+/* ── The world ───────────────────────────────────────────────────────────────── */
+
+/**
+ * The run supervisor over two configured instances, Pi first — so a worker on "the
+ * server's default" runs on Pi (D4) — and Claude Code second.
+ */
+const newWorld = async (options: {
+  readonly ccHangs?: (content: string) => boolean;
+  /** Pi is configured but would not start: listed, and every run on it refused. */
+  readonly piDown?: boolean;
+}) => {
+  const base = mkdtempSync(join(root, "world-"));
+  const records = join(base, "pi-records");
+  const harnessScope = await Effect.runPromise(Scope.make());
+  const piContext = await Effect.runPromise(
+    Layer.buildWithScope(
+      piHarness({
+        instanceId: InstanceId.make(PI),
+        displayName: "Pi test",
+        agentDir,
+        defaultModel: "fake/fake-1",
+        recordDirectory: records,
+        stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+        ...(containment === undefined ? {} : { containment }),
+      }),
+      harnessScope,
+    ),
+  );
+  const pi = Context.get(piContext, AgentHarness);
+  const cli = recordingSdk(options.ccHangs ?? (() => false));
+  const ccContext = await Effect.runPromise(
+    Layer.buildWithScope(
+      claudeCodeHarness({
+        instanceId: InstanceId.make(CC),
+        displayName: "Claude Code test",
+        sdk: cli.sdk,
+        controlTimeout: "2 seconds",
+      }),
+      harnessScope,
+    ),
+  );
+  const cc = Context.get(ccContext, AgentHarness);
+  const resolver = HarnessResolver.fromEntries([
+    options.piDown === true
+      ? {
+          instance: pi.instance,
+          harness: undefined,
+          reason: "Pi test is configured but its binary would not start",
+        }
+      : { instance: pi.instance, harness: pi },
+    { instance: cc.instance, harness: cc },
+  ]);
+  const fleet = FleetStore.layer(join(base, "fleet"));
+  const stores = TargetStores.layer.pipe(Layer.provide(fleet));
+  const mcp = `http://127.0.0.1:${String(endpoint?.port ?? 9)}/api/v1/mcp`;
+  const layer = Layer.mergeAll(
+    fleet,
+    stores,
+    McpCredentials.layer,
+    RunNarrations.layer,
+    RunSupervisor.layerWith({
+      askTimeout: "5 seconds",
+      summaryTimeout: "20 seconds",
+    }).pipe(Layer.provide(Layer.succeed(HarnessResolver, resolver))),
+  ).pipe(
+    Layer.provideMerge(stores),
+    Layer.provideMerge(McpCredentials.layer),
+    Layer.provideMerge(RunNarrations.layer),
+    Layer.provideMerge(
+      Layer.succeed(
+        WorkerEndpoints,
+        WorkerEndpoints.of({
+          urls: Effect.succeed({
+            mcp,
+            plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+            challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+            goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
+            importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
+          }),
+        }),
+      ),
+    ),
+  );
+  const runtime = ManagedRuntime.make(layer);
+  const workspace = join(base, "work");
+  mkdirSync(workspace, { recursive: true });
+  const run = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      FleetStore | TargetStores | McpCredentials | RunSupervisor
+    >,
+  ) => runtime.runPromise(effect);
+  const dispose = async () => {
+    await runtime.dispose();
+    await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+  };
+  return { base, records, run, workspace, cli, dispose };
+};
+
+type World = Awaited<ReturnType<typeof newWorld>>;
+
+const onStore = <A, E>(
+  world: World,
+  use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+) =>
+  world.run(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, use),
+    ).pipe(Effect.orDie),
+  );
+
+/**
+ * A target, a goal and an intent whose chain is the goal's default worker (a `null` pill:
+ * the first configured instance) and then `suggested`, in order.
+ */
+const seed = async (
+  world: World,
+  question: string,
+  suggested: readonly { readonly harness: string; readonly model: string }[],
+) => {
+  await world.run(
+    Effect.gen(function* () {
+      const registry = yield* FleetStore;
+      yield* registry
+        .register({ targetId: TARGET, name: TARGET, scopeNote: "lab" })
+        .pipe(Effect.ignore);
+      yield* registry.migrateFleet();
+    }).pipe(Effect.orDie),
+  );
+  const intentId = "int-drivers";
+  await onStore(world, (store) =>
+    Effect.gen(function* () {
+      const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
+      yield* store.openGoal(host, {
+        operationId: "op-goal",
+        goalId: "goal-1",
+        title: "Coupons are single use.",
+      });
+      yield* store.addIntent(host, {
+        operationId: `op-${intentId}`,
+        goalId: "goal-1",
+        intentId,
+        question,
+        anchorObservationIds: [],
+        addressesDimension: null,
+      });
+      for (const pill of suggested) {
+        yield* store.suggestWorker(host, intentId, {
+          definitionId: "worker",
+          pill: { harness: pill.harness, model: pill.model, thinking: null },
+          from: "operator",
+          stage: null,
+        });
+      }
+    }),
+  );
+  return intentId;
+};
+
+const input = (world: World, intentId: string): RunInput => ({
+  targetId: TARGET,
+  intentId,
+  workspace: world.workspace,
+  title: "bit: shop",
+});
+
+const observe = (
+  world: World,
+  attemptId: string,
+  outcome: "positive" | "negative" | "inconclusive",
+) =>
+  onStore(world, (store) =>
+    Effect.gen(function* () {
+      const row = yield* store.loadAttempt(attemptId, TARGET);
+      if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+      return yield* store.recordObservation(
+        {
+          _tag: "attempt",
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        },
+        multiCaseInput({ operationId: `obs-${attemptId}`, outcome }),
+      );
+    }),
+  );
+
+const attemptsOf = (world: World, intentId: string) =>
+  onStore(world, (store) => store.attemptsForIntent(intentId));
+
+const intentOf = (world: World, intentId: string) =>
+  onStore(world, (store) => store.intent(intentId));
+
+const until = async <A>(
+  read: () => Promise<A>,
+  ready: (value: A) => boolean,
+  ms = 30_000,
+): Promise<A> => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (ready(value)) return value;
+    if (Date.now() > deadline)
+      throw new Error(`timed out waiting: ${JSON.stringify(value)}`);
+    await Bun.sleep(50);
+  }
+};
+
+/** Every Pi process a world's driver recorded, by pid. */
+const piPids = (world: World): number[] => {
+  try {
+    return readdirSync(world.records)
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => Number(file.replace(/\.json$/, "")));
+  } catch {
+    return [];
+  }
+};
+
+const alive = (pid: number): boolean => {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+  } catch {
+    return false;
+  }
+};
+
+/** The user text of every request the scripted model was sent that carries `marker`. */
+const requestsWith = (marker: string) =>
+  model.requests.filter((request) =>
+    request.messages.some(
+      (message) => message.role === "user" && message.text.includes(marker),
+    ),
+  );
+
+/* ── The chain across the two harnesses ─────────────────────────────────────── */
+
+describe.skipIf(!hasPi)(
+  "an intent's chain on Pi and Claude Code (goal port P5)",
+  () => {
+    test("worker 1 on the server's default runs on Pi (D4), writes its summary in its own Pi session, worker 2 on Claude Code starts from it, the outcome is derived and every session, scope and credential is gone", async () => {
+      const world = await newWorld({});
+      try {
+        // Worker 1's script: a short bash call (the window the test records an observation
+        // in), its reply, and — at the next request, the summary request — the summary.
+        const question = `Can SAVE10 be redeemed twice? ${S([
+          { tool: "bash", args: { command: "sleep 1" } },
+          { text: "I tried GET /cart twice." },
+          {
+            text: "HANDOFF-P5: tried GET /cart twice, both 200, no second discount.",
+          },
+        ])}`;
+        const intentId = await seed(world, question, [
+          { harness: CC, model: "claude-haiku-4-5" },
+        ]);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        // D4: the default worker's null pill named the first configured instance.
+        expect(started.instanceId).toBe(PI);
+        const first = started.attemptId;
+        await observe(world, first, "negative");
+
+        const settled = await until(
+          () => attemptsOf(world, intentId),
+          (rows) =>
+            rows.length === 2 && rows.every((row) => row.status !== "running"),
+        );
+        const [one, two] = settled;
+        expect(one?.harness_instance_id).toBe(PI);
+        expect(one?.handoff_state).toBe("stored");
+        expect(one?.handoff_summary).toContain("HANDOFF-P5");
+        expect(two?.harness_instance_id).toBe(CC);
+
+        // The summary was asked in worker 1's own Pi session: the request that produced it
+        // carried worker 1's conversation above the summary request.
+        const summaryCall = requestsWith('kind="handoff-summary-request"');
+        expect(summaryCall.length).toBeGreaterThan(0);
+        expect(
+          summaryCall[0]?.messages.some((message) =>
+            message.text.includes("I tried GET /cart twice."),
+          ),
+        ).toBe(true);
+
+        // Worker 2 on Claude Code was told the summary in its handoff brief.
+        const toWorker2 = world.cli.sent.filter(
+          (each) => each.sessionId === two?.harness_session_id,
+        );
+        expect(toWorker2[0]?.content).toContain('kind=\\"worker-handoff\\"');
+        expect(toWorker2[0]?.content).toContain("HANDOFF-P5");
+
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status === "completed_negative",
+        );
+        expect(intent?.status).toBe("completed_negative");
+
+        // Every session of the intent ended: no Pi process and no Pi scope left, and every
+        // credential revoked — the one the Pi extension presented included.
+        await until(
+          async () => piPids(world).filter(alive),
+          (pids) => pids.length === 0,
+        );
+        if (containment?._tag === "available") {
+          await until(
+            async () => activeScopes(PREFIX),
+            (units) => units.length === 0,
+          );
+        }
+        expect(bearers.length).toBeGreaterThan(0);
+        const grants = await world.run(
+          Effect.gen(function* () {
+            const credentials = yield* McpCredentials;
+            return {
+              size: yield* credentials.size,
+              presented: yield* Effect.forEach(bearers, (token) =>
+                credentials.resolve(token),
+              ),
+            };
+          }),
+        );
+        expect(grants.size).toBe(0);
+        expect(grants.presented.every((grant) => grant === undefined)).toBe(
+          true,
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("a worker on an instance this server no longer configures is skipped with a reason naming it (D3), and the chain goes on", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Is the export capped? ${S([
+            { tool: "bash", args: { command: "sleep 1" } },
+            { text: "Looked." },
+            { text: "summary" },
+          ])}`,
+          [
+            { harness: "cc-removed", model: "claude-haiku-4-5" },
+            { harness: CC, model: "claude-haiku-4-5" },
+          ],
+        );
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        await observe(world, started.attemptId, "inconclusive");
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status === "completed_inconclusive",
+        );
+        expect(intent?.status).toBe("completed_inconclusive");
+        // Worker 2 never ran: no attempt of it, and its skip in the history names the
+        // instance its pill asked for. Worker 3 ran on Claude Code.
+        const rows = await attemptsOf(world, intentId);
+        expect(
+          rows.map((row) => [row.chain_index, row.harness_instance_id]),
+        ).toEqual([
+          [0, PI],
+          [2, CC],
+        ]);
+        const history = await onStore(world, (store) =>
+          store.intentEvents(intentId),
+        );
+        const skipped = history.find(
+          (event) => event.kind === "intent.worker_skipped",
+        );
+        expect(JSON.stringify(skipped?.payload)).toContain("cc-removed");
+        expect(JSON.stringify(skipped?.payload)).toContain(
+          "does not configure a harness instance by that name",
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+  },
+);
+
+describe.skipIf(!hasPi)(
+  "a chain worker on the server's default when the first configured instance is down (goal port P5, D4)",
+  () => {
+    test("is refused naming that instance, and never moved to the instance that is up", async () => {
+      const world = await newWorld({ piDown: true });
+      try {
+        const intentId = await seed(world, "Can SAVE10 be redeemed twice?", []);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.start(input(world, intentId))),
+          ),
+        );
+        expect(started._tag).toBe("Failure");
+        if (started._tag === "Failure") {
+          expect(started.failure.reason).toBe("harness_not_ready");
+          expect(started.failure.detail).toContain("Pi test");
+        }
+        expect(world.cli.sent).toEqual([]);
+        expect(await attemptsOf(world, intentId)).toEqual([]);
+      } finally {
+        await world.dispose();
+      }
+    }, 60_000);
+  },
+);
+
+/* ── steer_attempt on each harness ──────────────────────────────────────────── */
+
+describe.skipIf(!hasPi)(
+  "steer_attempt reaches a running worker on each harness (goal port P5)",
+  () => {
+    const steerInto = (world: World, attemptId: string, message: string) =>
+      world.run(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.steer({
+            targetId: TARGET,
+            goalId: "goal-1",
+            roundId: "rnd-steer",
+            attemptId,
+            message,
+            callerScope: `${TARGET}/round/rnd-steer`,
+            operationId: `op-${message}`,
+            messageId: `msg${randomBytes(8).toString("hex")}`,
+          }),
+        ),
+      );
+
+    const withRound = (world: World) =>
+      onStore(world, (store) =>
+        store.openRound(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          {
+            goalId: "goal-1",
+            roundId: "rnd-steer",
+            budget: 1,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          },
+        ),
+      );
+
+    const steersOf = (world: World, attemptId: string) =>
+      onStore(world, (store) =>
+        Effect.map(store.attemptSteersForIntent("int-drivers"), (steers) =>
+          steers.filter((each) => each.attemptId === attemptId),
+        ),
+      );
+
+    test("on Pi: a Pi steer the model reads at its next step, recorded once the harness took it", async () => {
+      const world = await newWorld({});
+      try {
+        // A bash call long enough to steer into, then a reply; the steer lands after the call.
+        const intentId = await seed(
+          world,
+          `Can a refund be issued twice? ${S([
+            { tool: "bash", args: { command: "sleep 2" } },
+            { text: "Done after the steer." },
+            { text: "summary" },
+          ])}`,
+          [],
+        );
+        await withRound(world);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        expect(started.instanceId).toBe(PI);
+        expect(await steersOf(world, started.attemptId)).toEqual([]);
+        const steered = await steerInto(
+          world,
+          started.attemptId,
+          "STEER-PI: stay on /api/v2.",
+        );
+        expect(steered.delivered).toBe(true);
+        expect(
+          (await steersOf(world, started.attemptId)).map(
+            (each) => each.message,
+          ),
+        ).toEqual(["STEER-PI: stay on /api/v2."]);
+        // A second steer in the same round is refused, and nothing more is sent.
+        const again = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(
+              supervisor.steer({
+                targetId: TARGET,
+                goalId: "goal-1",
+                roundId: "rnd-steer",
+                attemptId: started.attemptId,
+                message: "again",
+                callerScope: `${TARGET}/round/rnd-steer`,
+                operationId: "op-again",
+                messageId: "msgagain0000000000",
+              }),
+            ),
+          ),
+        );
+        expect(again._tag).toBe("Failure");
+        if (again._tag === "Failure")
+          expect(again.failure.reason).toBe("already_steered");
+        // The model saw it as bit's words, at the step after the running call.
+        await until(
+          async () => requestsWith("STEER-PI").length,
+          (count) => count > 0,
+        );
+        const seen = requestsWith("STEER-PI")[0]?.messages ?? [];
+        expect(
+          seen.some(
+            (message) =>
+              message.text.includes("<bit_message") &&
+              message.text.includes("STEER-PI"),
+          ),
+        ).toBe(true);
+        // A Pi steer, not a follow-up: it reached the model inside the attempt's own turn,
+        // before the reply that ends it — a follow-up would wait for that reply.
+        expect(
+          seen.some(
+            (message) =>
+              message.role === "assistant" &&
+              message.text.includes("Done after the steer."),
+          ),
+        ).toBe(false);
+        await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status !== "claimed",
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("on Claude Code: a Send now (priority 'now'), recorded once the harness took it", async () => {
+      const world = await newWorld({
+        ccHangs: (content) => content.includes("worker-attempt"),
+      });
+      try {
+        const intentId = await seed(
+          world,
+          "Is the coupon bound to one cart?",
+          [],
+        );
+        await onStore(world, (store) =>
+          store.suggestWorker(
+            { callerScope: `${TARGET}/operator`, targetId: TARGET },
+            intentId,
+            {
+              definitionId: "worker",
+              pill: { harness: CC, model: "claude-haiku-4-5", thinking: null },
+              from: "operator",
+              stage: null,
+            },
+          ),
+        );
+        await withRound(world);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start({
+              ...input(world, intentId),
+              instanceId: CC,
+            }),
+          ),
+        );
+        expect(started.instanceId).toBe(CC);
+        await until(
+          async () => world.cli.sent.length,
+          (count) => count > 0,
+        );
+        const steered = await steerInto(
+          world,
+          started.attemptId,
+          "STEER-CC: look at the cart id.",
+        );
+        expect(steered.delivered).toBe(true);
+        await until(
+          async () =>
+            world.cli.sent.filter((each) => each.content.includes("STEER-CC"))
+              .length,
+          (count) => count > 0,
+        );
+        const steer = world.cli.sent.find((each) =>
+          each.content.includes("STEER-CC"),
+        );
+        expect(steer?.priority).toBe("now");
+        expect(steer?.content).toContain("bit_message");
+        expect(
+          (await steersOf(world, started.attemptId)).map(
+            (each) => each.message,
+          ),
+        ).toEqual(["STEER-CC: look at the cart id."]);
+        // The steer's turn ran and ended; the attempt settles.
+        await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status !== "claimed",
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+  },
+);
+
+/* ── A Pi worker whose process dies ─────────────────────────────────────────── */
+
+describe.skipIf(!hasPi)(
+  "a Pi worker whose process dies mid-run (goal port P5)",
+  () => {
+    test("the attempt settles without advancing the chain, the intent is open to Resume, and the folder is free", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Can two carts share a code? ${S([
+            { tool: "bash", args: { command: "sleep 30" } },
+            { text: "never" },
+          ])}`,
+          [{ harness: CC, model: "claude-haiku-4-5" }],
+        );
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        const [pid] = await until(
+          async () => piPids(world).filter(alive),
+          (pids) => pids.length === 1,
+        );
+        await until(
+          async () => requestsWith("Can two carts share a code?").length,
+          (count) => count > 0,
+        );
+        process.kill(pid ?? 0, "SIGKILL");
+        const rows = await until(
+          () => attemptsOf(world, intentId),
+          (each) => each[0]?.status !== "running",
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.id).toBe(started.attemptId);
+        expect(["uncertain", "failed"]).toContain(rows[0]?.status ?? "");
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status === "open",
+        );
+        expect(intent?.status).toBe("open");
+        // The folder is free: a run of another intent in the same folder is not refused
+        // workspace_busy. It is answered at once, whatever it is.
+        const other = await onStore(world, (store) =>
+          store.addIntent(
+            { callerScope: `${TARGET}/operator`, targetId: TARGET },
+            {
+              operationId: "op-int-other",
+              goalId: "goal-1",
+              intentId: "int-other",
+              question: `Another? ${S([{ text: "ok" }])}`,
+              anchorObservationIds: [],
+              addressesDimension: null,
+            },
+          ),
+        );
+        void other;
+        const second = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.start(input(world, "int-other"))),
+          ),
+        );
+        expect(second._tag).toBe("Success");
+        await until(
+          () => intentOf(world, "int-other"),
+          (row) => row?.status !== "claimed",
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+  },
+);
