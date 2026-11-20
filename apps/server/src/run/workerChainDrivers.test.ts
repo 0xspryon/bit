@@ -389,6 +389,11 @@ const newWorld = async (options: {
     gate: Promise<void>;
     on: "pi" | "cc";
   };
+  /**
+   * The harness whose `interruptSession` dies (goal port P7, P6 review N1): a stopped
+   * start's finalizer cut short by a defect before it ends the session.
+   */
+  readonly dieOnInterrupt?: "pi" | "cc";
 }) => {
   const base = mkdtempSync(join(root, "world-"));
   const records = join(base, "pi-records");
@@ -430,6 +435,10 @@ const newWorld = async (options: {
                   Effect.promise(() => opening.gate),
                 ),
             ),
+      interruptSession: (sessionId) =>
+        options.dieOnInterrupt === which
+          ? Effect.die(new Error("a defect while interrupting (test)"))
+          : real.interruptSession(sessionId),
       endSession: (ref) =>
         end === undefined || end.on !== which
           ? real.endSession(ref)
@@ -1419,6 +1428,154 @@ describe.skipIf(!hasPi)(
         }
       }, 90_000);
     }
+  },
+);
+
+/* ── The folder at the moment a stopped start is answered (goal port P7) ─────── */
+
+describe.skipIf(!hasPi)(
+  "the folder of a stopped start when its answer goes out (goal port P7, P6 review L2/N1)",
+  () => {
+    for (const on of ["pi", "cc"] as const) {
+      test(`on ${on === "pi" ? "Pi" : "Claude Code"}: a Run of another intent in the same folder, made the instant the start answers "stopped", is accepted`, async () => {
+        let entered: () => void = () => undefined;
+        const inPrompt = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const world = await newWorld({
+          parkOpening: { entered, gate, on },
+        });
+        try {
+          const intentId = await seed(
+            world,
+            `Is the cart shared? ${S([
+              { tool: "bash", args: { command: "sleep 30" } },
+              { text: "never" },
+            ])}`,
+            [],
+            on === "cc"
+              ? { instanceId: CC, model: "claude-haiku-4-5" }
+              : undefined,
+          );
+          await onStore(world, (store) =>
+            store.addIntent(
+              { callerScope: `${TARGET}/operator`, targetId: TARGET },
+              {
+                operationId: "op-int-next",
+                goalId: "goal-1",
+                intentId: "int-next",
+                question: `Next? ${S([{ text: "ok" }])}`,
+                anchorObservationIds: [],
+                addressesDimension: null,
+              },
+            ),
+          );
+          // The next Run is made in the same fiber, the moment the start's answer
+          // resumes it — before anything the stopped run does after answering. No
+          // polling: the folder must already be free when "stopped" goes out.
+          const both = world.run(
+            Effect.flatMap(RunSupervisor, (supervisor) =>
+              Effect.flatMap(
+                Effect.result(supervisor.start(input(world, intentId))),
+                (first) =>
+                  Effect.map(
+                    Effect.result(supervisor.start(input(world, "int-next"))),
+                    (next) => ({ first, next }),
+                  ),
+              ),
+            ),
+          );
+          await inPrompt;
+          const rows = await attemptsOf(world, intentId);
+          const stopped = await world.run(
+            Effect.flatMap(RunSupervisor, (supervisor) =>
+              Effect.result(
+                supervisor.stop(rows[0]?.id ?? "", "wrong cart, stop it"),
+              ),
+            ),
+          );
+          expect(stopped._tag).toBe("Success");
+          release();
+          const { first, next } = await both;
+          expect(first._tag).toBe("Failure");
+          if (first._tag === "Failure")
+            expect(first.failure.reason).toBe("stopped");
+          expect(next._tag).toBe("Success");
+          await until(
+            () => intentOf(world, "int-next"),
+            (intent) => intent?.status !== "claimed",
+          );
+        } finally {
+          release();
+          await world.dispose();
+        }
+      }, 90_000);
+    }
+
+    test("on Pi: a finalizer cut short by a defect ends the stopped start's session before it frees the folder", async () => {
+      let entered: () => void = () => undefined;
+      const inPrompt = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const world = await newWorld({
+        parkOpening: { entered, gate },
+        dieOnInterrupt: "pi",
+      });
+      try {
+        const intentId = await seed(
+          world,
+          `Is the cart shared? ${S([
+            { tool: "bash", args: { command: "sleep 30" } },
+            { text: "never" },
+          ])}`,
+          [],
+        );
+        const starting = world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.start(input(world, intentId))),
+          ),
+        );
+        await inPrompt;
+        const [pid] = await until(
+          async () => piPids(world).filter(alive),
+          (pids) => pids.length === 1,
+        );
+        const rows = await attemptsOf(world, intentId);
+        await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.stop(rows[0]?.id ?? "", "stop it")),
+          ),
+        );
+        release();
+        expect((await starting)._tag).toBe("Failure");
+        // The defect skipped the finalizer's own end: the backstop ended the Pi
+        // process, as well as freeing the folder.
+        await until(
+          async () => (pid === undefined ? false : alive(pid)),
+          (living) => !living,
+          10_000,
+        );
+        if (containment?._tag === "available") {
+          const session = rows[0]?.harness_session_id ?? "";
+          await until(
+            async () => activeScopes(`${PREFIX}${session}`),
+            (units) => units.length === 0,
+            10_000,
+          );
+        }
+      } finally {
+        release();
+        await world.dispose();
+      }
+    }, 60_000);
   },
 );
 
