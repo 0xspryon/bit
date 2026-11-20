@@ -2,6 +2,13 @@ import js from "@eslint/js";
 import ts from "typescript-eslint";
 
 /**
+ * `@bit/env`: every environment variable bit reads, and a loader that deletes secrets from
+ * `process.env`. A server process's business, never a browser's — and the one entry of
+ * the list below the Vite config may subtract.
+ */
+const theEnvironmentPackage = ["@bit/env", "@bit/env/*", "**/packages/env/**"];
+
+/**
  * What browser-safe code may not reach for.
  *
  * The contracts package and the web app both run in a browser, so a Bun builtin, a Node
@@ -21,6 +28,7 @@ const notInTheBrowser = [
   "@bit/server",
   "@bit/server/*",
   "**/apps/server/**",
+  ...theEnvironmentPackage,
 ];
 
 export default ts.config(
@@ -65,6 +73,25 @@ export default ts.config(
       "no-restricted-imports": [
         "error",
         { patterns: notInTheBrowser.filter((pattern) => pattern !== "bun:*") },
+      ],
+    },
+  },
+  {
+    /**
+     * The Vite config, which runs in Node when the dev server or a build starts and is
+     * never shipped to a browser. It reads `BIT_SERVER_URL` and `PORT` through `@bit/env`
+     * like every other reader of bit's variables, so it may import that package and
+     * nothing else this list forbids.
+     */
+    files: ["apps/web/vite.config.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: notInTheBrowser.filter(
+            (pattern) => !theEnvironmentPackage.includes(pattern),
+          ),
+        },
       ],
     },
   },

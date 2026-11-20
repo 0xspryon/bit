@@ -89,7 +89,7 @@ import {
   type DriverKind,
 } from "./identity";
 
-/** The environment variable naming the file. Listed in `agentEnvironment.ts`'s catalogue. */
+/** The environment variable naming the file. An entry in `@bit/env`'s catalogue, read there. */
 export const HARNESS_INSTANCES_SETTING = "HARNESS_INSTANCES";
 
 const Trimmed = Schema.NonEmptyString.check(Schema.isTrimmed());

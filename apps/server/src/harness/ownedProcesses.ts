@@ -107,13 +107,12 @@ const PROC_START_TIME = 19;
  */
 const psFields = (pid: number): readonly string[] | undefined => {
   try {
-    const probe = Bun.spawnSync([
-      "ps",
-      "-o",
-      "state=,pgid=,lstart=",
-      "-p",
-      String(pid),
-    ]);
+    const probe = Bun.spawnSync(
+      ["ps", "-o", "state=,pgid=,lstart=", "-p", String(pid)],
+      // Explicit, because Bun's default is the environment this process *started* with,
+      // `BIT_PASSWORD` included: see the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
+      { env: process.env },
+    );
     if (!probe.success) return undefined;
     const fields = probe.stdout.toString().trim().split(/\s+/);
     return fields.length >= 3 ? fields : undefined;

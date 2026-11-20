@@ -57,6 +57,7 @@ import {
   MESSAGE_IMAGE_MIME_TYPES,
   MessageUploadRefused,
 } from "@bit/contracts";
+import { literalDefault } from "@bit/env";
 import { Data, Effect, Stream } from "effect";
 import type { Multipart } from "effect/http";
 
@@ -122,23 +123,30 @@ export const inUploadsFolder = (
   return theirs !== undefined && theirs === real(folder);
 };
 
-const MiB = 1024 * 1024;
+/*
+ * The four caps' defaults are the defaults of `@bit/env`'s `UPLOAD_*` entries, where what
+ * each bounds and why it is that figure is written down; `main.ts` reads the variables
+ * over them.
+ */
 
 /** Per image: 10 MiB (T3's `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`). */
-export const DEFAULT_UPLOAD_MAX_IMAGE_BYTES = 10 * MiB;
+export const DEFAULT_UPLOAD_MAX_IMAGE_BYTES: number = literalDefault(
+  "uploadMaxImageBytes",
+);
 /** Per file: 50 MiB (T3's `PROVIDER_SEND_TURN_MAX_FILE_BYTES`). */
-export const DEFAULT_UPLOAD_MAX_BYTES = 50 * MiB;
+export const DEFAULT_UPLOAD_MAX_BYTES: number =
+  literalDefault("uploadMaxBytes");
 /** Per message: 100 files (T3's `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`). */
-export const DEFAULT_UPLOAD_MAX_FILES = 100;
+export const DEFAULT_UPLOAD_MAX_FILES: number =
+  literalDefault("uploadMaxFiles");
 /**
- * Per request, all files together: 100 MiB.
- *
- * Not one of T3's figures, because T3 stages each file on disk before the message and this
- * reads a request into memory: this is the memory a request can hold. It is also under
- * Bun's own request-body ceiling of 128 MiB, which `http/controlPlane.ts` raises when an
+ * Per request, all files together: 100 MiB — the memory a request can hold, under Bun's
+ * own request-body ceiling of 128 MiB, which `http/controlPlane.ts` raises when an
  * operator raises this.
  */
-export const DEFAULT_UPLOAD_MAX_TOTAL_BYTES = 100 * MiB;
+export const DEFAULT_UPLOAD_MAX_TOTAL_BYTES: number = literalDefault(
+  "uploadMaxTotalBytes",
+);
 
 export interface UploadLimits {
   readonly maxImageBytes: number;

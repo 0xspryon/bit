@@ -1,3 +1,4 @@
+import { settingsOrExit } from "@bit/env";
 import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
@@ -15,23 +16,27 @@ import { defineConfig } from "vite";
  * could not be pointed at its own server: both web apps proxied to whichever process got
  * port 3000 first, whatever `HUNT_ROOT` either was given.
  *
- * Two variables, in order, and the old literal when neither is set, so nothing changes
- * for a default run:
+ * Two variables, in order, read through `@bit/env`'s catalogue — the one place bit's
+ * variables are defined — and the old literal when neither is set, so nothing changes for
+ * a default run:
  *
  * - `BIT_SERVER_URL` — a whole origin, for a control plane on another host.
  * - `PORT` — the one the server already reads for its listener (`apps/server/src/main.ts`),
  *   so `PORT=3100 bun run dev` moves both halves together rather than moving the server
- *   and leaving the browser pointed at the old one.
+ *   and leaving the browser pointed at the old one. Its default, 3000, is the server's,
+ *   because it is the same entry; a malformed one stops this dev server as it stops that.
  *
- * Both are in `turbo.json`'s `passThroughEnv` for the `dev` task. A variable missing from
- * that list is **silently dropped** by turbo — which is the bug commit `2ebba0e` fixed
- * for `BIT_PASSWORD`, and the reason this comment names the list.
+ * This file runs in Node, which is why it may import `@bit/env`; the app under `src/` may
+ * not (ESLint's browser-safety boundary). Both variables are in `turbo.json`'s
+ * `passThroughEnv` for the `dev` task — a variable missing from that list is **silently
+ * dropped** by turbo, which is the bug commit `2ebba0e` fixed for `BIT_PASSWORD` — and a
+ * test now holds that list equal to the catalogue.
  */
 const controlPlane = (): string => {
-  const url = process.env["BIT_SERVER_URL"];
-  if (url !== undefined && url.trim() !== "") return url.trim();
-  const port = process.env["PORT"];
-  return `http://127.0.0.1:${port !== undefined && port.trim() !== "" ? port.trim() : "3000"}`;
+  const settings = settingsOrExit(["serverUrl", "port"]);
+  const url = settings.serverUrl?.trim();
+  if (url !== undefined && url !== "") return url;
+  return `http://127.0.0.1:${String(settings.port)}`;
 };
 
 /**

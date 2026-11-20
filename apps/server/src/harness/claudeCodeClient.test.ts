@@ -39,6 +39,7 @@ import type {
   SDKSessionInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { LiveItem } from "@bit/contracts";
+import { ENV_NAMES } from "@bit/env";
 import { Duration, Effect, Fiber, Layer, Redacted, Stream } from "effect";
 
 import { HarnessSessionStatus } from "../recovery/harnessStatus";
@@ -5764,24 +5765,25 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
     /*
      * The environment the SDK hands the spawner is the server's own plus its additions; the
      * CLI, its shells and the operator's MCP servers it starts used to inherit `HUNT_ROOT`,
-     * `WORKSPACE_ROOT`, `PORT` and `HARNESS` from it. The CLI here prints what it got.
+     * `WORKSPACE_ROOT`, `PORT` and `HARNESS` from it. Every name in `@bit/env`'s catalogue
+     * is planted here, so a variable added to the catalogue is checked with no edit to this
+     * test. The CLI prints what it got.
      */
+    const planted = Object.fromEntries(
+      ENV_NAMES.map((name) => [name, `bit-setting-${name}`]),
+    );
     const failure = await failingCli(
-      `echo "seen:[$HUNT_ROOT][$WORKSPACE_ROOT][$PORT][$HARNESS][$BIT_PASSWORD][$UPLOAD_MAX_BYTES]" >&2; echo "kept:[$HOME][$ANTHROPIC_API_KEY][$CLAUDE_CODE_ENTRYPOINT]" >&2; sleep 0.1; exit 3`,
+      `echo "seen:[${ENV_NAMES.map((name) => `$${name}`).join("][")}]" >&2; echo "kept:[$HOME][$ANTHROPIC_API_KEY][$CLAUDE_CODE_ENTRYPOINT]" >&2; sleep 0.1; exit 3`,
       {
         PATH: process.env["PATH"],
-        HUNT_ROOT: "/fleet",
-        WORKSPACE_ROOT: "/work",
-        PORT: "3000",
-        HARNESS: "claude-code",
-        BIT_PASSWORD: "browser-password",
-        UPLOAD_MAX_BYTES: "1",
+        ...planted,
         HOME: "/home/operator",
         ANTHROPIC_API_KEY: "operator-key",
         CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
       },
     );
-    expect(failure.message).toContain("seen:[][][][][][]");
+    expect(failure.message).toContain(`seen:${"[]".repeat(ENV_NAMES.length)}`);
+    expect(failure.message).not.toContain("bit-setting-");
     expect(failure.message).toContain(
       "kept:[/home/operator][operator-key][sdk-ts]",
     );

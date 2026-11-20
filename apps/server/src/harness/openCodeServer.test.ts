@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { ENV_NAMES } from "@bit/env";
 import { Effect, Fiber } from "effect";
 
 import {
@@ -401,6 +402,13 @@ describe("the password scrub at the spawn boundary", () => {
     process.env["ANTHROPIC_API_KEY"] = inheritedSecret;
     process.env["SSH_AUTH_SOCK"] = inheritedSecret;
     process.env["OPENCODE_API_KEY"] = inheritedSecret;
+    // And every variable of bit's own (`@bit/env`'s catalogue): this process's
+    // configuration, which means nothing to the child — `PORT` least of all, a name
+    // OpenCode also reads.
+    const bitsOwn = new Map(
+      ENV_NAMES.map((name) => [name, process.env[name]] as const),
+    );
+    for (const name of ENV_NAMES) process.env[name] = `bit-setting-${name}`;
     try {
       await Effect.runPromise(
         Effect.scoped(
@@ -417,6 +425,10 @@ describe("the password scrub at the spawn boundary", () => {
       delete process.env["ANTHROPIC_API_KEY"];
       delete process.env["SSH_AUTH_SOCK"];
       delete process.env["OPENCODE_API_KEY"];
+      for (const [name, previous] of bitsOwn) {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      }
     }
 
     const argv = JSON.parse(
@@ -441,6 +453,7 @@ describe("the password scrub at the spawn boundary", () => {
     expect(seen["ANTHROPIC_API_KEY"]).toBeUndefined();
     expect(seen["SSH_AUTH_SOCK"]).toBeUndefined();
     expect(seen["OPENCODE_API_KEY"]).toBeUndefined();
+    expect(ENV_NAMES.filter((name) => name in seen)).toEqual([]);
     // And the harness can still find its credential store and run a program.
     expect(seen["HOME"]).toBe(process.env["HOME"]);
     expect(seen["PATH"]).toBe(process.env["PATH"]);

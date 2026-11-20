@@ -18,10 +18,8 @@ import { TestClock } from "effect/testing";
 import {
   BrowserSessions,
   DEFAULT_SESSION_LIFETIME_MS,
-  PASSWORD_ENV_VAR,
   PASSWORD_SETTING_KEY,
   ensureServerPassword,
-  takeConfiguredPassword,
 } from "./browserSessions";
 import { FleetStore } from "../persistence/fleet";
 
@@ -141,21 +139,6 @@ describe("the server password", () => {
     );
     expect(observed.refusal._tag).toBe("SessionRefused");
     expect(observed.lookup._tag).toBe("Active");
-  });
-
-  test("reading the configured password removes it from the environment", () => {
-    // The removal is the whole point: this process spawns an agent that runs
-    // model-chosen shell commands, a child inherits what is in `process.env` at spawn
-    // time, and `env` is a command. Nothing downstream should be able to find it.
-    process.env[PASSWORD_ENV_VAR] = "set-by-the-operator";
-    expect(takeConfiguredPassword()).toBe("set-by-the-operator");
-    expect(process.env[PASSWORD_ENV_VAR]).toBeUndefined();
-    // Idempotent, and an unset variable is indistinguishable from an already-taken one.
-    expect(takeConfiguredPassword()).toBeUndefined();
-    // An empty value is not a password. It must not become one that opens everything.
-    process.env[PASSWORD_ENV_VAR] = "";
-    expect(takeConfiguredPassword()).toBeUndefined();
-    expect(process.env[PASSWORD_ENV_VAR]).toBeUndefined();
   });
 
   test("refuses every password when no hash is recorded, rather than accepting any", async () => {

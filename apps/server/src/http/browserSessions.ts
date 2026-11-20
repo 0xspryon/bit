@@ -85,47 +85,13 @@ const generatePassword = (): string => {
 const hashToken = (token: string): string =>
   new Bun.CryptoHasher("sha256").update(token).digest("hex");
 
-/**
- * The variable an operator may set the server password with.
- *
- * Named after this application rather than after the harness, because
- * `OPENCODE_PASSWORD` is a *different* secret that `harness/openCodeServer.ts` mints and
- * hands to the child it spawns. Two passwords in one process is already a thing to be
- * careful about, and one name covering both would be the way they got confused.
+/*
+ * The configured password is read from `BIT_PASSWORD` by `@bit/env`, which **deletes it
+ * from `process.env`** as it reads it, before `main.ts` can build anything that spawns a
+ * child. That deletion and why it is the point — the child is an agent running
+ * model-chosen shell commands, and `env` is a command — are on the catalogue's
+ * `BIT_PASSWORD` entry. It used to be `takeConfiguredPassword` here.
  */
-export const PASSWORD_ENV_VAR = "BIT_PASSWORD";
-
-/**
- * Reads {@link PASSWORD_ENV_VAR} and **removes it from this process's environment**.
- *
- * The removal is the point, not a tidy-up. This server spawns an agent that runs
- * model-chosen shell commands, and a child inherits its parent's environment — so a
- * password left in `process.env` is a password the worker can read out of its own
- * environment with `env`, and from there present to our own browser API. OpenCode guards
- * the same hazard the same way (`cli/src/env.ts` filters its two password variables out
- * of the environment it hands a session, and `cli/src/server-process.ts` deletes one from
- * its own), which is where this approach comes from.
- *
- * Deleting here rather than scrubbing at each spawn site is deliberate: a list of spawn
- * sites to remember is a list somebody will fail to add to. The two that start an agent
- * today scrub as well — `openCodeServer.ts` hands its child an allowlist
- * (`HARNESS_ENVIRONMENT_ALLOWLIST`), and the Claude Code CLI gets its environment less
- * bit's own settings (`harness/agentEnvironment.ts`), this one among them — but the
- * deletion here is what covers whichever spawn site is added next. (A third, the policy
- * gate's hook, went with the gate on 2026-11-06.)
- *
- * Call this **once, at startup, before any harness is built.** Idempotent: a second call
- * finds nothing and returns `undefined`, which is also what an unset variable gives, and
- * the two are indistinguishable by design — there is nothing a caller should do
- * differently.
- */
-export const takeConfiguredPassword = (): string | undefined => {
-  const configured = process.env[PASSWORD_ENV_VAR];
-  delete process.env[PASSWORD_ENV_VAR];
-  return configured !== undefined && configured.length > 0
-    ? configured
-    : undefined;
-};
 
 /** What the first boot produced, if it produced anything. */
 export interface ServerPasswordState {
@@ -308,7 +274,7 @@ export class BrowserSessions extends Context.Service<
    * The registry over a password supplied by configuration rather than generated.
    *
    * Hashes once here, at layer construction, and holds only the hash — so the plaintext
-   * `takeConfiguredPassword` read stops being reachable as soon as the graph is built,
+   * `@bit/env` read stops being reachable as soon as the graph is built,
    * and `open` has one verification path whatever the password's source.
    */
   static readonly layerWithPassword = (
