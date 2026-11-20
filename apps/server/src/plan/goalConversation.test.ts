@@ -1028,7 +1028,7 @@ describe("a restart with a goal conversation live", () => {
     expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
     expect(view.items[0]?.headline).toBe("bit");
     expect(view.items[0]?.body).toContain(
-      "had restarted and asked it to carry on",
+      "had restarted mid-turn and asked it to finish only what you had asked",
     );
     await third.runtime.dispose();
   });
@@ -1063,7 +1063,7 @@ describe("a restart with a goal conversation live", () => {
     expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
     expect(view.items[0]?.headline).toBe("bit");
     expect(view.items[0]?.body).toContain(
-      "had restarted and asked it to carry on",
+      "had restarted mid-turn and asked it to finish only what you had asked",
     );
     await third.runtime.dispose();
   });
@@ -1212,7 +1212,7 @@ describe("a restart with a goal conversation live", () => {
       line,
       "turn.operator|You|can you check the export route?",
       line,
-      "turn.other|bit|bit told the goal agent this server had restarted and asked it to carry on.",
+      "turn.other|bit|bit told the goal agent this server had restarted mid-turn and asked it to finish only what you had asked in that turn.",
     ]);
     for (const item of view.items.filter(
       (each) => each.kind === "turn.operator",

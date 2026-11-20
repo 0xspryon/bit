@@ -369,9 +369,13 @@ export { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 
 const QUESTION_ID = /\bpq_[0-9a-f]{26}\b/u;
 
-/** The line a restart's continuation replays as, in the goal chat. */
-const CONTINUATION_LINE =
-  "bit told the goal agent this server had restarted and asked it to carry on.";
+/**
+ * The line a restart's continuation replays as, in the goal chat. It says what the note asks
+ * since P4 fix 1 — finish the cut-off request, start nothing new — and not "carry on", which
+ * is what the note no longer says (goal port P5, P4 review 2 L3).
+ */
+export const CONTINUATION_LINE =
+  "bit told the goal agent this server had restarted mid-turn and asked it to finish only what you had asked in that turn.";
 
 /**
  * Whether a piece of bit's carries the restart continuation **inside** its tag: since goal

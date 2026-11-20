@@ -78,7 +78,7 @@ const line = (over: Partial<LiveItem>): LiveItem => ({
   goalId: "goal_1",
   importId: null,
   headline: "bit",
-  body: "bit told the goal agent this server had restarted and asked it to carry on.",
+  body: "bit told the goal agent this server had restarted mid-turn and asked it to finish only what you had asked in that turn.",
   tool: null,
   toolName: null,
   input: null,
