@@ -31,6 +31,7 @@
     whenText,
     workerFromText,
     suggestionWords,
+    historyText,
   } from "../goalFormat";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
@@ -416,7 +417,7 @@
                   ? "Planner"
                   : "Agent loop"}</span
             >
-            <span>{line.text}</span>
+            <span>{historyText(line, app.harnesses)}</span>
             <span class="quiet when">{whenText(line.at)}</span>
           </li>
         {/each}

@@ -228,6 +228,18 @@ export const workerFromText = (
       : `main agent · as stage ${String(worker.stage ?? "?")} ran`;
 
 /**
+ * An intent history line as a browser reads it: the `{pill}` it names said in the pill's
+ * instance's and model's words, as every pill on these screens reads (goal port P6, Q2).
+ */
+export const historyText = (
+  line: IntentView["history"][number],
+  harnesses: readonly HarnessInstanceView[],
+): string =>
+  line.pill === undefined
+    ? line.text
+    : line.text.replace("{pill}", pillWords(line.pill, harnesses));
+
+/**
  * An intent's own suggestion as a pill reads (goal port P6), or `null` when it made none:
  * the instance's name and the model's label, as every pill on this server says them.
  */

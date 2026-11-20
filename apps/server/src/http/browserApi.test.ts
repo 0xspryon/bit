@@ -4743,9 +4743,11 @@ describe("a goal's intents", () => {
       who: string;
       text: string;
     }>;
+    // The pill goes as itself, for the browser to say in its labels (goal port P6, Q2).
     expect(history.at(-1)).toMatchObject({
       who: "you",
-      text: "Suggested opencode › zai/glm-5 › high as a worker: A second model.",
+      text: "Suggested {pill} as a worker: A second model.",
+      pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
     });
 
     // A rejected intent takes no worker.

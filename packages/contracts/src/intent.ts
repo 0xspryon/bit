@@ -381,7 +381,14 @@ export const IntentHistoryEntry = Schema.Struct({
   at: EpochMillis,
   /** `you` — the operator; `planner` — a planner round; `loop` — the worker chain. */
   who: Schema.Literals(["you", "planner", "loop"]),
+  /**
+   * The line. Where it names a worker's pill, the pill is `{pill}` here and comes in
+   * {@link pill}, so a browser says it in its instance's and model's words, as every pill
+   * on its screens reads (goal port P6, Q2) — the raw ids are for agents.
+   */
   text: Schema.String,
+  /** The pill `{pill}` in {@link text} stands for. */
+  pill: Schema.optionalKey(ModelPill),
 });
 export type IntentHistoryEntry = typeof IntentHistoryEntry.Type;
 

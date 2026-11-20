@@ -30,7 +30,6 @@ import {
   attemptRunStatus,
   effectiveChain,
   withIntentSuggestion,
-  pillText,
 } from "../run/workerChain";
 
 type Store = ObservationStore["Service"];
@@ -131,8 +130,10 @@ export const historyLine = (
       return {
         at,
         who: "you",
-        // A custom worker definition is named (slice 5b); bit's own `worker` is not.
-        text: `Suggested ${worker === undefined ? "a worker" : pillText(worker.pill)} as a worker${worker !== undefined && worker.definitionId !== "worker" ? ` (${worker.definitionId})` : ""}${why === null ? "." : `: ${why}`}`,
+        // A custom worker definition is named (slice 5b); bit's own `worker` is not. The
+        // pill goes as itself, for the browser to say in its labels (goal port P6, Q2).
+        text: `Suggested ${worker === undefined ? "a worker" : "{pill}"} as a worker${worker !== undefined && worker.definitionId !== "worker" ? ` (${worker.definitionId})` : ""}${why === null ? "." : `: ${why}`}`,
+        ...(worker === undefined ? {} : { pill: worker.pill }),
       };
     }
     case "intent.closed_by_planner": {

@@ -1090,3 +1090,41 @@ describe("an intent's own suggestion (goal port P6)", () => {
     );
   });
 });
+
+describe("intent history in the pills' words (goal port P6, Q2)", () => {
+  test("a suggested worker's line names its instance and model by their labels, never the raw ids", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a")],
+        history: [
+          {
+            at: AT,
+            who: "you",
+            text: "Suggested {pill} as a worker: A second model.",
+            pill: {
+              harness: "pi-main",
+              model: "openai/gpt-5.6-luna",
+              thinking: null,
+            },
+          },
+          { at: AT + 1, who: "loop", text: "Worker 1 started attempt 1." },
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const lines = [
+      ...(document
+        .getElementById("intent-details-i-1")
+        ?.querySelectorAll(".history li") ?? []),
+    ].map((line) => text(line));
+    expect(lines[0]).toContain(
+      "Suggested Pi › GPT-5.6 Luna (full access) as a worker: A second model.",
+    );
+    expect(lines[0]).not.toContain("pi-main");
+    expect(lines[0]).not.toContain("{pill}");
+    expect(lines[1]).toContain("Worker 1 started attempt 1.");
+  });
+});
