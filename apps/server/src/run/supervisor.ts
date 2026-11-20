@@ -661,11 +661,20 @@ export class RunSupervisor extends Context.Service<
  * this target's database the problem, or the harness, or my request — and discards the
  * ones that only matter to us, which go to the log with their structure intact.
  */
+/**
+ * What an attempt's refusal adds when it named an instance this server does not configure.
+ * The resolver's own sentence stops at the instances it does drive, because a planner
+ * stage or a goal chat is refused with it too and has no attempt to be pinned.
+ */
+export const ATTEMPT_PINNED_SENTENCE =
+  "An attempt is pinned to the instance it started on, so a run on a different harness is a new attempt rather than a retarget.";
+
 const refuse = (error: {
   readonly _tag: string;
   readonly message?: string;
   readonly reason?: string;
   readonly detail?: string;
+  readonly configured?: boolean | undefined;
 }): RunRefused => {
   switch (error._tag) {
     // One reason each, taken from the one the store gave. A `ClaimRefused` is never mapped
@@ -705,7 +714,10 @@ const refuse = (error: {
       return new RunRefused({
         reason: "harness_not_ready",
         detail:
-          error.message ?? "that harness instance is not usable on this server",
+          error.configured === false
+            ? `${error.message} ${ATTEMPT_PINNED_SENTENCE}`
+            : (error.message ??
+              "that harness instance is not usable on this server"),
       });
     /*
      * A replacement attempt's own refusals, from `openReplacementAttempt`: there is no such

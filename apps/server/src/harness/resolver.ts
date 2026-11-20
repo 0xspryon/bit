@@ -152,6 +152,14 @@ export class HarnessNotReady extends Schema.TaggedError<HarnessNotReady>()(
     /** What was asked for. The empty string when a run named nothing at all. */
     instanceId: Schema.String,
     detail: Schema.String,
+    /**
+     * `false` when the name is not one this server configures at all, as opposed to one it
+     * configures but could not bring up. The resolver's sentence ends at the list of
+     * instances it does drive; a caller with something to add about *its* subject (an
+     * attempt is pinned to the instance it started on) adds it, so a planner stage or a
+     * goal chat refused the same way is not told about attempts.
+     */
+    configured: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -282,7 +290,8 @@ export class HarnessResolver extends Context.Service<
                 : withDefault
                     .map((entry) => `'${entry.instance.instanceId}'`)
                     .join(", ")
-            }. An attempt is pinned to the instance it started on, so a run on a different harness is a new attempt rather than a retarget.`,
+            }.`,
+            configured: false,
           }),
         );
       }

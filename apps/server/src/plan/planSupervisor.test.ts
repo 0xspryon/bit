@@ -1437,6 +1437,8 @@ describe("the goal's settings", () => {
     if (refused._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
     expect(planRefused(refused.failure).detail).toContain("nowhere:default");
+    // A planner round has no attempt to be pinned, so nothing about attempts is said.
+    expect(planRefused(refused.failure).detail).not.toContain("attempt");
     // Nothing was asked of a harness.
     expect(recorder.order).toEqual([]);
     await runtime.dispose();

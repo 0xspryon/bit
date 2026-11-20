@@ -2790,6 +2790,10 @@ describe("two configured instances", () => {
       expect(refused.failure.reason).toBe("harness_not_ready");
       expect(refused.failure.detail).toContain("'alpha'");
       expect(refused.failure.detail).toContain("'beta'");
+      // The attempt adds the sentence about pinning; the resolver does not.
+      expect(refused.failure.detail).toContain(
+        "An attempt is pinned to the instance it started on",
+      );
     }
     expect(recorder.created).toEqual([]);
     await runtime.runPromise(releaseAll(held));

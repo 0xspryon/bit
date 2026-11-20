@@ -261,7 +261,11 @@ describe("resolution", () => {
       if (result._tag !== "Failure") return;
       expect(result.failure.instanceId).toBe("gamma");
       expect(result.failure.message).toContain("'alpha'");
-      expect(result.failure.message).toContain("pinned");
+      expect(result.failure.configured).toBe(false);
+      // The sentence ends at the instances it drives: an attempt adds its own pinning
+      // sentence, and a planner stage or goal chat refused the same way has no attempt.
+      expect(result.failure.message).not.toContain("attempt");
+      expect(result.failure.message.endsWith("'alpha'.")).toBe(true);
     });
   });
 
