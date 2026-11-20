@@ -630,7 +630,7 @@ describe("U3: a message sent while a switch is out", () => {
 });
 
 describe("the started session's chip names its level", () => {
-  test("for a model the session reports in the provider's spelling (P1 review, L2)", async () => {
+  test("held, for a model the session reports in the provider's spelling (P1 review, L2)", async () => {
     // A z.ai instance's `sonnet` is reported back as `glm-5.3-flash`: the chip finds its
     // catalogue entry by that spelling and keeps the level, as main's chip did.
     const zai = harnessInstance({
@@ -663,12 +663,16 @@ describe("the started session's chip names its level", () => {
           harnessInstanceId: "cc-zai",
           model: "glm-5.3-flash",
           modelOptions: [{ id: "effort", value: "high" }],
+          endedAt: 1,
+          endedReason: "operator",
         }),
       ],
       "ses_old",
       [...mockHarnesses(), zai],
     );
-    expect(said(sessionChip())).toBe(
+    // An ended session's chip is held (no picker): its level is read here, not by the
+    // picker's own lookup.
+    expect(said(document.querySelector(".chip.held"))).toBe(
       "Claude Code · z.ai › glm-5.3-flash › High",
     );
   });
