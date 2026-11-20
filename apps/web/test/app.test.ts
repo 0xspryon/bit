@@ -3281,6 +3281,13 @@ describe("the goal conversation", () => {
     await settle();
     expect(app.goalQuestion?.questionId).toBe("toolu_2");
     expect(fake.countOf("goalConversation")).toBe(reads);
+    // The harness may still list a question a moment after taking its answer: the
+    // question just settled is never docked again.
+    waiting = asked("toolu_2");
+    await app.answerGoalQuestion({ toolu_2: ["No"] });
+    await settle();
+    expect(fake.countOf("goalConversation")).toBe(reads + 1);
+    expect(app.goalQuestion).toBeUndefined();
   });
 
   test("opening a goal reads its conversation, and a fresh goal has none", async () => {

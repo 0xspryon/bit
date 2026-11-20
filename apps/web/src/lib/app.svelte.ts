@@ -4416,9 +4416,10 @@ export class App {
    * question is gone (goal port P7): the dock holds one question, and another — a critical
    * action, or the harness's own question — may have arrived behind it. Only the question is
    * taken from the answer; the transcript on screen is left as it is. Nothing is docked over
-   * a question that arrived meanwhile.
+   * a question that arrived meanwhile, and never the question just settled: the harness may
+   * still list it for a moment after it took the answer.
    */
-  async #rereadGoalQuestion(goalId: string) {
+  async #rereadGoalQuestion(goalId: string, settledId: string) {
     const targetId = this.viewTargetId;
     const session = this.goalChatSession;
     if (targetId === "" || this.openGoalId !== goalId || this.goalNewSession)
@@ -4434,7 +4435,8 @@ export class App {
       this.viewTargetId !== targetId ||
       this.openGoalId !== goalId ||
       this.goalChatSession !== session ||
-      this.goalQuestion !== undefined
+      this.goalQuestion !== undefined ||
+      call.value.question?.questionId === settledId
     )
       return;
     this.goalQuestion = call.value.question ?? undefined;
@@ -4716,7 +4718,7 @@ export class App {
       if (this.goalQuestion?.questionId === question.questionId) {
         this.goalQuestion = undefined;
         // Another question may wait behind this one (goal port P7).
-        void this.#rereadGoalQuestion(goalId);
+        void this.#rereadGoalQuestion(goalId, question.questionId);
       }
       // An outcome the operator must see (slice 6a fix 4, F1): an approval whose delivery
       // bit could not confirm. The dock is gone, so the line under the box says it, until
@@ -7039,7 +7041,7 @@ export class App {
             this.goalQuestion = frame.question;
         } else if (this.goalQuestion?.questionId === frame.questionId) {
           this.goalQuestion = undefined;
-          void this.#rereadGoalQuestion(frame.goalId);
+          void this.#rereadGoalQuestion(frame.goalId, frame.questionId);
         }
       }
       // A session's dock moved (a critical action asked or answered, slice 6a): the
