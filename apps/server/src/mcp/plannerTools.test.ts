@@ -24,11 +24,21 @@
  * asserting against its own mistake.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import {
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Scope,
+} from "effect";
+import { ROLE_TOOLS } from "@bit/prompts";
 
 import { dimensionAddress } from "@bit/contracts";
 
@@ -43,6 +53,10 @@ import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { AgentHarness } from "../harness/agentHarness";
+import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-planner-tools-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -1121,4 +1135,146 @@ describe("a challenger stage's grant is its tool list", () => {
       },
     ]);
   });
+});
+
+/* ── A challenger stage on Pi (goal port P3) ─────────────────────────────────── */
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+
+/**
+ * A challenger stage that runs on Pi gets its tools through `piBitTools.extension.ts`, which
+ * lists them at load with the stage's credential: so what the model is offered is exactly the
+ * challenger endpoint's list, from Pi's own side, and nothing of the main agent's. Revoking
+ * the credential — what a stage's scope does when it ends — leaves the Pi process with a
+ * token bit refuses. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
+  test("Pi offers the model exactly the challenger's tools, a call writes a draft under the stage, and once the credential is revoked a call is refused", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-challenger-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      // The stage's own credential, in a scope this test closes, as a stage's scope does.
+      const token = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          const round = yield* store.loadRound(ROUND_CHAIN);
+          const issued = yield* credentials
+            .issue({
+              _tag: "challenger",
+              targetId: TARGET,
+              goalId: GOAL_CHAIN,
+              roundId: ROUND_CHAIN,
+              stage: 1,
+              roundFence: round?.writeFence ?? 0,
+            })
+            .pipe(Scope.provide(grantScope));
+          return Redacted.value(issued.token);
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "challenger on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-rnd-chain-s1", {
+          url: challengerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([
+            {
+              tool: "bit_save_draft",
+              args: {
+                operation_id: "op-pi-draft",
+                thesis: "A coupon applies twice when two carts race.",
+                conditions: "Two sessions on one account.",
+                requests: "Two concurrent POST /checkout with the same code.",
+                why_new: "No attempt raced two carts.",
+              },
+            },
+            { text: "drafted" },
+          ]),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      // From Pi's side: the tools it offered the model.
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.challenger.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).not.toContain("bit_add_intent");
+      const drafts = await runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.roundDrafts(ROUND_CHAIN),
+        ),
+      );
+      expect(
+        drafts.some(
+          (draft) =>
+            draft.thesis === "A coupon applies twice when two carts race." &&
+            draft.stage === 1,
+        ),
+      ).toBe(true);
+
+      // The stage ends: its credential is revoked. The Pi process still holds the token,
+      // and bit refuses it.
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([
+            { tool: "bit_read_drafts", args: {} },
+            { text: "read" },
+          ]),
+          { _tag: "steer", urgency: "queued", messageId: "msg-after" },
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+      const lastTool = model.requests
+        .at(-1)
+        ?.messages.filter((message) => message.role === "tool")
+        .at(-1);
+      expect(lastTool?.text ?? "").toContain("401");
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
