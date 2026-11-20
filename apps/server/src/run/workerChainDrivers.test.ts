@@ -319,7 +319,21 @@ const newWorld = async (options: {
    * and before the run hears so, until the test releases it: the moment a Stop lands in
    * while the start is still being answered.
    */
-  readonly parkOpening?: { entered: () => void; gate: Promise<void> };
+  readonly parkOpening?: {
+    entered: () => void;
+    gate: Promise<void>;
+    /** The harness whose opening prompt is held: Pi unless said. */
+    on?: "pi" | "cc";
+  };
+  /**
+   * Holds a harness's `endSession` until the test releases it (goal port P6, P5 review F1):
+   * the moment a stopped start's session is still being ended.
+   */
+  readonly parkEnd?: {
+    entered: () => void;
+    gate: Promise<void>;
+    on: "pi" | "cc";
+  };
 }) => {
   const base = mkdtempSync(join(root, "world-"));
   const records = join(base, "pi-records");
@@ -339,24 +353,41 @@ const newWorld = async (options: {
     ),
   );
   const realPi = Context.get(piContext, AgentHarness);
-  const parkOpening = options.parkOpening;
-  const pi: typeof realPi =
-    parkOpening === undefined
-      ? realPi
-      : {
-          ...realPi,
-          prompt: (sessionId, text, delivery, attachments) =>
-            delivery !== undefined
-              ? realPi.prompt(sessionId, text, delivery, attachments)
-              : Effect.tap(
-                  realPi.prompt(sessionId, text, delivery, attachments),
-                  () =>
-                    Effect.andThen(
-                      Effect.sync(parkOpening.entered),
-                      Effect.promise(() => parkOpening.gate),
-                    ),
+  /** A harness with its opening prompt and its `endSession` held as the options say. */
+  const parked = (
+    real: AgentHarness["Service"],
+    which: "pi" | "cc",
+  ): AgentHarness["Service"] => {
+    const opening = options.parkOpening;
+    const end = options.parkEnd;
+    return {
+      ...real,
+      prompt: (sessionId, text, delivery, attachments) =>
+        opening === undefined ||
+        (opening.on ?? "pi") !== which ||
+        delivery !== undefined
+          ? real.prompt(sessionId, text, delivery, attachments)
+          : Effect.tap(
+              real.prompt(sessionId, text, delivery, attachments),
+              () =>
+                Effect.andThen(
+                  Effect.sync(opening.entered),
+                  Effect.promise(() => opening.gate),
                 ),
-        };
+            ),
+      endSession: (ref) =>
+        end === undefined || end.on !== which
+          ? real.endSession(ref)
+          : Effect.andThen(
+              Effect.andThen(
+                Effect.sync(end.entered),
+                Effect.promise(() => end.gate),
+              ),
+              real.endSession(ref),
+            ),
+    };
+  };
+  const pi = parked(realPi, "pi");
   const cli = recordingSdk(options.ccHangs ?? (() => false));
   const ccContext = await Effect.runPromise(
     Layer.buildWithScope(
@@ -369,7 +400,7 @@ const newWorld = async (options: {
       harnessScope,
     ),
   );
-  const cc = Context.get(ccContext, AgentHarness);
+  const cc = parked(Context.get(ccContext, AgentHarness), "cc");
   const resolver = HarnessResolver.fromEntries([
     options.piDown === true
       ? {
@@ -448,6 +479,8 @@ const seed = async (
   world: World,
   question: string,
   suggested: readonly { readonly harness: string; readonly model: string }[],
+  /** The intent's own suggestion, which its goal-default worker runs on (goal port P6). */
+  intentSuggestion?: { readonly instanceId: string; readonly model: string },
 ) => {
   await world.run(
     Effect.gen(function* () {
@@ -474,6 +507,12 @@ const seed = async (
         question,
         anchorObservationIds: [],
         addressesDimension: null,
+        ...(intentSuggestion === undefined
+          ? {}
+          : {
+              suggestedInstanceId: intentSuggestion.instanceId,
+              suggestedModel: intentSuggestion.model,
+            }),
       });
       for (const pill of suggested) {
         yield* store.suggestWorker(host, intentId, {
@@ -1064,6 +1103,122 @@ describe.skipIf(!hasPi)(
         await world.dispose();
       }
     }, 60_000);
+  },
+);
+
+/* ── The folder after a Stop during the opening prompt (goal port P6) ─────────── */
+
+describe.skipIf(!hasPi)(
+  "the folder of a start stopped during its opening prompt (goal port P6, P5 review F1/F2/F5)",
+  () => {
+    const deferred = () => {
+      let resolve: () => void = () => undefined;
+      const promise = new Promise<void>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    };
+
+    for (const on of ["pi", "cc"] as const) {
+      test(`on ${on === "pi" ? "Pi" : "Claude Code"}: stays held while the stopped session is ended, is free after, and the attempt reads as a start that could not start`, async () => {
+        const inPrompt = deferred();
+        const opening = deferred();
+        const inEnd = deferred();
+        const ending = deferred();
+        const world = await newWorld({
+          parkOpening: {
+            entered: inPrompt.resolve,
+            gate: opening.promise,
+            on,
+          },
+          parkEnd: { entered: inEnd.resolve, gate: ending.promise, on },
+        });
+        try {
+          const intentId = await seed(
+            world,
+            `Is the cart shared? ${S([
+              { tool: "bash", args: { command: "sleep 30" } },
+              { text: "never" },
+            ])}`,
+            [],
+            // On Claude Code by the intent's own suggestion, over the goal's default (Pi).
+            on === "cc"
+              ? { instanceId: CC, model: "claude-haiku-4-5" }
+              : undefined,
+          );
+          await onStore(world, (store) =>
+            store.addIntent(
+              { callerScope: `${TARGET}/operator`, targetId: TARGET },
+              {
+                operationId: "op-int-next",
+                goalId: "goal-1",
+                intentId: "int-next",
+                question: `Next? ${S([{ text: "ok" }])}`,
+                anchorObservationIds: [],
+                addressesDimension: null,
+              },
+            ),
+          );
+          const runNext = () =>
+            world.run(
+              Effect.flatMap(RunSupervisor, (supervisor) =>
+                Effect.result(supervisor.start(input(world, "int-next"))),
+              ),
+            );
+
+          const starting = world.run(
+            Effect.flatMap(RunSupervisor, (supervisor) =>
+              Effect.result(supervisor.start(input(world, intentId))),
+            ),
+          );
+          await inPrompt.promise;
+          const rows = await attemptsOf(world, intentId);
+          expect(rows[0]?.harness_instance_id).toBe(on === "pi" ? PI : CC);
+          const stopping = world.run(
+            Effect.flatMap(RunSupervisor, (supervisor) =>
+              Effect.result(
+                supervisor.stop(rows[0]?.id ?? "", "wrong cart, stop it"),
+              ),
+            ),
+          );
+          // The stopped start's session is being ended: its folder is not yet free.
+          await inEnd.promise;
+          const whileEnding = await runNext();
+          expect(whileEnding._tag).toBe("Failure");
+          if (whileEnding._tag === "Failure")
+            expect(whileEnding.failure.reason).toBe("workspace_busy");
+          ending.resolve();
+          opening.resolve();
+          expect((await stopping)._tag).toBe("Success");
+          const answer = await starting;
+          expect(answer._tag).toBe("Failure");
+          if (answer._tag === "Failure")
+            expect(answer.failure.reason).toBe("stopped");
+
+          // The session ended, the folder is free: the next intent's run is accepted.
+          const after = await runNext();
+          expect(after._tag).toBe("Success");
+
+          // A start that could not start (F5), with the operator's reason kept.
+          const [row] = await attemptsOf(world, intentId);
+          expect(row?.status).toBe("interrupted");
+          expect(row?.start_refusal).toBe(
+            "stopped by the operator while it started",
+          );
+          expect(row?.stop_reason).toBe("wrong cart, stop it");
+          expect((await intentOf(world, intentId))?.status).toBe("open");
+          await until(
+            () => intentOf(world, "int-next"),
+            (intent) => intent?.status !== "claimed",
+          );
+        } finally {
+          inPrompt.resolve();
+          opening.resolve();
+          ending.resolve();
+          await world.dispose();
+        }
+      }, 90_000);
+    }
   },
 );
 

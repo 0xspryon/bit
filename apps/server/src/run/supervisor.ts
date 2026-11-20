@@ -1936,11 +1936,11 @@ const make = Effect.fnUntraced(function* (options?: {
             // A run that started keeps its folder, its entry here and its activity until
             // its chain step has taken the handoff summary and ended the session (fix 1,
             // H1): released at the very end of this fiber, below. One that never started
-            // gives them back now.
+            // gives its entry and activity back now, and its folder only once the session
+            // it opened is ended (goal port P6, P5 review F1), below.
             if (!started) {
               supervised.delete(ids.attemptId);
               yield* activity.end(ids.attemptId);
-              yield* releaseWorkspace(input.workspace, ids.attemptId);
             }
             if (ending._tag === "stopped") {
               const harness = yield* AgentHarness;
@@ -1972,18 +1972,49 @@ const make = Effect.fnUntraced(function* (options?: {
             if (!started) {
               /*
                * Supervised but never answered as started (fix 3, F1): a refused prompt, or
-               * a stop in the moment before or during it. The session it opened is ended
-               * first (goal port P5, live): on Pi the opening prompt is what starts the Pi
-               * process, in a scope of its own, and on Claude Code it starts the CLI — a
-               * stop that landed while it was being taken left that process running with
-               * nothing to end it until the intent reached an outcome. Then the claim goes
-               * back, then the start is answered.
+               * a stop in the moment before or during it.
+               *
+               * A stop is recorded as the start refusal it is (goal port P6, P5 review F5):
+               * the run was answered "stopped while it started", so the attempt reads as
+               * one that could not start — no transcript to open, not counted as a worker
+               * that ran — like a start stopped before its session opened.
+               *
+               * The session it opened is ended first (goal port P5, live): on Pi the
+               * opening prompt is what starts the Pi process, in a scope of its own, and on
+               * Claude Code it starts the CLI — a stop that landed while it was being taken
+               * left that process running with nothing to end it until the intent reached
+               * an outcome. Then the folder is freed — only then (P5 review F1: freed
+               * first, another worker was accepted in it while the stopped CLI still ran) —
+               * then the claim goes back, then the start is answered.
                */
+              if (ending._tag === "stopped") {
+                const stopped = startStops.get(ids.attemptId);
+                yield* store
+                  .recordStartRefusal(
+                    ids.attemptId,
+                    closing
+                      ? "the server stopped while it started"
+                      : stopped?.by === "chain"
+                        ? stopped.why
+                        : "stopped by the operator while it started",
+                  )
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning(
+                        "a start stopped during its opening prompt could not be recorded as one; it reads as an attempt that ran",
+                        { attemptId: ids.attemptId, cause },
+                      ),
+                    ),
+                  );
+              }
+              releasing.add(ids.attemptId);
               yield* endAttemptSession({
                 id: ids.attemptId,
                 harness_session_id: harnessSessionId,
                 harness_instance_id: resolved.instance.instanceId,
               });
+              yield* releaseWorkspace(input.workspace, ids.attemptId);
+              releasing.delete(ids.attemptId);
               yield* releaseClaim;
               yield* Deferred.fail(
                 gate,
@@ -2010,7 +2041,22 @@ const make = Effect.fnUntraced(function* (options?: {
                 ),
               );
             }
-          }),
+          }).pipe(
+            // A start that never ran frees its folder above, after its session; this is
+            // only for a finalizer cut short by a defect, which must not wedge the folder.
+            Effect.ensuring(
+              Effect.suspend(() =>
+                started
+                  ? Effect.void
+                  : Effect.andThen(
+                      releaseWorkspace(input.workspace, ids.attemptId),
+                      Effect.sync(() => {
+                        releasing.delete(ids.attemptId);
+                      }),
+                    ),
+              ),
+            ),
+          ),
         );
 
         const started_: RunStarted = {
@@ -2212,7 +2258,11 @@ const make = Effect.fnUntraced(function* (options?: {
             : Effect.void,
         ),
       ),
-      // Last: the folder, the entry and the activity of a run that started.
+      // Last: the folder, the entry and the activity of a run that started. Every path of
+      // its chain step that hands the intent on has ended its session by then (checked in
+      // goal port P6 for P5 review F1); the steps that return early find an intent no
+      // longer claimed by this attempt, which a claimed intent cannot become while it runs,
+      // or an attempt outside any chain — a continued pre-5a attempt no fresh data has.
       Effect.ensuring(
         Effect.suspend(() =>
           started
