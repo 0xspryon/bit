@@ -15,7 +15,11 @@
  * - `steer_attempt` reaches a running worker as a Pi `steer` on Pi and as a Send now
  *   (`priority: "now"`) on Claude Code, and is recorded only after the harness took it;
  * - a Pi worker whose process dies mid-run settles without advancing the chain, and its
- *   folder is free for the next run.
+ *   folder is free for the next run;
+ * - (goal port P6) a custom worker definition, archived after its goal took it, runs on
+ *   each harness with its own opening sent, its definition recorded, and exactly the
+ *   worker's tools through an attempt credential; a start stopped during its opening prompt
+ *   keeps its folder until its session is ended, and reads as a start that could not start.
  *
  * Skipped with `pi` missing, as the other real-Pi suites are.
  */
@@ -45,6 +49,7 @@ import type {
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { ROLE_TOOLS } from "@bit/prompts";
 
 import { AgentHarness } from "../harness/agentHarness";
 import {
@@ -122,6 +127,16 @@ let containment: ScopeAvailability | undefined;
 let endpoint: ReturnType<typeof Bun.serve> | undefined;
 /** Every bearer the Pi extension presented to bit's worker endpoint, in order. */
 const bearers: string[] = [];
+/**
+ * What the world in use says a bearer grants (goal port P6): the endpoint below lists the
+ * worker role's tools to an attempt's credential, as bit's worker endpoint does, and none
+ * to anything else — so what Pi offers its model shows which credential it was handed.
+ */
+/** What each bearer the endpoint saw granted when it was presented, in order. */
+const granted: { readonly tag?: string; readonly attemptId?: string }[] = [];
+let grantOf:
+  | ((token: string) => Promise<{ readonly _tag: string } | undefined>)
+  | undefined;
 
 beforeAll(async () => {
   if (!hasPi) return;
@@ -137,11 +152,27 @@ beforeAll(async () => {
   endpoint = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: (request) => {
-      bearers.push(
-        (request.headers.get("authorization") ?? "").replace(/^Bearer /, ""),
+    fetch: async (request) => {
+      const bearer = (request.headers.get("authorization") ?? "").replace(
+        /^Bearer /,
+        "",
       );
-      return Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
+      bearers.push(bearer);
+      const grant = await grantOf?.(bearer);
+      granted.push({
+        tag: grant?._tag,
+        attemptId: (grant as { readonly attemptId?: string } | undefined)
+          ?.attemptId,
+      });
+      const tools =
+        grant?._tag === "attempt"
+          ? ROLE_TOOLS.worker.map((name) => ({
+              name,
+              description: `bit's ${name}`,
+              inputSchema: { type: "object", properties: {} },
+            }))
+          : [];
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { tools } });
     },
   });
 });
@@ -178,6 +209,13 @@ const recordingSdk = (hang: (content: string) => boolean) => {
   const sent: SentToCli[] = [];
   /** The session id of every query the driver opened, in order: one per CLI it started. */
   const queries: string[] = [];
+  /** Every MCP server set on a query, with its URL and headers, in order (goal port P6). */
+  const servers: {
+    readonly sessionId: string;
+    readonly name: string;
+    readonly url: string;
+    readonly authorization: string;
+  }[] = [];
   /** Each session's transcript, as the CLI would store it: what `sessionMessages` reads. */
   const transcripts = new Map<string, SessionMessage[]>();
   const store = (
@@ -243,7 +281,21 @@ const recordingSdk = (hang: (content: string) => boolean) => {
           uuid: crypto.randomUUID(),
         }) as unknown as SDKMessage;
       const query: HarnessQuery = {
-        setMcpServers: async () => ({}),
+        setMcpServers: async (set) => {
+          for (const [name, config] of Object.entries(set)) {
+            const http = config as {
+              url?: string;
+              headers?: Record<string, string>;
+            };
+            servers.push({
+              sessionId,
+              name,
+              url: http.url ?? "",
+              authorization: http.headers?.["authorization"] ?? "",
+            });
+          }
+          return {} as never;
+        },
         interrupt: async () => {
           queue.push({ content: "", interrupt: true });
           wake?.();
@@ -301,7 +353,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
       return query;
     },
   };
-  return { sdk, sent, queries };
+  return { sdk, sent, queries, servers };
 };
 
 /* ── The world ───────────────────────────────────────────────────────────────── */
@@ -443,6 +495,12 @@ const newWorld = async (options: {
     ),
   );
   const runtime = ManagedRuntime.make(layer);
+  grantOf = (token) =>
+    runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials.resolve(token),
+      ),
+    );
   const workspace = join(base, "work");
   mkdirSync(workspace, { recursive: true });
   const run = <A, E>(
@@ -1103,6 +1161,145 @@ describe.skipIf(!hasPi)(
         await world.dispose();
       }
     }, 60_000);
+  },
+);
+
+/* ── A custom worker on each harness (goal-loop slice 5b, goal port P6) ─────────── */
+
+describe.skipIf(!hasPi)(
+  "a custom worker definition on Pi and on Claude Code (goal port P6, slice 5b)",
+  () => {
+    const MARK = "RACE-MARK-5531";
+    /** The goal's default worker becomes `worker-race`, then it is archived (5b). */
+    const raceWorker = async (world: World, harness: string | null) =>
+      onStore(world, (store) =>
+        Effect.gen(function* () {
+          const made = yield* store.saveDefinitionEdit(
+            TARGET,
+            "worker-race",
+            "worker",
+            {
+              description: { value: "Races.", basedOnRevision: null },
+              opening: {
+                value: [
+                  {
+                    kind: "text",
+                    text: `${MARK}: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.`,
+                  },
+                ],
+                basedOnRevision: null,
+              },
+              followUp: null,
+              resume: null,
+            },
+            0,
+          );
+          const settings = yield* store.goalSettings("goal-1");
+          yield* store.saveGoalSettings(
+            "goal-1",
+            {
+              ...settings.settings,
+              defaultWorker: {
+                definitionId: "worker-race",
+                pill: { harness, model: null, thinking: null },
+              },
+            },
+            settings.version,
+          );
+          // Archived after the goal took it: it keeps running where it is used.
+          yield* store.setDefinitionArchived(
+            TARGET,
+            "worker-race",
+            true,
+            made.version,
+          );
+        }),
+      );
+
+    test("on Pi: its opening is sent, its definition recorded, and Pi offers exactly the worker's tools through an attempt credential", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Can a coupon apply twice? ${S([{ text: "nothing found" }])}`,
+          [],
+        );
+        await raceWorker(world, null);
+        const from = granted.length;
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        const [request] = await until(
+          async () => requestsWith(MARK),
+          (found) => found.length > 0,
+        );
+        const offered = (request?.tools ?? [])
+          .filter((name) => name.startsWith("bit_"))
+          .sort();
+        expect(offered).toEqual(
+          ROLE_TOOLS.worker.map((name) => `bit_${name}`).sort(),
+        );
+        expect(offered).not.toContain("bit_add_scope_entry");
+        expect(offered).not.toContain("bit_add_intent");
+        // The bearer Pi's extension listed them with is this attempt's credential.
+        expect(granted.slice(from)).toContainEqual({
+          tag: "attempt",
+          attemptId: started.attemptId,
+        });
+        const rows = await until(
+          () => attemptsOf(world, intentId),
+          (each) => each[0]?.status !== "running",
+        );
+        expect(rows[0]?.definition_id).toBe("worker-race");
+        expect(rows[0]?.harness_instance_id).toBe(PI);
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("on Claude Code: its opening is sent, its definition recorded, and the CLI is handed bit's worker endpoint with an attempt credential", async () => {
+      const world = await newWorld({
+        ccHangs: (content) => content.includes(MARK),
+      });
+      try {
+        const intentId = await seed(world, "Can a coupon apply twice?", []);
+        await raceWorker(world, CC);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        await until(
+          async () =>
+            world.cli.sent.filter((each) => each.content.includes(MARK)),
+          (found) => found.length > 0,
+        );
+        const server = world.cli.servers.find(
+          (each) => each.sessionId === started.harnessSessionId,
+        );
+        expect(server?.name).toBe(`bit-${started.attemptId}`);
+        expect(server?.url.endsWith("/api/v1/mcp")).toBe(true);
+        const grant = await grantOf?.(
+          (server?.authorization ?? "").replace(/^Bearer /, ""),
+        );
+        expect(grant?._tag).toBe("attempt");
+        expect(
+          (grant as { readonly attemptId?: string } | undefined)?.attemptId,
+        ).toBe(started.attemptId);
+        const [row] = await attemptsOf(world, intentId);
+        expect(row?.definition_id).toBe("worker-race");
+        expect(row?.harness_instance_id).toBe(CC);
+        await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.stop(started.attemptId, null)),
+          ),
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
   },
 );
 
