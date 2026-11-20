@@ -566,10 +566,22 @@ describe("the chain's pure parts", () => {
         },
       ]),
     ]);
-    expect(rendered).toContain("[bit sent: worker-attempt] Do the test.");
+    // Named, never quoted (goal port P5, slice 5b's L3).
+    expect(rendered).toContain("[bit sent: the attempt brief]");
+    expect(rendered).not.toContain("Do the test.");
     expect(rendered).not.toMatch(/<\s*\/?\s*bit_message/i);
     expect(rendered).toContain('&lt;bit_message kind="attempt-steer">');
     expect(rendered).toContain("&lt;/bit_message> served by the target");
+    // A steer delivered into that worker's session, as Pi or Claude Code stores it: named,
+    // its words kept from the worker reading the transcript (goal port P5).
+    const steered = renderTranscript([
+      entry(
+        "user",
+        '<bit_message kind="attempt-steer">\nSTEER-WORDS: stay on /api/v2.\n</bit_message>',
+      ),
+    ]);
+    expect(steered).toContain("[bit sent: a steer from the main agent");
+    expect(steered).not.toContain("STEER-WORDS");
   });
 
   test("the data rule covers earlier workers' transcripts and summaries", () => {

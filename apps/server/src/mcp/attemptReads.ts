@@ -94,8 +94,15 @@ export const ReadAttemptOutcome = Schema.Struct({
   attempt: AttemptWire,
   question: Schema.String,
   observations: Schema.Array(AttemptObservationWire),
+  /**
+   * The steers it received: when, and — for the main agent whose steers they were — what
+   * they said. A worker reads no steer's words (goal port P5).
+   */
   steers: Schema.Array(
-    Schema.Struct({ message: Schema.String, delivered_at: Schema.String }),
+    Schema.Struct({
+      message: Schema.optional(Schema.String),
+      delivered_at: Schema.String,
+    }),
   ),
   /** The transcript as bit could read it, newest part kept. Empty when it could not. */
   transcript: Schema.String,
@@ -112,7 +119,9 @@ export const LIST_ATTEMPTS_DESCRIPTION = [
 export const READ_ATTEMPT_DESCRIPTION = [
   "Read one attempt in detail: its status, worker, handoff summary, observations, the",
   "steers it received, and its transcript as far as bit can read it (if the transcript",
-  "is gone from disk this says so). Read-only.",
+  "is gone from disk this says so). Read-only. bit's own messages in the transcript are",
+  "named, not quoted, and a worker sees when a steer came but not what it said: those",
+  "words were for that worker alone.",
   "",
   "A worker may read the attempts of its own intent; a planner main agent the attempts",
   "of its own goal. Any other attempt is refused with reason 'not_yours'.",
@@ -376,10 +385,20 @@ export const attemptReads = (
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
         })),
-        steers: found.steers.map((steer) => ({
-          message: neutraliseTag(steer.message),
-          delivered_at: new Date(steer.deliveredAt).toISOString(),
-        })),
+        /*
+         * A steer was the main agent's word to that worker, and to it alone (goal port P5,
+         * slice 5b review 2's L3): a worker reads when one came, never what it said — a GLM
+         * worker 2 read worker 1's steer and acted on it. The main agent, whose steer it
+         * was, reads its words.
+         */
+        steers: found.steers.map((steer) =>
+          scope._tag === "intent"
+            ? { delivered_at: new Date(steer.deliveredAt).toISOString() }
+            : {
+                message: neutraliseTag(steer.message),
+                delivered_at: new Date(steer.deliveredAt).toISOString(),
+              },
+        ),
         transcript: transcript.transcript,
         transcript_note: transcript.note,
       };

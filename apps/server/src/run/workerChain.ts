@@ -89,18 +89,32 @@ export const TRANSCRIPT_MAX_CHARS = 24_000;
  * call with its result, oldest first. Over {@link TRANSCRIPT_MAX_CHARS} the oldest part is
  * cut and the cut is said.
  */
+/** What a bit message of one kind was, in a transcript another worker reads. */
+const bitKindWords = (kind: string): string =>
+  kind === "worker-attempt"
+    ? "the attempt brief"
+    : kind === "worker-handoff"
+      ? "the handoff from the worker before"
+      : kind === "handoff-summary-request"
+        ? "the handoff summary request"
+        : kind === "attempt-steer"
+          ? "a steer from the main agent, not shown to other workers"
+          : kind;
+
 export const renderTranscript = (entries: readonly MessageEntry[]): string => {
   const lines: string[] = [];
   for (const entry of entries) {
     if (entry.type === "user") {
       if (entry.text.trim() === "") continue;
       // bit's own messages are marked as bit's, so the reader can tell them from the earlier
-      // worker's words and from anything an agent or a target wrote (fix 1, M1).
+      // worker's words and from anything an agent or a target wrote (fix 1, M1) — and are
+      // **named, never quoted** (goal port P5, slice 5b's L3): a brief, a handoff or a steer
+      // was addressed to that worker, and its words read by the next one were acted on as
+      // if they were its own instructions (5b review 2: a GLM worker 2 followed worker 1's
+      // steer).
       for (const piece of bitMessagePieces(entry.text)) {
         if (piece.kind === "bit")
-          lines.push(
-            `[bit sent: ${piece.messageKind}] ${oneLine(piece.framing, 1_200)}`,
-          );
+          lines.push(`[bit sent: ${bitKindWords(piece.messageKind)}]`);
         else if (piece.text.trim() !== "")
           lines.push(`[user] ${oneLine(piece.text, 2_000)}`);
       }

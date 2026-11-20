@@ -1803,6 +1803,31 @@ describe("read_attempt and list_attempts are scoped in code", () => {
     expect(String(read.data["transcript_note"])).toContain("no harness runs");
   });
 
+  test("a worker reads when its attempt was steered but never the steer's words; the main agent reads them (goal port P5)", async () => {
+    const asWorker = await callWorker("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(asWorker.isError).toBe(false);
+    const workerSteers = asWorker.data["steers"] as readonly Record<
+      string,
+      unknown
+    >[];
+    expect(workerSteers.length).toBeGreaterThan(0);
+    for (const steer of workerSteers) {
+      expect(steer["message"]).toBeUndefined();
+      expect(typeof steer["delivered_at"]).toBe("string");
+    }
+    expect(JSON.stringify(asWorker.data)).not.toContain("Stay on /api/v2.");
+    const asMain = await callPlanner("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(
+      (asMain.data["steers"] as readonly Record<string, unknown>[]).map(
+        (steer) => steer["message"],
+      ),
+    ).toContain("Stay on /api/v2.");
+  });
+
   test("a worker may not read another intent's attempt", async () => {
     const read = await callWorker("read_attempt", {
       attempt_id: "attempt-other",
