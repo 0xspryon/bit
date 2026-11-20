@@ -27,8 +27,10 @@ import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2390,6 +2392,7 @@ const recordingClaudeSdk = (script?: {
         },
         [Symbol.asyncIterator]: async function* () {
           const sessionId = String(options.sessionId ?? options.resume ?? "");
+          let answered = 0;
           for (;;) {
             while (queue.length === 0 && !closed) {
               await new Promise<void>((resolve) => {
@@ -2399,6 +2402,7 @@ const recordingClaudeSdk = (script?: {
             if (closed) return;
             const next = queue.shift() as {
               readonly message: { readonly content: unknown };
+              readonly uuid?: string;
             };
             if (script?.hang?.(next.message.content) === true) continue;
             yield {
@@ -2410,6 +2414,11 @@ const recordingClaudeSdk = (script?: {
               parent_tool_use_id: null,
               session_id: sessionId,
               uuid: "00000000-0000-4000-8000-00000000fffe",
+              // As the CLI stamps a reply with the queued user message it answers: what
+              // the driver reads a steer's `taken` from (goal port P7). Not the opening's.
+              ...(next.uuid === undefined || answered++ === 0
+                ? {}
+                : { user_message_uuids: [next.uuid] }),
             } as unknown as SDKMessage;
             yield {
               type: "result",
@@ -2916,4 +2925,205 @@ describe("a message's onTaken (slice 6b, 6a review 5)", () => {
     expect(ran).toBe(1);
     await first.runtime.dispose();
   });
+});
+
+/* ── Several goal-agent sessions, and "told", on the real drivers (goal port P7) ── */
+
+/** Every file under `dir`, read; a missing folder reads as none. */
+const filesUnder = (dir: string): string[] => {
+  const out: string[] = [];
+  const walk = (at: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(at);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const path = join(at, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else out.push(readFileSync(path, "utf8"));
+    }
+  };
+  walk(dir);
+  return out;
+};
+
+describe('several goal-agent sessions and a critical answer\'s "told", on the real drivers (goal port P7)', () => {
+  const answerFor = (actionId: string) =>
+    criticalActionAnswerMessage({
+      outcome: "answered",
+      actionId,
+      about: { kind: "message", attemptId: "att-1", worker: "Worker 1" },
+      said: "They approved it once: the message was delivered to Worker 1.",
+    });
+
+  /** Sends bit's answer into an open session and counts its `onTaken`. */
+  const answering = async (
+    runtime: ChatRuntime,
+    goalSessionId: string,
+    actionId: string,
+    onTaken: () => void,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId,
+          text: answerFor(actionId),
+          urgency: "queued",
+          bitMessage: true,
+          onTaken: Effect.sync(onTaken),
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+  const newSession = (runtime: ChatRuntime, text: string) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          newSession: true,
+          text,
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+  test("on Claude Code: two sessions of one goal are two CLI sessions in two directories, and bit's answer is told once the CLI takes it", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-told-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const { sdk, sent } = recordingClaudeSdk();
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { first, ready } = world({ harness });
+      await ready;
+      const one = await sending(first.runtime, "first session");
+      const two = await newSession(first.runtime, "second session");
+      expect(one.goalSessionId).toBe(GOAL);
+      expect(two.goalSessionId).not.toBe(one.goalSessionId);
+      expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+      await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+      await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+      // Each in its own directory, named after its session.
+      const cwds = [
+        ...new Set(sent.map((each) => each.cwd.split("/").at(-1))),
+      ].sort();
+      expect(cwds).toEqual([one.goalSessionId, two.goalSessionId].sort());
+
+      let told = 0;
+      const accepted = await answering(
+        first.runtime,
+        two.goalSessionId,
+        "cra_cc",
+        () => {
+          told += 1;
+        },
+      );
+      expect(accepted.conversation).toBe("continued");
+      expect(accepted.harnessSessionId).toBe(two.harnessSessionId);
+      expect(await eventually(async () => told === 1)).toBe(true);
+      // Into the second session only, inside bit's tag.
+      const answer = sent.at(-1);
+      expect(answer?.sessionId).toBe(two.harnessSessionId);
+      expect(JSON.stringify(answer?.content)).toContain(
+        "critical-action-answer",
+      );
+      await first.runtime.dispose();
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.skipIf(!hasPi)(
+    "on Pi: two sessions of one goal are two Pi sessions, and bit's answer is told when Pi takes it — by then it is in Pi's session file",
+    async () => {
+      const model = startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-told-pi-"));
+      const agentDir = join(piRoot, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const endpoint = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () =>
+          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+      });
+      const harnessScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              defaultModel: "fake/fake-1",
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const { first, ready } = world({
+          harness,
+          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        });
+        await ready;
+        const one = await sending(first.runtime, "first session");
+        const two = await newSession(first.runtime, "second session");
+        expect(two.goalSessionId).not.toBe(one.goalSessionId);
+        expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+
+        // What Pi's session files hold the moment the take is narrated.
+        let told = 0;
+        let inFileWhenTold: boolean | undefined;
+        const accepted = await answering(
+          first.runtime,
+          two.goalSessionId,
+          "cra_pi",
+          () => {
+            told += 1;
+            inFileWhenTold = filesUnder(join(agentDir, "sessions")).some(
+              (file) => file.includes("cra_pi"),
+            );
+          },
+        );
+        expect(accepted.conversation).toBe("continued");
+        expect(await eventually(async () => told === 1, 15_000)).toBe(true);
+        await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+        expect(inFileWhenTold).toBe(true);
+        // The model read it as bit's tagged message, in the second session only.
+        const userTexts = model.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "user")
+          .map((message) => message.text);
+        expect(userTexts?.some((text) => text.includes("cra_pi"))).toBe(true);
+        expect(userTexts?.some((text) => text.includes("first session"))).toBe(
+          false,
+        );
+        await first.runtime.dispose();
+      } finally {
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        await endpoint.stop(true);
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
