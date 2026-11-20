@@ -189,4 +189,22 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     expect(said(short.querySelector(".model"))).toBe("GLM-5.3");
     expect(minWidth(short)).toBe("7ch");
   });
+
+  test("squeezed, the level keeps its whole label: a chain row at 1024 reads \"Pi's default\" (goal port P2 review)", () => {
+    const levelMinWidth = (chip: Element) =>
+      chip.querySelector<HTMLElement>(".thinking")?.style.minWidth;
+    const atDefault = mount({
+      harness: "pi-zai",
+      model: "zai/glm-5.3-flash",
+      thinking: null,
+    });
+    expect(said(atDefault.querySelector(".thinking"))).toBe("Pi's default");
+    expect(levelMinWidth(atDefault)).toBe("12ch");
+    const high = mount({
+      harness: "pi-zai",
+      model: "zai/glm-5.3-flash",
+      thinking: "high",
+    });
+    expect(levelMinWidth(high)).toBe("4ch");
+  });
 });

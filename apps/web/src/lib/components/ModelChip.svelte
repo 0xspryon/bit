@@ -21,6 +21,12 @@
 
   /** How much of a long model name stays readable when the pill is squeezed. */
   const MODEL_MIN_CHARACTERS = 16;
+  /**
+   * How much of the thinking level stays readable: every level's label whole ("Pi's
+   * default" is 12), so a chain row at 1024 reads "Pi's default", not "Pi…" (goal port P2
+   * review).
+   */
+  const THINKING_MIN_CHARACTERS = 12;
 
   let {
     harness,
@@ -84,6 +90,12 @@
   let modelMinWidth = $derived(
     `${String(Math.min([...modelWords].length, MODEL_MIN_CHARACTERS))}ch`,
   );
+  /** The level keeps its whole label, up to {@link THINKING_MIN_CHARACTERS}. */
+  let thinkingMinWidth = $derived(
+    thinking === undefined
+      ? undefined
+      : `${String(Math.min([...thinking].length, THINKING_MIN_CHARACTERS))}ch`,
+  );
   /** The pill's words as a sighted user reads them, separators included. */
   let visible = $derived(
     [
@@ -102,7 +114,7 @@
   <span class="model" style:min-width={modelMinWidth}>{modelWords}</span>
   {#if thinking !== undefined && thinking !== ""}
     <span class="sep" aria-hidden="true">›</span>
-    <span class="thinking">{thinking}</span>
+    <span class="thinking" style:min-width={thinkingMinWidth}>{thinking}</span>
   {/if}
   {#if fullAccess && accessMark === "inside"}
     <span
@@ -181,8 +193,9 @@
   }
   /*
    * Who gives way when the row is short of room (M1): the model's name keeps its first 16
-   * characters, all of a shorter one (its inline `min-width`), and the instance's name, the level and the
-   * full-access mark ellipse down to a few characters each, in that order of width. The
+   * characters, all of a shorter one, and the level its whole label (their inline
+   * `min-width`s); the instance's name and the full-access mark ellipse down to a few
+   * characters each. The
    * whole pill is in the button's accessible name and in the picker it opens.
    */
   .harness {
