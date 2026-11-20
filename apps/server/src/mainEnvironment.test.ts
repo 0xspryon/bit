@@ -48,6 +48,7 @@ import {
   HARNESS_ENVIRONMENT_ALLOWLIST,
   serverEnvironment,
 } from "./harness/openCodeServer";
+import { piEnvironment } from "./harness/piClient";
 import { KNOWN_DRIVERS } from "./run/model";
 
 /** `apps/server/src` → the repository root. */
@@ -379,6 +380,21 @@ describe("an agent is not handed bit's own settings (final review, 2026-11-06)",
       "PATH",
     ]);
     expect(scrubbed["ANTHROPIC_API_KEY"]).toBe("operator-key");
+  });
+
+  test("every Pi process's environment holds none of the catalogue's names, and keeps the instance's folder (goal port S1)", () => {
+    // `piEnvironment` is what every Pi this server starts is given (a session, the catalogue
+    // read, the thinking probe, `pi --version`): a name the catalogue gains is scrubbed
+    // from all of them with no edit to `piClient.ts`.
+    const environment = piEnvironment(inherited(), "/pi/agent");
+    expect(ENV_NAMES.filter((name) => name in environment)).toEqual([]);
+    expect(environment["PI_CODING_AGENT_DIR"]).toBe("/pi/agent");
+    expect(environment["HOME"]).toBe("/home/operator");
+    expect(environment["ANTHROPIC_API_KEY"]).toBe("operator-key");
+    // The stock instance names no folder, and Pi reads its own default.
+    expect("PI_CODING_AGENT_DIR" in piEnvironment(inherited(), undefined)).toBe(
+      false,
+    );
   });
 
   test("the OpenCode server's environment holds none of the catalogue's names", () => {

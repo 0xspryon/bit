@@ -240,6 +240,20 @@ import {
   type PiThinkingLevel,
 } from "./piThinking";
 
+/**
+ * Pi's environment: the server's, less every `bitOnly` name in `@bit/env`'s catalogue
+ * ({@link agentEnvironment}), plus the instance's agent folder. Every Pi this server starts
+ * — a session, the catalogue read, the "Pi's default" probe, `pi --version` — is given this
+ * and nothing wider; the session adds only its own MCP endpoint and fd number on top.
+ */
+export const piEnvironment = (
+  base: Record<string, string | undefined>,
+  agentDir: string | undefined,
+): Record<string, string | undefined> => ({
+  ...agentEnvironment(base),
+  ...(agentDir === undefined ? {} : { PI_CODING_AGENT_DIR: agentDir }),
+});
+
 /** A model of a configured catalogue. */
 export interface PiModelConfig {
   /** `provider/model`, as Pi names it (`zai/glm-5.3-flash`). */
@@ -802,13 +816,8 @@ export const piHarness = (
               !scopes.memoryController
             ? `memoryMax ${memoryMax} is not enforced: the systemd user manager has no memory controller to give a session's scope.`
             : undefined;
-      /** Pi's environment: the server's, without bit's own settings, and the agent folder. */
-      const environment = (): Record<string, string | undefined> => ({
-        ...agentEnvironment(process.env),
-        ...(options.agentDir === undefined
-          ? {}
-          : { PI_CODING_AGENT_DIR: options.agentDir }),
-      });
+      const environment = (): Record<string, string | undefined> =>
+        piEnvironment(process.env, options.agentDir);
 
       /** Where Pi keeps this instance's sessions: `<agentDir>/sessions`. */
       const sessionsRoot = piSessionsRoot(

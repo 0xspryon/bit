@@ -7,7 +7,7 @@
  * does with what the SDK says, and what it asks the SDK for.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,7 @@ import type {
   SDKMessage,
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { ENV_NAMES } from "@bit/env";
 import { Context, Effect, Fiber, Layer, Stream } from "effect";
 
 import { AgentHarness } from "./agentHarness";
@@ -237,6 +238,50 @@ describe("what each CLI is given", () => {
     expect(env?.["CLAUDE_CONFIG_DIR"]).toBe("/cc/zai");
     expect(env?.["CLAUDE_CODE_MAX_RETRIES"]).toBe("1");
     expect(env?.["PATH"]).toBe(process.env["PATH"]);
+  });
+
+  test("the CLI it spawns holds none of bit's settings, and keeps the instance's folder (goal port S1)", async () => {
+    /*
+     * Through the harness's own spawner, as the SDK reaches it: the environment the SDK
+     * hands `spawnClaudeCodeProcess` is the instance's (`options.env`) over this process's,
+     * which is where an operator's `HARNESS_INSTANCES` or `BIT_PASSWORD` would sit. The
+     * spawned stand-in writes what it was given.
+     */
+    const dir = mkdtempSync(join(tmpdir(), "bit-cc-env-"));
+    const out = join(dir, "env.txt");
+    const base = scriptedSdk({ messages: [success] });
+    const sdk: ClaudeCodeSdk = {
+      ...base.sdk,
+      query: (args) => {
+        const spawn = args.options?.spawnClaudeCodeProcess;
+        if (spawn === undefined)
+          throw new Error("the harness spawned nothing itself");
+        spawn({
+          command: "sh",
+          args: ["-c", `env > '${out}.part' && mv '${out}.part' '${out}'`],
+          env: {
+            ...args.options?.env,
+            ...Object.fromEntries(ENV_NAMES.map((name) => [name, `bit-${name}`])),
+          },
+          signal: new AbortController().signal,
+        });
+        return base.sdk.query(args);
+      },
+    };
+    try {
+      await withHarness({ ...ZAI, sdk }, (harness) => turn(harness, "sonnet"));
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(out) && Date.now() < deadline) await Bun.sleep(20);
+      const names = readFileSync(out, "utf8")
+        .split("\n")
+        .map((line) => line.split("=")[0] ?? "");
+      expect(ENV_NAMES.filter((name) => names.includes(name))).toEqual([]);
+      expect(names).toContain("CLAUDE_CONFIG_DIR");
+      expect(names).toContain("CLAUDE_CODE_MAX_RETRIES");
+      expect(names).toContain("PATH");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("an instance with neither leaves the SDK's default environment alone", async () => {
