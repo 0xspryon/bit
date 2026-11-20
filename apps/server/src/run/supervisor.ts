@@ -823,13 +823,22 @@ export const ATTEMPT_PINNED_SENTENCE =
  * this target's database the problem, or the harness, or my request — and discards the
  * ones that only matter to us, which go to the log with their structure intact.
  */
-const refuse = (error: {
-  readonly _tag: string;
-  readonly message?: string;
-  readonly reason?: string;
-  readonly detail?: string;
-  readonly configured?: boolean | undefined;
-}): RunRefused => {
+const refuse = (
+  error: {
+    readonly _tag: string;
+    readonly message?: string;
+    readonly reason?: string;
+    readonly detail?: string;
+    readonly configured?: boolean | undefined;
+  },
+  /**
+   * Whether the run carries on an attempt that started — a continuation or a Resume — so
+   * an instance no longer configured is said with {@link ATTEMPT_PINNED_SENTENCE}. A run
+   * before any attempt started (an operator's Run, a chain worker's skip) has nothing
+   * pinned, and the sentence would be wrong there (goal port P6, P5 review F6/Q1).
+   */
+  options?: { readonly pinned: boolean },
+): RunRefused => {
   switch (error._tag) {
     // One reason each, taken from the one the store gave. A `ClaimRefused` is never mapped
     // by its sentence and never defaulted into a reason it did not state.
@@ -868,7 +877,7 @@ const refuse = (error: {
       return new RunRefused({
         reason: "harness_not_ready",
         detail:
-          error.configured === false
+          error.configured === false && options?.pinned === true
             ? `${error.message} ${ATTEMPT_PINNED_SENTENCE}`
             : (error.message ??
               "that harness instance is not usable on this server"),
@@ -2457,7 +2466,12 @@ const make = Effect.fnUntraced(function* (options?: {
         const chosen = yield* Effect.result(
           chooseHarness(resolver, explicit, claim.suggestion),
         );
-        if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
+        if (chosen._tag === "Failure")
+          return yield* refuse(chosen.failure, {
+            pinned:
+              start.continuation !== undefined ||
+              start.resumedFrom !== undefined,
+          });
         const choice = chosen.success;
         // The worker's thinking level, when the operator chose no options of their own.
         const modelOptions =

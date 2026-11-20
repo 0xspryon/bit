@@ -2926,12 +2926,80 @@ describe("two configured instances", () => {
       expect(refused.failure.reason).toBe("harness_not_ready");
       expect(refused.failure.detail).toContain("'alpha'");
       expect(refused.failure.detail).toContain("'beta'");
-      // The attempt adds the sentence about pinning; the resolver does not.
+      // No attempt started, so nothing is pinned: the sentence about pinning is left out
+      // (goal port P6, P5 review F6/Q1).
+      expect(refused.failure.detail).not.toContain("is pinned to the instance");
+    }
+    expect(recorder.created).toEqual([]);
+    await runtime.runPromise(releaseAll(held));
+    await runtime.dispose();
+  });
+
+  test("a Resume of an attempt whose worker names an instance this server does not configure says the attempt is pinned (goal port P6, Q1)", async () => {
+    const recorder = emptyRecorder();
+    const routed: Routed = { prompted: [] };
+    const { scriptFor, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: undefined,
+    });
+    const { root, runtime, ready } = twoInstanceWorld(
+      scriptFor,
+      recorder,
+      routed,
+    );
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        const input = yield* draft(root, "alpha-target", "probe it");
+        const first = yield* supervisor.start({
+          ...input,
+          instanceId: "alpha",
+        });
+        yield* supervisor.stop(first.attemptId);
+        // The goal's default worker now names an instance this server does not configure.
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, "alpha-target", (store) =>
+            Effect.gen(function* () {
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    pill: { harness: "nonesuch", model: null, thinking: null },
+                  },
+                },
+                settings.version,
+              );
+            }),
+          ),
+        );
+        return yield* Effect.result(
+          supervisor.resume({
+            targetId: "alpha-target",
+            intentId: input.intentId,
+            fromAttemptId: first.attemptId,
+            workerIndex: 0,
+            workspace: input.workspace,
+            title: input.title,
+          }),
+        );
+      }).pipe(Effect.orDie),
+    );
+    expect(refused._tag).toBe("Failure");
+    if (refused._tag === "Failure") {
+      expect(refused.failure.reason).toBe("harness_not_ready");
+      expect(refused.failure.detail).toContain("'nonesuch'");
       expect(refused.failure.detail).toContain(
         "An attempt is pinned to the instance it started on",
       );
     }
-    expect(recorder.created).toEqual([]);
     await runtime.runPromise(releaseAll(held));
     await runtime.dispose();
   });
