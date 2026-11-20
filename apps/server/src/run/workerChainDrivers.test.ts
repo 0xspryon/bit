@@ -275,10 +275,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
               continue;
             }
             // A Send now cuts the running turn, which ends on what it had written.
-            if (running && next.now === true) {
-              running = false;
-              yield result("success");
-            }
+            if (running && next.now === true) yield result("success");
             if (hang(next.content)) {
               running = true;
               continue;
