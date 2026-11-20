@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { DefinitionAction } from "../modelPill";
   /**
    * A goal's planner chain (A9 H6, A10 T1): challengers in order, then the main agent,
    * always last and never removed.
@@ -37,6 +38,7 @@
     problems = [],
     warnings = [],
     onchange,
+    ondefinition,
   }: {
     chain: readonly ChainAgent[];
     /** Every problem the form marks; each row shows those under `plannerChain.<index>`. */
@@ -47,6 +49,11 @@
     instances: readonly HarnessInstanceView[];
     editable: boolean;
     onchange: (next: readonly ChainAgent[]) => void;
+    /**
+     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * (A9 H6, A10 T1). Absent: the menu offers neither.
+     */
+    ondefinition?: ((action: DefinitionAction) => void) | undefined;
   } = $props();
 
   let challengers = $derived(chain.slice(0, -1));
@@ -136,6 +143,7 @@
             onremove={() => remove(index)}
             onmove={(by) => void move(index, by)}
             ondropfrom={(from) => void move(from, index - from)}
+            {ondefinition}
           />
         {/each}
       </ol>

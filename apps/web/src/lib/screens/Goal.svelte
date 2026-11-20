@@ -14,8 +14,8 @@
    *
    * Chat, Planner, Intents and Briefing mount the components the single-page goal screen
    * had, unchanged: they are redesigned in later slices, and nothing they did regresses by
-   * moving behind a tab. The planner's record ({@link PlanPanel}) and its conversation
-   * ({@link PlannerChat}) stay two sections, now on one tab.
+   * moving behind a tab. The Planner tab is {@link PlannerTab} (goal-loop slice 4a): the
+   * rounds, each round's chain as a stepper, and each stage's transcript, drafts and briefing.
    */
   import Button from "../components/Button.svelte";
   import GoalAgentChat from "../components/GoalAgentChat.svelte";
@@ -23,8 +23,7 @@
   import GoalOverview from "../components/GoalOverview.svelte";
   import GoalSettingsTab from "../components/GoalSettingsTab.svelte";
   import IntentList from "../components/IntentList.svelte";
-  import PlanPanel from "../components/PlanPanel.svelte";
-  import PlannerChat from "../components/PlannerChat.svelte";
+  import PlannerTab from "../components/PlannerTab.svelte";
   import { IconPlus } from "../icons";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
@@ -126,7 +125,11 @@
 
     <div
       id="goal-panel"
-      class={["panel", tab === "settings" && "settings"]}
+      class={[
+        "panel",
+        tab === "settings" && "settings",
+        tab === "planner" && "flush",
+      ]}
       role="tabpanel"
       aria-labelledby="goal-tab-{tab}"
     >
@@ -135,10 +138,7 @@
       {:else if tab === "chat"}
         <div class="narrow"><GoalAgentChat {app} /></div>
       {:else if tab === "planner"}
-        <div class="narrow stack">
-          <PlanPanel {app} />
-          <PlannerChat {app} />
-        </div>
+        <PlannerTab {app} />
       {:else if tab === "intents"}
         <div class="narrow stack">
           {#if goal.status === "running"}
@@ -254,6 +254,12 @@
   }
   .panel.settings {
     padding-bottom: 0;
+  }
+  /* The Planner tab is the whole body: its round list runs full height (A9 H3). */
+  .panel.flush {
+    display: flex;
+    padding: 0;
+    overflow: hidden;
   }
   .narrow {
     max-width: 760px;

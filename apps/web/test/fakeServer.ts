@@ -69,7 +69,6 @@ import type {
   LiveItem,
   LiveOpened,
   GoalConversationView,
-  GoalNarrationView,
   GoalTurnAccepted,
   PlanRoundStarted,
   PlanRoundView,
@@ -457,7 +456,15 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   endedBy: null,
   endReason: null,
   counts: { intents: 0, attempts: 0, observations: 0 },
-  intentStatus: { proposed: 0, open: 0, claimed: 0, answered: 0, abandoned: 0 },
+  intentStatus: {
+    proposed: 0,
+    open: 0,
+    claimed: 0,
+    answered: 0,
+    abandoned: 0,
+    closedByPlanner: 0,
+  },
+  endedInRound: null,
   pinned: false,
   attention: { needed: false, reasons: [] },
   updatedAt: AT,
@@ -472,24 +479,28 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     description:
       "Reads every earlier stage's drafts and drafts what they missed.",
     builtIn: true,
+    archived: false,
   },
   {
     id: MAIN_AGENT_DEFINITION_ID,
     role: "main",
     description: "Closes the round and promotes its intents.",
     builtIn: true,
+    archived: false,
   },
   {
     id: WORKER_DEFINITION_ID,
     role: "worker",
     description: "Runs one intent against the target.",
     builtIn: true,
+    archived: false,
   },
   {
     id: GOAL_AGENT_DEFINITION_ID,
     role: "goal",
     description: "Talks with you about the goal.",
     builtIn: true,
+    archived: false,
   },
 ];
 
@@ -528,7 +539,7 @@ export const promptsIndexView = (
   over: Partial<PromptsIndexView> = {},
 ): PromptsIndexView => ({
   targetId: "acme-corp",
-  // The server lists no hidden definition (the challenger, until slice 4).
+  // The server lists no hidden definition (the quota probe, until slice 7).
   definitions: BUILT_IN_DEFINITIONS.filter(
     (definition) => definition.hiddenUntil === undefined,
   ).map((definition) => ({
@@ -544,6 +555,8 @@ export const promptsIndexView = (
     editedBy: null,
     version: 0,
     parts: partsOf(definition.id),
+    custom: false,
+    archived: false,
   })),
   briefs: BUILT_IN_BRIEFS.map((brief) => ({
     id: brief.id,
@@ -570,6 +583,8 @@ export const agentDefinitionDetailView = (
     editedBy: null,
     unreadable: null,
     parts: partsOf(id),
+    custom: false,
+    archived: false,
     id,
     role: definition.role,
     description: definition.description,
@@ -644,6 +659,13 @@ export const planRoundView = (
   startedAtSequence: 4,
   startedAt: AT,
   endedAt: AT + 1_000,
+  number: 1,
+  stages: [],
+  closed: 0,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  notMetAfter: null,
+  steers: [],
   ...over,
 });
 
@@ -655,6 +677,7 @@ export const runningRound = (
   targetId: "acme-corp",
   goalId: "goal_1",
   harnessSessionId: "ses_1",
+  stage: 1,
   startedAt: AT,
   ...over,
 });
@@ -693,23 +716,11 @@ export const roundNarration = (
   ...over,
 });
 
-/** One goal's replayed narration. No rounds by default, like `onGoalRounds`. */
-export const goalNarrationView = (
-  over: Partial<GoalNarrationView> = {},
-): GoalNarrationView => ({
-  goalId: "goal_1",
-  targetId: "acme-corp",
-  rounds: [],
-  skipped: 0,
-  at: AT,
-  ...over,
-});
-
 /**
  * One goal's replayed conversation. `absent` by default: nobody has talked to it.
  *
- * The default is the state a fresh goal is really in, for `goalNarrationView`'s reason —
- * a suite that wanted the ordinary empty case should not have to construct it.
+ * The default is the state a fresh goal is really in, for the reason a fresh goal has no
+ * rounds — a suite that wanted the ordinary empty case should not have to construct it.
  */
 export const goalConversationView = (
   over: Partial<GoalConversationView> = {},
@@ -752,14 +763,14 @@ export const planRoundStarted = (
   roundId: "rnd_1",
   targetId: "acme-corp",
   goalId: "goal_1",
+  stages: 1,
+  budget: 5,
+  startedAtSequence: 4,
+  briefingChars: 1_200,
   harnessSessionId: "ses_1",
   instanceId: "opencode",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
-  budget: 5,
-  startedAtSequence: 4,
-  lineage: "opened",
-  briefingChars: 1_200,
   promptChars: 3_400,
   startedAt: AT,
   ...over,
@@ -801,6 +812,9 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   claimedByAttemptId: null,
   suggestion: { instanceId: null, model: null, modelOptions: null },
   attempts: 0,
+  promotion: null,
+  workers: [],
+  closure: null,
   ...over,
 });
 
@@ -1345,19 +1359,6 @@ export class FakeServer implements ServerClient {
   /** Nothing in flight by default, for the reason `onRuns` answers with nothing. */
   onRounds: (baseUrl: string) => Answer<"rounds"> = () => ok([]);
 
-  /**
-   * No replayed narration by default, matching `onGoalRounds`'s empty goal.
-   *
-   * A goal with no rounds has no narration, so the pair is consistent without a test
-   * having to override both to get the ordinary empty state.
-   */
-  onGoalNarration: (
-    baseUrl: string,
-    targetId: string,
-    goalId: string,
-  ) => Answer<"goalNarration"> = (_baseUrl, targetId, goalId) =>
-    ok(goalNarrationView({ targetId, goalId }));
-
   onGoalConversation: (
     baseUrl: string,
     targetId: string,
@@ -1538,6 +1539,74 @@ export class FakeServer implements ServerClient {
             detail: `this server has no agent definition '${definitionId}' to show`,
           }),
         );
+
+  onCreateAgentDefinition: (
+    ...args: Parameters<ServerClient["createAgentDefinition"]>
+  ) => Answer<"createAgentDefinition"> = (_baseUrl, targetId, draft) =>
+    ok(
+      agentDefinitionDetailView("challenger", {
+        targetId,
+        id: `challenger-${draft.slug}`,
+        description: draft.description,
+        state: "edited",
+        version: 1,
+        custom: true,
+      }),
+    );
+
+  onArchiveAgentDefinition: (
+    ...args: Parameters<ServerClient["archiveAgentDefinition"]>
+  ) => Answer<"archiveAgentDefinition"> = (
+    _baseUrl,
+    targetId,
+    definitionId,
+    draft,
+  ) =>
+    ok(
+      agentDefinitionDetailView("challenger", {
+        targetId,
+        id: definitionId,
+        state: "edited",
+        version: draft.version + 1,
+        custom: true,
+        archived: draft.archived,
+      }),
+    );
+
+  onAgentDefinitionUsage: (
+    ...args: Parameters<ServerClient["agentDefinitionUsage"]>
+  ) => Answer<"agentDefinitionUsage"> = (_baseUrl, targetId, definitionId) =>
+    ok({ targetId, definitionId, uses: [] });
+
+  onApproveIntent: (
+    ...args: Parameters<ServerClient["approveIntent"]>
+  ) => Answer<"approveIntent"> = (_baseUrl, _targetId, intentId) =>
+    ok(intentView({ intentId, status: "open" }));
+
+  onReopenIntent: (
+    ...args: Parameters<ServerClient["reopenIntent"]>
+  ) => Answer<"reopenIntent"> = (_baseUrl, _targetId, intentId) =>
+    ok(intentView({ intentId, status: "open" }));
+
+  onRoundDrafts: (
+    ...args: Parameters<ServerClient["roundDrafts"]>
+  ) => Answer<"roundDrafts"> = (_baseUrl, _targetId, _goalId, roundId) =>
+    ok({ roundId, drafts: [], promoted: [] });
+
+  onStageBriefing: (
+    ...args: Parameters<ServerClient["stageBriefing"]>
+  ) => Answer<"stageBriefing"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    roundId,
+    stage,
+  ) => ok({ roundId, stage, text: "the stage's message", chars: 19 });
+
+  onStageNarration: (
+    ...args: Parameters<ServerClient["stageNarration"]>
+  ) => Answer<"stageNarration"> = (_baseUrl, _targetId, _goalId, roundId) =>
+    ok(roundNarration({ roundId }));
 
   /** A save that works: the draft becomes the edit, one version on. */
   onSaveAgentDefinition: (
@@ -1956,11 +2025,6 @@ export class FakeServer implements ServerClient {
   rounds = (baseUrl: string) =>
     this.record("rounds", [baseUrl], () => this.onRounds(baseUrl));
 
-  goalNarration = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalNarration", [baseUrl, targetId, goalId], () =>
-      this.onGoalNarration(baseUrl, targetId, goalId),
-    );
-
   goalConversation = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("goalConversation", [baseUrl, targetId, goalId], () =>
       this.onGoalConversation(baseUrl, targetId, goalId),
@@ -1980,6 +2044,42 @@ export class FakeServer implements ServerClient {
 
   abandonIntent = (...args: Parameters<ServerClient["abandonIntent"]>) =>
     this.record("abandonIntent", args, () => this.onAbandonIntent(...args));
+
+  approveIntent = (...args: Parameters<ServerClient["approveIntent"]>) =>
+    this.record("approveIntent", args, () => this.onApproveIntent(...args));
+
+  reopenIntent = (...args: Parameters<ServerClient["reopenIntent"]>) =>
+    this.record("reopenIntent", args, () => this.onReopenIntent(...args));
+
+  roundDrafts = (...args: Parameters<ServerClient["roundDrafts"]>) =>
+    this.record("roundDrafts", args, () => this.onRoundDrafts(...args));
+
+  stageBriefing = (...args: Parameters<ServerClient["stageBriefing"]>) =>
+    this.record("stageBriefing", args, () => this.onStageBriefing(...args));
+
+  stageNarration = (...args: Parameters<ServerClient["stageNarration"]>) =>
+    this.record("stageNarration", args, () => this.onStageNarration(...args));
+
+  createAgentDefinition = (
+    ...args: Parameters<ServerClient["createAgentDefinition"]>
+  ) =>
+    this.record("createAgentDefinition", args, () =>
+      this.onCreateAgentDefinition(...args),
+    );
+
+  archiveAgentDefinition = (
+    ...args: Parameters<ServerClient["archiveAgentDefinition"]>
+  ) =>
+    this.record("archiveAgentDefinition", args, () =>
+      this.onArchiveAgentDefinition(...args),
+    );
+
+  agentDefinitionUsage = (
+    ...args: Parameters<ServerClient["agentDefinitionUsage"]>
+  ) =>
+    this.record("agentDefinitionUsage", args, () =>
+      this.onAgentDefinitionUsage(...args),
+    );
 
   harnesses = (baseUrl: string) =>
     this.record("harnesses", [baseUrl], () => this.onHarnesses(baseUrl));

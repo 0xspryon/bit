@@ -143,12 +143,24 @@ export interface PreparedGoalBriefing {
   readonly rendered: string;
 }
 
-const briefingIntent = (intent: StoredIntent): GoalBriefingIntent => ({
+const briefingIntent = (
+  intent: StoredIntent,
+  roundNumbers: ReadonlyMap<string, number>,
+): GoalBriefingIntent => ({
   intentId: intent.intentId,
   question: intent.question,
   status: intent.status,
   anchoredTo: intent.anchoredTo,
   addressesDimension: intent.addressesDimension,
+  ...(intent.status === "closed_by_planner" && intent.closure !== null
+    ? {
+        closure: {
+          roundNumber: roundNumbers.get(intent.closure.roundId) ?? null,
+          attemptIds: intent.closure.attemptIds,
+          conditions: intent.closure.conditions,
+        },
+      }
+    : {}),
 });
 
 /**
@@ -195,6 +207,13 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const links = yield* store.dimensionLinksForGoal(goalId);
   const schedules = yield* store.dimensionSchedulesForGoal(goalId);
   const sequence = yield* store.currentSequence;
+  // Each round's place in the goal, for a closed intent's "closed in round N".
+  const rounds = yield* store.roundsForGoal(goalId);
+  const roundNumbers = new Map(
+    [...rounds]
+      .reverse()
+      .map((round, index) => [round.roundId, index + 1] as const),
+  );
 
   // The query already orders by sequence; sorted again here so that "ascending by
   // sequence", which is what makes a later briefing an extension of an earlier one, is a
@@ -208,7 +227,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     goalId: goal.goalId,
     title: goal.title,
     preparedAtSequence: sequence,
-    intents: intents.map(briefingIntent),
+    intents: intents.map((intent) => briefingIntent(intent, roundNumbers)),
     observations,
     // Constant, and kept as a checkable claim rather than dropped. See the contract.
     omittedObservationIds: [],
@@ -301,6 +320,8 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   }
 
   lines.push(``, ...renderIntents(briefing.intents));
+  lines.push(...renderNegatives(briefing));
+  lines.push(...renderClosed(briefing.intents));
   lines.push(``, ...renderOpenQuestions(briefing.openQuestions));
 
   return lines.join("\n");
@@ -314,6 +335,75 @@ const INTENT_STATUS_NOTES: Readonly<
   claimed: "a run holds it right now",
   answered: "an attempt succeeded and left at least one observation under it",
   abandoned: "an operator dropped it",
+  closed_by_planner:
+    "a planner round closed it citing attempts already in the graph; not a test result",
+};
+
+/**
+ * The answered intents whose every observation came out negative (goal-loop slice 4a, H5's
+ * "Completed · Negative"): the claim tested was not supported under the cases that ran.
+ * Absent when there are none, so a goal without any reads exactly as before.
+ */
+const renderNegatives = (briefing: GoalBriefing): readonly string[] => {
+  const negatives = briefing.intents.flatMap((intent) => {
+    if (intent.status !== "answered") return [];
+    const under = briefing.observations.filter(
+      (observation) => observation.provenance.intentId === intent.intentId,
+    );
+    if (
+      under.length === 0 ||
+      !under.every((observation) => observation.outcome === "negative")
+    )
+      return [];
+    return [{ intent, under }];
+  });
+  if (negatives.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Completed · Negative (${String(negatives.length)})`,
+    ``,
+    `Intents whose every observation came out negative. Negative is not 'safe': each speaks`,
+    `to its own tested claim under the cases that were run.`,
+  ];
+  negatives.forEach(({ intent, under }, index) => {
+    lines.push(
+      ``,
+      `${String(index + 1)}. ${intent.question} (${intent.intentId})`,
+      `   Proven wrong under: ${under.map((observation) => `${observation.testedClaim} (${observation.observationId})`).join("; ")}`,
+    );
+  });
+  return lines;
+};
+
+/**
+ * The drafts a planner round closed instead of promoting (H5's "Closed by planner"): the
+ * attempts they cite and the conditions those tested under. Absent when there are none.
+ */
+const renderClosed = (
+  intents: readonly GoalBriefingIntent[],
+): readonly string[] => {
+  const closed = intents.filter(
+    (intent) =>
+      intent.status === "closed_by_planner" && intent.closure !== undefined,
+  );
+  if (closed.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Closed by planner (${String(closed.length)})`,
+    ``,
+    `Drafts a planner round closed because attempts already in the graph answer them. They`,
+    `are not test results; do not draft them again unless the cited attempts do not hold.`,
+  ];
+  closed.forEach((intent, index) => {
+    const closure = intent.closure;
+    if (closure === undefined) return;
+    lines.push(
+      ``,
+      `${String(index + 1)}. ${intent.question} (${intent.intentId})`,
+      `   Closed${closure.roundNumber === null ? "" : ` in round ${String(closure.roundNumber)}`}, citing attempts ${closure.attemptIds.join(", ")}: ${closure.conditions}`,
+    );
+  });
+  return lines;
 };
 
 /**

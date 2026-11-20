@@ -59,6 +59,7 @@ import {
   IMPORTER_MCP_PATH,
   MCP_PATH,
   PLANNER_MCP_PATH,
+  CHALLENGER_MCP_PATH,
   McpCallCounter,
   mcpApplicationLayer,
 } from "../mcp/server";
@@ -159,6 +160,8 @@ export interface ControlPlaneHandle {
    * toolkit.
    */
   readonly plannerMcpUrl: string;
+  /** Where a **challenger stage**'s MCP client connects (goal-loop slice 4a). */
+  readonly challengerMcpUrl: string;
   /**
    * Where a **goal agent**'s MCP client connects.
    *
@@ -319,6 +322,7 @@ export class ControlPlaneEndpoint extends Context.Service<
           origin,
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
+          challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
           goalMcpUrl: `${origin}${GOAL_MCP_PATH}`,
           importerMcpUrl: `${origin}${IMPORTER_MCP_PATH}`,
           healthUrl: `${origin}${HEALTH_PATH}`,

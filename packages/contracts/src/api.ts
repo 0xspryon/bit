@@ -42,6 +42,9 @@ import { AgentsView } from "./agents";
 import {
   AgentDefinitionDetail,
   AgentDefinitionDraft,
+  DefinitionArchiveDraft,
+  DefinitionUsageView,
+  NewDefinitionDraft,
   BriefDetail,
   BriefDraft,
   PromptConflict,
@@ -95,11 +98,13 @@ import {
 } from "./intent";
 import { API_PREFIX, apiPath } from "./http";
 import {
-  GoalNarrationView,
   PlanRefused,
   PlanRoundStarted,
   PlanRoundView,
+  RoundDraftView,
+  RoundNarration,
   RoundNotFound,
+  StageBriefingView,
   RunningRound,
 } from "./plan";
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
@@ -2265,6 +2270,57 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         ],
       },
     ),
+    /**
+     * New agent definition (A10 T9, goal-loop slice 4a): duplicates a challenger — the
+     * built-in or a custom — into a custom one named `challenger-<slug>`. The slug is a–z,
+     * 0–9 and hyphens with no leading or trailing hyphen, and unique (`PromptInvalid` names
+     * which check failed). `201` with its editor's view.
+     */
+    HttpApiEndpoint.post(
+      "createAgentDefinition",
+      "/targets/:targetId/prompts/definitions",
+      {
+        params: { targetId: Schema.String },
+        payload: NewDefinitionDraft,
+        success: AgentDefinitionDetail.pipe(HttpApiSchema.status(201)),
+        error: [
+          PromptInvalid,
+          PromptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Archive or restore a custom definition (A10 T8). Archived: hidden from pickers and new
+     * chains, still running where it is already used. A built-in cannot be archived.
+     */
+    HttpApiEndpoint.post(
+      "archiveAgentDefinition",
+      "/targets/:targetId/prompts/definitions/:definitionId/archive",
+      {
+        params: { targetId: Schema.String, definitionId: Schema.String },
+        payload: DefinitionArchiveDraft,
+        success: AgentDefinitionDetail,
+        error: [
+          PromptInvalid,
+          PromptConflict,
+          PromptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Where a definition is used: Goal defaults' chain and each goal's (A10 T8's dialog). */
+    HttpApiEndpoint.get(
+      "agentDefinitionUsage",
+      "/targets/:targetId/prompts/definitions/:definitionId/usage",
+      {
+        params: { targetId: Schema.String, definitionId: Schema.String },
+        success: DefinitionUsageView,
+        error: [PromptNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /** One handoff brief, as its editor reads it (A10 T4). */
     HttpApiEndpoint.get("brief", "/targets/:targetId/prompts/briefs/:briefId", {
       // A string, not the literal set: an id bit does not send yet is a typed 404
@@ -2498,6 +2554,42 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
+     * Approves a proposed intent, as the operator: it becomes `open` and may run (goal-loop
+     * slice 4a). Anything not `proposed` is refused `not_abandonable`'s sibling, `invalid`.
+     */
+    HttpApiEndpoint.post(
+      "approveIntent",
+      "/targets/:targetId/intents/:intentId/approve",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Reopens an intent a planner round closed (Closed by planner → open), as the operator.
+     * The closure stays on record.
+     */
+    HttpApiEndpoint.post(
+      "reopenIntent",
+      "/targets/:targetId/intents/:intentId/reopen",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
      * Opens one planner round on a goal, and answers without waiting for it.
      *
      * **No payload at all, and that is the interesting part of this endpoint.** A round's
@@ -2580,22 +2672,67 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * {@link RoundNarration.promptOmitted} — because an omission a reader cannot count is
      * indistinguishable from a round that said less than it did.
      */
+    /**
+     * One round's drafts, each with its suggestions and the intent it became, and the intents
+     * its main agent promoted or closed (goal-loop slice 4a: Drafts and Promoted, H3/H3b).
+     */
     HttpApiEndpoint.get(
-      "goalNarration",
-      "/targets/:targetId/goals/:goalId/narration",
+      "roundDrafts",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/drafts",
       {
-        params: { targetId: Schema.String, goalId: Schema.String },
-        success: GoalNarrationView,
-        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+        },
+        success: Schema.Struct({
+          roundId: Schema.String,
+          drafts: Schema.Array(RoundDraftView),
+          promoted: Schema.Array(IntentView),
+        }),
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One stage's exact message, stored when it was sent: the Briefing button (H3). */
+    HttpApiEndpoint.get(
+      "stageBriefing",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/stages/:stage/briefing",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+          stage: Schema.NumberFromString,
+        },
+        success: StageBriefingView,
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * One stage's transcript, replayed from its harness session (read-only, H3). `200` in
+     * every case: a stage the harness forgot says so, which is a state and not an error.
+     */
+    HttpApiEndpoint.get(
+      "stageNarration",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/stages/:stage/narration",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+          stage: Schema.NumberFromString,
+        },
+        success: RoundNarration,
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
     /**
      * One goal's conversation, replayed from the harness.
      *
-     * The goal agent's half of what {@link goalNarration} does for planner rounds, and it
-     * is the **only** way a reloaded tab sees a word of it: operator messages and agent
-     * turns are not stored (the goal and planner flow's decision 15). What is durable is
-     * the graph the conversation moved — the rounds it woke, the intents those added, the
+     * The goal agent's prose, replayed from its harness session, and it is the **only** way
+     * a reloaded tab sees a word of it: operator messages and agent turns are not stored
+     * (the goal and planner flow's decision 15). What is durable is the graph the
+     * conversation moved — the rounds it woke, the intents those added, the
      * goal's own ending — and every one of those is on the same page from rows.
      *
      * `200` in every case. A goal nobody has talked to answers `source: "absent"`, and a

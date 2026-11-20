@@ -3,17 +3,26 @@
    * Target settings › Agents (A10 T2): the agent definitions — what bit sends each kind of
    * agent — as this target has them. A row opens the definition's editor (T3).
    *
-   * **Hidden this slice** (the operator's rule: never show an edit that changes nothing):
-   * - **The challenger** — no flow runs one until goal-loop slice 4, which shows it
-   *   (`DefinitionSpec.hiddenUntil`).
-   * - **The quota probe** — arrives with quotas, goal-loop slice 7; the server lists none.
-   * - **New agent definition** (T9) — custom challengers and workers arrive with goal-loop
-   *   slices 4 and 5.
-   * - **Archive, Restore and the Active · Archived · All filter** (T8) — only customs are
-   *   archived, so they arrive with them, slices 4 and 5.
+   * **Custom challengers** (goal-loop slice 4a, A10 T8/T9): New agent definition always
+   * duplicates a challenger — the built-in or a custom — into `challenger-<slug>`; a custom
+   * is archived, never deleted, with the dialog listing where it is used, and restored from
+   * the Active · Archived · All filter. Worker customs arrive with slice 5, so the dialog
+   * offers the challenger card only.
+   *
+   * **Focus after an action** (fix 1, M1): Archive and Restore move it to the row that took
+   * the gone row's place (or the row's own new button, when the filter still shows it), or
+   * to the filter when the list is left empty; Create to the new editor's heading; a slug
+   * the server or the field refuses to the slug field (L9). Never to the page.
+   *
+   * **Hidden** (the operator's rule: never show an edit that changes nothing): the quota
+   * probe, which arrives with quotas (slice 7); the server lists none.
    */
+  import { CHALLENGER_PREFIX, definitionSlugProblem } from "@bit/contracts";
   import { builtInDefinition, roleSpec } from "@bit/prompts";
   import { tick } from "svelte";
+
+  import ArchiveDefinitionDialog from "../components/ArchiveDefinitionDialog.svelte";
+  import Modal from "../components/Modal.svelte";
 
   import { definitionSearchText, matchesSearch } from "../promptEditor";
 
@@ -30,13 +39,154 @@
     prompts.indexTargetId === app.viewTargetId ? prompts.index : undefined,
   );
   let query = $state("");
-  let all = $derived(
+  /** Active · Archived · All (A10 T2): archived customs are hidden by default. */
+  let filter = $state<"active" | "archived" | "all">("active");
+  let every = $derived(
     (view?.definitions ?? []).filter(
       // Hidden until the slice named on its built-in (the challenger: slice 4). The server
       // does not list it either; this is the belt to that brace.
       (row) => builtInDefinition(row.id)?.hiddenUntil === undefined,
     ),
   );
+  let counts = $derived({
+    active: every.filter((row) => !row.archived).length,
+    archived: every.filter((row) => row.archived).length,
+    all: every.length,
+  });
+  let all = $derived(
+    every.filter((row) =>
+      filter === "all"
+        ? true
+        : filter === "archived"
+          ? row.archived
+          : !row.archived,
+    ),
+  );
+
+  /* ── New agent definition (T9) ───────────────────────────────────────── */
+
+  let creating = $state(false);
+  let copyFrom = $state("challenger");
+  let slug = $state("");
+  let description = $state("");
+  let copySources = $derived(
+    every.filter(
+      (row) =>
+        row.role === "challenger" &&
+        !row.archived &&
+        row.state !== "unreadable",
+    ),
+  );
+  /** A Create was pressed: an empty field now says what it needs. */
+  let tried = $state(false);
+  let slugProblem = $derived(
+    slug === ""
+      ? tried
+        ? "Choose a name: lowercase letters, numbers and hyphens."
+        : undefined
+      : (definitionSlugProblem(slug) ??
+          (every.some((row) => row.id === `${CHALLENGER_PREFIX}${slug}`)
+            ? `${CHALLENGER_PREFIX}${slug} already exists. Choose another name.`
+            : undefined)),
+  );
+  const openCreate = (): void => {
+    copyFrom = "challenger";
+    slug = "";
+    description = "";
+    tried = false;
+    prompts.createRefusal = undefined;
+    creating = true;
+  };
+  // "New challenger definition…" from a chain editor: open the dialog once the index is in.
+  $effect(() => {
+    if (prompts.newDefinitionRequested && view !== undefined) {
+      prompts.newDefinitionRequested = false;
+      openCreate();
+    }
+  });
+  let slugField: HTMLInputElement | undefined = $state();
+  let descriptionField: HTMLInputElement | undefined = $state();
+  /**
+   * Create, then the new editor's heading (M1). A slug the field refuses, or one the server
+   * refuses, puts focus on the slug field (L9); an empty description, on the description.
+   * Create is the form's submit button, so Enter in either field reaches this (fix 2, L-b).
+   */
+  const create = async (): Promise<void> => {
+    tried = true;
+    if (slug === "" || slugProblem !== undefined) {
+      slugField?.focus();
+      return;
+    }
+    if (description.trim() === "") {
+      descriptionField?.focus();
+      return;
+    }
+    const id = await prompts.createDefinition(app.viewTargetId, {
+      role: "challenger",
+      slug,
+      description,
+      copyFrom,
+    });
+    if (id === undefined) {
+      const problems = prompts.createRefusal?.problems ?? [];
+      await tick();
+      if (problems.some((problem) => problem.name === "slug"))
+        slugField?.focus();
+      else if (problems.length > 0) descriptionField?.focus();
+      return;
+    }
+    creating = false;
+    prompts.focusHeading = true;
+    app.openTargetSettings("agents", id);
+  };
+
+  /* ── Archive (T8) ────────────────────────────────────────────────────── */
+
+  let archiving = $state<
+    | { readonly id: string; readonly version: number; readonly at: number }
+    | undefined
+  >(undefined);
+  let filterGroup: HTMLElement | undefined = $state();
+
+  /**
+   * Where focus goes once row `id`, which stood at `at`, was archived or restored (M1). The
+   * filter may still show it (All): its own new button, Restore or Archive. Otherwise the row
+   * that took its place, the one before it when it was last, and the filter's current choice
+   * when nothing is left.
+   */
+  const focusAfterRow = async (id: string, at: number): Promise<void> => {
+    await tick();
+    const kept = document.querySelector<HTMLElement>(
+      `li[data-definition="${CSS.escape(id)}"] .state-actions button`,
+    );
+    if (kept !== null) {
+      kept.focus();
+      return;
+    }
+    const listed = [
+      ...document.querySelectorAll<HTMLElement>("li[data-definition] .name a"),
+    ];
+    const next = listed[Math.min(at, listed.length - 1)];
+    if (next !== undefined) next.focus();
+    else
+      filterGroup
+        ?.querySelector<HTMLElement>('button[aria-pressed="true"]')
+        ?.focus();
+  };
+  /** The dialog archived its definition: close it, then focus where the row was (M1). */
+  const archived = (): void => {
+    const done = archiving;
+    archiving = undefined;
+    if (done !== undefined) void focusAfterRow(done.id, done.at);
+  };
+  const restore = async (
+    id: string,
+    version: number,
+    at: number,
+  ): Promise<void> => {
+    await prompts.archiveDefinition(app.viewTargetId, id, version, false);
+    await focusAfterRow(id, at);
+  };
   /**
    * The search (A10 T2) matches the name, the role, the description and bit's text for the
    * definition (`definitionSearchText`) — bit's built-in text, which the browser holds; a
@@ -113,6 +263,22 @@
         <Banner tone="danger">{prompts.indexActionDetail}</Banner>
       {/if}
       <div class="tools-row">
+        <div
+          class="filter"
+          role="group"
+          aria-label="Show"
+          bind:this={filterGroup}
+        >
+          {#each [["active", "Active"], ["archived", "Archived"], ["all", "All"]] as const as [value, label] (value)}
+            <button
+              type="button"
+              class={["seg", filter === value && "on"]}
+              aria-pressed={filter === value}
+              onclick={() => (filter = value)}
+              >{label} <span class="count">{counts[value]}</span></button
+            >
+          {/each}
+        </div>
         <input
           class="search"
           type="search"
@@ -121,7 +287,12 @@
           value={query}
           oninput={(event) => (query = event.currentTarget.value)}
         />
+        <span class="spacer"></span>
+        <Button variant="primary" size="sm" onclick={openCreate}
+          >New agent definition</Button
+        >
       </div>
+      <p class="quiet">Custom definitions are challengers only, for now.</p>
       <section class="table" aria-label="Agent definitions">
         <div class="row header" role="presentation">
           <span>Name</span>
@@ -131,7 +302,7 @@
           <span>Edited</span>
         </div>
         <ul>
-          {#each rows as row (row.id)}
+          {#each rows as row, at (row.id)}
             <li class="row" data-definition={row.id}>
               <span class="name">
                 <a
@@ -146,9 +317,50 @@
               </span>
               <span class="role">{roleSpec(row.role).label}</span>
               <span class={["state", row.state]}>
-                <span class={["state-chip", row.state]}
-                  >{promptStateLabel(row.state)}</span
+                <span
+                  class={[
+                    "state-chip",
+                    row.custom
+                      ? row.archived
+                        ? "archived"
+                        : "custom"
+                      : row.state,
+                  ]}
+                  >{row.custom
+                    ? row.archived
+                      ? "Archived"
+                      : "Custom"
+                    : promptStateLabel(row.state)}</span
                 >
+                {#if row.custom}
+                  <span class="state-actions">
+                    {#if row.archived}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        ariaLabel={`Restore ${row.id}`}
+                        loading={prompts.indexBusy ===
+                          itemKeyOf("definition", row.id)}
+                        disabled={prompts.indexBusy !== ""}
+                        onclick={() => void restore(row.id, row.version, at)}
+                        >Restore</Button
+                      >
+                    {:else}
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        ariaLabel={`Archive ${row.id}`}
+                        disabled={prompts.indexBusy !== ""}
+                        onclick={() =>
+                          (archiving = {
+                            id: row.id,
+                            version: row.version,
+                            at,
+                          })}>Archive</Button
+                      >
+                    {/if}
+                  </span>
+                {/if}
                 {#if row.state === "unreadable"}
                   <span class="state-note"
                     >This target's stored text for it can't be read by this
@@ -162,6 +374,7 @@
                       loading={prompts.indexBusy ===
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
+                      ariaLabel={`Reset ${row.id} to built-in`}
                       onclick={() => void resetRow(row.id, row.version)}
                       >Reset to built-in</Button
                     >
@@ -179,6 +392,7 @@
                       loading={prompts.indexBusy ===
                         itemKeyOf("definition", row.id)}
                       disabled={prompts.indexBusy !== ""}
+                      ariaLabel={`Use bit's new text for ${row.id}`}
                       onclick={() =>
                         void resetRow(
                           row.id,
@@ -210,6 +424,108 @@
     {/if}
   </div>
 </div>
+
+{#if creating}
+  <Modal title="New agent definition" onclose={() => (creating = false)}>
+    {#snippet body()}
+      <form
+        class="dialog"
+        id="new-definition"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void create();
+        }}
+      >
+        <p class="quiet">
+          Every new definition starts as a copy of a challenger, so it starts
+          with every locked block and a prompt known to work. It opens in the
+          editor once created.
+        </p>
+        <div class="field">
+          <span class="label">Role</span>
+          <span class="role-card"
+            ><strong>Challenger</strong> · tools: {roleSpec(
+              "challenger",
+            ).tools.join(", ")} · the role sets the tools and can't be changed later</span
+          >
+        </div>
+        <label class="field">
+          <span class="label">Copy the prompt from</span>
+          <select bind:value={copyFrom}>
+            {#each copySources as source (source.id)}
+              <option value={source.id}>{source.id}</option>
+            {/each}
+          </select>
+          <span class="quiet">The built-in, or any custom challenger.</span>
+        </label>
+        <label class="field">
+          <span class="label">Name</span>
+          <span class="slug">
+            <span class="prefix mono">{CHALLENGER_PREFIX}</span>
+            <input
+              id="new-definition-slug"
+              bind:this={slugField}
+              class="mono"
+              aria-describedby="slug-hint"
+              aria-invalid={slugProblem !== undefined}
+              bind:value={slug}
+            />
+          </span>
+          <span
+            id="slug-hint"
+            class={["quiet", slugProblem !== undefined && "bad"]}
+            >{slugProblem ??
+              `Lowercase letters, numbers and hyphens. Saved as ${CHALLENGER_PREFIX}${slug || "…"}.`}</span
+          >
+        </label>
+        <label class="field">
+          <span class="label">Description</span>
+          <input
+            id="new-definition-description"
+            bind:this={descriptionField}
+            aria-describedby="description-hint"
+            aria-invalid={tried && description.trim() === ""}
+            bind:value={description}
+          />
+          <span
+            id="description-hint"
+            class={["quiet", tried && description.trim() === "" && "bad"]}
+            >{tried && description.trim() === ""
+              ? "Write a one-line description: it is shown under the name in lists and pickers."
+              : "One line, in plain English. Shown under the name in lists and pickers."}</span
+          >
+        </label>
+        {#if prompts.createRefusal !== undefined}
+          <p class="bad" role="alert">{prompts.createRefusal.detail}</p>
+        {/if}
+      </form>
+    {/snippet}
+    {#snippet footer()}
+      <Button variant="quiet" onclick={() => (creating = false)}>Cancel</Button>
+      <!--
+        The form's submit button (fix 2, L-b), so Enter in a field submits. Never disabled:
+        a press with a problem puts focus on the field that has it (L9), which a disabled
+        button would make unreachable from the keyboard.
+      -->
+      <Button
+        variant="primary"
+        type="submit"
+        form="new-definition"
+        loading={prompts.creating}>Create</Button
+      >
+    {/snippet}
+  </Modal>
+{/if}
+
+{#if archiving !== undefined}
+  <ArchiveDefinitionDialog
+    {app}
+    id={archiving.id}
+    version={archiving.version}
+    oncancel={() => (archiving = undefined)}
+    ondone={archived}
+  />
+{/if}
 
 <style>
   .page {
@@ -262,6 +578,7 @@
     font-size: 13px;
   }
   .table {
+    container: agents / inline-size;
     border: 1px solid var(--border-muted);
     border-radius: 10px;
   }
@@ -279,6 +596,26 @@
     border-top: 1px solid var(--border-muted);
     color: var(--text-muted);
     font: 400 13px/18px var(--font-sans);
+  }
+  /*
+   * M2: at 1024 px the table has about 513 px, less than five columns need. Below 640 px the
+   * name takes its own line and the four facts sit under it, so nothing pushes the page
+   * sideways.
+   */
+  @container agents (max-width: 640px) {
+    .row {
+      grid-template-columns:
+        minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr)
+        minmax(0, 0.9fr);
+      gap: 6px 12px;
+    }
+    .row > .name,
+    .row.header > span:first-child {
+      grid-column: 1 / -1;
+    }
+    .edited {
+      white-space: normal;
+    }
   }
   .row.header {
     border-top: none;
@@ -316,13 +653,22 @@
     flex-direction: column;
     gap: 6px;
   }
+  /*
+   * M2: at 1024 px the row has about 577 px. The filter sizes to its content and never
+   * shrinks or clips; the search gives way first (down to 160 px), and below that the row
+   * wraps rather than pushing the page sideways.
+   */
   .tools-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
+    align-items: center;
   }
   .search {
+    flex: 1 1 160px;
     width: 280px;
-    max-width: 100%;
+    min-width: 160px;
+    max-width: 280px;
     padding: 6px 10px;
     border: 1px solid var(--border-muted);
     border-radius: 6px;
@@ -336,6 +682,7 @@
   }
   .state-chip {
     align-self: flex-start;
+    white-space: nowrap;
     padding: 1px 8px;
     border: 1px solid var(--border-muted);
     border-radius: 999px;
@@ -368,6 +715,100 @@
   .edited {
     font-size: 12px;
     white-space: nowrap;
+  }
+  .filter {
+    display: inline-flex;
+    flex: none;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+  }
+  .seg {
+    flex: none;
+    padding: 5px 10px;
+    white-space: nowrap;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    cursor: pointer;
+  }
+  .seg.on {
+    background: var(--bg-layer-02);
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .seg:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .count {
+    color: var(--text-faint);
+  }
+  .spacer {
+    flex: 1;
+  }
+  .state-chip.custom {
+    color: var(--text-base);
+  }
+  .state-chip.archived {
+    border-style: dashed;
+    color: var(--text-faint);
+  }
+  .dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font: 400 13px/19px var(--font-sans);
+  }
+  .dialog p {
+    margin: 0;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .label {
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .role-card {
+    padding: 8px 10px;
+    border: 1px solid var(--border-focus);
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .field input,
+  .field select {
+    padding: 6px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-base);
+    color: var(--text-base);
+    font: inherit;
+  }
+  .slug {
+    display: flex;
+    align-items: stretch;
+  }
+  .slug .prefix {
+    padding: 6px 8px;
+    border: 1px solid var(--border-muted);
+    border-right: none;
+    border-radius: 6px 0 0 6px;
+    background: var(--bg-layer-02);
+    color: var(--text-muted);
+  }
+  .slug input {
+    flex: 1;
+    border-radius: 0 6px 6px 0;
+  }
+  .bad {
+    color: var(--state-fg-danger);
+  }
+  .uses {
+    margin: 0;
+    padding-left: 18px;
   }
   .footnote {
     max-width: 900px;

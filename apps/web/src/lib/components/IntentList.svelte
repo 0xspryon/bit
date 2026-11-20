@@ -30,11 +30,20 @@
    * not something an operator can be expected to recognise. A refusal is shown as the server
    * wrote it: the store's anchoring refusals say what the offending id actually is and what
    * to do instead, and a paraphrase would lose the instruction.
+   *
+   * **Approve and Reopen** (goal-loop slice 4a) take the button they were pressed on away
+   * with the status that offered it, so focus moves on deliberately (fix 1, M1): to the
+   * card's new first control — "Run this intent" — or to the card itself, never the page.
+   * Every row button names its intent (L8).
    */
+  import { tick } from "svelte";
+
   import Button from "./Button.svelte";
   import {
     attemptsText,
+    closureText,
     intentStatusLabel,
+    workersText,
     notRunnableBecause,
     suggestionText,
   } from "../goalFormat";
@@ -42,6 +51,21 @@
   import { modelNameIn } from "../modelNames";
 
   let { app }: { app: App } = $props();
+
+  /** Approve or Reopen, then focus on the card's first control, or the card (M1). */
+  const move = async (
+    intentId: string,
+    kind: "approve" | "reopen",
+  ): Promise<void> => {
+    await app.moveIntent(intentId, kind);
+    await tick();
+    const row = document.querySelector<HTMLElement>(
+      `li[data-intent="${CSS.escape(intentId)}"]`,
+    );
+    (
+      row?.querySelector<HTMLElement>(".controls button:not(:disabled)") ?? row
+    )?.focus();
+  };
 
   let goal = $derived(app.openGoalView);
   let goalActive = $derived(goal?.status === "running");
@@ -189,7 +213,11 @@
           (instanceId, model) =>
             modelNameIn(app.harnesses, { instanceId }, model),
         )}
-        <li class={["row", app.runIntentId === intent.intentId && "aimed"]}>
+        <li
+          class={["row", app.runIntentId === intent.intentId && "aimed"]}
+          data-intent={intent.intentId}
+          tabindex="-1"
+        >
           <div class="top">
             <p class="question">{intent.question}</p>
             <span class={["chip", intent.status]}
@@ -221,6 +249,31 @@
             {/if}
             <dt>Attempts</dt>
             <dd>{attemptsText(intent.attempts)}</dd>
+            {#if intent.promotion !== null && intent.status !== "closed_by_planner"}
+              <dt>Promoted</dt>
+              <dd>
+                by the planner's main agent{intent.promotion.note === null
+                  ? ""
+                  : `: ${intent.promotion.note}`}
+              </dd>
+            {/if}
+            {#if intent.promotion?.approvalReason != null && intent.status === "proposed"}
+              <dt>Needs approval</dt>
+              <dd>{intent.promotion.approvalReason}</dd>
+            {/if}
+            {#if intent.workers.length > 0}
+              <dt>Workers</dt>
+              <dd>{workersText(intent.workers)}</dd>
+            {/if}
+            {#if intent.status === "closed_by_planner" && intent.closure !== null}
+              <dt>Closed</dt>
+              <dd>
+                {closureText(intent.closure)}
+                <span class="aside"
+                  >(the main agent's call, not a test result: you can reopen it)</span
+                >
+              </dd>
+            {/if}
           </dl>
 
           <div class="controls">
@@ -230,6 +283,11 @@
                 variant={app.runIntentId === intent.intentId
                   ? "primary"
                   : "neutral"}
+                ariaLabel={`${
+                  app.runIntentId === intent.intentId
+                    ? "Ready to run below"
+                    : "Run this intent"
+                }: ${intent.question}`}
                 onclick={() => app.chooseRun(intent.intentId)}
               >
                 {app.runIntentId === intent.intentId
@@ -241,6 +299,7 @@
                 variant="quiet"
                 loading={app.intentAbandoningId === intent.intentId}
                 disabled={app.intentAbandoningId !== ""}
+                ariaLabel={`Abandon intent: ${intent.question}`}
                 onclick={() => app.openIntentAbandon(intent.intentId)}
               >
                 Abandon
@@ -253,12 +312,37 @@
               -->
               <p class="why" role="status">
                 {blocked}
+                {#if intent.status === "proposed" && goal?.status === "running"}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={app.intentMovingId === intent.intentId}
+                    disabled={app.intentMovingId !== ""}
+                    ariaLabel={`Approve intent: ${intent.question}`}
+                    onclick={() => void move(intent.intentId, "approve")}
+                  >
+                    Approve
+                  </Button>
+                {/if}
+                {#if intent.status === "closed_by_planner" && goal !== undefined && (goal.status === "running" || goal.status === "paused")}
+                  <Button
+                    size="sm"
+                    variant="neutral"
+                    loading={app.intentMovingId === intent.intentId}
+                    disabled={app.intentMovingId !== ""}
+                    ariaLabel={`Reopen intent: ${intent.question}`}
+                    onclick={() => void move(intent.intentId, "reopen")}
+                  >
+                    Reopen
+                  </Button>
+                {/if}
                 {#if intent.status === "open"}
                   <Button
                     size="sm"
                     variant="quiet"
                     loading={app.intentAbandoningId === intent.intentId}
                     disabled={app.intentAbandoningId !== ""}
+                    ariaLabel={`Abandon intent: ${intent.question}`}
                     onclick={() => app.openIntentAbandon(intent.intentId)}
                   >
                     Abandon
@@ -316,6 +400,10 @@
                 </Button>
               </div>
             </form>
+          {/if}
+
+          {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
+            <p class="error" role="alert">{app.intentMoveDetail}</p>
           {/if}
 
           {#if app.intentAbandonDetailId === intent.intentId && app.intentAbandonDetail !== ""}
@@ -487,6 +575,10 @@
     border-radius: var(--radius-md);
     background: var(--bg-layer-01);
   }
+  .row:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
   .row.aimed {
     border-color: var(--border-focus);
   }
@@ -559,6 +651,7 @@
     color: var(--state-fg-success);
   }
   .abandoned,
+  .closed_by_planner,
   .proposed {
     background: var(--bg-layer-02);
     color: var(--text-muted);

@@ -10,6 +10,7 @@
 import type { PromptBriefId, PromptMoment } from "@bit/contracts";
 
 import {
+  CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
 } from "@bit/contracts";
@@ -17,7 +18,13 @@ import {
 import { IMPORTER_DEFINITION_ID } from "./catalogue";
 import { goalOpeningValues } from "./goalAgent";
 import { importerOpeningValues } from "./importer";
-import { mainOpeningValues, roundBriefValues } from "./round";
+import {
+  challengerOpeningValues,
+  challengerStageBriefValues,
+  mainOpeningValues,
+  renderDrafts,
+  roundBriefValues,
+} from "./round";
 import { SCOPE_BLOCK_MARKER } from "./scope";
 import type { RenderValues } from "./template";
 import { workerBriefValues } from "./worker";
@@ -69,6 +76,31 @@ const SAMPLE_BRIEFING = [
   "- coupon.redeem × concurrency: no observation yet",
   "- coupon.refund × cancellation: no observation yet",
 ].join("\n");
+
+/** Two earlier stages' drafts, in `renderDrafts`' own shape. */
+const SAMPLE_DRAFTS = renderDrafts([
+  {
+    stage: 1,
+    definitionId: "challenger-boundary",
+    drafts: [
+      {
+        draftId: "drf_01",
+        thesis: "Redeeming SAVE10 in two carts at once applies it twice.",
+        conditions: "buyer-a, two carts, both redeem requests within 50 ms",
+        requests: "POST /cart/{id}/coupon twice in parallel, then GET /orders",
+        whyNew:
+          "int-8 sends both requests to one cart; nobody tried two carts.",
+        suggestions: [
+          {
+            stage: 2,
+            text: "Narrow it to the second cart's checkout: that is where the total is computed.",
+          },
+        ],
+      },
+    ],
+  },
+  { stage: 2, definitionId: "challenger", drafts: [] },
+]);
 
 const IMPORTER_MESSAGE =
   "The policy page lists a few extra hosts at the bottom, please check those too.";
@@ -200,6 +232,34 @@ export const definitionScenarios = (
       },
     ];
   }
+  if (definitionId.startsWith(CHALLENGER_DEFINITION_ID)) {
+    return [
+      {
+        id: "sample-stage",
+        label: "Sample stage",
+        detail: "Sample goal · round 4, stage 2, with the target's scope.",
+        values: challengerOpeningValues({
+          goalId: SAMPLE_GOAL_ID,
+          budget: 5,
+          stage: 2,
+          challengerBrief:
+            "Narrow each draft to one endpoint and one condition.",
+          scopeBlock: SAMPLE_SCOPE_BLOCK,
+        }),
+      },
+      {
+        id: "no-scope",
+        label: "Nothing in scope",
+        detail: "A target with nothing in scope yet: no scope block.",
+        values: challengerOpeningValues({
+          goalId: SAMPLE_GOAL_ID,
+          budget: 5,
+          stage: 1,
+          challengerBrief: "Look for angles the last round did not cover.",
+        }),
+      },
+    ];
+  }
   return [];
 };
 
@@ -214,6 +274,20 @@ export const briefScenarios = (
         label: "Sample round",
         detail: "Sample goal · round 4: three intents, one observation.",
         values: roundBriefValues({ briefing: SAMPLE_BRIEFING }),
+      },
+    ];
+  }
+  if (id === "challenger-stage") {
+    return [
+      {
+        id: "sample-stage",
+        label: "Sample stage",
+        detail:
+          "Sample goal · round 4, stage 3: two earlier stages, one draft.",
+        values: challengerStageBriefValues({
+          briefing: SAMPLE_BRIEFING,
+          drafts: SAMPLE_DRAFTS,
+        }),
       },
     ];
   }

@@ -17,7 +17,7 @@
  * - **One tag, `bit_message`, with a `kind` attribute** naming what it is:
  *   `<definition>.<moment>` for an agent definition's text (`importer.opening`,
  *   `goal-agent.resume`), the brief's id for a handoff brief (`planner-round`,
- *   `worker-attempt`), and `planner-steer` for a steer into a running round. The kinds are a
+ *   `worker-attempt`), `planner-challenger` for a challenger stage's message, and `planner-steer` for a steer into a running round. The kinds are a
  *   closed list ({@link BIT_MESSAGE_KINDS}), so the attribute never needs escaping.
  * - **The tag holds bit's words only.** When an operator's message travels with the
  *   framing — an opening typed in the composer, a follow-up, the first message after a
@@ -49,6 +49,7 @@ export const BIT_MESSAGE_KINDS = [
   "goal-agent.opening",
   "goal-agent.resume",
   "planner-round",
+  "planner-challenger",
   "planner-steer",
   "worker-attempt",
 ] as const;
@@ -99,6 +100,7 @@ export interface SplitBitMessage {
  */
 const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-round",
+  "planner-challenger",
   "planner-steer",
   "worker-attempt",
 ]);

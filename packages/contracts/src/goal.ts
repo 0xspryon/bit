@@ -129,6 +129,8 @@ export const EndGoalInput = Schema.Struct({
   endedBy: GoalEndedBy,
   /** Why. Empty is legitimate and means none was given; it is stored as given. */
   reason: Schema.String,
+  /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
+  roundId: Schema.optional(Schema.String),
 });
 export type EndGoalInput = typeof EndGoalInput.Type;
 
@@ -172,6 +174,8 @@ export const IntentStatusCounts = Schema.Struct({
   claimed: Schema.Int,
   answered: Schema.Int,
   abandoned: Schema.Int,
+  /** Drafts a planner round's main agent closed by citing attempts (goal-loop slice 4a). */
+  closedByPlanner: Schema.Int,
 });
 export type IntentStatusCounts = typeof IntentStatusCounts.Type;
 
@@ -210,6 +214,18 @@ export const GoalView = Schema.Struct({
    * was ended with no reason; null means it has not been ended at all.
    */
   endReason: Schema.NullOr(Schema.String),
+  /**
+   * The planner round that finished the goal, when the planner did (goal-loop slice 4a):
+   * its number in the goal's rounds and, for Not met, how many rounds in a row found
+   * nothing new. `null` for a goal the operator ended or that is still open.
+   */
+  endedInRound: Schema.NullOr(
+    Schema.Struct({
+      roundId: Schema.String,
+      number: Schema.Int,
+      nothingNewRounds: Schema.NullOr(Schema.Int),
+    }),
+  ),
   counts: GoalCounts,
   intentStatus: IntentStatusCounts,
   /** Pinned goals sit in their own band at the top of the list. Per goal, persisted. */

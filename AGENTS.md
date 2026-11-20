@@ -69,8 +69,8 @@
   and the same for `bun run build --concurrency=1` and `bun install --frozen-lockfile`.
   `NODE_OPTIONS` does not help: turbo's strict env mode drops it. The server's own
   `typecheck` script therefore sets `NODE_OPTIONS=--max-old-space-size=1536` inside the
-  script: Node sizes its heap from the cgroup limit (~1 GB under 2 GB), and the server's
-  `tsc` no longer fits in that since `@bit/prompts` came in. The known cause of a
+  script: Node sizes its heap from the cgroup limit (~1.2 GB under 2 GB), and the server's
+  `tsc` no longer fits in that. The known cause of a
   runaway test is a failing assertion on happy-dom nodes: never `toEqual` a node or an
   array of nodes — compare strings (`outerHTML`, `textContent`).
   When a test mutates a file to prove it can fail, copy the file first and restore from

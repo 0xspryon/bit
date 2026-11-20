@@ -17,7 +17,8 @@ import { ROLE_TOOLS } from "@bit/prompts";
 import { Toolkit, type Tool } from "effect/ai";
 
 /** The roles that have an MCP endpoint. */
-export type EndpointRole = "importer" | "goal" | "main" | "worker";
+export type EndpointRole =
+  "importer" | "goal" | "main" | "worker" | "challenger";
 
 type RoleNames<Role extends EndpointRole> = (typeof ROLE_TOOLS)[Role][number];
 

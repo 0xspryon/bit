@@ -71,6 +71,10 @@ const round = (over: Partial<StoredRound> = {}): StoredRound => ({
   dispositionRationale: "Two dimensions had no work out.",
   startedAt: AT,
   endedAt: AT + 1_000,
+  chain: null,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  endedAtSequence: null,
   ...over,
 });
 
@@ -401,7 +405,11 @@ describe("what is left out of a replay, and said", () => {
 
     expect(answer.promptOmitted).toBe(true);
     expect(answer.items).toHaveLength(1);
-    expect(answer.items[0]?.body).toBe(untagged(PROMPT));
+    // The opening grew past one item's body cap (the chain's text and the data rule), so the
+    // kept item is the untagged text, shortened: what matters is that it was kept.
+    expect(
+      (answer.items[0]?.body ?? "").startsWith(untagged(PROMPT).slice(0, 400)),
+    ).toBe(true);
   });
 
   test("a round that made calls and said nothing is still `harness`, not `none`", async () => {
@@ -531,6 +539,43 @@ describe("the three absences", () => {
 
     expect(answer.source).toBe("pending");
     expect(answer.note).toContain("does not exist yet");
+  });
+});
+
+describe("a chain stage without a session (slice 4a fix 1, L1)", () => {
+  const readStage = (
+    status: "waiting" | "skipped" | "not_run" | "interrupted",
+    failure: string | null = null,
+  ) =>
+    Effect.runPromise(
+      roundNarration({
+        resolver: HarnessResolver.fromEntries([
+          { instance: STUB_INSTANCE, harness: stubHarness({}) },
+        ]),
+        round: round({ harnessSessionId: null }),
+        stage: { label: "Challenger 2", status, failure },
+      }),
+    );
+
+  test("each says why in the stage's own words, never a round's", async () => {
+    const waiting = await readStage("waiting");
+    expect(waiting.source).toBe("pending");
+    expect(waiting.note).toBe(
+      "Challenger 2 is waiting for the stages before it: its session opens when they end, and what it says will appear here.",
+    );
+    const skipped = await readStage(
+      "skipped",
+      "its session would not open: the model refused",
+    );
+    expect(skipped.source).toBe("none");
+    expect(skipped.note).toBe(
+      "Challenger 2 never opened a harness session (its session would not open: the model refused), so the chain skipped it and it has no transcript.",
+    );
+    expect((await readStage("not_run")).note).toBe(
+      "Challenger 2 never ran: the round ended before its turn, so it has no transcript.",
+    );
+    for (const answer of [waiting, skipped, await readStage("interrupted")])
+      expect(answer.note).not.toContain("round never opened");
   });
 });
 

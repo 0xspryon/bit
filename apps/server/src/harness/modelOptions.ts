@@ -73,3 +73,28 @@ export const modelOptionsFor = (
     dropped: droppedModelOptionIds(descriptors, selections),
   };
 };
+
+/**
+ * The thinking level a model pill names (`harness › model › thinking`), as the model's first
+ * option descriptor — Claude Code's `effort`, OpenCode's `variant` — or nothing when the pill
+ * names none. A level the model does not offer is dropped and named in `dropped`, for the
+ * caller to log (goal-loop slice 4a).
+ */
+export const thinkingOptions = (
+  harness: AgentHarness["Service"],
+  model: string,
+  thinking: string | null,
+): {
+  readonly options: readonly ModelOptionSelection[] | undefined;
+  readonly dropped: readonly string[];
+} => {
+  if (thinking === null) return { options: undefined, dropped: [] };
+  const descriptor = modelOptionDescriptors(
+    harness.instance.models.find((entry) => entry.id === model),
+  )[0];
+  if (descriptor === undefined)
+    return { options: undefined, dropped: [`thinking:${thinking}`] };
+  return modelOptionsFor(harness, model, [
+    { id: descriptor.id, value: thinking },
+  ]);
+};

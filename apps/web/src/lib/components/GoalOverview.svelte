@@ -137,7 +137,19 @@
           {/if}
           <div class="record-text">
             <p class="record-head">
-              {statusLabel(goal.status)} · recorded by {endedBy}
+              {#if goal.endedBy === "planner" && goal.endedInRound !== null && goal.status === "completed_not_met"}
+                Not met · by the planner after {goal.endedInRound
+                  .nothingNewRounds ?? 0}
+                {goal.endedInRound.nothingNewRounds === 1
+                  ? "round"
+                  : "rounds in a row"} with nothing new · round {goal
+                  .endedInRound.number}
+              {:else if goal.endedBy === "planner" && goal.endedInRound !== null}
+                {statusLabel(goal.status)} · recorded by the planner · round {goal
+                  .endedInRound.number}
+              {:else}
+                {statusLabel(goal.status)} · recorded by {endedBy}
+              {/if}
               {#if goal.endedAt !== null}· {whenText(goal.endedAt)}{/if}
             </p>
             <p class={["reason", (goal.endReason ?? "") === "" && "none"]}>
@@ -145,6 +157,12 @@
                 ? "No reason was given."
                 : `“${goal.endReason ?? ""}”`}
             </p>
+            {#if goal.endedBy === "planner" && goal.endedInRound !== null}
+              <p class="hint">
+                — Main agent, round {goal.endedInRound.number}. Its rounds are
+                on the Planner tab.
+              </p>
+            {/if}
           </div>
         </div>
         {#if app.goalEndDetail !== ""}

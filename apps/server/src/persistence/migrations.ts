@@ -1353,6 +1353,125 @@ const promptEdits = statements(
 );
 
 /**
+ * `0006` — the planner chain (goal-loop slice 4a).
+ *
+ * - **`round_stages`**: one row per stage of a round's chain, written when the round opens,
+ *   so the chain a round runs is fixed then (a settings change applies from the next round).
+ *   Each row keeps its chain row as the round began — definition, one-line brief, pill — and,
+ *   once it runs, what actually ran (instance, provider, model, thinking), its harness
+ *   session, its status and why it was skipped, and **the exact message it was sent**
+ *   (`message`), which the Briefing button on the Planner tab shows read-only.
+ * - **`round_drafts`** and **`draft_suggestions`**: what challengers saved, per stage. Text
+ *   output is never parsed: a draft exists only because `save_draft` wrote it. A draft's
+ *   `intent_id` is the intent the main agent promoted it to or closed it as.
+ * - **`planner_rounds`** gains the settings the round runs under (`chain`, JSON: the chain,
+ *   intents per round, approval, End as not met after, the default worker) and its "nothing
+ *   new" verdict, the streak it is part of and the graph sequence at its settlement.
+ *   Rounds from before this migration have `chain` NULL and show one stage-less row.
+ * - **`intents`** gains `promotion`, `workers` and `closure` (JSON, see `contracts/intent.ts`).
+ *   The new status `closed_by_planner` needs no column change: `status` carries no CHECK.
+ * - **`goals`** gains `ended_round_id`: the round whose planner finished it.
+ */
+const plannerChain = statements(
+  `CREATE TABLE round_stages (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     kind TEXT NOT NULL CHECK (kind IN ('challenger', 'main')),
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     brief TEXT NOT NULL,
+     pill_harness TEXT,
+     pill_model TEXT,
+     pill_thinking TEXT,
+     status TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')),
+     failure TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     provider_id TEXT,
+     model_id TEXT,
+     thinking TEXT,
+     message TEXT,
+     given_drafts INTEGER NOT NULL DEFAULT 0,
+     given_suggestions INTEGER NOT NULL DEFAULT 0,
+     started_at INTEGER,
+     ended_at INTEGER,
+     PRIMARY KEY (round_id, stage)
+   )`,
+  `CREATE TABLE round_drafts (
+     id TEXT PRIMARY KEY,
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     thesis TEXT NOT NULL,
+     conditions TEXT NOT NULL,
+     requests TEXT NOT NULL,
+     why_new TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     intent_id TEXT REFERENCES intents(id)
+   )`,
+  `CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)`,
+  `CREATE TABLE draft_suggestions (
+     id TEXT PRIMARY KEY,
+     draft_id TEXT NOT NULL REFERENCES round_drafts(id),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     text TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE INDEX draft_suggestions_draft_idx ON draft_suggestions(draft_id, created_at)`,
+  `ALTER TABLE planner_rounds ADD COLUMN chain TEXT`,
+  `ALTER TABLE planner_rounds
+     ADD COLUMN nothing_new INTEGER CHECK (nothing_new IN (0, 1))`,
+  `ALTER TABLE planner_rounds
+     ADD COLUMN nothing_new_streak INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE planner_rounds ADD COLUMN ended_at_sequence INTEGER`,
+  `ALTER TABLE intents ADD COLUMN promotion TEXT`,
+  `ALTER TABLE intents ADD COLUMN workers TEXT`,
+  `ALTER TABLE intents ADD COLUMN closure TEXT`,
+  `ALTER TABLE goals ADD COLUMN ended_round_id TEXT`,
+);
+
+/**
+ * `0007` — steers queued for a round's main agent, held durably (goal-loop slice 4a, fix 2).
+ *
+ * A steer sent while a round's challengers run waits for that round's main agent. Until
+ * fix 2 that wait lived only in the server's memory, so a Stop round, a skipped main stage
+ * or a restart dropped it while the record already said "steered". Now each one is a row:
+ *
+ * - written when it is queued, with the receipt and a `plan.round.steer.queued` event, in
+ *   one transaction — nothing claims it was steered yet;
+ * - `delivered` once the main agent's opening carrying it is accepted, or it is sent as a
+ *   late steer, and only then is `plan.round.steered` written;
+ * - `not_delivered` with a `reason` when the round ends with it still queued (the round
+ *   stopped, its main stage skipped, the round failed, the harness refused it) or the
+ *   startup sweep finds it left by a stopped server, with `plan.round.steer.not_delivered`.
+ *
+ * The directive text is kept, because an operator told "not delivered" needs to know what
+ * was lost. A not-delivered steer never moves to a later round on its own.
+ */
+const roundSteers = statements(
+  `CREATE TABLE round_steers (
+     message_id TEXT PRIMARY KEY,
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     directive TEXT NOT NULL CHECK (length(directive) > 0),
+     urgency TEXT NOT NULL CHECK (urgency IN ('queued', 'preemptive')),
+     state TEXT NOT NULL DEFAULT 'queued'
+       CHECK (state IN ('queued', 'delivered', 'not_delivered')),
+     reason TEXT,
+     queued_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     CHECK ((state = 'not_delivered') = (reason IS NOT NULL))
+   )`,
+  `CREATE INDEX round_steers_round_idx ON round_steers(round_id, state, queued_at)`,
+  `CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1377,6 +1496,8 @@ export const MIGRATIONS: Record<
   "0004_import_session_process_gone": importSessionProcessGone,
   "0005_goal_loop_goals": goalLoopGoals,
   "0006_prompt_edits": promptEdits,
+  "0007_planner_chain": plannerChain,
+  "0008_round_steers": roundSteers,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

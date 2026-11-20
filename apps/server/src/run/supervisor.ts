@@ -180,6 +180,8 @@ export interface WorkerUrls {
    * every test for a word, while the comment that says what it holds costs nothing.
    */
   readonly plannerMcp: string;
+  /** Where a challenger stage's MCP client connects (goal-loop slice 4a). */
+  readonly challengerMcp: string;
   /**
    * Where a **goal agent**'s MCP client connects, carrying its goal credential.
    *
@@ -218,6 +220,7 @@ export class WorkerEndpoints extends Context.Service<
         urls: Effect.succeed({
           mcp: endpoint.mcpUrl,
           plannerMcp: endpoint.plannerMcpUrl,
+          challengerMcp: endpoint.challengerMcpUrl,
           goalMcp: endpoint.goalMcpUrl,
           importerMcp: endpoint.importerMcpUrl,
         }),

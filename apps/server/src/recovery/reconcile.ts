@@ -64,6 +64,7 @@ import {
   type RoundTerminalStatus,
   type StoredRound,
 } from "../persistence/store";
+import type { StoredStage } from "../persistence/chainStore";
 import {
   HarnessSessionStatus,
   type HarnessObservedStatus,
@@ -279,6 +280,34 @@ export const mapObservedRound = (
   }
 };
 
+/**
+ * What a swept round settles to once its chain is taken into account (goal-loop slice 4a,
+ * fix 1, L13): `settled` only when its **main agent's stage** finished. The session the
+ * row names is the stage that was live, so a challenger's session that ended cleanly says
+ * nothing about the round — a process that died between two stages left a round whose main
+ * agent never ran, which is `uncertain`, as it already is on Claude Code. A round from
+ * before the chain (no stages) keeps the plain mapping.
+ */
+export const sweptRoundStatus = (input: {
+  readonly proposed: RoundTerminalStatus;
+  readonly sessionId: string | null;
+  readonly stages: readonly Pick<
+    StoredStage,
+    "kind" | "status" | "harnessSessionId"
+  >[];
+}): RoundTerminalStatus => {
+  if (input.proposed !== "settled" || input.stages.length === 0)
+    return input.proposed;
+  const main = input.stages.find((stage) => stage.kind === "main");
+  if (main === undefined) return "uncertain";
+  if (main.status === "done") return "settled";
+  return main.status === "running" &&
+    main.harnessSessionId !== null &&
+    main.harnessSessionId === input.sessionId
+    ? "settled"
+    : "uncertain";
+};
+
 export interface RoundReconciliation {
   readonly round: StoredRound;
   readonly observed: HarnessObservedStatus;
@@ -344,7 +373,14 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     } satisfies RoundReconciliation;
   }
 
-  const settlement = yield* store.settleRound(round.roundId, proposed, {
+  const stages =
+    round.chain === null ? [] : yield* store.roundStages(round.roundId);
+  const status = sweptRoundStatus({
+    proposed,
+    sessionId: round.harnessSessionId,
+    stages,
+  });
+  const settlement = yield* store.settleRound(round.roundId, status, {
     _tag: "recovery",
     // The harness's answer, carried into the `plan.round.settled` payload rather than
     // only into the log line below. Three of the seven answers map onto `uncertain`, so
@@ -362,7 +398,8 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     : undefined;
   const revokedGrants =
     settlement.changed && Option.isSome(credentials)
-      ? yield* credentials.value.revokeRound(round.roundId)
+      ? (yield* credentials.value.revokeRound(round.roundId)) +
+        (yield* credentials.value.revokeStage(round.roundId))
       : 0;
 
   return {
@@ -393,12 +430,45 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
   function* () {
     const store = yield* ObservationStore;
     const running = yield* store.roundsLeftRunning();
-    if (running.length === 0) return [];
-    yield* Effect.logInfo(
-      `reconciling ${String(running.length)} planner round(s) left running: ` +
-        running.map((round) => `${round.roundId}:${round.goalId}`).join(", "),
-    );
-    return yield* Effect.forEach(running, reconcileRound);
+    if (running.length > 0)
+      yield* Effect.logInfo(
+        `reconciling ${String(running.length)} planner round(s) left running: ` +
+          running.map((round) => `${round.roundId}:${round.goalId}`).join(", "),
+      );
+    const reconciled =
+      running.length === 0
+        ? []
+        : yield* Effect.forEach(running, reconcileRound);
+    yield* abandonQueuedSteers();
+    return reconciled;
+  },
+);
+
+/**
+ * Marks every steer a stopped or killed server left queued as not delivered (goal-loop
+ * slice 4a, fix 2), with `plan.round.steer.not_delivered` for each.
+ *
+ * Every one, including those of a round the harness still reports live and this sweep
+ * leaves running: a queued steer waits for the main agent's opening, and only a
+ * supervising fiber writes that — a fiber no process here has. So none of them can be
+ * delivered any more, and saying so is the honest record. Nothing moves one to a later
+ * round.
+ */
+export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(
+  function* () {
+    const store = yield* ObservationStore;
+    const given = yield* store.markSteersNotDelivered({
+      roundId: undefined,
+      reason: "server_stopped",
+    });
+    if (given.length > 0)
+      yield* Effect.logWarning(
+        `marked ${String(given.length)} queued steer(s) not delivered: the server stopped before their rounds' main agents ran: ` +
+          given
+            .map((steer) => `${steer.roundId}:${steer.messageId}`)
+            .join(", "),
+      );
+    return given;
   },
 );
 

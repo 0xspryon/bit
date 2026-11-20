@@ -192,6 +192,7 @@
         refusal={settingsState.refusal}
         saved={settingsState.saved}
         bind:dirty
+        ondefinition={(action) => app.definitionAction(action)}
         onsave={(next) => settingsState.saveGoal(next)}
         onreload={() => {
           settingsState.acknowledge();

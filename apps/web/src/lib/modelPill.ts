@@ -131,3 +131,7 @@ export const pillText = (resolved: ResolvedPill): string =>
     resolved.model === "" ? "No model" : resolved.modelName,
     ...(resolved.thinkingLabel === undefined ? [] : [resolved.thinkingLabel]),
   ].join(" › ") + (resolved.fullAccess ? " (full access)" : "");
+
+/** What a challenger's definition menu asks for beyond a pick (A10 T1). */
+export type DefinitionAction =
+  { readonly kind: "edit"; readonly id: string } | { readonly kind: "new" };

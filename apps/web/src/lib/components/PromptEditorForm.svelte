@@ -28,8 +28,11 @@
    * side panel goes under the text (M4, a container query on the body); in Preview the side
    * panel is "Filled from mock data" and the size breakdown (T5).
    *
-   * Hidden this slice: **Duplicate** (custom definitions, goal-loop slices 4 and 5) and the
-   * **··· menu with Archive** (T8, the same slices) — customs are what they act on.
+   * A custom challenger (goal-loop slice 4a) has no Reset: it has no built-in text. Its
+   * **··· menu** holds Archive, or Restore once archived (T8; slice 4a fix 1, decision 5):
+   * the same dialog as the Agents row, and the record is taken in place, so an unsaved draft
+   * stays and focus comes back to the menu's button. Hidden this slice: **Duplicate** (New
+   * agent definition on Agents does it).
    */
   import type { PromptTemplate } from "@bit/contracts";
   import {
@@ -67,7 +70,9 @@
   import type { App } from "../app.svelte";
   import Banner from "./Banner.svelte";
   import Button from "./Button.svelte";
+  import ArchiveDefinitionDialog from "./ArchiveDefinitionDialog.svelte";
   import ConfirmAction from "./ConfirmAction.svelte";
+  import MenuButton from "./MenuButton.svelte";
   import TemplateEdit from "./TemplateEdit.svelte";
   import TemplatePreview from "./TemplatePreview.svelte";
 
@@ -101,7 +106,10 @@
         },
       ];
     }
-    const definition = builtInDefinition(record.detail.id);
+    // A custom challenger has the built-in challenger's moments, variables and blocks.
+    const definition = builtInDefinition(
+      record.detail.custom ? "challenger" : record.detail.id,
+    );
     return (definition?.moments ?? []).map((moment) => ({
       key: moment.moment,
       label: moment.label,
@@ -119,7 +127,9 @@
   let prompts = $derived(app.prompts);
   let tabs = $derived(tabsOf(item));
   let definition = $derived(
-    item.kind === "definition" ? builtInDefinition(item.detail.id) : undefined,
+    item.kind === "definition"
+      ? builtInDefinition(item.detail.custom ? "challenger" : item.detail.id)
+      : undefined,
   );
   let brief = $derived(
     item.kind === "brief" ? builtInBrief(item.detail.id) : undefined,
@@ -153,6 +163,23 @@
     }
   });
   let confirming = $state<"" | "reset" | "new-text">("");
+  /** The ··· menu's Archive dialog is open (T8). */
+  let archiving = $state(false);
+  /** Why the ··· menu's Archive or Restore was refused, shown under the header. */
+  let menuDetail = $state("");
+  let custom = $derived(item.kind === "definition" && item.detail.custom);
+  let archived = $derived(item.kind === "definition" && item.detail.archived);
+  const restore = async (): Promise<void> => {
+    if (item.kind !== "definition") return;
+    menuDetail = "";
+    const done = await prompts.archiveDefinition(
+      app.viewTargetId,
+      item.detail.id,
+      item.detail.version,
+      false,
+    );
+    if (!done) menuDetail = prompts.indexActionDetail;
+  };
   let editor: TemplateEdit | undefined = $state();
 
   let tab = $derived(tabs.find((each) => each.key === tabKey) ?? tabs[0]);
@@ -398,8 +425,12 @@
         </h1>
         <span class="chip">Handoff brief</span>
       {/if}
-      <span class={["chip", "state", recordState]}
-        >{promptStateLabel(recordState)}</span
+      <span class={["chip", "state", archived ? "archived" : recordState]}
+        >{custom
+          ? archived
+            ? "Archived"
+            : "Custom"
+          : promptStateLabel(recordState)}</span
       >
       {#if item.detail.editedAt !== null && recordState !== "built_in"}
         <span class="edited"
@@ -425,7 +456,40 @@
           >
         </div>
       {/if}
+      {#if custom}
+        <MenuButton
+          label={`More actions for ${item.detail.id}`}
+          triggerClass="more"
+          align="end"
+          width={200}
+          items={[
+            archived
+              ? {
+                  id: "restore",
+                  label: "Restore",
+                  hint: "Back in pickers and new chains",
+                  disabled: prompts.indexBusy !== "",
+                }
+              : {
+                  id: "archive",
+                  label: "Archive",
+                  hint: "Hidden from pickers; keeps running where used",
+                  disabled: prompts.indexBusy !== "",
+                },
+          ]}
+          onpick={(id) => {
+            menuDetail = "";
+            if (id === "archive") archiving = true;
+            else void restore();
+          }}
+        >
+          {#snippet trigger()}<span aria-hidden="true">···</span>{/snippet}
+        </MenuButton>
+      {/if}
     </div>
+    {#if menuDetail !== ""}
+      <p class="field-error" role="alert">{menuDetail}</p>
+    {/if}
     {#if item.kind === "definition"}
       <input
         class="description"
@@ -842,7 +906,7 @@
           : "The next brief sent uses it."}
       {/if}
     </span>
-    {#if recordState !== "built_in"}
+    {#if recordState !== "built_in" && !(item.kind === "definition" && item.detail.custom)}
       <Button
         variant="outline"
         disabled={prompts.saving}
@@ -907,6 +971,16 @@
     </ConfirmAction>
   {/if}
 </div>
+
+{#if archiving && item.kind === "definition"}
+  <ArchiveDefinitionDialog
+    {app}
+    id={item.detail.id}
+    version={item.detail.version}
+    oncancel={() => (archiving = false)}
+    ondone={() => (archiving = false)}
+  />
+{/if}
 
 <style>
   .page {
@@ -974,6 +1048,26 @@
   }
   .spacer {
     flex: 1;
+  }
+  .title-row :global(.more) {
+    padding: 2px 10px;
+    border: 1px solid var(--border-muted);
+    border-radius: 8px;
+    background: none;
+    color: var(--text-muted);
+    font: 600 14px/22px var(--font-sans);
+    letter-spacing: 0.08em;
+    cursor: pointer;
+  }
+  .title-row :global(.more:hover) {
+    color: var(--text-base);
+  }
+  .title-row :global(.more:focus-visible) {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .chip.archived {
+    border-style: dashed;
   }
   .switch {
     display: inline-flex;

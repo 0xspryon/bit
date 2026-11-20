@@ -1651,16 +1651,18 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       id: string;
       state: string;
     }>;
-    // The challenger is hidden until slice 4, and the worker until its Opening arrives
-    // (goal port P2): not listed (fix 1, M3).
+    // The challenger is listed since slice 4a, which runs it (A10 T2b); the worker is
+    // hidden until its Opening arrives (goal port P2).
     expect(definitions.map((row) => [row.id, row.state])).toEqual([
       ["importer", "built_in"],
       ["goal-agent", "built_in"],
       ["main-agent", "built_in"],
+      ["challenger", "built_in"],
     ]);
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
       "planner-round",
+      "challenger-stage",
       "worker-attempt",
     ]);
   });
@@ -1804,7 +1806,7 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
 
   test("hidden definitions and briefs are not found on read, save and reset (M3, L5)", async () => {
     for (const path of [
-      `/targets/${targetId}/prompts/definitions/challenger`,
+      `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
       `/targets/${targetId}/prompts/definitions/quota-probe`,
       `/targets/${targetId}/prompts/briefs/planner-notes`,
       `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
@@ -1897,6 +1899,289 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       { part: "followUp", state: "built_in" },
       { part: "resume", state: "edited" },
     ]);
+  });
+});
+
+describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
+  const targetId = "customs-one";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  const create = (slug: string, copyFrom = "challenger") =>
+    signedIn(`/targets/${targetId}/prompts/definitions`, {
+      method: "POST",
+      body: {
+        role: "challenger",
+        slug,
+        description: "Tests each draft at its limits.",
+        copyFrom,
+      },
+    }).then(read);
+
+  test("a new definition is always a duplicate named challenger-<slug>, checked and unique", async () => {
+    for (const bad of ["Logic_Bugs", "-edge", "edge-", ""]) {
+      const refused = await create(bad);
+      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
+        bad,
+        400,
+        "PromptInvalid",
+      ]);
+    }
+    const made = await create("boundary");
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({
+      id: "challenger-boundary",
+      role: "challenger",
+      custom: true,
+      archived: false,
+      description: "Tests each draft at its limits.",
+    });
+    // A copy of the challenger's opening, every locked block included.
+    const opening = (made.body["moments"] as { opening: { kind: string }[] })
+      .opening;
+    expect(opening.filter((part) => part.kind === "block")).toHaveLength(3);
+    expect((await create("boundary")).status).toBe(400);
+    // A custom can be copied from too.
+    expect((await create("timing", "challenger-boundary")).status).toBe(201);
+
+    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
+    const rows = index.body["definitions"] as ReadonlyArray<{
+      id: string;
+      custom: boolean;
+      archived: boolean;
+    }>;
+    expect(
+      rows.filter((row) => row.custom).map((row) => [row.id, row.archived]),
+    ).toEqual([
+      ["challenger-boundary", false],
+      ["challenger-timing", false],
+    ]);
+  });
+
+  test("it saves as its own text, has no reset, and can be named in a chain", async () => {
+    const path = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
+    const before = await read(await signedIn(path));
+    expect(before.status).toBe(200);
+    const saved = await read(
+      await signedIn(path, {
+        method: "PUT",
+        body: {
+          version: before.body["version"],
+          description: "Zero, one, the maximum.",
+          moments: before.body["moments"],
+        },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      custom: true,
+      description: "Zero, one, the maximum.",
+      state: "edited",
+    });
+    const reset = await read(
+      await signedIn(`${path}/reset`, { method: "POST", body: { version: 2 } }),
+    );
+    expect(reset.status).toBe(404);
+
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    const settings = defaults.body["settings"] as {
+      plannerChain: unknown[];
+    };
+    const withCustom = {
+      ...settings,
+      plannerChain: [
+        {
+          definitionId: "challenger-boundary",
+          brief: "Test each draft at its limits.",
+          pill: { harness: null, model: null, thinking: null },
+        },
+        ...settings.plannerChain,
+      ],
+    };
+    const savedDefaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: { settings: withCustom, version: defaults.body["version"] },
+      }),
+    );
+    expect(savedDefaults.status).toBe(200);
+  });
+
+  test("archive lists where it is used, hides it from pickers, keeps it valid where used, and restores", async () => {
+    const base = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
+    const usage = await read(await signedIn(`${base}/usage`));
+    expect(usage.status).toBe(200);
+    expect(usage.body["uses"]).toEqual([
+      {
+        kind: "defaults",
+        goalId: null,
+        goalTitle: null,
+        position: "Planner chain · Challenger 1",
+        running: false,
+      },
+    ]);
+    const current = await read(await signedIn(base));
+    const archived = await read(
+      await signedIn(`${base}/archive`, {
+        method: "POST",
+        body: { version: current.body["version"], archived: true },
+      }),
+    );
+    expect(archived.status).toBe(200);
+    expect(archived.body["archived"]).toBe(true);
+    // Still a definition the settings know, flagged archived, so the chain stays valid.
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    expect(
+      (
+        defaults.body["definitions"] as ReadonlyArray<{
+          id: string;
+          archived: boolean;
+        }>
+      ).find((definition) => definition.id === "challenger-boundary"),
+    ).toMatchObject({ archived: true });
+    expect(defaults.body["warnings"]).toEqual([]);
+    const resaved = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`, {
+        method: "PUT",
+        body: {
+          settings: defaults.body["settings"],
+          version: defaults.body["version"],
+        },
+      }),
+    );
+    expect(resaved.status).toBe(200);
+    // A goal created from those defaults keeps it, and saving that goal is fine (L3).
+    const kept = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Coupons apply once." },
+      }),
+    );
+    const keptId = kept.body["goalId"] as string;
+    const keptSettings = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`),
+    );
+    expect(
+      (
+        keptSettings.body["settings"] as {
+          plannerChain: { definitionId: string }[];
+        }
+      ).plannerChain[0]?.definitionId,
+    ).toBe("challenger-boundary");
+    const keptSaved = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: keptSettings.body["settings"],
+          version: keptSettings.body["version"],
+        },
+      }),
+    );
+    expect(keptSaved.status).toBe(200);
+    // …but not a second copy of it (fix 2, L-c): counted per id, not by presence.
+    const keptChain = (
+      keptSaved.body["settings"] as {
+        plannerChain: { definitionId: string }[];
+      }
+    ).plannerChain;
+    const doubled = await read(
+      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...(keptSaved.body["settings"] as object),
+            plannerChain: [
+              keptChain[0],
+              {
+                definitionId: "challenger",
+                brief: "Narrow each draft.",
+                pill: { harness: null, model: null, thinking: null },
+              },
+              keptChain[0],
+              ...keptChain.slice(1),
+            ],
+          },
+          version: keptSaved.body["version"],
+        },
+      }),
+    );
+    expect(doubled.status).toBe(400);
+    expect(String(doubled.body["detail"])).toContain(
+      "Challenger 3 names 'challenger-boundary' again",
+    );
+    // A goal on bit's built-in settings may not ADD it: refused, in words.
+    const fresh = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Refunds restore once.", settingsFrom: "built_in" },
+      }),
+    );
+    const freshId = fresh.body["goalId"] as string;
+    const freshSettings = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`),
+    );
+    const freshChain = (
+      freshSettings.body["settings"] as { plannerChain: unknown[] }
+    ).plannerChain;
+    const added = await read(
+      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...(freshSettings.body["settings"] as object),
+            plannerChain: [
+              {
+                definitionId: "challenger-boundary",
+                brief: "Test each draft at its limits.",
+                pill: { harness: null, model: null, thinking: null },
+              },
+              ...freshChain,
+            ],
+          },
+          version: freshSettings.body["version"],
+        },
+      }),
+    );
+    expect(added.status).toBe(400);
+    expect(added.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(String(added.body["detail"])).toContain(
+      "'challenger-boundary', which is archived",
+    );
+    // A built-in cannot be archived.
+    const builtIn = await read(
+      await signedIn(
+        `/targets/${targetId}/prompts/definitions/challenger/archive`,
+        {
+          method: "POST",
+          body: { version: 0, archived: true },
+        },
+      ),
+    );
+    expect(builtIn.status).toBe(400);
+    const restored = await read(
+      await signedIn(`${base}/archive`, {
+        method: "POST",
+        body: { version: archived.body["version"], archived: false },
+      }),
+    );
+    expect(restored.body["archived"]).toBe(false);
   });
 });
 
@@ -3551,6 +3836,9 @@ describe("what a goal refusal is allowed to claim", () => {
     endedAt: status === "running" ? null : 2,
     endedBy: status === "running" ? null : "operator",
     endReason: status === "running" ? null : "",
+    endedRoundId: null,
+    endedRoundNumber: 0,
+    endedRoundStreak: null,
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
@@ -3560,6 +3848,7 @@ describe("what a goal refusal is allowed to claim", () => {
       claimed: 0,
       answered: 0,
       abandoned: 0,
+      closedByPlanner: 0,
     },
     pinned: false,
     attention: { needed: false, reasons: [] },
@@ -4123,6 +4412,9 @@ describe("what an intent refusal is allowed to claim", () => {
     claimedByAttemptId: status === "claimed" ? "att_1" : null,
     suggestion: { instanceId: null, model: null, modelOptions: null },
     attemptCount: 0,
+    promotion: null,
+    workers: [],
+    closure: null,
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),
@@ -4512,28 +4804,13 @@ describe("opening a planner round over HTTP", () => {
     expect(await response.json()).toEqual([]);
   });
 
-  test("a goal with no rounds has no narration either, and that is a 200", async () => {
-    // **Not a 404 and not an error.** A round the harness has forgotten is the expected
-    // state of anything old enough, so this route's shape has to make the common case a
-    // success — the same reason `transcript` answers 200 with `source: "absent"`.
+  test("the goal narration route is retired: nothing reads it, and a chain round has one transcript per stage", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const response = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/narration`),
     );
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ goalId, targetId, rounds: [] });
-    // Nothing was left out, and the figure is present rather than implied by an absence.
-    expect(response.body["skipped"]).toBe(0);
-  });
-
-  test("the narration of a goal this target does not hold is a 404", async () => {
-    const targetId = await freshTarget();
-    const response = await read(
-      await signedIn(`/targets/${targetId}/goals/goal_nonesuch/narration`),
-    );
     expect(response.status).toBe(404);
-    expect(response.body).toMatchObject({ _tag: "GoalNotFound" });
   });
 
   test("stopping a round this goal does not hold is a 404, not a 409", async () => {
@@ -4565,7 +4842,6 @@ describe("opening a planner round over HTTP", () => {
     for (const [path, method] of [
       [`/targets/${targetId}/goals/${goalId}/plan`, "POST"],
       [`/targets/${targetId}/goals/${goalId}/rounds`, "GET"],
-      [`/targets/${targetId}/goals/${goalId}/narration`, "GET"],
       [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/stop`, "POST"],
       ["/rounds", "GET"],
     ] as const) {

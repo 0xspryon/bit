@@ -109,6 +109,7 @@ import {
   PlannerToolkitLayer,
 } from "./plannerTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
+import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
@@ -142,6 +143,8 @@ export const PLANNER_MCP_PATH = apiPath("planner/mcp");
  * kind of planner. It is the opposite — it is the thing that cannot write intents.
  */
 export const GOAL_MCP_PATH = apiPath("goal/mcp");
+/** A challenger stage's endpoint (goal-loop slice 4a): its own toolkit, its own credential. */
+export const CHALLENGER_MCP_PATH = apiPath("challenger/mcp");
 /**
  * Where the **scope importer**'s MCP client connects. Its three tools live here (D13).
  *
@@ -227,6 +230,7 @@ const bearerOf = (header: string | undefined): string =>
 const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
   attempt: "a worker attempt",
   round: "a planner round",
+  challenger: "a challenger stage of a planner round",
   goal: "a goal agent",
   importer: "the scope importer",
 };
@@ -324,6 +328,13 @@ const plannerRegistered = plannerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof plannerRegistration>, McpInvocation>
+>;
+
+const challengerRegistration = McpServer.toolkit(ChallengerToolkit);
+const challengerRegistered = challengerRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof challengerRegistration>, McpInvocation>
 >;
 
 const goalRegistration = McpServer.toolkit(GoalToolkit);
@@ -474,6 +485,13 @@ export const mcpApplicationLayer = (options?: {
      * this comment named it, which is the kind of claim that makes a protection look
      * tested when the test is somewhere else.
      */
+    roleEndpoint({
+      path: CHALLENGER_MCP_PATH,
+      serves: "challenger",
+      registration: challengerRegistered.pipe(
+        Layer.provide(ChallengerToolkitLayer),
+      ),
+    }),
     roleEndpoint({
       path: GOAL_MCP_PATH,
       serves: "goal",

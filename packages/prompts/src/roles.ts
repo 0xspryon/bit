@@ -16,13 +16,15 @@
  *   `importer/mcp`, credential `importer`.
  * - `goal` — the goal chat's agent: steers the planner and reads the record; it cannot
  *   create an intent or end the goal. Endpoint `goal/mcp`, credential `goal`.
- * - `main` — the planner round's main agent: creates intents and records the round's
+ * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
+ *   promotes intents, closes drafts that attempts already answer, and records the round's
  *   disposition. Endpoint `planner/mcp`, credential `round`.
  * - `worker` — runs one intent and records what it observed. Endpoint `mcp`, credential
  *   `attempt`.
- * - `challenger` — a stage of the planner chain before the main agent. **No flow runs one
- *   yet** (goal-loop slice 4), so it has no tools, no endpoint and no text: it exists so a
- *   goal's settings can name it.
+ * - `challenger` — a stage of the planner chain before the main agent (goal-loop slice 4a):
+ *   saves drafts and appends suggestions to earlier ones, and reads the graph. It cannot
+ *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
+ *   one per stage, revoked when the stage ends.
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -42,14 +44,23 @@ export const ROLE_TOOLS = {
   ],
   main: [
     "add_intent",
+    "close_draft",
     "record_round_disposition",
+    "read_drafts",
     "list_intents",
     "list_observations",
     "list_open_questions",
     "list_harnesses",
   ],
   worker: ["record_observation", "record_asset", "list_assets"],
-  challenger: [],
+  challenger: [
+    "save_draft",
+    "append_suggestion",
+    "read_drafts",
+    "list_intents",
+    "list_observations",
+    "list_open_questions",
+  ],
 } as const satisfies Record<PromptRole, readonly string[]>;
 
 /** One role's tool names, as a type. */
@@ -65,7 +76,7 @@ export const ROLE_CALLER = {
   goal: "goal",
   main: "round",
   worker: "attempt",
-  challenger: undefined,
+  challenger: "challenger",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /** What the browser shows of a role. */
@@ -97,13 +108,15 @@ export const ROLES: readonly RoleSpec[] = [
   {
     id: "main",
     label: "Planner main agent",
-    writes: "Intents, and the round's disposition",
+    writes:
+      "Intents promoted from the round's drafts, drafts it closes, and the round's disposition",
     tools: ROLE_TOOLS.main,
   },
   {
     id: "challenger",
     label: "Challenger",
-    writes: "Nothing yet: no flow runs a challenger",
+    writes:
+      "Drafts, and suggestions on earlier drafts; the main agent decides what runs",
     tools: ROLE_TOOLS.challenger,
   },
   {

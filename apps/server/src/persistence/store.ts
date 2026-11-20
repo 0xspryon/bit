@@ -48,8 +48,12 @@ import {
   GoalEndedBy,
   GoalStatus,
   goalIsOpen,
+  WORKER_DEFINITION_ID,
   type GoalAttention,
   type IntentStatusCounts,
+  IntentClosure,
+  IntentPromotion,
+  IntentWorker,
   IntentStatus,
   ModelOptionSelection,
   OpenGoalResult,
@@ -85,6 +89,8 @@ import {
   type RecordObservationInput,
   type RoundDisposition,
   type RoundStatus,
+  RoundSteerState,
+  SteerNotDeliveredReason,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -97,6 +103,14 @@ import {
   type GoalSettingsOperations,
 } from "./goalSettingsStore";
 import { makePromptOperations, type PromptOperations } from "./promptStore";
+import {
+  ChainWriteRefused,
+  decodeRoundChain,
+  encodeRoundChain,
+  makeChainOperations,
+  type ChainOperations,
+  type RoundChain,
+} from "./chainStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -253,7 +267,7 @@ export class RoundIntentRefused extends Schema.TaggedError<RoundIntentRefused>()
  * scope string it is attributed under.
  */
 export type CallerContext =
-  AttemptCaller | RoundCaller | GoalCaller | ImporterCaller;
+  AttemptCaller | RoundCaller | ChallengerCaller | GoalCaller | ImporterCaller;
 
 /**
  * A worker attempt: one execution of one intent.
@@ -305,6 +319,24 @@ export interface RoundCaller {
  * because it is the kind of thing a later reader would otherwise take for an oversight
  * and "fix" by adding a column nothing can use.
  */
+/**
+ * One challenger stage of a planner round (goal-loop slice 4a): its own credential, minted
+ * for the stage and revoked when the stage ends. It may save drafts and suggestions in its
+ * round, as its stage, while both the round and the stage are running; it can create no
+ * intent and stop nothing.
+ */
+export interface ChallengerCaller {
+  readonly _tag: "challenger";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly roundId: string;
+  /** Its place in the chain, from 1. */
+  readonly stage: number;
+  /** The round's fence when the stage began; a superseded round refuses its writes. */
+  readonly roundFence: number;
+}
+
 export interface GoalCaller {
   readonly _tag: "goal";
   readonly callerScope: string;
@@ -348,6 +380,7 @@ export interface ImporterCaller {
 export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
 export type RoundBinding = Omit<RoundCaller, "callerScope">;
+export type ChallengerBinding = Omit<ChallengerCaller, "callerScope">;
 /** A {@link GoalCaller} before its scope is derived. */
 export type GoalBinding = Omit<GoalCaller, "callerScope">;
 /** An {@link ImporterCaller} before its scope is derived. */
@@ -362,7 +395,11 @@ export type ImporterBinding = Omit<ImporterCaller, "callerScope">;
  * credential whose receipts and events are filed under somebody else's name.
  */
 export type CallerBinding =
-  AttemptBinding | RoundBinding | GoalBinding | ImporterBinding;
+  | AttemptBinding
+  | RoundBinding
+  | ChallengerBinding
+  | GoalBinding
+  | ImporterBinding;
 
 /** Just enough of a caller to name its scope. See {@link callerScopeOf}. */
 export type CallerIdentity =
@@ -375,6 +412,12 @@ export type CallerIdentity =
       readonly _tag: "round";
       readonly targetId: string;
       readonly roundId: string;
+    }
+  | {
+      readonly _tag: "challenger";
+      readonly targetId: string;
+      readonly roundId: string;
+      readonly stage: number;
     }
   | {
       readonly _tag: "goal";
@@ -471,6 +514,10 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
       return `${binding.targetId}/${binding.attemptId}`;
     case "round":
       return `${binding.targetId}/round/${binding.roundId}`;
+    case "challenger":
+      // Its own segment, not `/round/`: `roundIdFromScope` must never read a stage's scope
+      // as the round's own, which would credit a challenger's writes to the main agent.
+      return `${binding.targetId}/challenger/${binding.roundId}/${String(binding.stage)}`;
     case "goal":
       return `${binding.targetId}/goal/${binding.goalId}`;
     case "importer":
@@ -568,6 +615,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `attempt ${caller.attemptId} (a worker)`;
     case "round":
       return `round ${caller.roundId} (a planner round on goal ${caller.goalId})`;
+    case "challenger":
+      return `stage ${String(caller.stage)} of round ${caller.roundId} (a challenger on goal ${caller.goalId})`;
     case "goal":
       return `the goal agent for goal ${caller.goalId}`;
     case "importer":
@@ -786,6 +835,12 @@ export interface StoredGoal {
   readonly attention: GoalAttention;
   /** The latest moment the goal, an intent, an attempt or a round under it moved. */
   readonly updatedAt: number;
+  /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
+  readonly endedRoundId: string | null;
+  /** That round's number in the goal, from 1; 0 when the planner did not finish it. */
+  readonly endedRoundNumber: number;
+  /** That round's nothing-new streak, when there is one. */
+  readonly endedRoundStreak: number | null;
 }
 
 /**
@@ -843,6 +898,12 @@ export interface StoredIntent {
   readonly claimedByAttemptId: string | null;
   readonly suggestion: StoredIntentSuggestion;
   readonly attemptCount: number;
+  /** How a round's main agent promoted it (goal-loop slice 4a), or `null`. */
+  readonly promotion: IntentPromotion | null;
+  /** Its workers, in order; empty for the goal's default worker. */
+  readonly workers: readonly IntentWorker[];
+  /** What the main agent cited when it closed it; kept after a reopen. */
+  readonly closure: IntentClosure | null;
 }
 
 /**
@@ -950,6 +1011,37 @@ export interface OpenRoundInput {
   readonly providerId: string | null;
   readonly modelId: string | null;
   readonly harnessSessionId: string | null;
+  /**
+   * The settings the round runs under, snapshot when it opens (goal-loop slice 4a). Its
+   * chain becomes the round's stages, written in the same transaction. Absent or `null`
+   * opens a round with no stages, as every round did before the chain.
+   */
+  readonly chain?: RoundChain | null | undefined;
+}
+
+/**
+ * What the main agent decided about one intent it promotes (goal-loop slice 4a).
+ *
+ * `workerStages` are chain stage numbers, in order: each must be the stage that drafted the
+ * promoted draft, a stage that appended a suggestion to it, or the main agent's own. Empty
+ * stores the round's default worker.
+ */
+export interface RoundPromotionInput {
+  readonly draftId: string | null;
+  readonly note: string | null;
+  readonly needsApproval: boolean;
+  readonly approvalReason: string | null;
+  readonly workerStages: readonly number[];
+}
+
+/** What closing a draft needs. */
+export interface CloseDraftInput {
+  readonly operationId: string;
+  readonly intentId: string;
+  readonly draftId: string;
+  readonly attemptIds: readonly string[];
+  readonly conditions: string;
+  readonly reason: string;
 }
 
 /** A round's identity plus the write-authority epoch a credential must carry. */
@@ -974,6 +1066,23 @@ export interface RoundAuthority {
  * column, so a value outside the set is corruption and belongs in a typed error naming
  * the row.
  */
+/** A steer held for a round's main agent (`round_steers`, goal-loop slice 4a fix 2). */
+export interface StoredSteer {
+  readonly messageId: string;
+  readonly roundId: string;
+  readonly goalId: string;
+  readonly targetId: string;
+  /** The goal agent's scope: whose steer it is, and where its records are shown. */
+  readonly callerScope: string;
+  readonly operationId: string;
+  readonly directive: string;
+  readonly urgency: "queued" | "preemptive";
+  readonly state: typeof RoundSteerState.Type;
+  readonly reason: typeof SteerNotDeliveredReason.Type | null;
+  readonly queuedAt: number;
+  readonly settledAt: number | null;
+}
+
 export interface StoredRound {
   readonly roundId: string;
   readonly goalId: string;
@@ -998,6 +1107,14 @@ export interface StoredRound {
   readonly dispositionRationale: string | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
+  /** The settings it ran under, or `null` for a round from before the chain. */
+  readonly chain: RoundChain | null;
+  /** Whether the whole chain found nothing new; `null` until it settles. */
+  readonly nothingNew: boolean | null;
+  /** Nothing-new rounds in a row, ending with this one. */
+  readonly nothingNewStreak: number;
+  /** The graph sequence when it settled. */
+  readonly endedAtSequence: number | null;
 }
 
 /**
@@ -1039,6 +1156,12 @@ export interface RoundSettlement {
   readonly requested: RoundTerminalStatus;
   readonly effective: RoundStatus | undefined;
   readonly changed: boolean;
+  /**
+   * The goal this settlement finished, when it did (goal-loop slice 4a): `completed_not_met`
+   * after "End as not met after" nothing-new rounds in a row. A Met goal is finished earlier,
+   * by the disposition itself. Absent when the goal goes on.
+   */
+  readonly finishedGoal?: "completed_not_met" | undefined;
 }
 
 /** What a reconciler asks the store to record about one attempt. */
@@ -1292,6 +1415,9 @@ const GoalRow = Schema.Struct({
   ended_at: Schema.NullOr(Schema.Finite),
   ended_by: Schema.NullOr(GoalEndedBy),
   end_reason: Schema.NullOr(Schema.String),
+  ended_round_id: Schema.NullOr(Schema.String),
+  ended_round_number: Schema.Int,
+  ended_round_streak: Schema.NullOr(Schema.Int),
   intent_count: Schema.Int,
   attempt_count: Schema.Int,
   observation_count: Schema.Int,
@@ -1300,6 +1426,7 @@ const GoalRow = Schema.Struct({
   claimed_count: Schema.Int,
   answered_count: Schema.Int,
   abandoned_count: Schema.Int,
+  closed_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
 });
@@ -1317,6 +1444,14 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     goals.title AS title, goals.status AS status,
     goals.created_at AS created_at, goals.ended_at AS ended_at,
     goals.ended_by AS ended_by, goals.end_reason AS end_reason,
+    goals.ended_round_id AS ended_round_id,
+    (SELECT COUNT(*) FROM planner_rounds AS earlier, planner_rounds AS ender
+       WHERE ender.id = goals.ended_round_id AND earlier.goal_id = goals.id
+         AND (earlier.started_at < ender.started_at
+              OR (earlier.started_at = ender.started_at AND earlier.id <= ender.id))
+    ) AS ended_round_number,
+    (SELECT nothing_new_streak FROM planner_rounds
+       WHERE planner_rounds.id = goals.ended_round_id) AS ended_round_streak,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id) AS intent_count,
     (SELECT COUNT(*) FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
        WHERE intents.goal_id = goals.id) AS attempt_count,
@@ -1333,6 +1468,8 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND intents.status = 'answered') AS answered_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'abandoned') AS abandoned_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'closed_by_planner') AS closed_count,
     goals.pinned AS pinned,
     MAX(
       goals.created_at,
@@ -1358,6 +1495,9 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   endedAt: row.ended_at,
   endedBy: row.ended_by,
   endReason: row.end_reason,
+  endedRoundId: row.ended_round_id,
+  endedRoundNumber: row.ended_round_number,
+  endedRoundStreak: row.ended_round_streak,
   intentCount: row.intent_count,
   attemptCount: row.attempt_count,
   observationCount: row.observation_count,
@@ -1371,6 +1511,7 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
     claimed: row.claimed_count,
     answered: row.answered_count,
     abandoned: row.abandoned_count,
+    closedByPlanner: row.closed_count,
   };
   return {
     intentStatus,
@@ -1407,7 +1548,20 @@ const IntentRowSchema = Schema.Struct({
   dimension_observation_id: Schema.NullOr(Schema.String),
   dimension_position: Schema.NullOr(Schema.Int),
   attempt_count: Schema.Int,
+  promotion: Schema.NullOr(Schema.String),
+  workers: Schema.NullOr(Schema.String),
+  closure: Schema.NullOr(Schema.String),
 });
+
+const decodePromotion = Schema.decodeUnknownOption(
+  Schema.fromJsonString(IntentPromotion),
+);
+const decodeWorkers = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(IntentWorker)),
+);
+const decodeClosure = Schema.decodeUnknownOption(
+  Schema.fromJsonString(IntentClosure),
+);
 
 /** One anchor link, selected beside the intents it belongs to. */
 const IntentAnchorRow = Schema.Struct({
@@ -1429,7 +1583,9 @@ const intentSelect = `SELECT intents.id AS id, intents.goal_id AS goal_id,
     intents.suggested_model_options AS suggested_model_options,
     dimensions.observation_id AS dimension_observation_id,
     dimensions.position AS dimension_position,
-    (SELECT COUNT(*) FROM attempts WHERE attempts.intent_id = intents.id) AS attempt_count
+    (SELECT COUNT(*) FROM attempts WHERE attempts.intent_id = intents.id) AS attempt_count,
+    intents.promotion AS promotion, intents.workers AS workers,
+    intents.closure AS closure
   FROM intents
   LEFT JOIN observation_dimensions AS dimensions
     ON dimensions.id = intents.addresses_dimension`;
@@ -1456,6 +1612,18 @@ const toStoredIntent = (
     modelOptions: row.suggested_model_options,
   },
   attemptCount: row.attempt_count,
+  // Lenient on purpose: display facts this build wrote; an intent whose promotion note no
+  // longer decodes is still an intent a worker can run.
+  promotion:
+    row.promotion === null
+      ? null
+      : Option.getOrNull(decodePromotion(row.promotion)),
+  workers:
+    row.workers === null
+      ? []
+      : Option.getOrElse(decodeWorkers(row.workers), () => []),
+  closure:
+    row.closure === null ? null : Option.getOrNull(decodeClosure(row.closure)),
 });
 
 /**
@@ -1558,6 +1726,10 @@ const RoundRow = Schema.Struct({
   disposition_rationale: Schema.NullOr(Schema.String),
   started_at: Schema.Finite,
   ended_at: Schema.NullOr(Schema.Finite),
+  chain: Schema.NullOr(Schema.String),
+  nothing_new: Schema.NullOr(Schema.Int),
+  nothing_new_streak: Schema.Int,
+  ended_at_sequence: Schema.NullOr(Schema.Int),
 });
 
 /** Derived like {@link attemptColumns}, and for the same reason. */
@@ -1575,6 +1747,11 @@ const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
   modelId: row.model_id,
   startedAtSequence: row.started_at_sequence,
   budget: row.budget,
+  chain:
+    row.chain === null ? null : Option.getOrNull(decodeRoundChain(row.chain)),
+  nothingNew: row.nothing_new === null ? null : row.nothing_new === 1,
+  nothingNewStreak: row.nothing_new_streak,
+  endedAtSequence: row.ended_at_sequence,
   disposition: row.disposition,
   dispositionRationale: row.disposition_rationale,
   startedAt: row.started_at,
@@ -2225,6 +2402,8 @@ const makeStore = Effect.fnUntraced(function* () {
   });
   /** This target's edits of bit's definitions and briefs (`promptStore.ts`). */
   const promptOperations = yield* makePromptOperations();
+  /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
+  const chainOperations = yield* makeChainOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -2849,6 +3028,11 @@ const makeStore = Effect.fnUntraced(function* () {
          * {@link HostContext} and never a credential. This case exists so that a caller
          * that tried would be told why rather than compiled against a surprise.
          */
+        case "challenger":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds a stage's authority, which the chain store checks on each write; there is no single row to report`,
+          });
         case "importer":
           return yield* new MutationError({
             reason: "unauthorized",
@@ -4157,8 +4341,337 @@ const makeStore = Effect.fnUntraced(function* () {
    * one writes nothing. Reads a round makes may be target-scoped; its writes are
    * goal-scoped, and this is where that is enforced.
    */
+  /**
+   * Records how the main agent promoted an intent it just added, in the add's transaction:
+   * the draft it came from, whether it needs the operator's approval (always when the round's
+   * goal asks for approval on every new intent; otherwise when the main agent flagged it) and
+   * its ordered workers. A refusal here rolls the intent back with it.
+   */
+  const applyPromotion = (
+    planner: RoundCaller,
+    intentId: string,
+    promotion: RoundPromotionInput,
+  ) =>
+    Effect.gen(function* () {
+      const round = yield* roundOrFail(planner.roundId);
+      const chain =
+        round?.chain === null || round?.chain === undefined
+          ? undefined
+          : Option.getOrUndefined(decodeRoundChain(round.chain));
+      const stages = yield* chainOperations.roundStages(planner.roundId);
+      const main = stages.find((stage) => stage.kind === "main");
+      const allowed = new Set<number>(main === undefined ? [] : [main.stage]);
+      if (promotion.draftId !== null) {
+        const drafts = yield* chainOperations.roundDrafts(planner.roundId);
+        const draft = drafts.find((each) => each.draftId === promotion.draftId);
+        if (draft === undefined) {
+          return yield* new ChainWriteRefused({
+            reason: "unknown_draft",
+            detail: `no draft ${promotion.draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts, and nothing was created`,
+          });
+        }
+        if (draft.intentId !== null) {
+          return yield* new ChainWriteRefused({
+            reason: "draft_used",
+            detail: `draft ${promotion.draftId} was already promoted or closed as intent ${draft.intentId}; a draft becomes at most one intent, and nothing was created`,
+          });
+        }
+        allowed.add(draft.stage);
+        for (const suggestion of draft.suggestions)
+          allowed.add(suggestion.stage);
+        yield* sql`UPDATE round_drafts SET intent_id = ${intentId}
+            WHERE id = ${promotion.draftId}`.pipe(
+          Effect.mapError(asDatabaseError("transaction")),
+        );
+      }
+      const workers: IntentWorker[] = [];
+      for (const number of promotion.workerStages) {
+        const stage = stages.find((each) => each.stage === number);
+        if (stage === undefined || !allowed.has(number)) {
+          return yield* new ChainWriteRefused({
+            reason: "worker_stage",
+            detail: `stage ${String(number)} may not run this intent: its workers are picked from the stage that drafted it, the stages that appended a suggestion to it, and your own (${[...allowed].sort((a, b) => a - b).join(", ") || "none"}). Leave worker_stages empty for the goal's default worker. Nothing was created`,
+          });
+        }
+        if (workers.some((worker) => worker.stage === number)) continue;
+        workers.push({
+          definitionId:
+            chain?.defaultWorker.definitionId ?? WORKER_DEFINITION_ID,
+          pill:
+            stage.ran === null
+              ? stage.requested
+              : {
+                  harness: stage.ran.instanceId,
+                  model: stage.ran.modelId,
+                  thinking: stage.ran.thinking,
+                },
+          from: "stage",
+          stage: number,
+        });
+      }
+      if (workers.length === 0 && chain !== undefined)
+        workers.push({
+          definitionId: chain.defaultWorker.definitionId,
+          pill: chain.defaultWorker.pill,
+          from: "default",
+          stage: null,
+        });
+      const bySettings = chain?.requireApproval === true;
+      const needsApproval = bySettings || promotion.needsApproval;
+      const record: IntentPromotion = {
+        roundId: planner.roundId,
+        draftId: promotion.draftId,
+        note: promotion.note,
+        approvalReason: !needsApproval
+          ? null
+          : (promotion.approvalReason ??
+            (bySettings
+              ? "the goal asks for approval on every new intent"
+              : "the main agent flagged it")),
+        approvalBy: !needsApproval
+          ? null
+          : bySettings
+            ? "settings"
+            : "main_agent",
+      };
+      yield* sql`UPDATE intents
+          SET status = ${needsApproval ? "proposed" : "open"},
+              promotion = ${JSON.stringify(record)},
+              workers = ${JSON.stringify(workers)}
+          WHERE id = ${intentId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+    });
+
+  /** One intent's ownership and status, inside whatever transaction is in force. */
+  const intentState = (intentId: string) =>
+    sql<{
+      target_id: string;
+      goal_id: string;
+      status: string;
+    }>`SELECT target_id, goal_id, status FROM intents WHERE id = ${intentId}`.pipe(
+      Effect.map((rows) => rows[0]),
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+
+  const closeDraft = Effect.fn("ObservationStore.closeDraft")(function* (
+    caller: CallerContext,
+    input: CloseDraftInput,
+  ) {
+    const planner = yield* roundCallerOrFail(caller, "close a draft");
+    const key = `${planner.callerScope}:close_draft:${input.operationId}`;
+    const requestHash = hashRequest(planner, input);
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const existing = yield* findReceipt(key).pipe(
+            Effect.mapError(lift("command_receipts", key)),
+          );
+          if (Option.isSome(existing)) {
+            if (existing.value.request_hash !== requestHash) {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: `operation ${input.operationId} was already used with different input`,
+              });
+            }
+            return { intentId: input.intentId, replayed: true };
+          }
+          yield* checkRoundAuthority(planner);
+          const drafts = yield* chainOperations.roundDrafts(planner.roundId);
+          const draft = drafts.find((each) => each.draftId === input.draftId);
+          if (draft === undefined) {
+            return yield* new ChainWriteRefused({
+              reason: "unknown_draft",
+              detail: `no draft ${input.draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts`,
+            });
+          }
+          if (draft.intentId !== null) {
+            return yield* new ChainWriteRefused({
+              reason: "draft_used",
+              detail: `draft ${input.draftId} was already promoted or closed as intent ${draft.intentId}`,
+            });
+          }
+          if (input.attemptIds.length === 0) {
+            return yield* new ChainWriteRefused({
+              reason: "citation",
+              detail:
+                "closing a draft cites the attempts already in the graph that answer it; name at least one attempt id (list_intents and list_observations show them)",
+            });
+          }
+          for (const attemptId of input.attemptIds) {
+            const found = yield* sql<{
+              goal_id: string;
+            }>`SELECT intents.goal_id AS goal_id
+                FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
+               WHERE attempts.id = ${attemptId}`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            if (found[0]?.goal_id !== planner.goalId) {
+              return yield* new ChainWriteRefused({
+                reason: "citation",
+                detail: `'${attemptId}' is not an attempt under this goal; cite the attempts whose observations answer the draft`,
+              });
+            }
+          }
+          const now = yield* Clock.currentTimeMillis;
+          const closure: IntentClosure = {
+            roundId: planner.roundId,
+            attemptIds: input.attemptIds,
+            conditions: input.conditions,
+            reason: input.reason,
+            closedAt: now,
+          };
+          const promotion: IntentPromotion = {
+            roundId: planner.roundId,
+            draftId: input.draftId,
+            note: input.reason,
+            approvalReason: null,
+            approvalBy: null,
+          };
+          yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+                addresses_dimension, status, promotion, workers, closure)
+              VALUES (${input.intentId}, ${planner.goalId}, ${planner.targetId},
+                      ${draft.thesis}, ${now}, NULL, 'closed_by_planner',
+                      ${JSON.stringify(promotion)}, ${JSON.stringify([])},
+                      ${JSON.stringify(closure)})`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          yield* sql`UPDATE round_drafts SET intent_id = ${input.intentId}
+              WHERE id = ${input.draftId}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          const result = { intentId: input.intentId };
+          yield* sql`INSERT INTO command_receipts (
+                key, caller_scope, operation, operation_id, request_hash, result,
+                created_at
+              ) VALUES (
+                ${key}, ${planner.callerScope}, 'close_draft', ${input.operationId},
+                ${requestHash}, ${JSON.stringify(result)}, ${now}
+              )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+          yield* appendEvent({
+            kind: "intent.closed_by_planner",
+            targetId: planner.targetId,
+            callerScope: planner.callerScope,
+            intentId: null,
+            attemptId: null,
+            operation: "close_draft",
+            operationId: input.operationId,
+            subjectId: input.intentId,
+            payload: {
+              intentId: input.intentId,
+              goalId: planner.goalId,
+              roundId: planner.roundId,
+              draftId: input.draftId,
+              question: draft.thesis,
+              attemptIds: input.attemptIds,
+            },
+            recordedAt: now,
+          });
+          return { intentId: input.intentId, replayed: false };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /** The operator's two moves on an intent the planner decided about: reopen and approve. */
+  const operatorIntentMove = (
+    host: HostContext,
+    intentId: string,
+    move: {
+      readonly from: "closed_by_planner" | "proposed";
+      readonly kind: "intent.reopened" | "intent.approved";
+      readonly operation: "reopen_intent" | "approve_intent";
+      readonly words: string;
+    },
+  ) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const found = yield* intentState(intentId);
+          if (found === undefined || found.target_id !== host.targetId) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `no intent ${intentId} exists in target ${host.targetId}`,
+            });
+          }
+          const goal = yield* goalAuthorityRow(found.goal_id).pipe(
+            Effect.mapError(lift("goals", found.goal_id)),
+          );
+          if (Option.isSome(goal) && !goalIsOpen(goal.value.status)) {
+            return yield* new MutationError({
+              reason: "conflict",
+              detail: `goal ${found.goal_id} is ${goal.value.status}, so its intents can no longer be ${move.words}`,
+            });
+          }
+          if (found.status !== move.from) {
+            return yield* new MutationError({
+              reason: "conflict",
+              detail: `intent ${intentId} is ${found.status}; only a ${move.from === "proposed" ? "proposed" : "closed-by-planner"} intent can be ${move.words}`,
+            });
+          }
+          const now = yield* Clock.currentTimeMillis;
+          yield* sql`UPDATE intents SET status = 'open'
+              WHERE id = ${intentId} AND status = ${move.from}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          yield* appendEvent({
+            kind: move.kind,
+            targetId: host.targetId,
+            callerScope: host.callerScope,
+            intentId: null,
+            attemptId: null,
+            operation: move.operation,
+            operationId: null,
+            subjectId: intentId,
+            payload: { intentId, goalId: found.goal_id, from: move.from },
+            recordedAt: now,
+          });
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+
+  const reopenIntent = Effect.fn("ObservationStore.reopenIntent")(function* (
+    host: HostContext,
+    intentId: string,
+  ) {
+    yield* operatorIntentMove(host, intentId, {
+      from: "closed_by_planner",
+      kind: "intent.reopened",
+      operation: "reopen_intent",
+      words: "reopened",
+    });
+  });
+
+  const approveIntent = Effect.fn("ObservationStore.approveIntent")(function* (
+    host: HostContext,
+    intentId: string,
+  ) {
+    yield* operatorIntentMove(host, intentId, {
+      from: "proposed",
+      kind: "intent.approved",
+      operation: "approve_intent",
+      words: "approved",
+    });
+  });
+
   const addRoundIntent = Effect.fn("ObservationStore.addRoundIntent")(
-    function* (caller: CallerContext, input: AddIntentInput) {
+    function* (
+      caller: CallerContext,
+      input: AddIntentInput,
+      promotion?: RoundPromotionInput,
+    ) {
       const planner = yield* roundCallerOrFail(caller, "add an intent");
       const createdAt = yield* Clock.currentTimeMillis;
       const host: HostContext = {
@@ -4228,6 +4741,10 @@ const makeStore = Effect.fnUntraced(function* () {
               createdAt,
               checks,
             );
+            // What the main agent decided about it (goal-loop slice 4a). Not on a replay:
+            // the original write recorded it, and a retry changes nothing.
+            if (promotion !== undefined && !result.replayed)
+              yield* applyPromotion(planner, input.intentId, promotion);
             /**
              * The budget, read back **inside the same transaction as the write**.
              *
@@ -4529,7 +5046,8 @@ const makeStore = Effect.fnUntraced(function* () {
 
       const updated = yield* sql<{ id: string }>`UPDATE goals
             SET status = ${input.status}, ended_at = ${endedAt},
-                ended_by = ${input.endedBy}, end_reason = ${input.reason}
+                ended_by = ${input.endedBy}, end_reason = ${input.reason},
+                ended_round_id = ${input.roundId ?? null}
             WHERE id = ${input.goalId} AND status IN ('running', 'paused')
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       if (updated.length === 0) {
@@ -4569,6 +5087,7 @@ const makeStore = Effect.fnUntraced(function* () {
           status: input.status,
           endedBy: input.endedBy,
           reason: input.reason,
+          roundId: input.roundId ?? null,
         },
         recordedAt: endedAt,
       });
@@ -6227,15 +6746,22 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
           const startedAtSequence = yield* sequenceNamed(SEQUENCE_NAME);
+          const chain = input.chain ?? null;
           yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
               write_fence, harness_session_id, harness_instance_id, provider_id,
-              model_id, started_at_sequence, budget, disposition, started_at, ended_at)
+              model_id, started_at_sequence, budget, disposition, started_at, ended_at,
+              chain)
             VALUES (${input.roundId}, ${input.goalId}, ${host.targetId}, 'running',
                     0, ${input.harnessSessionId}, ${input.harnessInstanceId},
                     ${input.providerId}, ${input.modelId}, ${startedAtSequence},
-                    ${input.budget}, NULL, ${now}, NULL)`.pipe(
+                    ${input.budget}, NULL, ${now}, NULL,
+                    ${chain === null ? null : encodeRoundChain(chain)})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
+          // The chain is fixed here, with the row: a settings change applies from the next
+          // round (goal-loop slice 4a).
+          if (chain !== null)
+            yield* chainOperations.insertStages(input.roundId, chain);
           yield* appendRoundEvent({
             kind: "plan.round.started",
             targetId: host.targetId,
@@ -6375,6 +6901,122 @@ const makeStore = Effect.fnUntraced(function* () {
    * make a sweep that forgot to say so file itself as a supervisor. It is tagged, so a
    * sweep also cannot forget to record *what the harness said*; see {@link RoundSettler}.
    */
+  /**
+   * Whether a settling round found nothing new, and the streak it extends (goal-loop slice 4a).
+   *
+   * Nothing new: the round **settled** (not stopped, not uncertain), it ran a chain, **no stage
+   * drafted** and the main agent promoted nothing, it recorded `no_useful_next_action`, and —
+   * when the round before it found nothing new too — **no observation arrived** under the goal
+   * since that round settled. A skipped stage does not change the verdict: a quota-starved or
+   * failing stage must not keep a goal from ever finishing. Anything else resets the streak.
+   */
+  const nothingNewVerdict = (
+    before: typeof RoundRow.Type,
+    status: RoundTerminalStatus,
+  ) =>
+    Effect.gen(function* () {
+      const sequence = yield* sequenceNamed(SEQUENCE_NAME);
+      if (before.chain === null)
+        return { nothingNew: null, streak: 0, sequence };
+      const drafts = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+            FROM round_drafts WHERE round_id = ${before.id}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const promoted = yield* countScopedIntents(
+        callerScopeOf({
+          _tag: "round",
+          targetId: before.target_id,
+          roundId: before.id,
+        }),
+      ).pipe(Effect.mapError(lift("command_receipts", before.id)));
+      const base =
+        status === "settled" &&
+        before.disposition === "no_useful_next_action" &&
+        (drafts[0]?.count ?? 0) === 0 &&
+        promoted.added === 0;
+      if (!base) return { nothingNew: false, streak: 0, sequence };
+      const previous = yield* sql<{
+        nothing_new: number | null;
+        nothing_new_streak: number;
+        ended_at_sequence: number | null;
+      }>`SELECT nothing_new, nothing_new_streak, ended_at_sequence
+            FROM planner_rounds
+           WHERE goal_id = ${before.goal_id} AND id <> ${before.id}
+             AND status <> 'running'
+             AND (started_at < ${before.started_at}
+                  OR (started_at = ${before.started_at} AND id < ${before.id}))
+           ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const prior = previous[0];
+      if (prior === undefined || prior.nothing_new !== 1)
+        return { nothingNew: true, streak: 1, sequence };
+      const arrived = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+            FROM observations
+            INNER JOIN intents ON intents.id = observations.intent_id
+           WHERE intents.goal_id = ${before.goal_id}
+             AND observations.sequence > ${prior.ended_at_sequence ?? 0}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      if ((arrived[0]?.count ?? 0) > 0)
+        return { nothingNew: false, streak: 0, sequence };
+      return {
+        nothingNew: true,
+        streak: prior.nothing_new_streak + 1,
+        sequence,
+      };
+    });
+
+  /**
+   * Finishes the goal as `completed_not_met` when this round's streak reaches the round's
+   * "End as not met after" (goal-loop slice 4a), credited to the planner, with the main
+   * agent's rationale as the reason and the round recorded. A goal already over is left as it
+   * is; the planner finishes a goal, it never ends one.
+   */
+  const finishGoalIfNotMet = (
+    before: typeof RoundRow.Type,
+    verdict: { readonly nothingNew: boolean | null; readonly streak: number },
+  ) =>
+    Effect.gen(function* () {
+      if (before.chain === null || verdict.nothingNew !== true)
+        return undefined;
+      const chain = Option.getOrUndefined(decodeRoundChain(before.chain));
+      if (chain === undefined || verdict.streak < chain.endAsNotMetAfter)
+        return undefined;
+      const now = yield* Clock.currentTimeMillis;
+      const ended = yield* Effect.result(
+        endGoalWithin(
+          {
+            callerScope: callerScopeOf({
+              _tag: "round",
+              targetId: before.target_id,
+              roundId: before.id,
+            }),
+            targetId: before.target_id,
+          },
+          {
+            operationId: `round:${before.id}:not_met`,
+            goalId: before.goal_id,
+            status: "completed_not_met",
+            endedBy: "planner",
+            reason: before.disposition_rationale ?? "",
+            roundId: before.id,
+          },
+          now,
+        ),
+      );
+      if (ended._tag === "Success") return "completed_not_met" as const;
+      if (ended.failure._tag === "MutationError") {
+        // Already over, or not this target's: the round settles either way.
+        yield* Effect.logInfo(
+          "a round's nothing-new streak did not finish its goal",
+          { roundId: before.id, detail: ended.failure.detail },
+        );
+        return undefined;
+      }
+      return yield* ended.failure;
+    });
+
   const settleRound = Effect.fn("ObservationStore.settleRound")(function* (
     roundId: string,
     status: RoundTerminalStatus,
@@ -6404,6 +7046,16 @@ const makeStore = Effect.fnUntraced(function* () {
             WHERE id = ${roundId} AND status = 'running'`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
+          yield* chainOperations.closeOpenStages(roundId, endedAt);
+          const verdict = yield* nothingNewVerdict(before, status);
+          yield* sql`UPDATE planner_rounds
+              SET nothing_new = ${verdict.nothingNew === null ? null : verdict.nothingNew ? 1 : 0},
+                  nothing_new_streak = ${verdict.streak},
+                  ended_at_sequence = ${verdict.sequence}
+            WHERE id = ${roundId}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          const finishedGoal = yield* finishGoalIfNotMet(before, verdict);
           yield* appendRoundEvent({
             kind: "plan.round.settled",
             targetId: before.target_id,
@@ -6424,6 +7076,8 @@ const makeStore = Effect.fnUntraced(function* () {
               // The row's own disposition, untouched by this write. Null is the honest
               // record of a round that never said what it concluded.
               disposition: before.disposition,
+              nothingNew: verdict.nothingNew,
+              nothingNewStreak: verdict.streak,
             },
             recordedAt: endedAt,
           });
@@ -6431,6 +7085,7 @@ const makeStore = Effect.fnUntraced(function* () {
             requested: status,
             effective: status,
             changed: true,
+            finishedGoal,
           } satisfies RoundSettlement;
         }),
       )
@@ -6560,6 +7215,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   status: "completed_met",
                   endedBy: "planner",
                   reason: rationale,
+                  roundId: planner.roundId,
                 },
                 recordedAt,
               ),
@@ -6852,6 +7508,7 @@ const makeStore = Effect.fnUntraced(function* () {
             claimed: row.claimed_count,
             answered: 0,
             abandoned: 0,
+            closedByPlanner: 0,
           })
         : { needed: false, reasons: [] },
     }));
@@ -7457,7 +8114,7 @@ const makeStore = Effect.fnUntraced(function* () {
      * round must not reach it a second time as a steer, and a caller replaying the receipt
      * has to be told which of the two happened the first time.
      */
-    how: Schema.Literals(["steered", "opened"]),
+    how: Schema.Literals(["steered", "opened", "queued"]),
     urgency: Schema.Literals(["queued", "preemptive"]),
     messageId: Schema.String,
     steeredAt: Schema.Finite,
@@ -7536,7 +8193,7 @@ const makeStore = Effect.fnUntraced(function* () {
       input: {
         readonly operationId: string;
         readonly roundId: string;
-        readonly how: "steered" | "opened";
+        readonly how: "steered" | "opened" | "queued";
         readonly urgency: "queued" | "preemptive";
         readonly messageId: string;
       },
@@ -7592,7 +8249,8 @@ const makeStore = Effect.fnUntraced(function* () {
                 )`.pipe(Effect.mapError(asDatabaseError("transaction")));
             // The event, on the `steered` branch only: an `opened` round was not
             // redirected and an event saying it was would be the one claim a later reader
-            // cannot check against anything else.
+            // cannot check against anything else. A queued steer is recorded by
+            // `queueRoundSteer`, and `plan.round.steered` follows only once it is delivered.
             if (input.how === "steered") {
               yield* appendEvent({
                 kind: "plan.round.steered",
@@ -7613,6 +8271,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   goalId: agent.goalId,
                   urgency: input.urgency,
                   messageId: input.messageId,
+                  queued: false,
                 },
                 recordedAt: steeredAt,
               });
@@ -7629,6 +8288,400 @@ const makeStore = Effect.fnUntraced(function* () {
         );
     },
   );
+
+  /* ── Steers held for a round's main agent (goal-loop slice 4a, fix 2) ─────── */
+
+  const RoundSteerRow = Schema.Struct({
+    message_id: Schema.String,
+    round_id: Schema.String,
+    goal_id: Schema.String,
+    target_id: Schema.String,
+    caller_scope: Schema.String,
+    operation_id: Schema.String,
+    directive: Schema.String,
+    urgency: Schema.Literals(["queued", "preemptive"]),
+    state: RoundSteerState,
+    reason: Schema.NullOr(SteerNotDeliveredReason),
+    queued_at: Schema.Finite,
+    settled_at: Schema.NullOr(Schema.Finite),
+  });
+  const toStoredSteer = (row: typeof RoundSteerRow.Type): StoredSteer => ({
+    messageId: row.message_id,
+    roundId: row.round_id,
+    goalId: row.goal_id,
+    targetId: row.target_id,
+    callerScope: row.caller_scope,
+    operationId: row.operation_id,
+    directive: row.directive,
+    urgency: row.urgency,
+    state: row.state,
+    reason: row.reason,
+    queuedAt: row.queued_at,
+    settledAt: row.settled_at,
+  });
+  const STEER_COLUMNS = `message_id, round_id, goal_id, target_id, caller_scope,
+    operation_id, directive, urgency, state, reason, queued_at, settled_at`;
+  const selectSteersOfRound = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (roundId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE round_id = ?
+         ORDER BY queued_at, message_id`,
+        [roundId],
+      ),
+  });
+  const selectSteersOfGoal = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (goalId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE goal_id = ?
+         ORDER BY queued_at DESC, message_id DESC LIMIT 50`,
+        [goalId],
+      ),
+  });
+  const selectSteerByMessage = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: RoundSteerRow,
+    execute: (messageId) =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE message_id = ?`,
+        [messageId],
+      ),
+  });
+  const selectStillQueuedSteers = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RoundSteerRow,
+    execute: () =>
+      sql.unsafe(
+        `SELECT ${STEER_COLUMNS} FROM round_steers WHERE state = 'queued'
+         ORDER BY queued_at, message_id`,
+        [],
+      ),
+  });
+  const selectRoundNumber = SqlSchema.findOne({
+    Request: Schema.String,
+    Result: Schema.Struct({ n: Schema.Finite }),
+    execute: (roundId) =>
+      sql`SELECT COUNT(*) AS n FROM planner_rounds AS earlier
+          INNER JOIN planner_rounds AS this ON this.id = ${roundId}
+          WHERE earlier.goal_id = this.goal_id
+            AND (earlier.started_at < this.started_at
+              OR (earlier.started_at = this.started_at AND earlier.id <= this.id))`,
+  });
+
+  /** A round's place among its goal's rounds, from 1, for "round N" in a sentence. */
+  const roundNumberOf = (roundId: string) =>
+    selectRoundNumber(roundId).pipe(
+      Effect.map((row) => Math.max(1, row.n)),
+      Effect.mapError(lift("planner_rounds", roundId)),
+    );
+
+  /**
+   * Holds a steer for a round's main agent: the row, the receipt and a
+   * `plan.round.steer.queued` event, in one transaction.
+   *
+   * **Nothing here claims the round was steered.** That is `plan.round.steered`, written
+   * by {@link markSteersDelivered} once the main agent actually takes it. The supervisor
+   * calls this under the round's steer lock, so a main agent whose message is being built
+   * either takes this row into its opening or finds it as a late steer: there is no gap in
+   * which a queued steer is neither.
+   *
+   * A retry under the same operation id replays the receipt and writes nothing.
+   */
+  const queueRoundSteer = Effect.fn("ObservationStore.queueRoundSteer")(
+    function* (
+      caller: CallerContext,
+      input: {
+        readonly operationId: string;
+        readonly roundId: string;
+        readonly urgency: "queued" | "preemptive";
+        readonly messageId: string;
+        readonly directive: string;
+      },
+    ) {
+      const agent = yield* goalCallerOrFail(caller, "steer a planner round");
+      const key = `${agent.callerScope}:steer_planner:${input.operationId}`;
+      const requestHash = hashRequest(agent, {
+        operationId: input.operationId,
+        roundId: input.roundId,
+        how: "queued",
+        urgency: input.urgency,
+        messageId: input.messageId,
+      });
+      const queuedAt = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* findReceipt(key).pipe(
+              Effect.mapError(lift("command_receipts", key)),
+            );
+            if (Option.isSome(existing)) {
+              return {
+                ...(yield* replayResult(
+                  key,
+                  SteerResult,
+                  existing.value.result,
+                )),
+                replayed: true,
+              };
+            }
+            const round = yield* roundOrFail(input.roundId);
+            if (
+              round === undefined ||
+              round.goal_id !== agent.goalId ||
+              round.target_id !== agent.targetId
+            ) {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: `round ${input.roundId} is not a round of goal ${agent.goalId}, so no steer was queued for it`,
+              });
+            }
+            if (round.status !== "running") {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: `round ${input.roundId} is no longer running, so no steer was queued for it`,
+              });
+            }
+            const result: typeof SteerResult.Type = {
+              roundId: input.roundId,
+              goalId: agent.goalId,
+              how: "queued",
+              urgency: input.urgency,
+              messageId: input.messageId,
+              steeredAt: queuedAt,
+            };
+            yield* sql`INSERT INTO command_receipts (
+                  key, caller_scope, operation, operation_id, request_hash, result,
+                  created_at
+                ) VALUES (
+                  ${key}, ${agent.callerScope}, 'steer_planner', ${input.operationId},
+                  ${requestHash}, ${JSON.stringify(result)}, ${queuedAt}
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            yield* sql`INSERT INTO round_steers (
+                  message_id, round_id, goal_id, target_id, caller_scope, operation_id,
+                  directive, urgency, state, reason, queued_at, settled_at
+                ) VALUES (
+                  ${input.messageId}, ${input.roundId}, ${agent.goalId}, ${agent.targetId},
+                  ${agent.callerScope}, ${input.operationId}, ${input.directive},
+                  ${input.urgency}, 'queued', NULL, ${queuedAt}, NULL
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            const roundNumber = yield* roundNumberOf(input.roundId);
+            yield* appendEvent({
+              kind: "plan.round.steer.queued",
+              targetId: agent.targetId,
+              callerScope: agent.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "steer_planner",
+              operationId: input.operationId,
+              subjectId: input.roundId,
+              payload: {
+                roundId: input.roundId,
+                roundNumber,
+                goalId: agent.goalId,
+                urgency: input.urgency,
+                messageId: input.messageId,
+                queued: true,
+              },
+              recordedAt: queuedAt,
+            });
+            return { ...result, replayed: false };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /** A round's queued steers, oldest first: what its main agent's opening carries. */
+  const queuedSteersOf = Effect.fn("ObservationStore.queuedSteersOf")(
+    function* (roundId: string) {
+      const rows = yield* selectSteersOfRound(roundId).pipe(
+        Effect.mapError(lift("round_steers", roundId)),
+      );
+      return rows.filter((row) => row.state === "queued").map(toStoredSteer);
+    },
+  );
+
+  /** Every steer queued for one round, whatever became of it, oldest first. */
+  const roundSteers = Effect.fn("ObservationStore.roundSteers")(function* (
+    roundId: string,
+  ) {
+    const rows = yield* selectSteersOfRound(roundId).pipe(
+      Effect.mapError(lift("round_steers", roundId)),
+    );
+    return rows.map(toStoredSteer);
+  });
+
+  /** The goal's most recent queued steers (up to 50), newest first. */
+  const goalSteers = Effect.fn("ObservationStore.goalSteers")(function* (
+    goalId: string,
+  ) {
+    const rows = yield* selectSteersOfGoal(goalId).pipe(
+      Effect.mapError(lift("round_steers", goalId)),
+    );
+    return rows.map(toStoredSteer);
+  });
+
+  /** One steer by its message id, for a replayed `steer_planner` to say what became of it. */
+  const steerByMessage = Effect.fn("ObservationStore.steerByMessage")(
+    function* (messageId: string) {
+      const row = yield* selectSteerByMessage(messageId).pipe(
+        Effect.mapError(lift("round_steers", messageId)),
+      );
+      return Option.isSome(row) ? toStoredSteer(row.value) : undefined;
+    },
+  );
+
+  /**
+   * Marks queued steers delivered and writes `plan.round.steered` for each: the record
+   * that the round's main agent was redirected, under the goal agent's own scope so it
+   * reaches the goal's conversation. Only rows still `queued` move; the count says how
+   * many did. `via` says how: in the main agent's opening, or sent once it was prompted.
+   */
+  const markSteersDelivered = Effect.fn("ObservationStore.markSteersDelivered")(
+    function* (
+      roundId: string,
+      messageIds: readonly string[],
+      via: "opening" | "late",
+    ) {
+      if (messageIds.length === 0) return 0;
+      const at = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* selectSteersOfRound(roundId).pipe(
+              Effect.mapError(lift("round_steers", roundId)),
+            );
+            const wanted = new Set(messageIds);
+            const moving = rows.filter(
+              (row) => row.state === "queued" && wanted.has(row.message_id),
+            );
+            if (moving.length === 0) return 0;
+            const roundNumber = yield* roundNumberOf(roundId);
+            for (const row of moving) {
+              yield* sql`UPDATE round_steers SET state = 'delivered', settled_at = ${at}
+                WHERE message_id = ${row.message_id} AND state = 'queued'`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              );
+              yield* appendEvent({
+                kind: "plan.round.steered",
+                targetId: row.target_id,
+                callerScope: row.caller_scope,
+                intentId: null,
+                attemptId: null,
+                operation: "steer_planner",
+                operationId: row.operation_id,
+                subjectId: roundId,
+                payload: {
+                  roundId,
+                  roundNumber,
+                  goalId: row.goal_id,
+                  urgency: row.urgency,
+                  messageId: row.message_id,
+                  queued: true,
+                  via,
+                },
+                recordedAt: at,
+              });
+            }
+            return moving.length;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /**
+   * Gives up on steers still queued: `not_delivered` with the reason, and a
+   * `plan.round.steer.not_delivered` event for each carrying the round, the reason and the
+   * directive. `roundId` limits it to one round (a round that ended); `undefined` takes
+   * every steer still queued in this target, which is the startup sweep's case — no
+   * process is driving any round when it runs. `messageIds` limits it further.
+   */
+  const markSteersNotDelivered = Effect.fn(
+    "ObservationStore.markSteersNotDelivered",
+  )(function* (input: {
+    readonly roundId: string | undefined;
+    readonly reason: typeof SteerNotDeliveredReason.Type;
+    readonly messageIds?: readonly string[] | undefined;
+  }) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows =
+            input.roundId === undefined
+              ? yield* selectStillQueuedSteers(undefined).pipe(
+                  Effect.mapError(lift("round_steers", "queued")),
+                )
+              : yield* selectSteersOfRound(input.roundId).pipe(
+                  Effect.mapError(lift("round_steers", input.roundId)),
+                );
+          const only =
+            input.messageIds === undefined
+              ? undefined
+              : new Set(input.messageIds);
+          const moving = rows.filter(
+            (row) =>
+              row.state === "queued" &&
+              (only === undefined || only.has(row.message_id)),
+          );
+          const numbers = new Map<string, number>();
+          for (const row of moving) {
+            yield* sql`UPDATE round_steers
+                SET state = 'not_delivered', reason = ${input.reason}, settled_at = ${at}
+                WHERE message_id = ${row.message_id} AND state = 'queued'`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const roundNumber =
+              numbers.get(row.round_id) ?? (yield* roundNumberOf(row.round_id));
+            numbers.set(row.round_id, roundNumber);
+            yield* appendEvent({
+              kind: "plan.round.steer.not_delivered",
+              targetId: row.target_id,
+              callerScope: row.caller_scope,
+              intentId: null,
+              attemptId: null,
+              operation: "steer_planner",
+              operationId: row.operation_id,
+              subjectId: row.round_id,
+              payload: {
+                roundId: row.round_id,
+                roundNumber,
+                goalId: row.goal_id,
+                urgency: row.urgency,
+                messageId: row.message_id,
+                reason: input.reason,
+                directive: row.directive,
+              },
+              recordedAt: at,
+            });
+          }
+          return moving.map((row) => toStoredSteer(row));
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
 
   const selectAttemptsForGoal = SqlSchema.findAll({
     Request: Schema.String,
@@ -8933,6 +9986,17 @@ const makeStore = Effect.fnUntraced(function* () {
   return ObservationStore.of({
     ...goalSettingsOperations,
     ...promptOperations,
+    roundStages: chainOperations.roundStages,
+    stageMessage: chainOperations.stageMessage,
+    startStage: chainOperations.startStage,
+    bindStageSession: chainOperations.bindStageSession,
+    finishStage: chainOperations.finishStage,
+    roundDrafts: chainOperations.roundDrafts,
+    saveDraft: chainOperations.saveDraft,
+    appendSuggestion: chainOperations.appendSuggestion,
+    closeDraft,
+    reopenIntent,
+    approveIntent,
     counts,
     recentRecoveries,
     seedAttempt,
@@ -9003,6 +10067,13 @@ const makeStore = Effect.fnUntraced(function* () {
     recordRoundDisposition,
     recordRoundSteer,
     steerReceipt,
+    queueRoundSteer,
+    queuedSteersOf,
+    roundSteers,
+    goalSteers,
+    steerByMessage,
+    markSteersDelivered,
+    markSteersNotDelivered,
     goalSession,
     recordGoalSession,
     recordGoalSessionModel,
@@ -9079,7 +10150,31 @@ export const decideRecovery = (
 export class ObservationStore extends Context.Service<
   ObservationStore,
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
-    PromptOperations & {
+    PromptOperations &
+    Omit<ChainOperations, "insertStages" | "closeOpenStages"> & {
+      /**
+       * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice
+       * 4a): records an intent `closed_by_planner` from the draft's thesis, citing attempts
+       * already in the graph and the conditions they tested. Not a test result; the operator
+       * can reopen it. Receipt-keyed on the operation id.
+       */
+      readonly closeDraft: (
+        caller: CallerContext,
+        input: CloseDraftInput,
+      ) => Effect.Effect<
+        { readonly intentId: string; readonly replayed: boolean },
+        MutationError | ChainWriteRefused | DatabaseError | StoredRowError
+      >;
+      /** Reopens an intent the planner closed, as the operator: it becomes `open`. */
+      readonly reopenIntent: (
+        host: HostContext,
+        intentId: string,
+      ) => Effect.Effect<void, MutationError | DatabaseError | StoredRowError>;
+      /** Approves a `proposed` intent, as the operator: it becomes `open`. */
+      readonly approveIntent: (
+        host: HostContext,
+        intentId: string,
+      ) => Effect.Effect<void, MutationError | DatabaseError | StoredRowError>;
       /** How much this file holds. One read-only statement, no transaction. */
       readonly counts: () => Effect.Effect<
         StoredCounts,
@@ -9125,6 +10220,7 @@ export class ObservationStore extends Context.Service<
       readonly addRoundIntent: (
         caller: CallerContext,
         input: AddIntentInput,
+        promotion?: RoundPromotionInput,
       ) => Effect.Effect<
         AddIntentResult & {
           /** The round's budget, from its row. */
@@ -9132,7 +10228,11 @@ export class ObservationStore extends Context.Service<
           /** How many intents it has now added, this one included. */
           readonly intentsAdded: number;
         },
-        MutationError | RoundIntentRefused | DatabaseError | StoredRowError
+        | MutationError
+        | RoundIntentRefused
+        | ChainWriteRefused
+        | DatabaseError
+        | StoredRowError
       >;
       /**
        * Creates a goal, receipt-keyed like {@link addIntent}. See the implementation for
@@ -9637,7 +10737,7 @@ export class ObservationStore extends Context.Service<
            * the receipt, because a round that started with the directive in its prompt was
            * never redirected. Both are the operation's one delivery.
            */
-          readonly how: "steered" | "opened";
+          readonly how: "steered" | "opened" | "queued";
           readonly urgency: "queued" | "preemptive";
           readonly messageId: string;
         },
@@ -9645,7 +10745,7 @@ export class ObservationStore extends Context.Service<
         {
           readonly roundId: string;
           readonly goalId: string;
-          readonly how: "steered" | "opened";
+          readonly how: "steered" | "opened" | "queued";
           readonly urgency: "queued" | "preemptive";
           readonly messageId: string;
           readonly steeredAt: number;
@@ -9666,13 +10766,89 @@ export class ObservationStore extends Context.Service<
         | {
             readonly roundId: string;
             readonly goalId: string;
-            readonly how: "steered" | "opened";
+            readonly how: "steered" | "opened" | "queued";
             readonly urgency: "queued" | "preemptive";
             readonly messageId: string;
             readonly steeredAt: number;
           }
         | undefined,
         MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Holds a steer for a round's main agent (fix 2): its `round_steers` row, the receipt
+       * and `plan.round.steer.queued`, in one transaction. Claims no redirect: see
+       * {@link markSteersDelivered}. Refuses `invalid` for a round not this goal's and
+       * `conflict` for one that is no longer running.
+       */
+      readonly queueRoundSteer: (
+        caller: CallerContext,
+        input: {
+          readonly operationId: string;
+          readonly roundId: string;
+          readonly urgency: "queued" | "preemptive";
+          readonly messageId: string;
+          readonly directive: string;
+        },
+      ) => Effect.Effect<
+        {
+          readonly roundId: string;
+          readonly goalId: string;
+          readonly how: "steered" | "opened" | "queued";
+          readonly urgency: "queued" | "preemptive";
+          readonly messageId: string;
+          readonly steeredAt: number;
+          readonly replayed: boolean;
+        },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** A round's steers still queued, oldest first. */
+      readonly queuedSteersOf: (
+        roundId: string,
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
+      /** Every steer queued for one round, whatever became of it, oldest first. */
+      readonly roundSteers: (
+        roundId: string,
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
+      /** A goal's most recent queued steers (up to 50), newest first. */
+      readonly goalSteers: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
+      >;
+      /** One queued steer by its message id. */
+      readonly steerByMessage: (
+        messageId: string,
+      ) => Effect.Effect<
+        StoredSteer | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Marks queued steers delivered, writing `plan.round.steered` for each. Rows no longer
+       * queued are left alone; answers how many moved.
+       */
+      readonly markSteersDelivered: (
+        roundId: string,
+        messageIds: readonly string[],
+        via: "opening" | "late",
+      ) => Effect.Effect<number, DatabaseError | StoredRowError>;
+      /**
+       * Gives up on steers still queued — one round's, or (no round) every one in this
+       * target, for the startup sweep — writing `plan.round.steer.not_delivered` for each.
+       */
+      readonly markSteersNotDelivered: (input: {
+        readonly roundId: string | undefined;
+        readonly reason: typeof SteerNotDeliveredReason.Type;
+        readonly messageIds?: readonly string[] | undefined;
+      }) => Effect.Effect<
+        readonly StoredSteer[],
+        DatabaseError | StoredRowError
       >;
       /**
        * The harness session this goal's conversation was last opened on.

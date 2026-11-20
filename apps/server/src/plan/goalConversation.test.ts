@@ -390,6 +390,7 @@ const world = (options?: {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -513,6 +514,39 @@ describe("the first message on a goal", () => {
     // The operator's text is last and untouched, below the separator the framing names.
     expect(prompt?.text.endsWith("is anything running right now?")).toBe(true);
 
+    await first.runtime.dispose();
+  });
+
+  test("opens on the goal agent's pill from the goal's settings, thinking level included (fix 1, L14)", async () => {
+    const { first, ready } = world();
+    await ready;
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.flatMap(store.goalSettings(GOAL), (stored) =>
+            store.saveGoalSettings(
+              GOAL,
+              {
+                ...stored.settings,
+                goalAgent: {
+                  harness: null,
+                  model: "scripted/model",
+                  thinking: "high",
+                },
+              },
+              stored.version,
+            ),
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+    await sending(first.runtime, "hello");
+
+    expect(first.recorder.created[0]?.model).toBe("scripted/model");
+    expect(first.recorder.created[0]?.options).toEqual([
+      { id: "effort", value: "high" },
+    ]);
     await first.runtime.dispose();
   });
 

@@ -13,6 +13,8 @@
  * the draft; Save then keeps the draft by saving over the version just read).
  */
 import type {
+  DefinitionUse,
+  NewDefinitionDraft,
   AgentDefinitionDetail,
   AgentDefinitionDraft,
   BriefDetail,
@@ -496,6 +498,119 @@ export class PromptsState {
               ? CONFLICT_WORDS
               : detailOf(call.error, "bit's text could not be put back.");
       }
+    } finally {
+      this.indexBusy = "";
+      await this.loadIndex(targetId);
+    }
+  }
+
+  /* ── Custom challengers (goal-loop slice 4a, A10 T8/T9) ─────────────────── */
+
+  /** New agent definition's refusal: the server's problems, shown by their fields. */
+  createRefusal = $state<PromptRefusal | undefined>(undefined);
+  /** A chain editor's "New challenger definition…": Agents opens its dialog on arrival. */
+  newDefinitionRequested = $state(false);
+  creating = $state(false);
+
+  /**
+   * Creates a custom challenger by duplicating one, then reads the index again. Answers
+   * the new definition's id, or `undefined` when it was refused (see {@link createRefusal}).
+   */
+  async createDefinition(
+    targetId: string,
+    draft: NewDefinitionDraft,
+  ): Promise<string | undefined> {
+    if (this.creating) return undefined;
+    this.creating = true;
+    this.createRefusal = undefined;
+    try {
+      const call = await this.#host.client.createAgentDefinition(
+        this.#host.serverUrl,
+        targetId,
+        draft,
+      );
+      if (call._tag === "Ok") {
+        await this.loadIndex(targetId);
+        return call.value.id;
+      }
+      if (call._tag === "Refused" && this.#unauthenticated(call.error))
+        return undefined;
+      this.createRefusal = {
+        detail:
+          call._tag === "Unreachable"
+            ? UNREACHABLE
+            : detailOf(call.error, "The definition could not be created."),
+        problems:
+          call._tag === "Refused" && call.error._tag === "PromptInvalid"
+            ? call.error.problems
+            : [],
+      };
+      return undefined;
+    } finally {
+      this.creating = false;
+    }
+  }
+
+  /** Where a definition is used, for the archive dialog; `undefined` if unreadable. */
+  async definitionUsage(
+    targetId: string,
+    id: string,
+  ): Promise<readonly DefinitionUse[] | undefined> {
+    const call = await this.#host.client.agentDefinitionUsage(
+      this.#host.serverUrl,
+      targetId,
+      id,
+    );
+    if (call._tag === "Ok") return call.value.uses;
+    if (call._tag === "Refused") this.#unauthenticated(call.error);
+    return undefined;
+  }
+
+  /**
+   * Archives or restores a custom definition — from the index or from its editor's ··· menu
+   * (slice 4a fix 1, decision 5) — then reads the index again. An editor open on it takes
+   * the answered record in place, without a new generation: the text did not change, so an
+   * unsaved draft in it stays.
+   */
+  async archiveDefinition(
+    targetId: string,
+    id: string,
+    version: number,
+    archived: boolean,
+  ): Promise<boolean> {
+    if (this.indexBusy !== "") return false;
+    this.indexBusy = itemKeyOf("definition", id);
+    this.indexActionDetail = "";
+    try {
+      const call = await this.#host.client.archiveAgentDefinition(
+        this.#host.serverUrl,
+        targetId,
+        id,
+        { version, archived },
+      );
+      if (call._tag === "Ok") {
+        if (
+          this.itemTargetId === targetId &&
+          this.itemKey === itemKeyOf("definition", id) &&
+          this.item?.kind === "definition"
+        )
+          this.item = { kind: "definition", detail: call.value };
+        return true;
+      }
+      if (call._tag === "Refused" && this.#unauthenticated(call.error))
+        return false;
+      this.indexActionDetail =
+        call._tag === "Unreachable"
+          ? UNREACHABLE
+          : call.error._tag === "PromptConflict"
+            ? CONFLICT_WORDS
+            : detailOf(
+                call.error,
+                archived
+                  ? "It could not be archived."
+                  : "It could not be restored.",
+              );
+      return false;
     } finally {
       this.indexBusy = "";
       await this.loadIndex(targetId);

@@ -143,6 +143,7 @@ import {
 export type {
   AttemptBinding,
   CallerBinding,
+  ChallengerBinding,
   GoalBinding,
   ImporterBinding,
   RoundBinding,
@@ -252,6 +253,16 @@ export const callerOf = (grant: Grant): CallerContext => {
         roundId: grant.roundId,
         roundFence: grant.roundFence,
       };
+    case "challenger":
+      return {
+        _tag: "challenger",
+        callerScope: grant.callerScope,
+        targetId: grant.targetId,
+        goalId: grant.goalId,
+        roundId: grant.roundId,
+        stage: grant.stage,
+        roundFence: grant.roundFence,
+      };
     case "goal":
       return {
         _tag: "goal",
@@ -280,6 +291,8 @@ const grantOf = (
     case "attempt":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "round":
+      return { ...binding, callerScope, issuedAt, expiresAt };
+    case "challenger":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "goal":
       return { ...binding, callerScope, issuedAt, expiresAt };
@@ -377,6 +390,14 @@ export class McpCredentials extends Context.Service<
      * settled round says nothing about whether the operator is still working the goal.
      */
     readonly revokeRound: (roundId: string) => Effect.Effect<number>;
+    /**
+     * Revokes every credential of one challenger stage (goal-loop slice 4a), or of every
+     * stage of a round when `stage` is omitted. Returns how many were removed.
+     */
+    readonly revokeStage: (
+      roundId: string,
+      stage?: number,
+    ) => Effect.Effect<number>;
     /**
      * Revokes every live grant bound to one goal agent, returning how many there were.
      *
@@ -530,6 +551,17 @@ export class McpCredentials extends Context.Service<
         (grant) => grant._tag === "round" && grant.roundId === roundId,
       );
 
+    const revokeStage: McpCredentials["Service"]["revokeStage"] = (
+      roundId: string,
+      stage?: number,
+    ) =>
+      revokeMatching(
+        (grant) =>
+          grant._tag === "challenger" &&
+          grant.roundId === roundId &&
+          (stage === undefined || grant.stage === stage),
+      );
+
     const revokeGoal: McpCredentials["Service"]["revokeGoal"] = (
       goalId: string,
     ) =>
@@ -570,6 +602,7 @@ export class McpCredentials extends Context.Service<
       revoke,
       revokeAttempt,
       revokeRound,
+      revokeStage,
       revokeGoal,
       revokeImport,
       size: Effect.sync(() => grants.size),

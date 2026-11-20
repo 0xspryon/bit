@@ -69,21 +69,6 @@ export const ROUND_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 /** How many messages one round's replay answers with before it says it stopped. */
 export const ROUND_NARRATION_READ_LIMIT = 1_000;
 
-/**
- * How many of a goal's rounds are replayed, newest first.
- *
- * **A budget on harness calls, not on rows.** Each round replayed is one request into the
- * harness, and a goal with a long planning history would otherwise turn opening its chat
- * into fifty of them. The rounds themselves are not budgeted: their rows come from
- * `goalRounds` and cost one statement for all of them, so a round past this limit still
- * has its separator, its status and its disposition — only its prose was not asked for,
- * and `GoalNarrationView.skipped` says how many.
- *
- * Eight: more than any goal has needed in practice, and small enough that the slowest
- * plausible case is eight concurrent asks rather than a page that does not load.
- */
-export const GOAL_NARRATION_ROUND_LIMIT = 8;
-
 /** Builds one of the three empty answers. */
 const empty = (
   round: StoredRound,
@@ -121,12 +106,43 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    */
   readonly resolver: HarnessResolver["Service"];
   readonly round: StoredRound;
+  /**
+   * Set when this is one stage of a planner chain (goal-loop slice 4a): the stage's own
+   * session is narrated, and a stage without one says why in its own words — waiting,
+   * skipped, not reached, stopped (fix 1, L1) — rather than in a round's.
+   */
+  readonly stage?:
+    | {
+        readonly label: string;
+        readonly status:
+          | "waiting"
+          | "running"
+          | "done"
+          | "skipped"
+          | "interrupted"
+          | "not_run";
+        readonly failure: string | null;
+      }
+    | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
 }) {
   const round = input.round;
   const limit = input.limit ?? ROUND_NARRATION_READ_LIMIT;
   const running = round.status === "running";
+
+  if (
+    input.stage !== undefined &&
+    (round.harnessSessionId === null || round.harnessSessionId === "")
+  ) {
+    const stage = input.stage;
+    const waiting = stage.status === "waiting" || stage.status === "running";
+    return empty(
+      round,
+      waiting ? "pending" : "none",
+      stageWithoutSession(stage.label, stage.status, stage.failure),
+    );
+  }
 
   if (round.harnessSessionId === null || round.harnessSessionId === "") {
     return empty(
@@ -242,7 +258,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     // including every steer.
     (entry) =>
       entry.type === "user" &&
-      (operatorWordsOf(entry.text)?.kinds.includes("planner-round") ?? false),
+      (operatorWordsOf(entry.text)?.kinds.some(
+        (kind) => kind === "planner-round" || kind === "planner-challenger",
+      ) ??
+        false),
   );
   const withoutPrompt = (
     promptAt < 0
@@ -322,3 +341,26 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     promptOmitted,
   } satisfies RoundNarration;
 });
+
+/** Why a stage has no transcript, in that stage's own words (slice 4a fix 1, L1). */
+const stageWithoutSession = (
+  label: string,
+  status:
+    "waiting" | "running" | "done" | "skipped" | "interrupted" | "not_run",
+  failure: string | null,
+): string => {
+  switch (status) {
+    case "waiting":
+      return `${label} is waiting for the stages before it: its session opens when they end, and what it says will appear here.`;
+    case "running":
+      return `${label} is starting: its harness session does not exist yet, so there is nothing to ask for.`;
+    case "skipped":
+      return `${label} never opened a harness session${failure === null ? "" : ` (${failure})`}, so the chain skipped it and it has no transcript.`;
+    case "not_run":
+      return `${label} never ran: the round ended before its turn, so it has no transcript.`;
+    case "interrupted":
+      return `${label} was stopped before its harness session opened, so it has no transcript.`;
+    case "done":
+      return `${label} has no harness session recorded, so there is no transcript to ask for. Its drafts are rows and are unaffected.`;
+  }
+};

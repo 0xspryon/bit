@@ -443,6 +443,12 @@ export interface SettingsCheckScope {
    * changed (D3). Absent: every such pill is refused.
    */
   readonly previous?: GoalSettingsShape | undefined;
+  /**
+   * The definition ids in this record's chain as last stored (goal-loop slice 4a, fix 1):
+   * an archived challenger may stay where it already is, but a save that would ADD one is
+   * refused. Absent: no such check (a view of what is stored, a copy from defaults).
+   */
+  readonly storedChain?: readonly string[] | undefined;
 }
 
 /** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
@@ -487,8 +493,18 @@ export const goalSettingsCheck = (
     catalogue.definitions.some(
       (definition) => definition.id === id && definition.role === role,
     );
+  /**
+   * How many times each id appears up to the row being checked: an archived challenger may
+   * stay as many times as the stored chain held it, and never once more (fix 2, L-c) — so
+   * `[probe, challenger, probe]` is refused when only one `probe` was stored.
+   */
+  const seen = new Map<string, number>();
+  const storedCount = (id: string): number =>
+    (scope.storedChain ?? []).filter((each) => each === id).length;
   chain.slice(0, -1).forEach((agent, index) => {
     const name = `Challenger ${String(index + 1)}`;
+    const occurrence = (seen.get(agent.definitionId) ?? 0) + 1;
+    seen.set(agent.definitionId, occurrence);
     const at = `plannerChain.${String(index)}`;
     if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
     if (!isChallengerDefinition(agent.definitionId)) {
@@ -497,6 +513,20 @@ export const goalSettingsCheck = (
       add(
         `${at}.definitionId`,
         `${name} names the challenger definition ${quoted(agent.definitionId)}, which this target does not have.`,
+      );
+    } else if (
+      scope.storedChain !== undefined &&
+      occurrence > storedCount(agent.definitionId) &&
+      catalogue?.definitions.some(
+        (definition) =>
+          definition.id === agent.definitionId && definition.archived,
+      ) === true
+    ) {
+      add(
+        `${at}.definitionId`,
+        storedCount(agent.definitionId) === 0
+          ? `${name} names ${quoted(agent.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be added to a chain. Restore it in Target settings › Agents first.`
+          : `${name} names ${quoted(agent.definitionId)} again. It is archived: it keeps running as many times as this chain already held it (${String(storedCount(agent.definitionId))}), but another copy cannot be added. Restore it in Target settings › Agents first.`,
       );
     }
     if (agent.brief.trim() === "") {
@@ -832,8 +862,13 @@ export const AgentDefinitionView = Schema.Struct({
   role: AgentDefinitionRole,
   /** What the definition does, for the challenger menu: the only place it shows. */
   description: Schema.String,
-  /** Built into bit, as opposed to a target's own (a later slice). */
+  /** Built into bit, as opposed to a target's own custom (`challenger-…`). */
   builtIn: Schema.Boolean,
+  /**
+   * Hidden from pickers and new chains (A10 T8). Still listed, so a chain that already names
+   * it validates and shows it; a picker leaves it out unless it is the current choice.
+   */
+  archived: Schema.Boolean,
 });
 export type AgentDefinitionView = typeof AgentDefinitionView.Type;
 

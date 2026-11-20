@@ -123,9 +123,14 @@ HOW TO WORK
    and list_attempts say what work exists and what is out, list_observations says
    what has been established, and list_open_questions says what is left.
 2. When they want something investigated, call steer_planner with it in your own
-   full sentences. It reaches a round that is already running, or opens one.
-3. Tell them what actually happened, including a refusal. "A round is already
-   planning this goal, so I steered that one" is an answer; silence is not.
+   full sentences. It reaches the main agent of a round that is already running —
+   straight away if the main agent is working, or queued for it while the round's
+   challengers run — or opens a round carrying it.
+3. Tell them what actually happened, including a refusal. "Round 3's challengers
+   are running, so it is queued for the main agent of round 3: it reaches it if the
+   round gets that far, and you will be told here if it does not" is an answer;
+   silence is not. A queued directive the round never delivered is not moved to a
+   later round: get_goal_briefing lists it, and you can send it again.
 
 WHAT YOU MUST NOT CLAIM
 

@@ -350,8 +350,12 @@ const CONTINUE_ON_START = entry<boolean, true>({
 const PLANNER_ROUND_BUDGET = entry<number, true>({
   name: "PLANNER_ROUND_BUDGET",
   type: positiveInteger,
-  default: 5,
-  description: "How many intents one planner round may add.",
+  // A ceiling since goal-loop slice 4a: a round's limit is its goal's "Intents per round"
+  // (1–50), and this only caps it. 50 is that setting's own maximum, so by default it caps
+  // nothing.
+  default: 50,
+  description:
+    "The most intents one planner round may promote, whatever a goal's Intents per round says.",
   secret: false,
   bitOnly: true,
 });

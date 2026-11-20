@@ -137,39 +137,30 @@ export const PlanRoundStarted = Schema.Struct({
   roundId: Schema.String,
   targetId: Schema.String,
   goalId: Schema.String,
-  harnessSessionId: Schema.String,
-  instanceId: Schema.String,
-  providerId: Schema.String,
-  modelId: Schema.String,
-  /** The budget written on the row, which `add_intent` enforces. */
+  /**
+   * How many stages the round's chain runs, the main agent included (goal-loop slice 4a).
+   * The chain is fixed when the round begins: a settings change applies from the next one.
+   */
+  stages: Schema.Int,
+  /** The most intents the main agent may promote, written on the row; `add_intent` enforces it. */
   budget: Schema.Int,
   /** Provenance only; never a snapshot guarantee. */
   startedAtSequence: Schema.Number,
   /**
-   * Whether this round opened the goal's planner lineage or joined one.
-   *
-   * Reported because it is the one thing about a round a caller cannot work out: the
-   * lineage is a hint in our own table about a session in the harness's storage, and
-   * "this is the goal's first round" and "this round continues an earlier one's session"
-   * are different facts about what the model has already seen.
-   */
-  lineage: Schema.Literals(["opened", "continued"]),
-  /**
    * The rendered goal briefing's length, in characters — the number the ceiling bounds.
-   *
-   * The same figure `GoalBriefingView.sizeChars` carries, repeated here so a client that
-   * started a round knows which briefing it was started on without a second read.
+   * Every stage gets this briefing; later stages also get the earlier stages' drafts.
    */
   briefingChars: Schema.Int,
   /**
-   * The length of the whole prompt actually sent, in characters.
-   *
-   * **This is larger than {@link briefingChars} and that difference is the point.** The
-   * ceiling measures the briefing; the prompt wraps it in the round's framing and the
-   * goal's objective, so the number an operator watched against the ceiling is not the
-   * size of what the model received. Both are reported so neither has to be inferred.
+   * The first stage's session, harness and model, and the length of the message it was
+   * sent: what the round began in. All `null` when the first stage was skipped before it
+   * was prompted — the chain carried on, and the Planner tab says why.
    */
-  promptChars: Schema.Int,
+  harnessSessionId: Schema.NullOr(Schema.String),
+  instanceId: Schema.NullOr(Schema.String),
+  providerId: Schema.NullOr(Schema.String),
+  modelId: Schema.NullOr(Schema.String),
+  promptChars: Schema.NullOr(Schema.Int),
   startedAt: EpochMillis,
 });
 export type PlanRoundStarted = typeof PlanRoundStarted.Type;
@@ -189,7 +180,10 @@ export const RunningRound = Schema.Struct({
   roundId: Schema.String,
   targetId: Schema.String,
   goalId: Schema.String,
-  harnessSessionId: Schema.String,
+  /** The session of the stage running now, or `null` between stages. */
+  harnessSessionId: Schema.NullOr(Schema.String),
+  /** The stage running now (1-based), or `null` between stages. */
+  stage: Schema.NullOr(Schema.Int),
   startedAt: EpochMillis,
 });
 export type RunningRound = typeof RunningRound.Type;
@@ -206,6 +200,141 @@ export type RunningRound = typeof RunningRound.Type;
  * command receipts. It is what the budget is spent against, so a reader can see a round
  * that stopped because it ran out rather than because it had nothing more to say.
  */
+/**
+ * One stage of a round's planner chain (goal-loop slice 4a).
+ *
+ * - `waiting` — an earlier stage is still running.
+ * - `running` — its session is working now.
+ * - `done` — it ran to its end.
+ * - `skipped` — it failed (an error, an endpoint that would not start, a model that refused)
+ *   and the chain carried on without it. `failure` says why.
+ * - `interrupted` — Stop round cut it.
+ * - `not_run` — the round ended before its turn (stopped, or the process went away).
+ */
+export const StageStatus = Schema.Literals([
+  "waiting",
+  "running",
+  "done",
+  "skipped",
+  "interrupted",
+  "not_run",
+]);
+export type StageStatus = typeof StageStatus.Type;
+
+export const StageKind = Schema.Literals(["challenger", "main"]);
+export type StageKind = typeof StageKind.Type;
+
+/** What a stage asked to run on: its chain row's pill, as stored when the round began. */
+export const StagePill = Schema.Struct({
+  harness: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  thinking: Schema.NullOr(Schema.String),
+});
+export type StagePill = typeof StagePill.Type;
+
+/** Which harness and model a stage actually ran on, and the thinking level it was sent. */
+export const StageRan = Schema.Struct({
+  instanceId: Schema.String,
+  providerId: Schema.String,
+  modelId: Schema.String,
+  thinking: Schema.NullOr(Schema.String),
+});
+export type StageRan = typeof StageRan.Type;
+
+export const RoundStageView = Schema.Struct({
+  /** 1-based, in chain order; the main agent is always last. */
+  stage: Schema.Int,
+  kind: StageKind,
+  definitionId: Schema.String,
+  /** The chain row's one-line brief; empty for the main agent. */
+  brief: Schema.String,
+  requested: StagePill,
+  ran: Schema.NullOr(StageRan),
+  status: StageStatus,
+  failure: Schema.NullOr(Schema.String),
+  harnessSessionId: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(EpochMillis),
+  endedAt: Schema.NullOr(EpochMillis),
+  /** Drafts it saved, and suggestions it appended to earlier drafts. */
+  drafts: Schema.Int,
+  suggestions: Schema.Int,
+  /** What it was given beyond the briefing: earlier stages' drafts and suggestions. */
+  given: Schema.Struct({ drafts: Schema.Int, suggestions: Schema.Int }),
+  /** The length of the message it was sent, once it was sent. */
+  messageChars: Schema.NullOr(Schema.Int),
+});
+export type RoundStageView = typeof RoundStageView.Type;
+
+/**
+ * What became of a steer queued for a round's main agent (goal-loop slice 4a, fix 2).
+ *
+ * - `queued` — the round's challengers are running; it waits for the main agent.
+ * - `delivered` — the main agent's opening carrying it was accepted, or it was sent to the
+ *   main agent as a steer once it was prompted.
+ * - `not_delivered` — the round ended before that, and {@link SteerNotDeliveredReason}
+ *   says how. It is never moved to a later round on its own.
+ */
+export const RoundSteerState = Schema.Literals([
+  "queued",
+  "delivered",
+  "not_delivered",
+]);
+export type RoundSteerState = typeof RoundSteerState.Type;
+
+/**
+ * Why a queued steer never reached the main agent.
+ *
+ * - `round_stopped` — Stop round ended the round first.
+ * - `main_stage_skipped` — the main agent's stage was skipped (its session would not open,
+ *   the harness refused its message), so nothing carried the steer.
+ * - `round_failed` — the round's supervisor failed.
+ * - `server_stopped` — the server stopped or was killed with the steer still queued; the
+ *   startup sweep records it.
+ * - `harness_refused` — the main agent was prompted, but its harness would not take the
+ *   steer that arrived while its message was being built.
+ */
+export const SteerNotDeliveredReason = Schema.Literals([
+  "round_stopped",
+  "main_stage_skipped",
+  "round_failed",
+  "server_stopped",
+  "harness_refused",
+]);
+export type SteerNotDeliveredReason = typeof SteerNotDeliveredReason.Type;
+
+/** One steer queued for a round's main agent, with what became of it. */
+export const RoundSteerView = Schema.Struct({
+  messageId: Schema.String,
+  /** The directive as the goal agent wrote it. */
+  directive: Schema.String,
+  urgency: Schema.Literals(["queued", "preemptive"]),
+  state: RoundSteerState,
+  /** Set when, and only when, `state` is `not_delivered`. */
+  reason: Schema.NullOr(SteerNotDeliveredReason),
+  queuedAt: EpochMillis,
+  /** When it was delivered or given up on; null while queued. */
+  settledAt: Schema.NullOr(EpochMillis),
+});
+export type RoundSteerView = typeof RoundSteerView.Type;
+
+/** A not-delivered reason in the words an operator reads. */
+export const steerNotDeliveredWords = (
+  reason: SteerNotDeliveredReason,
+): string => {
+  switch (reason) {
+    case "round_stopped":
+      return "the round was stopped before its main agent ran";
+    case "main_stage_skipped":
+      return "the round's main agent stage was skipped, so nothing carried it";
+    case "round_failed":
+      return "the round failed before its main agent ran";
+    case "server_stopped":
+      return "the server stopped before the round's main agent ran";
+    case "harness_refused":
+      return "the main agent's harness would not take it";
+  }
+};
+
 export const PlanRoundView = Schema.Struct({
   roundId: Schema.String,
   goalId: Schema.String,
@@ -228,8 +357,63 @@ export const PlanRoundView = Schema.Struct({
   startedAt: EpochMillis,
   /** When it settled. Null while `running`, and only then. */
   endedAt: Schema.NullOr(EpochMillis),
+  /** Its place among the goal's rounds, oldest first, from 1. */
+  number: Schema.Int,
+  /** The chain it ran, fixed when it began. Empty for a round from before the chain. */
+  stages: Schema.Array(RoundStageView),
+  /** Drafts the main agent closed by citing attempts. */
+  closed: Schema.Int,
+  /**
+   * Whether the whole chain found nothing new, once it settled: no stage drafted, the main
+   * agent recorded no useful next action, and no observation arrived since the previous
+   * such round. `null` while it runs, and for a round from before the chain.
+   */
+  nothingNew: Schema.NullOr(Schema.Boolean),
+  /** Rounds in a row, ending with this one, that found nothing new. */
+  nothingNewStreak: Schema.Int,
+  /** "End as not met after", as the round began; `null` for a round from before the chain. */
+  notMetAfter: Schema.NullOr(Schema.Int),
+  /**
+   * Steers the goal agent queued for this round's main agent, oldest first, with what
+   * became of each (fix 2). A steer sent straight into a running main agent is not here:
+   * it was delivered as it was sent, and `plan.round.steered` records it.
+   */
+  steers: Schema.Array(RoundSteerView),
 });
 export type PlanRoundView = typeof PlanRoundView.Type;
+
+/** One suggestion a stage appended to an earlier draft. */
+export const DraftSuggestionView = Schema.Struct({
+  suggestionId: Schema.String,
+  stage: Schema.Int,
+  text: Schema.String,
+  createdAt: EpochMillis,
+});
+export type DraftSuggestionView = typeof DraftSuggestionView.Type;
+
+/** One draft a stage saved, with what became of it. */
+export const RoundDraftView = Schema.Struct({
+  draftId: Schema.String,
+  stage: Schema.Int,
+  thesis: Schema.String,
+  conditions: Schema.String,
+  requests: Schema.String,
+  whyNew: Schema.String,
+  createdAt: EpochMillis,
+  suggestions: Schema.Array(DraftSuggestionView),
+  /** The intent the main agent promoted it to, or closed it as; `null` if neither. */
+  intentId: Schema.NullOr(Schema.String),
+});
+export type RoundDraftView = typeof RoundDraftView.Type;
+
+/** One stage's exact message, as stored when it was sent. Read-only. */
+export const StageBriefingView = Schema.Struct({
+  roundId: Schema.String,
+  stage: Schema.Int,
+  text: Schema.String,
+  chars: Schema.Int,
+});
+export type StageBriefingView = typeof StageBriefingView.Type;
 
 /**
  * A round this target's rows do not hold.
@@ -359,30 +543,3 @@ export const RoundNarration = Schema.Struct({
   promptOmitted: Schema.Boolean,
 });
 export type RoundNarration = typeof RoundNarration.Type;
-
-/**
- * One goal's rounds replayed in a single read, newest round last.
- *
- * **One request for the whole goal rather than one per round, and that is a harness
- * decision rather than a tidiness one.** Each round's prose costs a call into the harness,
- * and a client that fetched them one at a time would either hold a per-round loading state
- * machine — which is a fourth state beside the three above that must stay distinguishable
- * — or leave old rounds in a "not asked yet" limbo that reads exactly like "the harness
- * forgot this". The server asks for all of them and says what each one answered.
- *
- * `skipped` is the honest answer to the budget on that: a goal with a long planning
- * history is not replayed in full, and a view that showed the newest rounds as though they
- * were all of them would be the wrong kind of quiet. The rounds **rows** are not budgeted
- * — they come from `goalRounds` and are cheap — so a skipped round still has its
- * separator, its status and its disposition; only its prose was not asked for.
- */
-export const GoalNarrationView = Schema.Struct({
-  goalId: Schema.String,
-  targetId: Schema.String,
-  /** Oldest first, matching the order the chat renders them in. */
-  rounds: Schema.Array(RoundNarration),
-  /** How many older rounds' narration this answer did not ask the harness for. */
-  skipped: Schema.Int,
-  at: EpochMillis,
-});
-export type GoalNarrationView = typeof GoalNarrationView.Type;

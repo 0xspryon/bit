@@ -53,6 +53,7 @@ import {
   FollowUpStatus,
   IntentStatus,
   PlanRefused,
+  steerNotDeliveredWords,
   type Observation,
   type OpenQuestion,
 } from "@bit/contracts";
@@ -246,11 +247,22 @@ export const STEER_PLANNER_DESCRIPTION = [
   "Tell the planner what to take into account. This is how anything the operator",
   "wants investigated actually becomes work: you do not create intents yourself.",
   "",
-  "If a planner round is working this goal right now, the directive is injected into",
-  "that round's own session, so it keeps everything it already has — the briefing it",
-  "was given, the intents it has added, its budget. If no round is running, a new one",
-  "is opened and your directive is part of the prompt it starts with. The result says",
-  "which of the two happened; both are a real answer and neither needs a follow-up.",
+  "A round is a chain: challengers draft first, then the round's MAIN AGENT decides what",
+  "runs. A directive only ever goes to the main agent. If its main agent is working now,",
+  "the directive is injected into its session. If the round's challengers are still",
+  "running, the directive is QUEUED for that round's main agent and is part of the",
+  "message it starts with — challengers never see it. If no round is running, a new one",
+  "is opened and your directive is part of its main agent's opening. The result's `how`",
+  "says which happened (steered, queued or opened); each is a real answer and none needs",
+  "a follow-up.",
+  "",
+  "A QUEUED directive reaches the main agent only if the round gets that far. If the",
+  "round is stopped, its main agent's stage fails, or the server stops first, it is NOT",
+  "delivered: the operator is told so in this chat, and it is never moved to a later",
+  "round on its own. So tell the operator plainly, e.g. 'queued for the main agent of",
+  "round 3: it reaches it if the round gets that far, and you will be told if it does",
+  "not.' get_goal_briefing lists what became of your queued directives; send one again,",
+  "with a new operation_id, if it was not delivered and still matters.",
   "",
   "urgency decides what happens to work already in flight.",
   "  queued     — the default. The round finishes the tool call or the reasoning it is",
@@ -270,9 +282,10 @@ export const STEER_PLANNER_DESCRIPTION = [
   "'the operator says the login flow is out of scope, so drop anything about it' is",
   "actionable, 'as discussed' is not.",
   "",
-  "The directive itself is NOT recorded anywhere. What is recorded is that a steer",
-  "happened, with its timing, so the round's conclusion is not read as answering the",
-  "question it opened with.",
+  "A directive steered into a live main agent is NOT recorded anywhere: what is recorded",
+  "is that a steer happened, with its timing, so the round's conclusion is not read as",
+  "answering the question it opened with. A QUEUED directive is kept, with what became of",
+  "it, so that one that was not delivered can be shown and sent again.",
   "",
   "operation_id is yours and it is the identity of one delivery. Reuse the same value to",
   "retry this call safely: a retry sends nothing a second time and answers with what that",
@@ -302,14 +315,26 @@ export const SteerPlannerArgs = Schema.Struct({
 export const SteerPlannerOutcome = Schema.Struct({
   /** The round the directive reached, whether it was live or opened for it. */
   round_id: Schema.String,
+  /** That round's number in the goal, from 1, for "queued for the main agent of round N". */
+  round_number: Schema.optional(Schema.Int),
+  /**
+   * For a queued directive, what has become of it so far (fix 2): `queued` (waiting for the
+   * main agent), `delivered`, or `not_delivered` with {@link not_delivered_reason}. A
+   * replayed call answers with the current state.
+   */
+  steer_state: Schema.optional(
+    Schema.Literals(["queued", "delivered", "not_delivered"]),
+  ),
+  not_delivered_reason: Schema.optional(Schema.String),
   goal_id: Schema.String,
   /**
    * Which branch was taken.
    *
-   * `steered` — a round was live and the directive went into its session.
+   * `steered` — a round's main agent was working and the directive went into its session.
+   * `queued` — a round's challengers were running; the directive waits for its main agent.
    * `opened` — no round was live, so one was opened whose prompt carries the directive.
    */
-  how: Schema.Literals(["steered", "opened"]),
+  how: Schema.Literals(["steered", "opened", "queued"]),
   urgency: Schema.Literals(["queued", "preemptive"]),
   /**
    * False when this `operation_id` had already reached the planner: nothing was sent again.
@@ -318,6 +343,10 @@ export const SteerPlannerOutcome = Schema.Struct({
    * than the message id alone: a retry replays what the id already did — whether that was a
    * steer into a live round or a round opened carrying the directive — and `how` and
    * `round_id` are the first call's answer.
+   *
+   * **Always false for `queued`** (fix 2): a queued directive has not reached the planner
+   * yet, and may never — `steer_state` says what became of it. Read live, a `true` there
+   * was taken by the goal agent for "delivered to the main agent".
    */
   delivered: Schema.Boolean,
   /**
@@ -367,9 +396,8 @@ export const WakePlannerOutcome = Schema.Struct({
   goal_id: Schema.String,
   /** How many intents this round may add. A property of the round; it cannot be raised. */
   budget: Schema.Int,
-  /** Which configured harness and model are running it. */
-  instance_id: Schema.String,
-  model_id: Schema.String,
+  /** How many stages its planner chain runs, the main agent included (goal-loop slice 4a). */
+  stages: Schema.Int,
   /** The rendered briefing's length, so the agent can say how much the round was given. */
   briefing_chars: Schema.Int,
 });
@@ -394,6 +422,21 @@ export const GoalBriefingOutcome = Schema.Struct({
   size_chars: Schema.Int,
   /** The graph sequence it was built at. Provenance, never a snapshot guarantee. */
   prepared_at_sequence: Schema.Int,
+  /**
+   * Your directives that were queued for a round's main agent, newest first (up to 50),
+   * with what became of each (fix 2). A `not_delivered` one never reached the planner and
+   * was not moved to a later round: send it again if it still matters.
+   */
+  queued_steers: Schema.Array(
+    Schema.Struct({
+      round_id: Schema.String,
+      operation_id: Schema.String,
+      directive: Schema.String,
+      state: Schema.Literals(["queued", "delivered", "not_delivered"]),
+      not_delivered_reason: Schema.NullOr(Schema.String),
+      queued_at: Schema.Finite,
+    }),
+  ),
 });
 
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
@@ -408,6 +451,10 @@ export const GetGoalBriefing = Tool.make("get_goal_briefing", {
     "",
     "It is LARGE for a goal with history: this is the complete record and not a summary.",
     "Read it once and work from it rather than calling this between every message.",
+    "",
+    "It also lists your directives that were QUEUED for a round's main agent and what",
+    "became of each: delivered, still queued, or not delivered with the reason. Tell the",
+    "operator about any that were not delivered.",
     "",
     "If it is over this server's ceiling the call is refused naming both numbers, and no",
     "planner round can be opened on the goal either — the same configured ceiling bounds",
@@ -906,6 +953,22 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             caller.callerScope,
             input.operation_id,
           );
+          /** A round's place in the goal, from 1; `undefined` when it cannot be read. */
+          const roundNumberFor = (roundId: string) =>
+            Effect.map(
+              Effect.result(
+                onCallersStore(stores, caller.targetId, (store) =>
+                  store.roundsForGoal(caller.goalId),
+                ),
+              ),
+              (read) => {
+                if (read._tag === "Failure") return undefined;
+                const at = read.success.findIndex(
+                  (round) => round.roundId === roundId,
+                );
+                return at < 0 ? undefined : read.success.length - at;
+              },
+            );
           // Everything from the receipt read to the record, under this operation's own
           // permit. See {@link steering} for the window that leaves open without it.
           return yield* perOperation(
@@ -924,10 +987,34 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 (store) => store.steerReceipt(caller, input.operation_id),
               );
               if (prior !== undefined) {
+                const number = yield* roundNumberFor(prior.roundId);
+                const queued =
+                  prior.how === "queued"
+                    ? yield* Effect.result(
+                        onCallersStore(stores, caller.targetId, (store) =>
+                          store.steerByMessage(prior.messageId),
+                        ),
+                      )
+                    : undefined;
+                const steer =
+                  queued?._tag === "Success" ? queued.success : undefined;
                 return {
                   round_id: prior.roundId,
+                  ...(number === undefined ? {} : { round_number: number }),
                   goal_id: caller.goalId,
                   how: prior.how,
+                  ...(steer === undefined
+                    ? {}
+                    : {
+                        steer_state: steer.state,
+                        ...(steer.reason === null
+                          ? {}
+                          : {
+                              not_delivered_reason: steerNotDeliveredWords(
+                                steer.reason,
+                              ),
+                            }),
+                      }),
                   urgency: prior.urgency,
                   // Nothing was sent again, which is the whole point of the id being derived
                   // from the operation rather than minted per attempt.
@@ -942,6 +1029,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   directive: input.directive,
                   urgency,
                   messageId,
+                  operationId: input.operation_id,
                 }),
               );
               if (attempt._tag === "Failure") {
@@ -955,7 +1043,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                * forgotten on the other, which is the shape of the defect this fixes. A failure is
                * reported rather than raised; the caller decides what to say about it.
                */
-              const record = (how: "steered" | "opened", roundId: string) =>
+              const record = (
+                how: "steered" | "opened" | "queued",
+                roundId: string,
+              ) =>
                 Effect.result(
                   onCallersStore(stores, caller.targetId, (store) =>
                     store.recordRoundSteer(caller, {
@@ -1009,7 +1100,28 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               }
 
               const steered = attempt.success;
-              const recorded = yield* record("steered", steered.roundId);
+              // The round's place in the goal, so the agent can say "round N".
+              const roundNumber = yield* roundNumberFor(steered.roundId);
+              if (steered._tag === "queued") {
+                // Already recorded, with its receipt, by the queue itself (fix 2): the row,
+                // the receipt and `plan.round.steer.queued`, in one transaction. Nothing
+                // claims a redirect until the main agent takes it.
+                return {
+                  round_id: steered.roundId,
+                  ...(roundNumber === undefined
+                    ? {}
+                    : { round_number: roundNumber }),
+                  goal_id: caller.goalId,
+                  how: "queued" as const,
+                  steer_state: "queued" as const,
+                  urgency,
+                  // Not delivered yet: it waits for the main agent (see the field's doc).
+                  delivered: false,
+                  recorded: true,
+                };
+              }
+              const how = "steered" as const;
+              const recorded = yield* record(how, steered.roundId);
               if (recorded._tag === "Failure") {
                 yield* Effect.logError(
                   "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
@@ -1024,8 +1136,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               }
               return {
                 round_id: steered.roundId,
+                ...(roundNumber === undefined
+                  ? {}
+                  : { round_number: roundNumber }),
                 goal_id: caller.goalId,
-                how: "steered" as const,
+                how,
                 urgency,
                 delivered: steered.delivered,
                 recorded: recorded._tag === "Success",
@@ -1044,8 +1159,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             round_id: started.roundId,
             goal_id: caller.goalId,
             budget: started.budget,
-            instance_id: started.instanceId,
-            model_id: started.modelId,
+            stages: started.stages,
             briefing_chars: started.briefingChars,
           };
         }),
@@ -1062,12 +1176,28 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 Effect.provideService(ObservationStore, store),
               ),
           );
+          const steers = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) => store.goalSteers(caller.goalId),
+          );
           return {
             goal_id: prepared.briefing.goalId,
             objective: prepared.briefing.title,
             rendered: prepared.rendered,
             size_chars: prepared.briefing.sizeChars,
             prepared_at_sequence: prepared.briefing.preparedAtSequence,
+            queued_steers: steers.map((steer) => ({
+              round_id: steer.roundId,
+              operation_id: steer.operationId,
+              directive: steer.directive,
+              state: steer.state,
+              not_delivered_reason:
+                steer.reason === null
+                  ? null
+                  : steerNotDeliveredWords(steer.reason),
+              queued_at: steer.queuedAt,
+            })),
           };
         }),
 

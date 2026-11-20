@@ -4,10 +4,10 @@
    * its agent-definition pill, its `harness › model › thinking` pill and remove.
    *
    * **The definition pill opens a menu** of the challenger definitions, each with its
-   * description — the only place a description shows — and the current one checked. The
-   * built-in `challenger` is the only one until a target's own definitions arrive (goal-loop
-   * slice 3), which also brings "Edit definition…" and "New challenger definition…"; until
-   * then they are left out rather than shown disabled.
+   * description — the only place a description shows — and the current one checked: the
+   * built-in `challenger` and this target's active custom challengers (goal-loop slice 4a; an
+   * archived one is listed only while it is the current choice), then "Edit definition…" and
+   * "New challenger definition…", which go to Target settings › Agents.
    *
    * **Reordering by keyboard.** The grip is a button: ArrowUp and ArrowDown move the row one
    * place, and focus stays on its grip in the new place, which a live region announces.
@@ -23,6 +23,7 @@
   import MenuButton from "./MenuButton.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import { IconAngleDown, IconClose, IconGrip, IconWarning } from "../icons";
+  import type { DefinitionAction } from "../modelPill";
 
   let {
     agent,
@@ -40,6 +41,7 @@
     onremove,
     onmove,
     ondropfrom,
+    ondefinition,
     grip = $bindable(),
   }: {
     agent: ChainAgent;
@@ -67,11 +69,22 @@
     /** Another row's grip was dropped on this one: move it here. */
     ondropfrom: (from: number) => void;
     grip?: HTMLButtonElement | null | undefined;
+    /**
+     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * (A9 H6, A10 T1). Absent: the menu offers neither.
+     */
+    ondefinition?: ((action: DefinitionAction) => void) | undefined;
   } = $props();
 
   let challengers = $derived(
-    definitions.filter((entry) => entry.role === "challenger"),
+    definitions.filter(
+      (entry) =>
+        entry.role === "challenger" &&
+        (!entry.archived || entry.id === agent.definitionId),
+    ),
   );
+  const EDIT = "\u0000edit";
+  const NEW = "\u0000new";
   let definition = $derived(
     challengers.find((entry) => entry.id === agent.definitionId),
   );
@@ -157,13 +170,30 @@
           .join(" ")}
         disabled={!editable}
         width={320}
-        items={challengers.map((entry) => ({
-          id: entry.id,
-          label: entry.id,
-          hint: `${entry.description}${entry.builtIn ? " · built-in" : " · custom"}`,
-          current: entry.id === agent.definitionId,
-        }))}
-        onpick={(id) => onchange({ ...agent, definitionId: id })}
+        items={[
+          ...challengers.map((entry) => ({
+            id: entry.id,
+            label: entry.id,
+            hint: `${entry.description}${entry.builtIn ? " · built-in" : entry.archived ? " · archived" : " · custom"}`,
+            current: entry.id === agent.definitionId,
+          })),
+          ...(ondefinition === undefined
+            ? []
+            : [
+                {
+                  id: EDIT,
+                  label: "Edit definition…",
+                  hint: "Target settings › Agents",
+                },
+                { id: NEW, label: "New challenger definition…" },
+              ]),
+        ]}
+        onpick={(id) => {
+          if (id === EDIT)
+            ondefinition?.({ kind: "edit", id: agent.definitionId });
+          else if (id === NEW) ondefinition?.({ kind: "new" });
+          else onchange({ ...agent, definitionId: id });
+        }}
       >
         {#snippet trigger()}
           {#if definition === undefined}

@@ -1497,6 +1497,17 @@ describe("outcomes", () => {
     expect(outcome.status.outcome).toBe("failed");
   });
 
+  test("a 'success' result flagged is_error settles failed: a model the account cannot use (slice 4a)", async () => {
+    const flagged = {
+      ...(result("x", "success") as unknown as Record<string, unknown>),
+      is_error: true,
+      result:
+        "There's an issue with the selected model (claude-nonexistent-9). It may not exist or you may not have access to it.",
+    } as unknown as SDKMessage;
+    const outcome = await run([flagged]);
+    expect(outcome.status.outcome).toBe("failed");
+  });
+
   test("an interrupt we caused settles interrupted, not failed", async () => {
     // The SDK reports an interrupted turn as `error_during_execution`, which on the wire is
     // indistinguishable from a genuine failure. We know which it was, so recording `failed`

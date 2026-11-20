@@ -112,6 +112,8 @@ export const intentStatusLabel = (status: IntentStatus): string => {
       return "Answered";
     case "abandoned":
       return "Abandoned";
+    case "closed_by_planner":
+      return "Closed by planner";
   }
 };
 
@@ -135,6 +137,26 @@ export const suggestionText = (
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(" · ");
 };
+
+/** An intent's workers, in order: "OpenCode · claude-opus-5 (from stage 2), then …". */
+export const workersText = (workers: IntentView["workers"]): string =>
+  workers
+    .map((worker) => {
+      const where =
+        [worker.pill.harness, worker.pill.model, worker.pill.thinking]
+          .filter((part): part is string => part !== null)
+          .join(" › ") || "the server's default";
+      return worker.from === "default"
+        ? `${where} (the default worker)`
+        : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;
+    })
+    .join(", then ");
+
+/** "Closed by planner · cites attempts a, b · under: …": what the main agent cited. */
+export const closureText = (
+  closure: NonNullable<IntentView["closure"]>,
+): string =>
+  `Cites attempt${closure.attemptIds.length === 1 ? "" : "s"} ${closure.attemptIds.join(", ")} · under: ${closure.conditions}. ${closure.reason}`;
 
 /** "3 attempts", "1 attempt", "not run yet". */
 export const attemptsText = (attempts: number): string =>
@@ -163,7 +185,10 @@ export const notRunnableBecause = (
     return "It is answered; a follow-up is a new intent.";
   }
   if (intent.status === "abandoned") return "It was abandoned.";
-  if (intent.status === "proposed") return "It is only proposed.";
+  if (intent.status === "closed_by_planner")
+    return "The planner closed it, citing attempts that answer it; reopen it to run it.";
+  if (intent.status === "proposed")
+    return "It waits for your approval before it can run.";
   if (goalStatus === "paused") {
     return "This goal is paused, and nothing new runs under it until it is resumed.";
   }
