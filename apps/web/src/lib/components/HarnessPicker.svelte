@@ -192,7 +192,7 @@
    *
    * 28px tall, transparent, hover-only background: the same geometry as the other
    * controls on that strip, and no border of its own because it already sits inside the
-   * composer's. The width cap is 300px — the instance's and the model's names are the
+   * composer's. The width cap is 400px — the instance's and the model's names are the
    * longest things on the strip, and they ellipsise rather than push the submit button off
    * the edge.
    */
@@ -202,7 +202,7 @@
     gap: 6px;
     min-width: 0;
     height: 28px;
-    max-width: 300px;
+    max-width: 400px;
     padding: 0 6px;
     border: 0;
     border-radius: var(--radius-md);
@@ -217,9 +217,8 @@
     color: var(--text-base);
   }
   .trigger-harness {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 45%;
+    flex: none;
+    max-width: 130px;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;

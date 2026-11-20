@@ -160,11 +160,14 @@
     border-color: var(--state-border-warning);
     background: var(--state-bg-warning);
   }
-  /* The instance's name, in the sans face; at most ~half the chip. */
+  /*
+   * The instance's name, in the sans face. It keeps its width while the model's name
+   * ellipses, so a narrow row still says which instance it is on; a fixed cap rather than a
+   * share of the chip, whose width is its content's (a percentage of it is circular).
+   */
   .harness {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 45%;
+    flex: none;
+    max-width: 150px;
     overflow: hidden;
     color: var(--text-muted);
     font-family: var(--font-sans);
