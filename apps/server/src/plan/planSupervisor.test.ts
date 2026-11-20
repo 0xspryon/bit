@@ -49,6 +49,7 @@ import {
   Stream,
   type Duration,
 } from "effect";
+import { MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -56,6 +57,7 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
+import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -549,8 +551,7 @@ const goal = (
         {
           operationId: `op_${goalId}`,
           goalId,
-          name: "",
-          description: objective,
+          title: objective,
         },
       ),
     ).pipe(Effect.orDie);
@@ -1246,6 +1247,140 @@ describe("opening a planner round", () => {
   });
 });
 
+/* ── The goal's main agent chooses the harness and model ─────────────────────── */
+
+describe("the goal's settings", () => {
+  /** Sets `goalId`'s main agent to `harness`/`model`, through the store's own save. */
+  const mainAgent = (
+    goalId: string,
+    harness: string | null,
+    model: string | null,
+  ) =>
+    Effect.gen(function* () {
+      const stores = yield* TargetStores;
+      yield* withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const current = yield* store.goalSettings(goalId);
+          yield* store.saveGoalSettings(
+            goalId,
+            {
+              ...current.settings,
+              plannerChain: [
+                {
+                  definitionId: MAIN_AGENT_DEFINITION_ID,
+                  brief: "",
+                  pill: { harness, model, thinking: null },
+                },
+              ],
+            },
+            current.version,
+          );
+        }),
+      ).pipe(Effect.orDie);
+    });
+
+  test("a round runs on the main agent's model when the request names none", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: undefined,
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", null, "openai/gpt-5.6-sol");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+    expect(started.modelId).toContain("gpt-5.6-sol");
+
+    await runtime.runPromise(releaseAll());
+    await runtime.dispose();
+  });
+
+  test("a main agent on an instance this server cannot give is refused, never swapped for the default", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", "nowhere:default", null);
+        const planner = yield* PlanSupervisor;
+        return yield* Effect.result(planner.start(input));
+      }).pipe(Effect.orDie),
+    );
+    if (refused._tag !== "Failure") throw new Error("expected refusal");
+    expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
+    expect(planRefused(refused.failure).detail).toContain("nowhere:default");
+    // Nothing was asked of a harness.
+    expect(recorder.order).toEqual([]);
+    await runtime.dispose();
+  });
+});
+
+describe("a main agent on the server's default (goal port, D4)", () => {
+  /**
+   * Two instances: the first configured is down, the second is the scripted harness and
+   * ready. The resolver's own default is the second (first *ready*); a pill's `null` is the
+   * first (first *configured*).
+   */
+  const firstDown: Layer.Layer<HarnessResolver, never, AgentHarness> =
+    Layer.effect(
+      HarnessResolver,
+      Effect.map(AgentHarness, (harness) =>
+        HarnessResolver.fromEntries([
+          {
+            instance: {
+              ...harness.instance,
+              instanceId: InstanceId.make("cc-first"),
+              displayName: "Claude Code (first)",
+            },
+            harness: undefined,
+            reason:
+              "Claude Code (first) did not start: its config folder is missing",
+          },
+          { instance: harness.instance, harness },
+        ]),
+      ),
+    );
+
+  test("is the first configured instance, refused by name while it is down, never moved to the ready one", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      resolver: firstDown.pipe(
+        Layer.provide(fakeClient(scriptFor, recorder, {})),
+      ),
+    });
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        // The built-in settings: every pill on the server's default.
+        const input = yield* goal(root, workspace, "goal_one");
+        const planner = yield* PlanSupervisor;
+        return yield* Effect.result(planner.start(input));
+      }).pipe(Effect.orDie),
+    );
+    if (refused._tag !== "Failure") throw new Error("expected refusal");
+    expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
+    expect(planRefused(refused.failure).detail).toContain("cc-first");
+    expect(planRefused(refused.failure).detail).toContain(
+      "its config folder is missing",
+    );
+    // Nothing was asked of the ready instance either.
+    expect(recorder.order).toEqual([]);
+    await runtime.dispose();
+  });
+});
+
 /* ── Refusals leave nothing behind ───────────────────────────────────────────── */
 
 describe("a refused round", () => {
@@ -1301,7 +1436,7 @@ describe("a refused round", () => {
             {
               operationId: "op_end",
               goalId: "goal_one",
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "not worth pursuing",
             },
@@ -1318,7 +1453,7 @@ describe("a refused round", () => {
 
     if (outcome.refused._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.refused.failure).reason).toBe("goal_not_active");
-    expect(planRefused(outcome.refused.failure).detail).toContain("abandoned");
+    expect(planRefused(outcome.refused.failure).detail).toContain("is ended");
     if (outcome.again._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.again.failure).reason).toBe("goal_not_active");
 
