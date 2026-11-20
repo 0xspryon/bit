@@ -16,6 +16,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   ConversationModelRefused,
   ImporterConversationRefused,
+  type HarnessInstanceView,
   type ImporterSessionView,
 } from "@bit/contracts";
 
@@ -28,6 +29,7 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   emptyScope,
+  harnessInstance,
   scopeImportView,
   importerModelView,
   importerSessionView,
@@ -119,11 +121,12 @@ const openOn = async (
     importerSessionView({ sessionId: "ses_old", model: SOL }),
   ],
   sessionId: string | undefined = "ses_old",
+  harnesses: HarnessInstanceView[] = mockHarnesses(),
 ): Promise<{ app: App; fake: FakeServer; countdown: FakeCountdown }> => {
   const fake = new FakeServer();
   fake.onScope = () => ok(emptyScope());
   fake.onImporterSessions = () => ok({ sessions });
-  fake.onHarnesses = () => ok(mockHarnesses());
+  fake.onHarnesses = () => ok(harnesses);
   fake.onImporterModel = () => ok(importerModelView({ model: SOL }));
   const countdown = new FakeCountdown();
   const app = new App(fake, countdown);
@@ -623,6 +626,51 @@ describe("U3: a message sent while a switch is out", () => {
     expect(page()).not.toContain("Waiting for the model switch");
     releaseSend();
     await settle();
+  });
+});
+
+describe("the started session's chip names its level", () => {
+  test("for a model the session reports in the provider's spelling (P1 review, L2)", async () => {
+    // A z.ai instance's `sonnet` is reported back as `glm-5.3-flash`: the chip finds its
+    // catalogue entry by that spelling and keeps the level, as main's chip did.
+    const zai = harnessInstance({
+      instanceId: "cc-zai",
+      displayName: "Claude Code · z.ai",
+      isDefault: false,
+      defaultModel: "sonnet",
+      models: [
+        {
+          id: "sonnet",
+          reportedAs: "glm-5.3-flash",
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Thinking",
+              type: "select" as const,
+              options: [
+                { id: "default", label: "Default", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await openOn(
+      [
+        importerSessionView({
+          sessionId: "ses_old",
+          harnessInstanceId: "cc-zai",
+          model: "glm-5.3-flash",
+          modelOptions: [{ id: "effort", value: "high" }],
+        }),
+      ],
+      "ses_old",
+      [...mockHarnesses(), zai],
+    );
+    expect(said(sessionChip())).toBe(
+      "Claude Code · z.ai › glm-5.3-flash › High",
+    );
   });
 });
 

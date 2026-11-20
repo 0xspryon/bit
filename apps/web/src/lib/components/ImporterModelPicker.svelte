@@ -44,6 +44,7 @@
    * session will be on, and it starts from what this tab knows the session is set to.
    */
   import {
+    catalogueEntryOf,
     droppedModelOptionIds,
     explicitModelOptionSelections,
     modelOptionDescriptors,
@@ -152,8 +153,11 @@
     pinned === null
       ? undefined
       : thinkingSegment(
+          // By the catalogue's own lookup, as main's chip did: a session reports its model
+          // in the provider's spelling (a dated id, an alias's `reportedAs`), and an exact
+          // id match would find no entry and drop the level (P1 review, L2).
           modelOptionDescriptors(
-            sessionInstance?.models.find((entry) => entry.id === pinned.model),
+            catalogueEntryOf(sessionInstance?.models, pinned.model),
           ),
           pinned.modelOptions ?? [],
         ),
