@@ -314,6 +314,12 @@ const newWorld = async (options: {
   readonly ccHangs?: (content: string) => boolean;
   /** Pi is configured but would not start: listed, and every run on it refused. */
   readonly piDown?: boolean;
+  /**
+   * Holds Pi's opening prompt after Pi has taken it — its process started, in its scope —
+   * and before the run hears so, until the test releases it: the moment a Stop lands in
+   * while the start is still being answered.
+   */
+  readonly parkOpening?: { entered: () => void; gate: Promise<void> };
 }) => {
   const base = mkdtempSync(join(root, "world-"));
   const records = join(base, "pi-records");
@@ -332,7 +338,24 @@ const newWorld = async (options: {
       harnessScope,
     ),
   );
-  const pi = Context.get(piContext, AgentHarness);
+  const realPi = Context.get(piContext, AgentHarness);
+  const parkOpening = options.parkOpening;
+  const pi: typeof realPi =
+    parkOpening === undefined
+      ? realPi
+      : {
+          ...realPi,
+          prompt: (sessionId, text, delivery, attachments) =>
+            delivery !== undefined
+              ? realPi.prompt(sessionId, text, delivery, attachments)
+              : Effect.andThen(
+                  realPi.prompt(sessionId, text, delivery, attachments),
+                  Effect.andThen(
+                    Effect.sync(parkOpening.entered),
+                    Effect.promise(() => parkOpening.gate),
+                  ),
+                ),
+        };
   const cli = recordingSdk(options.ccHangs ?? (() => false));
   const ccContext = await Effect.runPromise(
     Layer.buildWithScope(
@@ -971,6 +994,75 @@ describe.skipIf(!hasPi)(
         await world.dispose();
       }
     }, 90_000);
+  },
+);
+
+describe.skipIf(!hasPi)(
+  "a Stop while a Pi worker's start is being answered (goal port P5, live)",
+  () => {
+    test("ends the Pi process the opening prompt started, and its scope, as well as freeing the folder", async () => {
+      let entered: () => void = () => undefined;
+      const inPrompt = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const world = await newWorld({ parkOpening: { entered, gate } });
+      try {
+        const intentId = await seed(
+          world,
+          `Is the cart shared? ${S([
+            { tool: "bash", args: { command: "sleep 30" } },
+            { text: "never" },
+          ])}`,
+          [],
+        );
+        const starting = world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.start(input(world, intentId))),
+          ),
+        );
+        await inPrompt;
+        const [pid] = await until(
+          async () => piPids(world).filter(alive),
+          (pids) => pids.length === 1,
+        );
+        const rows = await attemptsOf(world, intentId);
+        const stopped = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(
+              supervisor.stop(rows[0]?.id ?? "", "stopped while it started"),
+            ),
+          ),
+        );
+        expect(stopped._tag).toBe("Success");
+        release();
+        const answer = await starting;
+        expect(answer._tag).toBe("Failure");
+        if (answer._tag === "Failure")
+          expect(answer.failure.reason).toBe("stopped");
+        // The Pi process the opening prompt started is gone, and its scope with it.
+        await until(
+          async () => (pid === undefined ? false : alive(pid)),
+          (living) => !living,
+          10_000,
+        );
+        if (containment?._tag === "available") {
+          const session = rows[0]?.harness_session_id ?? "";
+          await until(
+            async () => activeScopes(`${PREFIX}${session}`),
+            (units) => units.length === 0,
+            10_000,
+          );
+        }
+        expect((await intentOf(world, intentId))?.status).toBe("open");
+      } finally {
+        release();
+        await world.dispose();
+      }
+    }, 60_000);
   },
 );
 

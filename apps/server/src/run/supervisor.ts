@@ -1880,8 +1880,20 @@ const make = Effect.fnUntraced(function* (options?: {
             });
             remember(ids.attemptId, settled);
             if (!started) {
-              // Supervised but never prompted (fix 3, F1): a refused prompt, or a stop in the
-              // moment before it. The claim goes back, then the start is answered.
+              /*
+               * Supervised but never answered as started (fix 3, F1): a refused prompt, or
+               * a stop in the moment before or during it. The session it opened is ended
+               * first (goal port P5, live): on Pi the opening prompt is what starts the Pi
+               * process, in a scope of its own, and on Claude Code it starts the CLI — a
+               * stop that landed while it was being taken left that process running with
+               * nothing to end it until the intent reached an outcome. Then the claim goes
+               * back, then the start is answered.
+               */
+              yield* endAttemptSession({
+                id: ids.attemptId,
+                harness_session_id: harnessSessionId,
+                harness_instance_id: resolved.instance.instanceId,
+              });
               yield* releaseClaim;
               yield* Deferred.fail(
                 gate,
