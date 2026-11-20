@@ -133,7 +133,10 @@ const bearers: string[] = [];
  * to anything else — so what Pi offers its model shows which credential it was handed.
  */
 /** What each bearer the endpoint saw granted when it was presented, in order. */
-const granted: { readonly tag?: string; readonly attemptId?: string }[] = [];
+const granted: {
+  readonly tag: string | undefined;
+  readonly attemptId: string | undefined;
+}[] = [];
 let grantOf:
   | ((token: string) => Promise<{ readonly _tag: string } | undefined>)
   | undefined;
@@ -1293,7 +1296,7 @@ describe.skipIf(!hasPi)(
         expect(row?.harness_instance_id).toBe(CC);
         await world.run(
           Effect.flatMap(RunSupervisor, (supervisor) =>
-            Effect.result(supervisor.stop(started.attemptId, null)),
+            Effect.result(supervisor.stop(started.attemptId)),
           ),
         );
       } finally {
