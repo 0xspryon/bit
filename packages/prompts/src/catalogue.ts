@@ -356,20 +356,36 @@ export const importerFollowUpMessage = (
     operatorMessage: message,
   });
 
-/** The first message into an importer session this process resumed. */
+/**
+ * The first message into an importer session this process resumed: the resume text, then
+ * the operator's message after the tag — or, when the message is **bit's own** (a restart's
+ * continuation note, `recovery/continuation.ts`), that note inside the tag below the resume
+ * text, so a replay shows it as bit's and never as the operator's (goal port P2 review).
+ */
 export const importerResumeMessage = (
   template: PromptTemplate,
   message: string,
-): string =>
-  wrapBitMessage({
-    kind: "importer.resume",
-    framing: render(
-      template,
-      momentSpec(IMPORTER_DEFINITION_ID, "resume"),
-      NO_VALUES,
-    ),
-    operatorMessage: message,
-  });
+  from: "operator" | "bit" = "operator",
+): string => {
+  const framing = render(
+    template,
+    momentSpec(IMPORTER_DEFINITION_ID, "resume"),
+    NO_VALUES,
+  );
+  return from === "bit"
+    ? wrapBitMessage({
+        kind: "importer.resume",
+        framing:
+          framing === ""
+            ? neutraliseTag(message)
+            : `${framing}\n\n${neutraliseTag(message)}`,
+      })
+    : wrapBitMessage({
+        kind: "importer.resume",
+        framing,
+        operatorMessage: message,
+      });
+};
 
 /** The goal agent's opening, with the operator's first message after the tag. */
 export const goalOpeningMessage = (

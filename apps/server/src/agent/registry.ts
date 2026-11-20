@@ -62,10 +62,13 @@ export interface AgentPrompt<Opening> {
     template: PromptTemplate,
     input: { readonly message: string },
   ) => string;
-  /** The first message into a session resumed under a new grant after a restart. */
+  /**
+   * The first message into a session resumed under a new grant after a restart. `fromBit`:
+   * the message is bit's own continuation note, framed inside bit's tag rather than after it.
+   */
   readonly resume: (
     template: PromptTemplate,
-    input: { readonly message: string },
+    input: { readonly message: string; readonly fromBit?: boolean | undefined },
   ) => string;
 }
 
@@ -104,7 +107,12 @@ export const IMPORTER_AGENT: AgentDefinition<ImporterPromptInput> = {
     opening: importerOpeningMessage,
     followUp: (template, input) =>
       importerFollowUpMessage(template, input.message),
-    resume: (template, input) => importerResumeMessage(template, input.message),
+    resume: (template, input) =>
+      importerResumeMessage(
+        template,
+        input.message,
+        input.fromBit === true ? "bit" : "operator",
+      ),
   },
   authority: {
     role: ROLE_CALLER.importer,

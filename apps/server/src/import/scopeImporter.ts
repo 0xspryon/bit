@@ -359,6 +359,11 @@ export interface ScopeImportRequest {
    */
   readonly message?: string | undefined;
   /**
+   * {@link message} is bit's own words — a restart's continuation note — so a resumed
+   * session's first message carries it inside bit's tag (goal port P2 review).
+   */
+  readonly messageFromBit?: boolean | undefined;
+  /**
    * The files that first message carried, read and checked (A6 F9). Stored in the
    * session's directory once the spine has checked it, before the opening prompt.
    */
@@ -512,6 +517,8 @@ export class ScopeImporter extends Context.Service<
       readonly urgency?: SteerUrgency | undefined;
       /** The files the message carried (A6 F9), read and checked by the route. */
       readonly uploads?: readonly ReadUpload[] | undefined;
+      /** The text is bit's own (a restart's continuation note), not the operator's. */
+      readonly fromBit?: boolean | undefined;
     }) => Effect.Effect<
       ImporterTurnAccepted,
       ImporterConversationRefused | ScopeImportNotFound
@@ -1297,6 +1304,7 @@ export class ScopeImporter extends Context.Service<
               resume !== undefined && request.message !== undefined
                 ? agent.prompt.resume(texts.success.resume, {
                     message: request.message,
+                    fromBit: request.messageFromBit,
                   })
                 : agent.prompt.opening(texts.success.opening, {
                     targetName: request.targetName,
@@ -1483,6 +1491,7 @@ export class ScopeImporter extends Context.Service<
           workspacePath: target.workspacePath ?? null,
           links: [],
           message: input.text,
+          ...(input.fromBit === true ? { messageFromBit: true } : {}),
           ...(input.uploads === undefined ? {} : { uploads: input.uploads }),
           earlierPages,
           predecessor: input.conversationId,
@@ -1580,6 +1589,7 @@ export class ScopeImporter extends Context.Service<
             text: input.text,
             urgency: input.urgency,
             uploads: input.uploads,
+            fromBit: input.fromBit,
           }),
         replay,
         switchModel: (input) =>

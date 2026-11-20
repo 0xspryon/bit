@@ -222,6 +222,12 @@ describe("a malformed variable stops startup", () => {
     expect(
       ignoredSettings(ALL_KEYS, { environment: { HARNESS: "0" } }),
     ).toEqual([]);
+    // An empty HARNESS is unset, so the startup line does not call it ignored (P2 review).
+    expect(
+      ignoredSettings(ALL_KEYS, {
+        environment: { HARNESS: "", HARNESS_INSTANCES: "/etc/bit/i.json" },
+      }),
+    ).toEqual([]);
   });
 
   test("CONTINUATION that is neither on nor off is a refusal, not a skipped pass", () => {

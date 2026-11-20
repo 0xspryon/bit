@@ -55,6 +55,7 @@ import {
   untagged,
   type ImporterPromptInput,
 } from "@bit/prompts";
+import { continuationMessage } from "../recovery/continuation";
 
 /** The importer's opener as bit sends it with its built-in text. */
 const assembleImporterPrompt = (input: ImporterPromptInput) =>
@@ -400,6 +401,38 @@ describe("the operator's words, with this server's framing taken off", () => {
       ],
     });
     expect(bodies(view)).toEqual(["first ask", "first answer", "second ask"]);
+  });
+
+  test("a restart's continuation, sent inside the resume tag, replays as bit's note and never as the operator's (goal port P2 review)", async () => {
+    const note = continuationMessage({ kind: "importer", importId: IMPORT });
+    const view = await read({
+      messages: [
+        entry({
+          type: "user",
+          text: assembleImporterPrompt({
+            targetName: "Acme Corp",
+            links: [],
+            message: "first ask",
+          }),
+        }),
+        entry({ text: "first answer" }),
+        entry({
+          type: "user",
+          text: importerResumeMessage(IMPORTER_RESUME, note, "bit"),
+        }),
+        entry({ text: "carrying on" }),
+      ],
+    });
+    expect(view.items.map((item) => item.kind)).toEqual([
+      "turn.operator",
+      "turn.reply",
+      "turn.other",
+      "turn.reply",
+    ]);
+    const bit = view.items[2];
+    expect(bit?.headline).toBe("bit");
+    expect(bit?.body).toContain("[bit] This server restarted");
+    expect(bit?.body).not.toContain("<bit_message");
   });
 
   test("two tagged follow-ups Claude Code merged into one entry are both trimmed (L9)", async () => {

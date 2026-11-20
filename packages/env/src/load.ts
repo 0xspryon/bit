@@ -240,9 +240,11 @@ export const ignoredSettings = (
   return keys.flatMap((key) => {
     const entry: EnvEntry<unknown> = CATALOGUE[key];
     const value = environment[entry.name];
+    // An empty value is unset, as `load` reads it: there is nothing to have ignored.
     if (
       entry.ignoredWhenSet === undefined ||
       value === undefined ||
+      nonEmpty(value) === undefined ||
       nonEmpty(environment[entry.ignoredWhenSet]) === undefined
     )
       return [];

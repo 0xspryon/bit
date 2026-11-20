@@ -211,6 +211,12 @@ export interface ConversationSend {
   readonly targetId: string;
   readonly conversationId: string;
   readonly text: string;
+  /**
+   * The text is bit's own — a restart's continuation note — rather than the operator's: an
+   * owner that frames a message puts it inside bit's tag (goal port P2 review). Absent: the
+   * operator's.
+   */
+  readonly fromBit?: boolean | undefined;
   readonly urgency?: SteerUrgency | undefined;
   readonly uploads?: readonly ReadUpload[] | undefined;
 }

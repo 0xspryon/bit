@@ -1938,11 +1938,12 @@ const sendTo = (
   runtime: ManagedRuntime.ManagedRuntime<ScopeImporter, unknown>,
   importId: string,
   text: string,
+  fromBit?: boolean,
 ) =>
   runtime.runPromise(
     Effect.result(
       Effect.flatMap(ScopeImporter, (importer) =>
-        importer.send({ targetId: TARGET, importId, text }),
+        importer.send({ targetId: TARGET, importId, text, fromBit }),
       ),
     ),
   );
@@ -3328,7 +3329,8 @@ describe("a reopen that resumes", () => {
       kind: "importer",
       importId: started.importId,
     });
-    const continued = await sendTo(restarted, started.importId, message);
+    // As the dispatcher sends it (`main.ts`): bit's own words, not the operator's.
+    const continued = await sendTo(restarted, started.importId, message, true);
     expect(continued._tag).toBe("Success");
     if (continued._tag !== "Success") return;
     await built.script.done;
@@ -3340,12 +3342,16 @@ describe("a reopen that resumes", () => {
     expect(continued.success.harnessSessionId).toBe("ses_import");
     expect(built.script.created.at(-1)?.resume).toBe("ses_import");
 
-    // What the agent was handed: the resume framing in bit's tag, and after it the
-    // server's own message, marked.
+    // What the agent was handed: the resume framing and, below it, the server's own
+    // message, marked — both inside bit's tag, so a replay never shows the note as the
+    // operator's (goal port P2 review).
     const prompt = built.script.prompts.at(-1) ?? "";
     expect(prompt).toContain("reconnected");
-    expect(operatorTextOf(prompt)).toBe(message);
-    expect(operatorTextOf(prompt)?.startsWith("[bit] ")).toBe(true);
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    const split = splitBitMessage(prompt);
+    expect(split?.kind).toBe("importer.resume");
+    expect(split?.framing.endsWith(message)).toBe(true);
+    expect(split?.framing).toContain("\n\n[bit] This server restarted");
     expect(prompt).toContain("read_scope");
 
     await restarted.dispose();

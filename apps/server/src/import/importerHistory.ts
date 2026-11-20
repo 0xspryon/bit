@@ -82,6 +82,12 @@ import {
 import { Effect, type Duration } from "effect";
 
 import { operatorWordsOf, type ImporterPromptInput } from "@bit/prompts";
+
+/**
+ * The marker a replayed entry that is all bit's words carries (a restart's continuation):
+ * drawn as bit's note rather than as a message the operator sent.
+ */
+export const BIT_MARKER = "bit";
 import { agentById, type AgentDefinition } from "../agent/registry";
 import {
   SESSION_NOT_FOUND_TAG,
@@ -677,7 +683,11 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
     if (message === undefined) return entry;
     // An opener started from links alone carries no words of the operator's: its framing
     // is shown, untagged, as it was before the tag existed.
-    return { ...entry, text: message.words ?? message.framing };
+    if (message.words !== undefined || message.kinds.includes("importer.opening"))
+      return { ...entry, text: message.words ?? message.framing };
+    // Any other entry that is all bit's — a restart's continuation, sent inside the resume
+    // tag — is bit speaking, never the operator: drawn as bit's note (goal port P2 review).
+    return { ...entry, text: message.framing, marker: BIT_MARKER };
   });
   const framingOmitted = split.some((message) => message?.words !== undefined);
   /*

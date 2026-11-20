@@ -5373,9 +5373,9 @@ export const claudeCodeHarness = (
        * (`firstPrompt`); the CLI's `last-prompt` entry is cut at about 160. On this machine's
        * real importer transcripts it reads "You are reading the published scope of a bug
        * bounty program so that an operator can review it before any testing begins. The
-       * engagement is called Acme Corp.  Th" — the delimiter `operatorTextOf` splits at is
-       * two kilobytes further on and has been cut off, and its new lines would no longer
-       * match if it had not. A `last-prompt` that *is* an operator's follow-up arrives the
+       * engagement is called Acme Corp.  Th" — and today's prompts open with bit's tag, whose
+       * closing tag (where `splitBitMessage` in `@bit/prompts` finds the operator's words) is
+       * kilobytes further on and has been cut off. A `last-prompt` that *is* an operator's follow-up arrives the
        * same way, with nothing on it to tell it from framing. So the chain past
        * `customTitle` is unusable as a name, and a session without one is `untitled`.
        *
