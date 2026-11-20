@@ -17,6 +17,7 @@ import { Database } from "bun:sqlite";
 import {
   existsSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -38,7 +39,7 @@ import {
   targetStoreLayer,
 } from "./fleet";
 import { ObservationStore, type AttemptCaller } from "./store";
-import { sqliteLayer } from "./sql";
+import { DatabaseError, sqliteLayer } from "./sql";
 
 const directories: string[] = [];
 
@@ -432,6 +433,76 @@ describe("the fleet migration runner", () => {
     );
     expect(outcome.swept[0]?.state).toBe("ready");
     expect(outcome.open._tag).toBe("Success");
+  });
+});
+
+describe("a data folder another build of bit wrote (goal port P1 review, L3)", () => {
+  /** Every file of the control database, as bytes: the file and whatever WAL is beside it. */
+  const controlBytes = (root: string) =>
+    readdirSync(root)
+      .filter((name) => name.startsWith(CONTROL_FILE))
+      .sort()
+      .map((name) => [name, readFileSync(join(root, name)).toString("base64")]);
+
+  test("is refused by the target file that says so, before its control file is opened", async () => {
+    const root = newRoot();
+    await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "alpha");
+        yield* register(fleet, "beta");
+        yield* fleet.migrateFleet();
+      }),
+    );
+    // Rewrite beta's journal the way a goal-loop folder's reads: its `0004` onwards are
+    // goal-loop's. The control chain is the same on both lines, so control.sqlite alone
+    // cannot tell the builds apart.
+    const hunt = join(root, "targets", "beta", "hunt.sqlite");
+    const database = new Database(hunt, { strict: true });
+    database.run(`DELETE FROM effect_sql_migrations WHERE migration_id >= 4`);
+    database.run(
+      `INSERT INTO effect_sql_migrations (migration_id, name) VALUES (4, 'goal_loop_goals'), (13, 'critical_action_claims')`,
+    );
+    database.close();
+    const before = controlBytes(root);
+    expect(before.length).toBeGreaterThan(0);
+
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(
+          Effect.flatMap(FleetStore, (fleet) => fleet.targets()).pipe(
+            Effect.provide(FleetStore.layer(root)),
+          ),
+        ),
+      ),
+    );
+
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
+      expect(error).toBeInstanceOf(DatabaseError);
+      expect((error as DatabaseError).reason).toContain(
+        `${root} is a data folder another build of bit wrote`,
+      );
+      expect((error as DatabaseError).reason).toContain(hunt);
+      expect((error as DatabaseError).reason).toContain(
+        "0004_goal_loop_goals (and 1 more)",
+      );
+      expect((error as DatabaseError).reason).toContain("fresh data folder");
+    }
+    // Not a byte of the control database changed: it was never opened.
+    expect(controlBytes(root)).toEqual(before);
+  });
+
+  test("a folder of this build's targets opens as before", async () => {
+    const root = newRoot();
+    await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "alpha");
+        yield* fleet.migrateFleet();
+      }),
+    );
+    const targets = await withFleet(root, (fleet) => fleet.targets());
+    expect(targets.map((row) => row.targetId)).toEqual(["alpha"]);
   });
 });
 

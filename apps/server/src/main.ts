@@ -443,9 +443,11 @@ const prepareFleet = Effect.gen(function* () {
   if (unavailable.length > 0) {
     // Loud, and not fatal. The policy and its cost are recorded on `fleet.ts`: one
     // unreadable file must not stop work on an unrelated engagement, and the targets it
-    // does affect are refused by name rather than served as empty graphs.
+    // does affect are refused by name rather than served as empty graphs. Not "until a
+    // forward migration fixes them": a file another build wrote, or one damaged by hand,
+    // is fixed by no migration (P1 review, L3). Each one's line above says why.
     console.error(
-      `fleet: ${String(unavailable.length)} target(s) unavailable until a forward migration fixes them: ${unavailable
+      `fleet: ${String(unavailable.length)} target(s) unavailable, each for the reason on its line above, and refused by name until that is fixed: ${unavailable
         .map((outcome) => outcome.targetId)
         .join(", ")}`,
     );

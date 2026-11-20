@@ -73,15 +73,20 @@
  * after. {@link isTargetId} is the only gate, and every path in this module is built
  * through {@link fleetPaths} from an id that passed it.
  */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { migrateControl } from "./controlMigrations";
-import { migrate } from "./migrations";
+import { foreignJournal, migrate, migrationLoader } from "./migrations";
 import { ObservationStore } from "./store";
-import { DatabaseError, asDatabaseError, sqliteLayer } from "./sql";
+import {
+  DatabaseError,
+  asDatabaseError,
+  readOnlySqliteLayer,
+  sqliteLayer,
+} from "./sql";
 
 /** The control database's file name under the fleet root. */
 export const CONTROL_FILE = "control.sqlite";
@@ -381,6 +386,54 @@ const toSchemaState = (
 });
 
 /**
+ * Refuses a data folder another build of bit wrote, before anything in it is written
+ * (goal port P1 review, L3).
+ *
+ * The control chain is the same on every line of bit, so a goal-loop folder's
+ * `control.sqlite` passes its own journal guard and would be written: migrated (a no-op),
+ * then swept, which upserts `target_schema_state` for every target, and then served —
+ * settings, a new target registered beside the foreign ones. The folder's *target* files
+ * are what tell the builds apart: a goal-loop `hunt.sqlite` journal names `0004_goal_loop_goals`
+ * where this chain has `0004_import_session_process_gone`. So every target's file is read
+ * first, on a read-only connection, and one foreign journal refuses the whole folder in one
+ * sentence naming the file and the entry. Nothing is opened for writing until it passes.
+ *
+ * A file that cannot be read is not this check's business: the sweep reports it as that
+ * target's own failure, as it always has. A folder with no target files yet cannot be told
+ * apart from this build's, and nothing in it differs: its control file is this chain's.
+ */
+const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
+  const targetsDirectory = `${root}/${TARGETS_DIRECTORY}`;
+  if (!existsSync(targetsDirectory)) return;
+  const entries = yield* Effect.try({
+    try: () => readdirSync(targetsDirectory, { withFileTypes: true }),
+    catch: (cause) =>
+      new DatabaseError({
+        operation: "open",
+        reason: `could not list ${targetsDirectory}`,
+        cause,
+      }),
+  });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = `${targetsDirectory}/${entry.name}/${HUNT_FILE}`;
+    if (!existsSync(file)) continue;
+    const refusal = yield* foreignJournal(migrationLoader).pipe(
+      Effect.provide(readOnlySqliteLayer(file)),
+      // Unreadable is the sweep's to report, per target (see above).
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (refusal !== undefined) {
+      return yield* new DatabaseError({
+        operation: "open",
+        reason: `${root} is a data folder another build of bit wrote, so nothing in it is opened for writing, ${CONTROL_FILE} included: ${refusal.reason}`,
+        cause: refusal,
+      });
+    }
+  }
+});
+
+/**
  * The control client, with the fleet root created first.
  *
  * `Layer.unwrap` rather than two layers side by side, because the ordering is the whole
@@ -388,21 +441,23 @@ const toSchemaState = (
  * first run against a fresh root failed to open `control.sqlite` before this. An
  * `Effect` that produces a `Layer` is built in that order by construction, where two
  * layers whose dependency is only conventional are built in whatever order the graph
- * settles on.
+ * settles on. The folder check ({@link refuseForeignFolder}) sits between the two for
+ * the same reason: it must have passed before the control file is opened.
  */
 const controlClientLayer = (root: string) =>
   Layer.unwrap(
-    Effect.map(
-      Effect.try({
-        try: () => mkdirSync(root, { recursive: true }),
-        catch: (cause) =>
-          new DatabaseError({
-            operation: "open",
-            reason: `could not create the fleet root ${root}`,
-            cause,
-          }),
-      }),
-      () => sqliteLayer(`${root}/${CONTROL_FILE}`),
+    Effect.try({
+      try: () => mkdirSync(root, { recursive: true }),
+      catch: (cause) =>
+        new DatabaseError({
+          operation: "open",
+          reason: `could not create the fleet root ${root}`,
+          cause,
+        }),
+    }).pipe(
+      // A folder another build wrote is refused before its control file is opened.
+      Effect.andThen(refuseForeignFolder(root)),
+      Effect.as(sqliteLayer(`${root}/${CONTROL_FILE}`)),
     ),
   );
 
@@ -412,7 +467,8 @@ const makeFleet = Effect.fnUntraced(function* (root: string) {
 
   // The control chain, before the service is published. A control database that did not
   // migrate means there is no registry, so there is nothing to serve and nothing to
-  // degrade to: this is the one failure in this module that is fatal.
+  // degrade to: this is the one failure in this module that is fatal. (A folder another
+  // build wrote was refused before the control file was opened: `controlClientLayer`.)
   const appliedControl = yield* migrateControl;
   if (appliedControl.length > 0) {
     yield* Effect.logInfo(

@@ -1389,10 +1389,23 @@ interface JournalEntry {
 // A function declaration, so it is hoisted: `migrate` above is built at module load.
 function journalGuard<R>(loader: SqliteMigrator.Loader<R>) {
   return Effect.gen(function* () {
+    const refusal = yield* foreignJournal(loader);
+    if (refusal !== undefined) return yield* refusal;
+  });
+}
+
+/**
+ * The refusal {@link journalGuard} raises for the database on the surrounding client, or
+ * `undefined` when its journal is this chain's (or it has none). Reads only: it can run on
+ * a read-only connection, which is how the fleet checks every target's file before it
+ * writes to the control database (`fleet.ts`, `refuseForeignFolder`).
+ */
+export function foreignJournal<R>(loader: SqliteMigrator.Loader<R>) {
+  return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const journals = yield* sql<{ readonly name: string }>`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'`;
-    if (journals.length === 0) return;
+    if (journals.length === 0) return undefined;
     const journal = yield* sql<JournalEntry>`
       SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
     const known = yield* loader;
@@ -1403,7 +1416,7 @@ function journalGuard<R>(loader: SqliteMigrator.Loader<R>) {
         ),
     );
     const first = foreign[0];
-    if (first === undefined) return;
+    if (first === undefined) return undefined;
     const files = yield* sql<{ readonly name: string; readonly file: string }>`
       PRAGMA database_list`;
     const path = files.find((row) => row.name === "main")?.file ?? "";
@@ -1416,7 +1429,7 @@ function journalGuard<R>(loader: SqliteMigrator.Loader<R>) {
         latest === undefined || id > latest[0] ? [id, name] : latest,
       undefined,
     );
-    return yield* new DatabaseError({
+    return new DatabaseError({
       operation: "migrate",
       reason: `${file} was written by another build of bit: its migration journal holds ${label(first.migration_id, first.name)}${foreign.length > 1 ? ` (and ${String(foreign.length - 1)} more)` : ""}, which this build's chain${newest === undefined ? "" : ` (through ${label(newest[0], newest[1])})`} does not have, so it is left untouched — start this server on a fresh data folder`,
       cause: foreign,
