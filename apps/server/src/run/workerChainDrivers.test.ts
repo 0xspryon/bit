@@ -40,7 +40,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  SDKMessage,
+  SessionMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 
 import { AgentHarness } from "../harness/agentHarness";
@@ -173,9 +176,31 @@ interface SentToCli {
  */
 const recordingSdk = (hang: (content: string) => boolean) => {
   const sent: SentToCli[] = [];
+  /** The session id of every query the driver opened, in order: one per CLI it started. */
+  const queries: string[] = [];
+  /** Each session's transcript, as the CLI would store it: what `sessionMessages` reads. */
+  const transcripts = new Map<string, SessionMessage[]>();
+  const store = (
+    sessionId: string,
+    type: "user" | "assistant",
+    content: unknown,
+  ) => {
+    const held = transcripts.get(sessionId) ?? [];
+    held.push({
+      type,
+      uuid: crypto.randomUUID(),
+      session_id: sessionId,
+      message: { role: type, content },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    });
+    transcripts.set(sessionId, held);
+  };
   const sdk: ClaudeCodeSdk = {
     ...liveClaudeCodeSdk,
+    sessionMessages: async (sessionId) => transcripts.get(sessionId) ?? [],
     query: ({ prompt, options }) => {
+      queries.push(String(options.sessionId ?? options.resume ?? ""));
       const sessionId = String(options.sessionId ?? options.resume ?? "");
       let wake: (() => void) | undefined;
       const queue: {
@@ -187,6 +212,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
       void (async () => {
         for await (const message of prompt) {
           const content = JSON.stringify(message.message.content);
+          store(sessionId, "user", message.message.content);
           sent.push({
             sessionId,
             content,
@@ -257,6 +283,9 @@ const recordingSdk = (hang: (content: string) => boolean) => {
               running = true;
               continue;
             }
+            store(sessionId, "assistant", [
+              { type: "text", text: "I looked at the route." },
+            ]);
             yield {
               type: "assistant",
               message: {
@@ -275,7 +304,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
       return query;
     },
   };
-  return { sdk, sent };
+  return { sdk, sent, queries };
 };
 
 /* ── The world ───────────────────────────────────────────────────────────────── */
@@ -615,6 +644,59 @@ describe.skipIf(!hasPi)(
         expect(grants.presented.every((grant) => grant === undefined)).toBe(
           true,
         );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("worker 1 on Claude Code writes its summary in its own CLI session — no new query — and worker 2 on Pi starts from it", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Does the cart keep two codes? ${S([{ text: "Worker 2 read the handoff." }])}`,
+          [{ harness: PI, model: "fake/fake-1" }],
+        );
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start({ ...input(world, intentId), instanceId: CC }),
+          ),
+        );
+        expect(started.instanceId).toBe(CC);
+        await observe(world, started.attemptId, "negative");
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) =>
+            row?.status === "completed_negative" ||
+            row?.status === "completed_inconclusive" ||
+            row?.status === "open",
+        );
+        const [one, two] = await attemptsOf(world, intentId);
+        expect(one?.harness_instance_id).toBe(CC);
+        expect(one?.handoff_state).toBe("stored");
+        expect(one?.handoff_summary).toBe("I looked at the route.");
+        // The summary request went into worker 1's own session, as a queued message on the
+        // query it already had: one CLI, two messages.
+        const toOne = world.cli.sent.filter(
+          (each) => each.sessionId === one?.harness_session_id,
+        );
+        expect(toOne.map((each) => each.priority)).toEqual([
+          undefined,
+          "later",
+        ]);
+        expect(toOne[1]?.content).toContain("handoff-summary-request");
+        expect(
+          world.cli.queries.filter((id) => id === one?.harness_session_id),
+        ).toHaveLength(1);
+        expect(two?.harness_instance_id).toBe(PI);
+        expect(
+          requestsWith('kind="worker-handoff"').some((request) =>
+            request.messages.some((message) =>
+              message.text.includes("I looked at the route."),
+            ),
+          ),
+        ).toBe(true);
+        expect(intent?.status).toBe("completed_negative");
       } finally {
         await world.dispose();
       }
