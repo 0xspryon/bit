@@ -44,7 +44,8 @@
     stageLabel,
     stageMarker,
     stageModel,
-    stageStatusWord,
+    stageWord,
+    roundEndWord,
     type StagePanel,
   } from "../plannerView.svelte";
   import type { App } from "../app.svelte";
@@ -320,13 +321,7 @@
               <span class="round-head">
                 <span class="round-name">Round {round.number}</span>
                 <span class={["round-status", round.status]}
-                  >{round.status === "settled"
-                    ? "settled"
-                    : round.status === "running"
-                      ? "running"
-                      : round.status === "interrupted"
-                        ? "stopped"
-                        : "uncertain"}</span
+                  >{roundEndWord(round)}</span
                 >
                 <span class="when">{whenText(round.startedAt)}</span>
               </span>
@@ -359,11 +354,9 @@
           <span class="sub"
             >{selected.status === "running"
               ? "started"
-              : selected.status === "interrupted"
-                ? "stopped"
-                : selected.status === "uncertain"
-                  ? "ended"
-                  : "settled"}
+              : selected.status === "uncertain"
+                ? "ended"
+                : roundEndWord(selected)}
             {whenText(selected.endedAt ?? selected.startedAt)}</span
           >
         </h3>
@@ -464,7 +457,7 @@
           onkeydown={onStepKey}
         >
           {#each stages as each (each.stage)}
-            {@const line = `${stageModel(each, app.harnesses)} · ${stageStatusWord(each.status)}`}
+            {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each)}`}
             {@const chosen = each.stage === stage?.stage}
             <button
               type="button"

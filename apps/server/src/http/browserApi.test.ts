@@ -4813,6 +4813,35 @@ describe("opening a planner round over HTTP", () => {
     expect(response.status).toBe(404);
   });
 
+  test("a stage's briefing is read for a stage the round has, and a stage it does not have is a 404 (goal port P4)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence, budget, started_at, ended_at)
+         VALUES ('rnd_stage', ?, ?, 'settled', 0, 3, 1, 2)`,
+        [goalId, targetId],
+      );
+      database.run(
+        `INSERT INTO round_stages (round_id, stage, kind, definition_id, brief, status, message)
+         VALUES ('rnd_stage', 1, 'main', 'main-agent', '', 'done', 'the main agent was told this')`,
+      );
+    } finally {
+      database.close();
+    }
+    const base = `/targets/${targetId}/goals/${goalId}/rounds/rnd_stage/stages`;
+    const had = await read(await signedIn(`${base}/1/briefing`));
+    expect(had.status).toBe(200);
+    expect(had.body).toMatchObject({ text: "the main agent was told this" });
+    const lacked = await read(await signedIn(`${base}/2/briefing`));
+    expect(lacked.status).toBe(404);
+    expect(lacked.body).toMatchObject({ _tag: "RoundNotFound" });
+    expect(String(lacked.body["detail"])).toContain("has no stage 2");
+  });
+
   test("stopping a round this goal does not hold is a 404, not a 409", async () => {
     // The two refusals answer two different questions and must not be swapped.
     // `RoundNotFound` is the row: a request built from the wrong pieces. `unknown_round` is

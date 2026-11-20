@@ -8,7 +8,9 @@
  * never shown under the wrong stage.
  */
 import {
+  STAGE_STOPPED_BY_SERVER,
   catalogueEntryOf,
+  roundStoppedByServer,
   type HarnessInstanceView,
   type IntentView,
   type PlanRoundView,
@@ -170,6 +172,34 @@ export class PlannerView {
 export const stageLabel = (stage: Pick<RoundStageView, "kind" | "stage">) =>
   stage.kind === "main" ? "Main agent" : `Challenger ${String(stage.stage)}`;
 
+/**
+ * A stage's status as a word, telling a stage this server's stop cut from one the operator's
+ * Stop round did (goal port P4).
+ */
+export const stageWord = (
+  stage: Pick<RoundStageView, "status" | "failure">,
+): string =>
+  stage.status === "interrupted" && stage.failure === STAGE_STOPPED_BY_SERVER
+    ? "cut by a server stop"
+    : stageStatusWord(stage.status);
+
+/**
+ * How a round stands or ended, in a word: the round list's chip and the heading's lead. A
+ * round a server stop cut is not "stopped", which is what Stop round reads as.
+ */
+export const roundEndWord = (round: PlanRoundView): string => {
+  switch (round.status) {
+    case "running":
+      return "running";
+    case "settled":
+      return "settled";
+    case "uncertain":
+      return "uncertain";
+    case "interrupted":
+      return roundStoppedByServer(round) ? "server stopped" : "stopped";
+  }
+};
+
 /** A stage's status as a word. */
 export const stageStatusWord = (status: RoundStageView["status"]): string => {
   switch (status) {
@@ -273,7 +303,8 @@ export const roundProgress = (round: PlanRoundView): string => {
     return `Nothing new · ${String(round.nothingNewStreak)} of ${String(round.notMetAfter ?? 0)} toward Not met`;
   const promoted = `${String(round.intentsAdded)} of ${String(round.budget)} promoted`;
   const closed = round.closed === 0 ? "" : ` · ${String(round.closed)} closed`;
-  if (round.status === "interrupted") return `Stopped · ${promoted}${closed}`;
+  if (round.status === "interrupted")
+    return `${roundStoppedByServer(round) ? "Server stopped" : "Stopped"} · ${promoted}${closed}`;
   if (round.status === "uncertain")
     return `Ended without a definite outcome · ${promoted}`;
   return `${promoted}${closed}`;

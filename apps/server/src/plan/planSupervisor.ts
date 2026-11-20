@@ -71,6 +71,8 @@
 import {
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
+  STAGE_STOPPED_BY_OPERATOR,
+  STAGE_STOPPED_BY_SERVER,
   bitMcpServerName,
   builtInGoalSettings,
   type ChainAgent,
@@ -1111,8 +1113,8 @@ const make = Effect.fnUntraced(function* (options?: {
                   plan.stage,
                   "interrupted",
                   stopping.has(roundId)
-                    ? "Stop round"
-                    : "the server stopped while this stage ran",
+                    ? STAGE_STOPPED_BY_OPERATOR
+                    : STAGE_STOPPED_BY_SERVER,
                 ),
               );
             })

@@ -241,6 +241,27 @@ export const StageRan = Schema.Struct({
 });
 export type StageRan = typeof StageRan.Type;
 
+/**
+ * Why a stage was `interrupted`, as its `failure` says it: the operator's Stop round, or this
+ * server stopping under it. Shared so the Planner tab can tell a shutdown from a Stop (goal
+ * port P4, P3 review nit) without a column of its own.
+ */
+export const STAGE_STOPPED_BY_OPERATOR = "Stop round";
+export const STAGE_STOPPED_BY_SERVER =
+  "the server stopped while this stage ran";
+
+/**
+ * Whether an `interrupted` round was cut by this server stopping rather than by Stop round:
+ * a stage says so. A round stopped between stages has no stage to say it, and reads as
+ * stopped.
+ */
+export const roundStoppedByServer = (round: {
+  readonly status: RoundStatus;
+  readonly stages: readonly { readonly failure: string | null }[];
+}): boolean =>
+  round.status === "interrupted" &&
+  round.stages.some((stage) => stage.failure === STAGE_STOPPED_BY_SERVER);
+
 export const RoundStageView = Schema.Struct({
   /** 1-based, in chain order; the main agent is always last. */
   stage: Schema.Int,

@@ -4132,13 +4132,28 @@ const fleetHandlers = HttpApiBuilder.group(
               round.goalId !== params.goalId
             )
               return undefined;
+            const stages = yield* store.roundStages(params.roundId);
+            if (!stages.some((stage) => stage.stage === params.stage))
+              return { _tag: "noStage" as const, stages: stages.length };
             return {
+              _tag: "found" as const,
               text: yield* store.stageMessage(params.roundId, params.stage),
             };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined)
           return yield* roundNotFound(row.targetId, params);
+        // A stage the round does not have is not found, rather than an empty briefing
+        // (goal port P4, P3 review nit).
+        if (found._tag === "noStage")
+          return yield* Effect.fail(
+            new RoundNotFound({
+              targetId: row.targetId,
+              goalId: params.goalId,
+              roundId: params.roundId,
+              detail: `planner round '${params.roundId}' has no stage ${String(params.stage)}: it has ${String(found.stages)}`,
+            }),
+          );
         const text = found.text ?? "";
         return {
           roundId: params.roundId,

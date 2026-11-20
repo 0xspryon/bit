@@ -255,9 +255,10 @@ const HUNT_ROOT = SETTINGS.huntRoot;
 const PORT = SETTINGS.port;
 
 /**
- * How many intents one planner round may add, from `PLANNER_ROUND_BUDGET`. It is written
- * onto each round's row, so the limit a round was opened under is a fact about that round;
- * `add_intent` enforces it. The default and the reasons are on the catalogue entry.
+ * The ceiling on how many intents one planner round may add, from `PLANNER_ROUND_BUDGET`:
+ * a round's own limit is its goal's "Intents per round", capped at this. The limit a round
+ * was opened under is written onto its row, so it is a fact about that round; `add_intent`
+ * enforces it. The default and the reasons are on the catalogue entry.
  */
 const PLANNER_ROUND_BUDGET = SETTINGS.plannerRoundBudget;
 
@@ -1540,7 +1541,7 @@ const program = Effect.gen(function* () {
   const planner = yield* PlanSupervisor;
   const planning = yield* planner.running;
   console.log(
-    `  planner rounds supervised right now: ${String(planning.length)} (budget per round: ${String(PLANNER_ROUND_BUDGET)} intent(s), from PLANNER_ROUND_BUDGET)`,
+    `  planner rounds supervised right now: ${String(planning.length)} (a goal's Intents per round, capped at ${String(PLANNER_ROUND_BUDGET)} by PLANNER_ROUND_BUDGET)`,
   );
   console.log(
     `  goal briefing ceiling: ${String(GOAL_BRIEFING_MAX_CHARS)} characters, from GOAL_BRIEFING_MAX_CHARS (a goal over it is refused, never shortened)`,
