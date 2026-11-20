@@ -1792,6 +1792,161 @@ describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
   }, 60_000);
 });
 
+/* ── The goal agent's tools over workers, on Pi (goal port P7, slice 6a) ─────── */
+
+/**
+ * A goal-agent session on Pi reads the goal's graph and one of its attempts through bit's
+ * Pi extension — over **its own session's** credential — and once that session is ended
+ * (its grant revoked) its next call is refused, while another session of the same goal
+ * keeps its tools. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)(
+  "the goal agent's tools over workers on Pi (goal port P7)",
+  () => {
+    test("read_graph and read_attempt answer through the session's credential; End session's revoke refuses its next call and leaves the other session's", async () => {
+      const model = await startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-goal-p7-pi-"));
+      const agentDir = join(piRoot, "agent");
+      const work = join(piRoot, "work");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(work, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const harnessScope = await Effect.runPromise(Scope.make());
+      const grantScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const issue = (goalSessionId: string) =>
+          Effect.flatMap(McpCredentials, (credentials) =>
+            credentials
+              .issue({
+                _tag: "goal",
+                targetId: TARGET,
+                goalId: GOAL,
+                goalSessionId,
+              })
+              .pipe(
+                Scope.provide(grantScope),
+                Effect.map((issued) => Redacted.value(issued.token)),
+              ),
+          );
+        const { one, two, goalUrl } = await runtime.runPromise(
+          Effect.gen(function* () {
+            const endpoint = yield* ControlPlaneEndpoint;
+            return {
+              one: yield* issue("gas_p7_one"),
+              two: yield* issue("gas_p7_two"),
+              goalUrl: endpoint.goalMcpUrl,
+            };
+          }),
+        );
+        const ref = await Effect.runPromise(
+          harness.createSession({
+            title: "goal-agent session on Pi",
+            model: "fake/fake-1",
+            directory: work,
+            sessionId: harness.newSessionId(),
+            multiTurn: true,
+            operatorQuestions: true,
+          }),
+        );
+        await Effect.runPromise(
+          harness.registerMcpServer(ref.id, "bit-gas_p7_one", {
+            url: goalUrl,
+            headers: { authorization: Redacted.make(`Bearer ${one}`) },
+            directory: work,
+          }),
+        );
+        const script = (steps: readonly unknown[]) =>
+          `SCRIPT:${JSON.stringify(steps)}`;
+        await Effect.runPromise(
+          harness.prompt(
+            ref.id,
+            goalOpeningMessage(GOAL_OPENING, {
+              goalId: GOAL,
+              targetName: "Acme",
+              objective: "The goal this suite plans.",
+              message: script([
+                { tool: "bit_read_graph", args: {} },
+                {
+                  tool: "bit_read_attempt",
+                  args: { attempt_id: ATTEMPT.attemptId },
+                },
+                { text: "read both" },
+              ]),
+            }),
+          ),
+        );
+        await Effect.runPromise(harness.waitForIdle(ref.id));
+        const offered = (model.requests.at(-1)?.tools ?? [])
+          .filter((name) => name.startsWith("bit_"))
+          .sort();
+        expect(offered).toEqual(
+          ROLE_TOOLS.goal.map((name) => `bit_${name}`).sort(),
+        );
+        for (const tool of [
+          "bit_read_graph",
+          "bit_read_attempt",
+          "bit_message_worker",
+          "bit_request_worker_stop",
+        ])
+          expect(offered).toContain(tool);
+        // What the model was handed back: the graph names the attempt, and the attempt read
+        // is its own goal's.
+        const results = (model.requests.at(-1)?.messages ?? [])
+          .filter((message) => message.role !== "user")
+          .map((message) => message.text)
+          .join("\n");
+        expect(results).toContain(ATTEMPT.attemptId);
+        expect(results).toContain('"intent_id"');
+        expect(results).not.toMatch(/unauthori[sz]ed|401/i);
+
+        // The picker's End session: this session's grants revoked, the other's kept.
+        await runtime.runPromise(
+          Effect.flatMap(McpCredentials, (credentials) =>
+            credentials.revokeGoalSession("gas_p7_one"),
+          ),
+        );
+        await Effect.runPromise(
+          harness.prompt(
+            ref.id,
+            script([
+              { tool: "bit_read_graph", args: {} },
+              { text: "after the end" },
+            ]),
+            { _tag: "steer", urgency: "queued", messageId: "msg-after-end" },
+          ),
+        );
+        await Effect.runPromise(harness.waitForIdle(ref.id));
+        const last = model.requests.at(-1)?.messages.at(-1)?.text ?? "";
+        expect(last).not.toContain('"intent_id"');
+        expect(last).toMatch(/401|unauthori[sz]ed|revoked|not valid|error/i);
+        // The other session of the same goal still reads its tools.
+        const listed = await rpc(goalUrl, "tools/list", {}, two);
+        expect(listed.status).toBe(200);
+        const revoked = await rpc(goalUrl, "tools/list", {}, one);
+        expect(revoked.status).toBe(401);
+      } finally {
+        await Effect.runPromise(Scope.close(grantScope, Exit.void));
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    }, 60_000);
+  },
+);
+
 /* ── Reading and steering attempts (goal-loop slice 5a) ─────────────────────── */
 
 const callWorker = async (name: string, args: Record<string, unknown>) =>
