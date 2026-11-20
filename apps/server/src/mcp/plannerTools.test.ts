@@ -185,6 +185,22 @@ class Seeded extends Context.Service<
         ATTEMPT,
         multiCaseInput({ operationId: "op-seed-observation" }),
       );
+      // An attempt of another intent of the *same* goal (goal port P5): a worker may not
+      // read it, the goal's round may.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL,
+        goal: "Determine whether authentication rate limits can be bypassed.",
+        intentId: "intent-sibling",
+        question: "Probe the per-account limiter.",
+        attemptId: "attempt-sibling",
+        workerId: "worker-sibling",
+        harnessInstanceId: "opencode",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_sibling",
+      });
       // An attempt of another goal and another intent (goal-loop slice 5a): what a worker
       // and a round may not read, and a round may not steer.
       yield* store.seedAttempt({
@@ -839,8 +855,8 @@ describe("add_intent", () => {
     const intents = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.intentsForGoal(GOAL)),
     );
-    // The seeded intent plus the three the round added.
-    expect(intents).toHaveLength(4);
+    // The two seeded intents plus the three the round added.
+    expect(intents).toHaveLength(5);
   });
 });
 
@@ -1826,6 +1842,20 @@ describe("read_attempt and list_attempts are scoped in code", () => {
         (steer) => steer["message"],
       ),
     ).toContain("Stay on /api/v2.");
+  });
+
+  test("a worker may not read an attempt of another intent of its own goal; the goal's round may (goal port P5)", async () => {
+    const asWorker = await callWorker("read_attempt", {
+      attempt_id: "attempt-sibling",
+    });
+    expect(asWorker.isError).toBe(true);
+    expect(asWorker.data).toMatchObject({ reason: "not_yours" });
+    const listed = await callWorker("list_attempts", {});
+    expect(JSON.stringify(listed.data)).not.toContain("attempt-sibling");
+    const asMain = await callPlanner("read_attempt", {
+      attempt_id: "attempt-sibling",
+    });
+    expect(asMain.isError).toBe(false);
   });
 
   test("a worker may not read another intent's attempt", async () => {
