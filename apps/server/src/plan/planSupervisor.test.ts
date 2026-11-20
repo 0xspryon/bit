@@ -1618,7 +1618,7 @@ describe("a refused round", () => {
       what: "the harness will not create the session",
       faults: { createSession: 1 } as Faults,
       promptFails: false,
-      skipped: /its session would not open/,
+      skipped: /its session on '[^']+' on model '[^']+' would not open/,
       sessions: 1,
     },
     {
@@ -2824,6 +2824,73 @@ describe("a round runs its chain", () => {
     await runtime.dispose();
   });
 
+  test("a challenger whose pill names an instance taken out of the configuration is skipped by name, never moved to another (goal port P3, D3)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: "succeeded" });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_removed");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_removed"), (stored) =>
+              store.saveGoalSettings(
+                "goal_removed",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "On an instance that is gone.",
+                      pill: { harness: "cc-removed", model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const stages = yield* waitFor(
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.roundStages(started.roundId),
+            ),
+          ).pipe(Effect.orDie),
+          (rows) => rows[1]?.status === "running",
+        );
+        yield* Deferred.succeed(
+          scriptFor(stages[1]?.harnessSessionId ?? "").settle,
+          undefined,
+        );
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "skipped"],
+      ["main", "done"],
+    ]);
+    expect(outcome[0]?.failure ?? "").toContain("harness 'cc-removed'");
+    // It never ran anywhere: no session, no instance recorded.
+    expect(outcome[0]?.harnessSessionId).toBeNull();
+    expect(outcome[0]?.ran).toBeNull();
+    // One session in all, the main agent's.
+    expect(recorder.prompts).toHaveLength(1);
+    expect(recorder.registrations).toHaveLength(1);
+    await runtime.dispose();
+  });
+
   test("a stage whose session failed (a model that refused) is skipped, and the chain carries on", async () => {
     const recorder = emptyRecorder();
     const { scriptFor } = scripts({ narration: [], status: "succeeded" });
@@ -2885,7 +2952,13 @@ describe("a round runs its chain", () => {
       ["challenger", "skipped"],
       ["main", "done"],
     ]);
-    expect(outcome[0]?.failure ?? "").toContain("its session failed");
+    // Named by instance and model, so the operator knows which pill to change (goal port P3).
+    expect(outcome[0]?.failure ?? "").toMatch(
+      /^its session on '[^']+' on model '[^']+' failed/,
+    );
+    expect(outcome[0]?.failure ?? "").toContain(
+      `its session on '${outcome[0]?.ran?.instanceId ?? "?"}' on model '`,
+    );
     await runtime.dispose();
   });
 

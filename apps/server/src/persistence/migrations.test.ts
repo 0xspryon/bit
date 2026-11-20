@@ -600,6 +600,8 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
     expect(read.applied).toEqual([
       [5, "goal_loop_goals"],
       [6, "prompt_edits"],
+      [7, "planner_chain"],
+      [8, "round_steers"],
     ]);
     expect(read.goals).toEqual([
       {

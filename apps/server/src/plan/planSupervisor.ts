@@ -847,8 +847,10 @@ const make = Effect.fnUntraced(function* (options?: {
       let resolved: ResolvedHarness = ctx.mainHarness;
       if (plan.kind === "challenger") {
         const chosen = yield* Effect.result(
-          resolver.resolve(plan.agent.pill.harness ?? undefined),
+          resolver.resolve(pillInstanceId(plan.agent.pill)),
         );
+        // The failure names the instance (`harness '<id>': …`): a removed or down instance
+        // is skipped by name, never swapped for another (D3).
         if (chosen._tag === "Failure")
           return yield* skip(
             `its harness could not be used: ${chosen.failure.message}`,
@@ -872,6 +874,8 @@ const make = Effect.fnUntraced(function* (options?: {
         );
       }
       const provenance = harness.modelProvenance(model);
+      /** Where it ran, for a skip's sentence: the instance and the model, by id. */
+      const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
 
       // 3. What earlier stages left it.
       const earlier = yield* Effect.result(
@@ -1005,7 +1009,7 @@ const make = Effect.fnUntraced(function* (options?: {
       );
       if (created._tag === "Failure")
         return yield* skip(
-          `its session would not open: ${created.failure.message}`,
+          `its session on ${ranOn} would not open: ${created.failure.message}`,
         );
       const session = created.success;
       if (session.id !== sessionId) {
@@ -1128,7 +1132,7 @@ const make = Effect.fnUntraced(function* (options?: {
       );
       if (prompted._tag === "Failure")
         return yield* skip(
-          `the harness would not take its message: ${prompted.failure.message}`,
+          `${ranOn} would not take its message: ${prompted.failure.message}`,
         );
 
       const live = steerable.get(input.goalId);
@@ -1235,8 +1239,8 @@ const make = Effect.fnUntraced(function* (options?: {
       if (verdict !== "succeeded")
         return yield* skip(
           verdict === "failed"
-            ? "its session failed — the harness reported an error; its transcript says which"
-            : `its session ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
+            ? `its session on ${ranOn} failed — the harness reported an error; its transcript says which`
+            : `its session on ${ranOn} ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
         );
       yield* store.finishStage(roundId, plan.stage, "done", null).pipe(
         Effect.catch((failure) =>
@@ -1570,6 +1574,17 @@ const make = Effect.fnUntraced(function* (options?: {
   };
 
   /**
+   * The instance a chain row's pill runs on: the one it names, or — for "the server's
+   * default" — **the first configured instance** (goal port, D4), named explicitly so the
+   * resolver refuses it by name when it is not ready. The resolver's own default is the
+   * first *ready* instance, and a stage on that would move a target's briefing to another
+   * provider whenever the first one failed to start.
+   */
+  const pillInstanceId = (pill: ChainAgent["pill"]): string | undefined =>
+    pill.harness ??
+    defaultPillInstance(resolver.instances)?.instance.instanceId;
+
+  /**
    * The settings this round runs under: the goal's, snapshot now. An explicit harness or
    * model in the request overrides the main agent's pill (no caller sends one today).
    */
@@ -1653,7 +1668,7 @@ const make = Effect.fnUntraced(function* (options?: {
      * theirs cannot be had.
      */
     const chosen = yield* Effect.result(
-      resolver.resolve(main.agent.pill.harness ?? undefined),
+      resolver.resolve(pillInstanceId(main.agent.pill)),
     );
     if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
     const mainHarness = chosen.success;

@@ -45,6 +45,7 @@ import {
   type McpRegistration,
   type SessionContinuation,
 } from "../harness/agentHarness";
+import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
 import {
@@ -330,6 +331,12 @@ const world = (options?: {
   readonly refuseModels?: ReadonlySet<string> | undefined;
   readonly interrupt?:
     Effect.Effect<boolean, HarnessTransportError> | undefined;
+  /**
+   * Which instances the resolver configures (goal port P3, D3/D4): the scripted one alone
+   * (the default); a first-configured `cc-first` that is down, then the scripted one; or a
+   * ready `cc-other` with the scripted one taken out of the configuration.
+   */
+  readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -359,9 +366,12 @@ const world = (options?: {
     readonly continuation?: SessionContinuation | undefined;
     readonly switchAnswer?:
       Effect.Effect<void, HarnessTransportError> | undefined;
+    readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
+    const scripted = fakeHarness(recorder, mint, settings);
+    const instances = settings.instances ?? "scripted";
     const credentials = McpCredentials.layer;
     const layer = Layer.mergeAll(
       fleet,
@@ -371,12 +381,40 @@ const world = (options?: {
         Layer.provide(
           Layer.succeed(
             HarnessResolver,
-            HarnessResolver.fromEntries([
-              {
-                instance: STUB_INSTANCE,
-                harness: fakeHarness(recorder, mint, settings),
-              },
-            ]),
+            HarnessResolver.fromEntries(
+              instances === "firstDown"
+                ? [
+                    {
+                      instance: {
+                        ...STUB_INSTANCE,
+                        instanceId: InstanceId.make("cc-first"),
+                        displayName: "Claude Code (first)",
+                      },
+                      harness: undefined,
+                      reason:
+                        "Claude Code (first) did not start: its config folder is missing",
+                    },
+                    { instance: STUB_INSTANCE, harness: scripted },
+                  ]
+                : instances === "scriptedRemoved"
+                  ? [
+                      {
+                        instance: {
+                          ...STUB_INSTANCE,
+                          instanceId: InstanceId.make("cc-other"),
+                          displayName: "Claude Code (other)",
+                        },
+                        harness: {
+                          ...scripted,
+                          instance: {
+                            ...scripted.instance,
+                            instanceId: InstanceId.make("cc-other"),
+                          },
+                        },
+                      },
+                    ]
+                  : [{ instance: STUB_INSTANCE, harness: scripted }],
+            ),
           ),
         ),
         Layer.provide(stores),
@@ -548,6 +586,56 @@ describe("the first message on a goal", () => {
       { id: "effort", value: "high" },
     ]);
     await first.runtime.dispose();
+  });
+
+  test("a pill on the server's default is the first configured instance, refused by name while it is down, never the ready one (goal port P3, D4)", async () => {
+    const { first, ready } = world({ instances: "firstDown" });
+    await ready;
+    const refusal = await first.runtime.runPromise(
+      Effect.result(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello" }),
+        ),
+      ),
+    );
+    expect(refusal._tag).toBe("Failure");
+    if (refusal._tag === "Failure") {
+      expect(refusal.failure.reason).toBe("harness_not_ready");
+      expect(refusal.failure.detail).toContain("cc-first");
+      expect(refusal.failure.detail).toContain("its config folder is missing");
+    }
+    // Nothing was opened on the instance that is ready.
+    expect(first.recorder.created).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("an existing conversation keeps its recorded instance: one taken out of the configuration is refused by name, never moved (goal port P3, D3)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    expect(first.recorder.created).toHaveLength(1);
+    await first.runtime.dispose();
+
+    // The next process configures another instance and not the one the row names.
+    const second = make({ instances: "scriptedRemoved" });
+    const refusal = await second.runtime.runPromise(
+      Effect.result(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            text: "still there?",
+          }),
+        ),
+      ),
+    );
+    expect(refusal._tag).toBe("Failure");
+    if (refusal._tag === "Failure") {
+      expect(refusal.failure.reason).toBe("harness_not_ready");
+      expect(refusal.failure.detail).toContain(`'${STUB_INSTANCE.instanceId}'`);
+    }
+    expect(second.recorder.created).toEqual([]);
+    await second.runtime.dispose();
   });
 
   test("the session id is recorded, so a reload can ask the harness for the words", async () => {

@@ -103,7 +103,7 @@ import { TargetStores } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
-import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
+import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
 import { definitionText } from "../agent/promptTexts";
 import { goalConversationNarration } from "./goalNarration";
@@ -842,15 +842,24 @@ const make = Effect.fnUntraced(function* () {
                 session: recorded,
               });
         resumed = reopen?.reopen;
+        /*
+         * Where it runs (goal port P3, D3/D4). A conversation that exists keeps the instance
+         * its row records, resumed or not: one taken out of the configuration is refused by
+         * name, never swapped for another. A new one runs on the goal agent's pill, whose
+         * "server default" is the first configured instance — refused by name while it is
+         * down, never moved to the first ready one.
+         */
+        const instanceId =
+          recorded?.harnessInstanceId ??
+          pill?.harness ??
+          defaultPillInstance(resolver.instances)?.instance.instanceId;
         const chosen =
           reopen?.reopen._tag === "resume" && reopen.harness !== undefined
             ? ({
                 _tag: "Success",
                 success: { harness: reopen.harness },
               } as const)
-            : yield* Effect.result(
-                resolver.resolve(pill?.harness ?? undefined),
-              );
+            : yield* Effect.result(resolver.resolve(instanceId));
         if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
         const harness = chosen.success.harness;
         /*
