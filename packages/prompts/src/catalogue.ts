@@ -451,20 +451,35 @@ export const goalOpeningMessage = (
     operatorMessage: input.message,
   });
 
-/** The first message into a goal session this process resumed. */
+/**
+ * The first message into a goal session this process resumed: the resume text, then the
+ * operator's message after the tag — or bit's own note (a restart's continuation) inside the
+ * tag, as {@link importerResumeMessage} does (goal port P3).
+ */
 export const goalResumeMessage = (
   template: PromptTemplate,
   message: string,
-): string =>
-  wrapBitMessage({
-    kind: "goal-agent.resume",
-    framing: render(
-      template,
-      momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
-      NO_VALUES,
-    ),
-    operatorMessage: message,
-  });
+  from: "operator" | "bit" = "operator",
+): string => {
+  const framing = render(
+    template,
+    momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
+    NO_VALUES,
+  );
+  return from === "bit"
+    ? wrapBitMessage({
+        kind: "goal-agent.resume",
+        framing:
+          framing === ""
+            ? neutraliseTag(message)
+            : `${framing}\n\n${neutraliseTag(message)}`,
+      })
+    : wrapBitMessage({
+        kind: "goal-agent.resume",
+        framing,
+        operatorMessage: message,
+      });
+};
 
 /** A planner stage's one message, and the two lengths that describe it. */
 export interface RoundMessage {

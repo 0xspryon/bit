@@ -269,9 +269,15 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   const trimmed = fetched.success.map((entry) => {
     const message =
       entry.type === "user" ? operatorWordsOf(entry.text) : undefined;
-    return message === undefined
-      ? entry
-      : { ...entry, text: message.words ?? message.framing };
+    if (message === undefined) return entry;
+    if (
+      message.words !== undefined ||
+      message.kinds.includes("goal-agent.opening")
+    )
+      return { ...entry, text: message.words ?? message.framing };
+    // All bit's and not an opener — a restart's continuation, sent inside the resume tag:
+    // bit speaking, drawn as bit's note and never as the operator's (goal port P3).
+    return { ...entry, text: message.framing, marker: "bit" };
   });
   const framingOmitted = trimmed.some(
     (entry, index) => entry.text !== fetched.success[index]?.text,

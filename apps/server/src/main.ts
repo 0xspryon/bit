@@ -1314,6 +1314,8 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
                 targetId: target.targetId,
                 goalId: subject.goalId,
                 text: input.instruction,
+                // bit's own note: inside bit's tag, never as the operator's words.
+                fromBit: true,
               }),
             );
             return accepted._tag === "Success"

@@ -48,6 +48,7 @@ import {
 import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
+import { continuationMessage } from "../recovery/continuation";
 import {
   STUB_INSTANCE,
   recordModelSwitches,
@@ -942,6 +943,46 @@ describe("a restart with a goal conversation live", () => {
     expect(recorded?.harnessSessionId).toBe(before.harnessSessionId);
 
     await second.runtime.dispose();
+  });
+
+  test("a restart's continuation into a resumed goal conversation is sent inside bit's tag and replays as bit's note, not as the operator's (goal port P3)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.dispose();
+
+    const note = continuationMessage({ kind: "goal", goalId: GOAL });
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    // As the dispatcher sends it (`main.ts`): bit's own words.
+    await second.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: note,
+          fromBit: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(prompt).toContain("This conversation has been reconnected");
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    expect(prompt.endsWith(`${note}\n</bit_message>`)).toBe(true);
+    await second.runtime.dispose();
+
+    // Replayed: the note is bit's, never "You".
+    const third = make({ messages: [{ type: "user", text: prompt }] });
+    const view = await replaying(third.runtime);
+    expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
+    expect(view.items[0]?.headline).toBe("bit");
+    expect(view.items[0]?.body).toContain("[bit] This server restarted");
+    await third.runtime.dispose();
   });
 
   /**

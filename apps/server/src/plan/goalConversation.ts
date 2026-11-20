@@ -210,6 +210,11 @@ export class GoalConversations extends Context.Service<
       readonly goalId: string;
       /** The operator's words, trimmed by the payload decoder and otherwise untouched. */
       readonly text: string;
+      /**
+       * The text is bit's own (a restart's continuation note), not the operator's: a
+       * resumed session's first message carries it inside bit's tag (goal port P3).
+       */
+      readonly fromBit?: boolean | undefined;
       /** How a message into a running turn lands. `queued` when absent. */
       readonly urgency?: SteerUrgency | undefined;
       /**
@@ -971,7 +976,11 @@ const make = Effect.fnUntraced(function* () {
                   objective: goal.title,
                   message: input.text,
                 })
-              : goalResumeMessage(texts.success.resume, input.text),
+              : goalResumeMessage(
+                  texts.success.resume,
+                  input.text,
+                  input.fromBit === true ? "bit" : "operator",
+                ),
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,
