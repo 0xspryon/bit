@@ -73,6 +73,7 @@ const IMPORTER = agentSessionView({
   state: "live",
   tally: { entriesIn: 7, entriesOut: 3, assets: 1 },
   title: "Full policy sweep",
+  definition: "Importer",
   lastActivityAt: Date.now(),
   surface: { section: "assets", place: "Auto-load", gone: false },
   activity: {
@@ -99,6 +100,7 @@ const WORKER = agentSessionView({
   detail: "failed",
   surface: { section: "workers", place: "Attempt", gone: false },
   outcome: "failed",
+  definition: "Worker",
 });
 
 const openList = async (
@@ -252,6 +254,8 @@ describe("the Agent sessions list", () => {
       "Testing X-Forwarded-For rotation · 14 tool calls so far",
     );
     expect(rows[0]).toContain("openai/gpt-5.6-sol");
+    // The agent column names the definition the session runs as (goal-loop slice 3).
+    expect(rows[0]).toContain("Importer");
     expect(rows[0]).toContain("now");
     // The goal: dormant, its conversation on the goal page, no model it can know.
     expect(rows[1]).toContain("Find auth bypasses");

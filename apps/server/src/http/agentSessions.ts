@@ -25,6 +25,14 @@
  * `workersOmitted` says what it hid.
  */
 import {
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+} from "@bit/contracts";
+import { IMPORTER_DEFINITION_ID } from "@bit/prompts";
+
+import { definitionLabel } from "../agent/promptTexts";
+import {
   AGENT_SESSION_AGENT_LABEL,
   AGENT_SESSION_SECTION_LABEL,
   type AgentSessionActivity,
@@ -77,6 +85,8 @@ export interface AgentSessionSources {
     goalId: string,
   ) => { readonly sessionId: string; readonly model: string } | undefined;
   readonly importers: readonly {
+    /** The agent definition the session runs as (`import_sessions.agent_id`). */
+    readonly agentId?: string | undefined;
     readonly harnessSessionId: string;
     readonly harnessInstanceId: string | null;
     readonly model: string;
@@ -201,6 +211,7 @@ export const unionAgentSessions = (
     const live = held !== undefined && held.sessionId === goal.harnessSessionId;
     const doing = newest([activity({ _tag: "goal", goalId: goal.goalId })]);
     return {
+      definition: definitionLabel(GOAL_AGENT_DEFINITION_ID),
       kind: "goal",
       key: `goal:${goal.goalId}`,
       sessionId: goal.harnessSessionId,
@@ -279,6 +290,7 @@ export const unionAgentSessions = (
               : "empty"
             : null;
     return {
+      definition: definitionLabel(session.agentId ?? IMPORTER_DEFINITION_ID),
       kind: "importer",
       key: `importer:${session.latestImportId}`,
       sessionId: session.harnessSessionId,
@@ -323,6 +335,7 @@ export const unionAgentSessions = (
     ]);
     const live = attempt.status === "running";
     return {
+      definition: definitionLabel(WORKER_DEFINITION_ID),
       kind: "worker",
       key: `worker:${attempt.attemptId}`,
       sessionId: attempt.harnessSessionId,
@@ -357,6 +370,7 @@ export const unionAgentSessions = (
         : newest([activity({ _tag: "round", roundId: round.roundId })]);
     const live = round?.status === "running";
     return {
+      definition: definitionLabel(MAIN_AGENT_DEFINITION_ID),
       kind: "planner",
       key: `planner:${lineage.goalId}`,
       sessionId: lineage.harnessSessionId,

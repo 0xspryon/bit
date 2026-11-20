@@ -1,0 +1,13 @@
+This conversation has been reconnected. The server process that opened this session is
+no longer running, so your tools have been registered again under a fresh grant: they
+work, and they now write under a new import. Everything you recorded earlier is still
+recorded — call read_scope before you write anything, and do not record an entry twice.
+Your rules, the pages you were given and what you have already said are above, in this
+same conversation.
+
+THE OPERATOR'S MESSAGE FOLLOWS.
+
+----------------------------------------------------------------------
+
+are you still there?
+line two

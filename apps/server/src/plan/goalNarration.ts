@@ -42,28 +42,24 @@
  * Replayed as it is, the preamble was the dominant content of the operator's own chat; a
  * review observed exactly that in the browser.
  *
- * So the framing is trimmed and the words are kept. **There is nothing to guess**, which an
- * earlier version of this comment claimed there was: `plan/goalPrompt.ts` ends the preamble
- * with {@link GOAL_PROMPT_DELIMITER}, a fixed string it writes itself, and appends the
- * operator's text after it unaltered — so {@link operatorTextOf} is an exact split. It is
- * the same technique `isRoundPromptText` uses one file over, and for the same reason.
+ * So the framing is trimmed and the words are kept. **There is nothing to guess**: bit wraps
+ * every message it sends in a `<bit_message kind="…">` tag and appends the operator's text
+ * after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `operatorWordsOf` is an
+ * exact split however the target has edited the goal agent's text. The importer and round
+ * replays recognise bit's messages the same way (goal-loop slice 3).
  *
- * **It is not only the first entry any more.** Slice 11 put an attachment list above the
- * same delimiter on *every* message of a goal that has files attached
- * (`plan/goalPrompt.ts`'s header has the two reasons), so a conversation can have framing
- * on several of its `user` entries and a long one can have it on all of them. Nothing here
- * needed changing — the trim is per entry and the delimiter is the same string — but the
- * count is now *n* rather than one, which is why {@link FRAMING_NOTE} does not promise that
- * only the first message was trimmed. An entry with no delimiter in it is still left
- * exactly as it is: a later message on a goal with no attachments travels verbatim and has
- * nothing to remove.
+ * **It is not only the first entry.** A resumed session's first message carries the resume
+ * text in its own tag, so a conversation can have framing on several of its `user` entries,
+ * which is why {@link FRAMING_NOTE} does not promise that only the first message was
+ * trimmed. An entry with no tag is left exactly as it is: a later message travels verbatim
+ * and has nothing to remove.
  */
 import { Effect, type Duration } from "effect";
 
 import type { GoalConversationView } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
-import { operatorTextOf } from "./goalPrompt";
+import { operatorWordsOf } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import { projectReplay } from "../run/liveTranscript";
 
@@ -111,11 +107,10 @@ const empty = (input: {
  * reader comparing this screen against the harness's own log would otherwise find a message
  * that does not match.
  *
- * **"Your messages", not "your first message".** It was the first one only while the
- * preamble was the one thing this server put above a message. Since slice 11 a goal with
- * files attached carries the attachment list above the same delimiter on every turn, so the
- * trim can touch several entries — and a sentence naming only the first would be the
- * understatement this note exists to prevent.
+ * **"Your messages", not "your first message".** A resumed conversation carries bit's
+ * framing on the first message of each authority period, so the trim can touch several
+ * entries — and a sentence naming only the first would be the understatement this note
+ * exists to prevent.
  */
 const FRAMING_NOTE =
   "Your messages are shown as you wrote them; what this server puts above them for the agent — the opening briefing, and the list of any files you have attached — is not replayed.";
@@ -266,13 +261,17 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    *
    * Before the blanks and before the limit, for `roundNarration.ts`'s reason in the same
    * position: an entry whose text is about to change size should change size before a
-   * budget is spent on it. An entry with no delimiter is untouched — which is every entry
-   * on a goal with no files attached but the first, and may be no entry at all on one that
-   * has had files attached from the start. See this module's header.
+   * budget is spent on it. An entry bit did not tag is untouched — every entry but the
+   * opener and a resume's first message. See this module's header.
    */
+  // `user` entries only, and every tag in one: Claude Code merges sends delivered together
+  // into one entry (L9).
   const trimmed = fetched.success.map((entry) => {
-    const operator = operatorTextOf(entry.text);
-    return operator === undefined ? entry : { ...entry, text: operator };
+    const message =
+      entry.type === "user" ? operatorWordsOf(entry.text) : undefined;
+    return message === undefined
+      ? entry
+      : { ...entry, text: message.words ?? message.framing };
   });
   const framingOmitted = trimmed.some(
     (entry, index) => entry.text !== fetched.success[index]?.text,

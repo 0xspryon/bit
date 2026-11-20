@@ -1025,6 +1025,7 @@ const endpoint = Layer.unwrap(
         extraRoutes: browserApiRoutes({
           workspaceRoot: WORKSPACE_ROOT,
           goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+          promptRevisionSalt: SETTINGS.promptRevisionSalt,
           uploadMaxBytes: UPLOAD_MAX_BYTES,
           uploadMaxFiles: UPLOAD_MAX_FILES,
           uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

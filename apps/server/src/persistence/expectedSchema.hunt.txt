@@ -46,6 +46,8 @@ CREATE UNIQUE INDEX outbox_sequence_idx ON outbox(sequence)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
 ## index scope_entries_target_idx (on scope_entries)
 CREATE INDEX scope_entries_target_idx ON scope_entries(target_id)
+## table agent_definition_edits (on agent_definition_edits)
+CREATE TABLE agent_definition_edits ( target_id TEXT NOT NULL, definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'worker', 'challenger')), description TEXT, description_revision TEXT, opening TEXT, opening_revision TEXT, follow_up TEXT, follow_up_revision TEXT, resume TEXT, resume_revision TEXT, archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)), version INTEGER NOT NULL CHECK (version >= 1), edited_at INTEGER NOT NULL, edited_by TEXT NOT NULL CHECK (length(edited_by) > 0), PRIMARY KEY (target_id, definition_id) )
 ## table asset_discoveries (on asset_discoveries)
 CREATE TABLE asset_discoveries ( asset_id TEXT NOT NULL REFERENCES assets(id), operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), discovered_as TEXT NOT NULL, note TEXT NOT NULL, discovered_at INTEGER NOT NULL, PRIMARY KEY (asset_id, operation_id) )
 ## table asset_imports (on asset_imports)
@@ -58,6 +60,8 @@ CREATE TABLE assets ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, kind TEXT NO
 CREATE TABLE attempt_recoveries ( attempt_id TEXT NOT NULL REFERENCES attempts(id), observed_status TEXT NOT NULL, prior_status TEXT NOT NULL, resulting_status TEXT NOT NULL, disposition TEXT NOT NULL, detail TEXT NOT NULL, harness_session_id TEXT, fence_before INTEGER NOT NULL, fence_after INTEGER NOT NULL, observations_at_recovery INTEGER NOT NULL, first_reconciled_at INTEGER NOT NULL, last_reconciled_at INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (attempt_id, observed_status, prior_status, resulting_status, disposition, fence_before, fence_after) )
 ## table attempts (on attempts)
 CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT )
+## table brief_edits (on brief_edits)
+CREATE TABLE brief_edits ( target_id TEXT NOT NULL, brief_id TEXT NOT NULL CHECK (length(brief_id) > 0), text TEXT, based_on_revision TEXT, version INTEGER NOT NULL CHECK (version >= 1), edited_at INTEGER NOT NULL, edited_by TEXT NOT NULL CHECK (length(edited_by) > 0), PRIMARY KEY (target_id, brief_id) )
 ## table command_receipts (on command_receipts)
 CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL, operation TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table effect_sql_migrations (on effect_sql_migrations)
@@ -98,6 +102,22 @@ CREATE TABLE sequence_cursor ( name TEXT PRIMARY KEY, value INTEGER NOT NULL DEF
 CREATE TRIGGER events_are_append_only BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only: a recorded event is never deleted'); END
 ## trigger events_are_immutable (on events)
 CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are immutable: record a new event instead'); END
+## columns agent_definition_edits
+  archived INTEGER notnull=1 default=0 pk=0
+  definition_id TEXT notnull=1 default=- pk=2
+  description TEXT notnull=0 default=- pk=0
+  description_revision TEXT notnull=0 default=- pk=0
+  edited_at INTEGER notnull=1 default=- pk=0
+  edited_by TEXT notnull=1 default=- pk=0
+  follow_up TEXT notnull=0 default=- pk=0
+  follow_up_revision TEXT notnull=0 default=- pk=0
+  opening TEXT notnull=0 default=- pk=0
+  opening_revision TEXT notnull=0 default=- pk=0
+  resume TEXT notnull=0 default=- pk=0
+  resume_revision TEXT notnull=0 default=- pk=0
+  role TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=1
+  version INTEGER notnull=1 default=- pk=0
 ## columns asset_discoveries
   asset_id TEXT notnull=1 default=- pk=1
   attempt_id TEXT notnull=1 default=- pk=0
@@ -163,6 +183,14 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   target_id TEXT notnull=1 default=- pk=0
   worker_id TEXT notnull=1 default=- pk=0
   write_fence INTEGER notnull=1 default=0 pk=0
+## columns brief_edits
+  based_on_revision TEXT notnull=0 default=- pk=0
+  brief_id TEXT notnull=1 default=- pk=2
+  edited_at INTEGER notnull=1 default=- pk=0
+  edited_by TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=1
+  text TEXT notnull=0 default=- pk=0
+  version INTEGER notnull=1 default=- pk=0
 ## columns command_receipts
   caller_scope TEXT notnull=1 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
@@ -334,6 +362,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## columns sequence_cursor
   name TEXT notnull=0 default=- pk=1
   value INTEGER notnull=1 default=0 pk=0
+## structure agent_definition_edits
+  index sqlite_autoindex_agent_definition_edits_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|definition_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure asset_discoveries
   index asset_discoveries_intent_idx unique=0 origin=c partial=0 cols=intent_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_asset_discoveries_1 unique=1 origin=pk partial=0 cols=asset_id/asc/BINARY/key|operation_id/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -361,6 +391,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_attempts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk replaces_attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure brief_edits
+  index sqlite_autoindex_brief_edits_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|brief_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure command_receipts
   index command_receipts_scope_idx unique=0 origin=c partial=0 cols=caller_scope/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_command_receipts_1 unique=1 origin=pk partial=0 cols=key/asc/BINARY/key|rowid/asc/BINARY/incl

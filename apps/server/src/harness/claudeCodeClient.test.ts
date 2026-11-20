@@ -64,9 +64,11 @@ import { turnStopped } from "./turnStop";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
 import { projectNarration, projectReplay } from "../run/liveTranscript";
 import {
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-} from "../import/importerPrompt";
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  importerOpeningMessage,
+  importerResumeMessage,
+} from "@bit/prompts";
 import { SETTLEMENT_ASK_TIMEOUT } from "../run/settlement";
 import {
   claudeCodeCategories,
@@ -4261,6 +4263,64 @@ describe("a second accepted message, and what settlement means after one", () =>
   });
 });
 
+/* ── Whether a session can be carried on ─────────────────────────────────────── */
+
+describe("whether Claude Code can carry a session on", () => {
+  const STORED = "11111111-0000-4000-8000-0000000000c1";
+  const user = (text: string): SessionMessage =>
+    ({
+      type: "user",
+      uuid: "u1",
+      session_id: STORED,
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    }) as SessionMessage;
+
+  test("a transcript whose only user entries are bit's tagged messages is resumable", async () => {
+    // The SDK skips a first prompt that starts `<tag …>`, so `firstPrompt` is absent for
+    // every conversation bit opened since its messages were tagged (measured live).
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        // No `firstPrompt`: what the SDK reports for such a transcript.
+        info: () => ({ cwd: "/tmp/ws" }),
+        transcript: [
+          user(
+            '<bit_message kind="importer.opening">\nrules\n</bit_message>\n\nhello',
+          ),
+        ],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+  });
+
+  test("a metadata-only transcript, with no user entry at all, is not", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({}),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("unresumable");
+  });
+
+  test("a first prompt the SDK did read needs no transcript read", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({ firstPrompt: "hello", cwd: "/tmp/ws" }),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("resumable");
+  });
+});
+
 /* ── What a session is called ────────────────────────────────────────────────── */
 
 describe("what Claude Code calls a session", () => {
@@ -4286,7 +4346,7 @@ describe("what Claude Code calls a session", () => {
   };
 
   /** A real opener: the importer's whole framing, with an operator's sentence below it. */
-  const OPENER = assembleImporterPrompt({
+  const OPENER = importerOpeningMessage(IMPORTER_OPENING, {
     targetName: "Acme Corp",
     links: [],
     message: "Load the staging hosts from the policy page",
@@ -4316,7 +4376,9 @@ describe("what Claude Code calls a session", () => {
     const reported = asTheSdkReportsIt(OPENER);
     // The premise, checked rather than assumed: the SDK's version has lost the operator's
     // words entirely, so there is nothing below a delimiter to trim back to.
-    expect(reported).toStartWith("You are reading the published scope");
+    expect(reported).toStartWith(
+      '<bit_message kind="importer.opening"> You are reading',
+    );
     expect(reported).not.toContain("Load the staging hosts");
     const answer = await titleOf(() => ({
       summary: reported,
@@ -4327,9 +4389,7 @@ describe("what Claude Code calls a session", () => {
 
   test("a summary that is a reconnected session's framing is untitled too", async () => {
     const resumed = asTheSdkReportsIt(
-      assembleImporterResumePrompt({
-        message: "carry on with the second page",
-      }),
+      importerResumeMessage(IMPORTER_RESUME, "carry on with the second page"),
     );
     const answer = await titleOf(() => ({
       summary: resumed,

@@ -3,12 +3,15 @@
    * Target settings (A10): what the sidenav footer's Settings button opens, for one target.
    * A settings nav of its own beside the page it shows.
    *
-   * **Only Goal defaults is listed this slice.** Agents, Briefs and Quotas arrive with the
-   * features they configure (goal-loop slices 3 and 7) and stay **hidden, not disabled**,
-   * until then: a nav entry that leads nowhere is a promise the build cannot keep. General is
-   * not designed, so it is left out too.
+   * Goal defaults (T1), Agents (T2, with each definition's editor, T3) and Briefs (T2b, with
+   * each brief's editor, T4). **Quotas is hidden** until the feature it shows arrives
+   * (goal-loop slice 7) — hidden, not disabled: a nav entry that leads nowhere is a promise
+   * the build cannot keep. General is not designed, so it is left out too.
    */
   import GoalDefaults from "./GoalDefaults.svelte";
+  import PromptAgents from "./PromptAgents.svelte";
+  import PromptBriefs from "./PromptBriefs.svelte";
+  import PromptEditor from "./PromptEditor.svelte";
   import type { App } from "../app.svelte";
   import type { TargetSettingsPage } from "../place";
 
@@ -16,6 +19,8 @@
 
   const PAGES: readonly { id: TargetSettingsPage; label: string }[] = [
     { id: "goal-defaults", label: "Goal defaults" },
+    { id: "agents", label: "Agents" },
+    { id: "briefs", label: "Briefs" },
   ];
 </script>
 
@@ -48,6 +53,12 @@
   <div class="page">
     {#if app.targetSettingsPage === "goal-defaults"}
       <GoalDefaults {app} />
+    {:else if app.targetSettingsItem !== ""}
+      <PromptEditor {app} />
+    {:else if app.targetSettingsPage === "agents"}
+      <PromptAgents {app} />
+    {:else}
+      <PromptBriefs {app} />
     {/if}
   </div>
 </div>

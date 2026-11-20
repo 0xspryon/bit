@@ -138,6 +138,8 @@ interface WorldOptions {
    * `failing`: the turn is still running with no session and no open in flight.
    */
   readonly gateFailed?: boolean;
+  /** The owner's follow-up framing fails, as an unreadable stored text does (L4). */
+  readonly refuseFollowUp?: boolean;
 }
 
 /**
@@ -374,6 +376,8 @@ const world = (options: WorldOptions = {}) =>
       return { entry, core };
     });
 
+    /** What the owner's `delivering` hook widened, by message: only sent messages. */
+    const widenings: string[] = [];
     const binding: ConversationBinding<
       { readonly opener: string },
       ProbeRow,
@@ -459,7 +463,12 @@ const world = (options: WorldOptions = {}) =>
         new ProbeNotFound(`no probe '${id}' on '${targetId}', so ${clause}`),
       openRefused: (failure) => new ProbeRefused("open", failure.message),
       refused: (reason, detail) => new ProbeRefused(reason, detail),
-      followUp: (meta, text) => `follow-up to "${meta.opener}": ${text}`,
+      followUp: (entry, text) =>
+        options.refuseFollowUp === true
+          ? Effect.fail(
+              new ProbeRefused("store_unavailable", "the text cannot be read"),
+            )
+          : Effect.succeed(`follow-up to "${entry.meta.opener}": ${text}`),
       reopen: ({ send, row }) =>
         Effect.gen(function* () {
           reopened.push(send.conversationId);
@@ -489,7 +498,11 @@ const world = (options: WorldOptions = {}) =>
         ended: (id) => `probe ${id} was ended`,
       },
       hooks: {
-        delivering: (_entry, text) => Effect.succeed(text.length),
+        delivering: (_entry, text) =>
+          Effect.sync(() => {
+            widenings.push(text);
+            return text.length;
+          }),
         resumed: () => Effect.succeed(true),
         idle: () => Effect.succeed("settled" as const),
         alsoRunning: () => Effect.succeed(false),
@@ -527,6 +540,7 @@ const world = (options: WorldOptions = {}) =>
 
     return {
       core,
+      widenings,
       open: (text: string) => opener({ text }),
       events,
       questions,
@@ -658,6 +672,32 @@ describe("the conversation core through a non-importer owner", () => {
       "open: hello",
       'follow-up to "hello": and then?',
     ]);
+  });
+
+  test("a follow-up whose framing is refused widens nothing and sends nothing (L4)", async () => {
+    const result = await run(
+      (probe) =>
+        Effect.gen(function* () {
+          const { entry } = yield* probe.open("hello");
+          const refused = yield* Effect.flip(
+            probe.send({
+              conversationId: entry.id,
+              text: "https://acme.test/policy",
+              urgency: "preemptive",
+            }),
+          );
+          return {
+            refused,
+            widenings: [...probe.widenings],
+            prompts: [...probe.prompts],
+          };
+        }),
+      { holdTurns: true, refuseFollowUp: true },
+    );
+    expect(result.refused).toMatchObject({ reason: "store_unavailable" });
+    // The owner's hook — which adds an importer's pages — never ran for the refused message.
+    expect(result.widenings).toEqual([]);
+    expect(result.prompts).toEqual(["open: hello"]);
   });
 
   test("a period this process let go of is reopened under a new id, and an old id follows it", async () => {

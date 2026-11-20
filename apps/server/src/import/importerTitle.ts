@@ -32,13 +32,12 @@
  * - **A prompt, if a harness ever titles a session with one.** The Claude Code driver already
  *   refuses the SDK's prompt fallback (`claudeCodeHarness.sessionTitle` says why it cannot be
  *   trimmed), so today nothing reaches here that way. The check below is the second line
- *   behind it, and it is exact for the reason the replay's is: `assembleImporterPrompt` and
- *   `assembleImporterResumePrompt` end their framing with `IMPORTER_PROMPT_DELIMITER`, which
- *   `operatorTextOf` splits at, and they *begin* it with a fixed first line this module reads
- *   off the assemblers themselves. A title carrying the delimiter is shown as the operator's
- *   words below it; a title that begins with our framing and has lost the delimiter — the
- *   SDK's flattened, 200-character `firstPrompt` is exactly that — is no title at all, since
- *   whatever of the operator's words it held has been cut off.
+ *   behind it, and it is exact for the reason the replay's is: every message bit sends
+ *   begins with its `<bit_message kind="…">` tag (goal-loop slice 3). A title carrying a
+ *   whole tagged message is shown as the operator's words after it; a title that begins with
+ *   the tag and has lost the rest — the SDK's flattened, 200-character `firstPrompt` is
+ *   exactly that — is no title at all, since whatever of the operator's words it held has
+ *   been cut off.
  *
  * ## Whether the list waits for titles
  *
@@ -58,12 +57,7 @@
  */
 import { Effect, type Duration } from "effect";
 
-import {
-  IMPORTER_PROMPT_DELIMITER,
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-  operatorTextOf,
-} from "./importerPrompt";
+import { BIT_MESSAGE_TAG, splitBitMessage } from "@bit/prompts";
 import { capSessionTitle, type SessionTitle } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
 
@@ -91,19 +85,8 @@ export const IMPORTER_TITLES_BUDGET: Duration.Input = "1500 millis";
 /** How many harness lookups run at once. A target's sessions grow by an operator's hand, so this is rarely the bound. */
 export const IMPORTER_TITLES_CONCURRENCY = 8;
 
-/** Whitespace collapsed, so a check holds against a harness that flattened new lines. */
-const flat = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-/**
- * The first line of each kind of framing this server puts above an operator's words.
- *
- * Read off the assemblers rather than copied, so a reworded rule changes both at once. The
- * first line of each is fixed text with nothing of the target's or the operator's in it.
- */
-const FRAMING_OPENINGS: readonly string[] = [
-  assembleImporterPrompt({ targetName: "", links: [] }),
-  assembleImporterResumePrompt({ message: "" }),
-].map((prompt) => flat(prompt.split("\n")[0] ?? ""));
+/** The start of every message bit sends, flattened or not. */
+const BIT_MESSAGE_START = `<${BIT_MESSAGE_TAG} `;
 
 /**
  * The label one harness answer gives an importer session, or `undefined` for none.
@@ -113,23 +96,21 @@ const FRAMING_OPENINGS: readonly string[] = [
  * them the same way: by the date. The harness's own distinctions are on {@link SessionTitle},
  * where a caller that needs them still has them.
  *
- * Capped **last**, after the framing checks: the delimiter sits about three kilobytes into an
- * opener, so a title cut to `SESSION_TITLE_MAX` characters first would have lost it and
- * would show a line of this server's rules as the session's name.
+ * Capped **last**, after the framing checks: the operator's words sit about three kilobytes
+ * into an opener, so a title cut to `SESSION_TITLE_MAX` characters first would have lost
+ * them and would show a line of this server's rules as the session's name.
  */
 export const importerTitleOf = (answer: SessionTitle): string | undefined => {
   if (answer._tag !== "titled") return undefined;
   const title = answer.title;
   if (title.trimStart().startsWith(IMPORTER_SESSION_TITLE_PREFIX))
     return undefined;
-  const operator = operatorTextOf(title);
-  if (operator !== undefined) return capSessionTitle(operator);
-  const line = flat(title);
-  if (
-    line.includes(flat(IMPORTER_PROMPT_DELIMITER)) ||
-    FRAMING_OPENINGS.some((opening) => line.startsWith(opening))
-  )
-    return undefined;
+  const message = splitBitMessage(title);
+  if (message !== undefined)
+    return message.operatorText === undefined
+      ? undefined
+      : capSessionTitle(message.operatorText);
+  if (title.trimStart().startsWith(BIT_MESSAGE_START)) return undefined;
   return capSessionTitle(title);
 };
 

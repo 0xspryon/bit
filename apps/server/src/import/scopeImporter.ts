@@ -149,9 +149,11 @@ import {
   type RecordedImportSession,
 } from "./importerHistory";
 import { resolveImporterModel } from "./importerModel";
-import { operatorPages, type ImporterPromptInput } from "./importerPrompt";
+import type { ImporterPromptInput } from "@bit/prompts";
+import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
+import { definitionText } from "../agent/promptTexts";
 import { IMPORTER_AGENT, type AgentDefinition } from "../agent/registry";
 import {
   makeConversations,
@@ -204,14 +206,16 @@ export type ScopeImportStarted =
       readonly _tag: "refused";
       /**
        * No harness at all, the chosen one cannot take a session, the agent asked for is
-       * granted an authority this service does not mint, or the model the operator named is
-       * not in its harness's catalogue (see `startWith`).
+       * granted an authority this service does not mint, the model the operator named is
+       * not in its harness's catalogue, or this target's text for the agent could not be
+       * read (see `startWith`).
        */
       readonly reason:
         | "no_harness"
         | "harness_not_ready"
         | "agent_unavailable"
-        | "model_unavailable";
+        | "model_unavailable"
+        | "store_unavailable";
       readonly detail: string;
     };
 
@@ -858,9 +862,32 @@ export class ScopeImporter extends Context.Service<
               reason: reason === "ended" ? "import_ended" : reason,
               detail,
             }),
-          // The agent's own prompts, and only through it: the agent pinned to the entry.
-          followUp: (meta, text) =>
-            meta.agent.prompt.followUp({ message: text }),
+          /*
+           * The agent's own prompts, and only through it: the agent pinned to the entry,
+           * with **this target's follow-up text as it stands now** — an edit saved since
+           * the session opened is in this message (no versions). Read outside any
+           * transaction, rendered after the read.
+           */
+          followUp: (entry, text) =>
+            withTargetStore(stores, entry.targetId, (store) =>
+              definitionText(
+                store,
+                entry.targetId,
+                entry.meta.agent.id,
+                "followUp",
+              ),
+            ).pipe(
+              Effect.map((template) =>
+                entry.meta.agent.prompt.followUp(template, { message: text }),
+              ),
+              Effect.mapError(
+                (failure) =>
+                  new ImporterConversationRefused({
+                    reason: "store_unavailable",
+                    detail: `this target's text for the importer could not be read (${failure.message}), so the message was not sent`,
+                  }),
+              ),
+            ),
           reopen: ({ send, row }) => reopen(send, row),
           accepted: turnAccepted,
           words: {
@@ -990,6 +1017,38 @@ export class ScopeImporter extends Context.Service<
             _tag: "refused",
             reason: "agent_unavailable",
             detail: `the agent '${agent.id}' is granted the '${agent.authority.role}' authority, and an import session's credential is only ever an importer's, so no session can be opened as it.${consequence}`,
+          } as const;
+        }
+
+        /*
+         * **This target's text for the agent, as it stands now** (goal-loop slice 3): its
+         * edit, or bit's. Read here, before anything is resolved, minted or written, so a
+         * target whose file cannot be read opens nothing, and outside any transaction; the
+         * opener renders it when it is sent, a moment later.
+         */
+        const texts = yield* Effect.result(
+          withTargetStore(stores, request.targetId, (store) =>
+            Effect.all({
+              opening: definitionText(
+                store,
+                request.targetId,
+                agent.id,
+                "opening",
+              ),
+              resume: definitionText(
+                store,
+                request.targetId,
+                agent.id,
+                "resume",
+              ),
+            }),
+          ),
+        );
+        if (texts._tag === "Failure") {
+          return {
+            _tag: "refused",
+            reason: "store_unavailable",
+            detail: `this target's text for the importer could not be read (${texts.failure.message}), so no session was opened.${consequence}`,
           } as const;
         }
 
@@ -1236,8 +1295,10 @@ export class ScopeImporter extends Context.Service<
              */
             openingPrompt: () =>
               resume !== undefined && request.message !== undefined
-                ? agent.prompt.resume({ message: request.message })
-                : agent.prompt.opening({
+                ? agent.prompt.resume(texts.success.resume, {
+                    message: request.message,
+                  })
+                : agent.prompt.opening(texts.success.opening, {
                     targetName: request.targetName,
                     links,
                     message: request.message,

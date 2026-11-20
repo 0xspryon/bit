@@ -21,6 +21,7 @@
    * - **Target settings** reads `target › Settings › Goal defaults` (A10 T1).
    */
   import { goalIsOpen } from "@bit/contracts";
+  import { builtInBrief } from "@bit/prompts";
 
   import Badge from "./Badge.svelte";
   import CrumbContextMeter from "./CrumbContextMeter.svelte";
@@ -146,7 +147,12 @@
   );
   const SETTINGS_PAGE_LABELS: Record<string, string> = {
     "goal-defaults": "Goal defaults",
+    agents: "Agents",
+    briefs: "Briefs",
   };
+  /** An editor's crumb: a definition by its id (A10 T3), a brief by its name (T4). */
+  const settingsItemLabel = (page: string, item: string): string =>
+    page === "briefs" ? (builtInBrief(item)?.name ?? item) : item;
   const TAB_LABELS: Record<string, string> = {
     overview: "Overview",
     chat: "Chat",
@@ -421,6 +427,16 @@
       <span class="crumb-leaf"
         >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
       >
+      {#if app.targetSettingsItem !== ""}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span
+          class={["crumb-leaf", app.targetSettingsPage === "agents" && "mono"]}
+          >{settingsItemLabel(
+            app.targetSettingsPage,
+            app.targetSettingsItem,
+          )}</span
+        >
+      {/if}
     {/if}
 
     <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
@@ -772,6 +788,9 @@
     padding: 0 2px;
     color: var(--text-base);
     font: 400 12px/16px var(--font-sans);
+  }
+  .crumb-leaf.mono {
+    font-family: var(--font-mono);
   }
 
   .section-count {

@@ -1297,6 +1297,62 @@ const goalLoopGoals = statements(
 );
 
 /**
+ * `0006` — a target's edits of bit's agent definitions and handoff briefs (goal-loop slice 3).
+ *
+ * **Goal-loop's `0005`, renumbered and otherwise byte for byte** (goal port P2), for the
+ * reason `0005` above gives.
+ *
+ * **Rows store edits only.** A built-in nobody has edited on a target has no row, and every
+ * message is built from bit's own text (`@bit/prompts`).
+ *
+ * **A definition's parts are stored one by one** (fix 1): its description and each moment's
+ * text (`opening`, `follow_up`, `resume`) each have a column, `NULL` while that part follows
+ * bit's text — so editing only the opening leaves the follow-up and the resume following bit,
+ * bit's later changes included. Each part carries the revision of bit's text it started from
+ * (`<part>_revision`), so "bit's text changed since your edit" is tracked for the parts the
+ * operator actually edited. A row also holds the definition's `role` and an `archived` flag,
+ * both there for the custom challengers and workers of a later slice.
+ *
+ * A brief has one part: `text` and `based_on_revision`.
+ *
+ * Both tables hold `version`, the concurrency token every save and reset is checked against,
+ * and who saved last and when. **Reset keeps the row** with every part `NULL`, so `version`
+ * keeps counting rather than starting again at 1, which would let an editor holding an old
+ * token save over a newer edit.
+ */
+const promptEdits = statements(
+  `CREATE TABLE agent_definition_edits (
+     target_id TEXT NOT NULL,
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     role TEXT NOT NULL
+       CHECK (role IN ('importer', 'goal', 'main', 'worker', 'challenger')),
+     description TEXT,
+     description_revision TEXT,
+     opening TEXT,
+     opening_revision TEXT,
+     follow_up TEXT,
+     follow_up_revision TEXT,
+     resume TEXT,
+     resume_revision TEXT,
+     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+     version INTEGER NOT NULL CHECK (version >= 1),
+     edited_at INTEGER NOT NULL,
+     edited_by TEXT NOT NULL CHECK (length(edited_by) > 0),
+     PRIMARY KEY (target_id, definition_id)
+   )`,
+  `CREATE TABLE brief_edits (
+     target_id TEXT NOT NULL,
+     brief_id TEXT NOT NULL CHECK (length(brief_id) > 0),
+     text TEXT,
+     based_on_revision TEXT,
+     version INTEGER NOT NULL CHECK (version >= 1),
+     edited_at INTEGER NOT NULL,
+     edited_by TEXT NOT NULL CHECK (length(edited_by) > 0),
+     PRIMARY KEY (target_id, brief_id)
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1320,6 +1376,7 @@ export const MIGRATIONS: Record<
   "0003_goal_session_model_options": goalSessionModelOptions,
   "0004_import_session_process_gone": importSessionProcessGone,
   "0005_goal_loop_goals": goalLoopGoals,
+  "0006_prompt_edits": promptEdits,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -66,7 +66,16 @@ import {
   type AgentDefinition,
 } from "../agent/registry";
 import { agentUnavailableDetail } from "./importerHistory";
-import { operatorTextOf, type ImporterPromptInput } from "./importerPrompt";
+import {
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  splitBitMessage,
+  type ImporterPromptInput,
+} from "@bit/prompts";
+
+/** The operator's words after bit's tag, as a replay splits them. */
+const operatorTextOf = (text: string): string | undefined =>
+  splitBitMessage(text)?.operatorText;
 import { ScopeImportProgress } from "./progress";
 import { continuationMessage } from "../recovery/continuation";
 import {
@@ -3331,8 +3340,8 @@ describe("a reopen that resumes", () => {
     expect(continued.success.harnessSessionId).toBe("ses_import");
     expect(built.script.created.at(-1)?.resume).toBe("ses_import");
 
-    // What the agent was handed: the resume framing this server puts above the delimiter,
-    // and below it the server's own message, marked.
+    // What the agent was handed: the resume framing in bit's tag, and after it the
+    // server's own message, marked.
     const prompt = built.script.prompts.at(-1) ?? "";
     expect(prompt).toContain("reconnected");
     expect(operatorTextOf(prompt)).toBe(message);
@@ -3357,7 +3366,7 @@ describe("a reopen that resumes", () => {
     ]);
     // And the opener is that agent's, byte for byte.
     expect(built.script.prompts[0]).toBe(
-      IMPORTER_AGENT.prompt.opening({
+      IMPORTER_AGENT.prompt.opening(IMPORTER_OPENING, {
         targetName: "Acme Corp",
         links: [PAGE_GOOD],
         message: undefined,
@@ -3375,7 +3384,7 @@ describe("a reopen that resumes", () => {
 
     // The resume note is the recorded agent's, not one chosen afresh.
     expect(built.script.prompts.at(-1)).toBe(
-      IMPORTER_AGENT.prompt.resume({ message: "Continue." }),
+      IMPORTER_AGENT.prompt.resume(IMPORTER_RESUME, { message: "Continue." }),
     );
     // The successor's row names the same agent, so a second reopen reads it again.
     const successor = agentsOf(built.root).find(

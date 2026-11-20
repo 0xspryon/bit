@@ -45,6 +45,9 @@ import {
   GoalMessageDraft,
   GoalRefused,
   GoalSettingsConflict,
+  PromptConflict,
+  PromptInvalid,
+  PromptNotFound,
   GoalSettingsInvalid,
   builtInGoalSettings,
   type GoalDefaultsView,
@@ -146,18 +149,29 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import { briefRevision, renderScopeBlock } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
-  AGENTS,
   DEFAULT_AGENT_ID,
   agentById,
-  agentView,
-  BUILT_IN_GOAL_AGENT_DEFINITIONS,
-  agentDefinitionsFor,
   unknownAgentDetail,
 } from "../agent/registry";
+import {
+  agentDefinitionsFor,
+  briefDetail,
+  checkBriefDraft,
+  checkDefinitionDraft,
+  definitionDetail,
+  draftParts,
+  noEdits,
+  partsWithout,
+  importerAgentsFor,
+  knownBrief,
+  knownDefinition,
+  promptsIndex,
+} from "../agent/promptTexts";
+import type { PromptEditConflict } from "../persistence/promptStore";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
@@ -184,6 +198,11 @@ import {
 
 /** What the browser API needs to know about this installation. */
 export interface BrowserApiConfig {
+  /**
+   * The test seam that makes every built-in prompt's revision read as changed
+   * (`BIT_PROMPT_REVISION_SALT`, goal-loop slice 3). Empty or absent in every real run.
+   */
+  readonly promptRevisionSalt?: string | undefined;
   /**
    * The one directory the folder picker may look inside, already `realpath`'d.
    *
@@ -668,7 +687,7 @@ const goalDefaultsView = (
   updatedAt: saved?.updatedAt ?? null,
   updatedBy: saved?.updatedBy ?? null,
   builtIn: builtInGoalSettings(),
-  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  definitions: catalogue.definitions,
   // Checked against itself as the stored record, so a pill naming an instance taken out of
   // the configuration shows as the warning a save would keep it under (D3).
   warnings: goalSettingsCheck(
@@ -696,7 +715,7 @@ const goalSettingsView = (
     (section) => section !== "goal_agent",
   ),
   defaultsVersion,
-  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  definitions: catalogue.definitions,
   // The goal agent is picked in the Chat tab's composer and checked there, not on H6.
   warnings: goalSettingsCheck(stored.settings, catalogue, {
     goalAgent: false,
@@ -753,6 +772,30 @@ const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.catch((error) =>
       error instanceof GoalNotFound ? Effect.fail(error) : Effect.die(error),
     ),
+  );
+
+/**
+ * A prompt save's refusals as the wire carries them: a stale version is `PromptConflict`
+ * (A10 T7's concurrent save) with who saved last and when; anything else from the store is
+ * a defect, for the reason the settings routes treat theirs as one.
+ */
+const promptRefusal = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) => {
+      const tagged = error as { readonly _tag?: string };
+      if (tagged._tag !== "PromptEditConflict") return Effect.die(error);
+      const conflict = error as unknown as PromptEditConflict;
+      return Effect.fail(
+        new PromptConflict({
+          record: conflict.record,
+          expected: conflict.expected,
+          current: conflict.current,
+          savedAt: conflict.savedAt,
+          savedBy: conflict.savedBy,
+          detail: `This was saved in another tab since you opened it (now version ${String(conflict.current)}; you started from ${String(conflict.expected)}), so your save was refused and nothing changed. Reload to take the saved text, or Compare to keep yours.`,
+        }),
+      );
+    }),
   );
 
 /** {@link keepSettingsRefusals} for the defaults, which belong to no goal. */
@@ -1182,11 +1225,47 @@ const fleetHandlers = HttpApiBuilder.group(
         catalogueKnown:
           isReady(listing) && listing.instance.catalogueRead !== false,
       }));
-    /** What a target's settings are checked against: its definitions, this server's harnesses. */
-    const settingsCatalogue = (targetId: string): SettingsCatalogue => ({
-      definitions: agentDefinitionsFor(targetId),
-      instances: harnessViews(),
-    });
+    /**
+     * What a target's settings are checked against: its definitions — read through this
+     * target's stored edits (`agentDefinitionsFor`, goal-loop slice 3) — and this server's
+     * harnesses. One read, outside any transaction.
+     */
+    const settingsCatalogue = (
+      targetId: string,
+    ): Effect.Effect<SettingsCatalogue> =>
+      withTargetStore(stores, targetId, (store) =>
+        agentDefinitionsFor(store, targetId),
+      ).pipe(
+        Effect.orDie,
+        Effect.map((definitions) => ({
+          definitions,
+          instances: harnessViews(),
+        })),
+      );
+    /** The revision seam's salt: empty in every real run. */
+    const salt = config.promptRevisionSalt ?? "";
+    const definitionOrRefuse = (id: string) => {
+      const definition = knownDefinition(id);
+      return definition === undefined
+        ? Effect.fail(
+            new PromptNotFound({
+              record: id,
+              detail: `this server has no agent definition '${id}' to show: it is not one bit defines, or bit does not offer it yet`,
+            }),
+          )
+        : Effect.succeed(definition);
+    };
+    const briefOrRefuse = (id: string) => {
+      const brief = knownBrief(id);
+      return brief === undefined
+        ? Effect.fail(
+            new PromptNotFound({
+              record: id,
+              detail: `this server sends no brief '${id}': it is not one bit defines, or the moment it is sent at does not exist yet`,
+            }),
+          )
+        : Effect.succeed(brief);
+    };
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
     // above: it holds the fiber map for the whole process, and `main.ts` hands this layer
     // the instance the rest of the program uses rather than letting a second one be built
@@ -1721,14 +1800,16 @@ const fleetHandlers = HttpApiBuilder.group(
       },
 
       /**
-       * The agents a conversation can run as: the registry, as the chip lists it. Never
-       * fails — the registry is this build's own, and it always has the importer.
+       * The agents an importer conversation can run as on this target, as the chip lists
+       * them: this target's definitions whose role the importer's session admits.
        */
-      agents: () =>
-        Effect.succeed({
-          agents: AGENTS.map(agentView),
-          defaultAgentId: DEFAULT_AGENT_ID,
-        }),
+      agents: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const agents = yield* withTargetStore(stores, row.targetId, (store) =>
+          importerAgentsFor(store, row.targetId),
+        ).pipe(Effect.orDie);
+        return { agents, defaultAgentId: DEFAULT_AGENT_ID };
+      }),
 
       /**
        * Starts one import against a target that already exists.
@@ -2598,6 +2679,165 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * Target settings › Agents and › Briefs: where each text on this target comes from.
+       * Hidden definitions and briefs are not listed; a row that cannot be read is listed
+       * as `unreadable` rather than failing the page.
+       */
+      prompts: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          promptsIndex(store, row.targetId, salt),
+        ).pipe(Effect.orDie);
+      }),
+
+      /** One agent definition, as its editor reads it. Hidden or unknown: 404. */
+      agentDefinition: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const definition = yield* definitionOrRefuse(params.definitionId);
+        const edit = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.definitionEdit(row.targetId, definition.id),
+        ).pipe(Effect.orDie);
+        return definitionDetail(row.targetId, definition, edit, salt);
+      }),
+
+      /**
+       * Saves this target's text for one definition over the version its editor started
+       * from (A10 T7). Every problem the checks find refuses it, naming each. Each part is
+       * stored on its own (fix 1, M2): a part that is bit's text exactly follows bit, and an
+       * edited part keeps the revision of bit's text it first started from, so a save does
+       * not silently clear "bit's text changed since your edit".
+       */
+      saveAgentDefinition: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const definition = yield* definitionOrRefuse(params.definitionId);
+        const checked = checkDefinitionDraft(definition, payload);
+        if (checked._tag === "invalid") {
+          return yield* new PromptInvalid({
+            record: definition.id,
+            problems: checked.problems,
+            detail: `${String(checked.problems.length)} problem${checked.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
+          });
+        }
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const current = yield* store.definitionEdit(
+              row.targetId,
+              definition.id,
+            );
+            const parts = draftParts(definition, checked, current, salt);
+            // Nothing edited and nothing to clear: bit's text, as it already was.
+            if (
+              noEdits(parts) &&
+              current === undefined &&
+              payload.version === 0
+            )
+              return undefined;
+            return yield* store.saveDefinitionEdit(
+              row.targetId,
+              definition.id,
+              definition.role,
+              parts,
+              payload.version,
+            );
+          }),
+        ).pipe(promptRefusal);
+        return definitionDetail(row.targetId, definition, saved, salt);
+      }),
+
+      /**
+       * Reset to built-in (every part), or Use bit's new text (`parts`: the parts bit
+       * changed): those parts take bit's text, the rest keep their edits. Guarded by the
+       * version like a save, and it never reads the row's text, so it also overwrites a row
+       * that cannot be read.
+       */
+      resetAgentDefinition: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const definition = yield* definitionOrRefuse(params.definitionId);
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            if (payload.parts === undefined)
+              return yield* store.resetDefinitionEdit(
+                row.targetId,
+                definition.id,
+                definition.role,
+                payload.version,
+              );
+            const current = yield* store.definitionEdit(
+              row.targetId,
+              definition.id,
+            );
+            return yield* store.saveDefinitionEdit(
+              row.targetId,
+              definition.id,
+              definition.role,
+              partsWithout(current, payload.parts),
+              payload.version,
+            );
+          }),
+        ).pipe(promptRefusal);
+        return definitionDetail(row.targetId, definition, saved, salt);
+      }),
+
+      /** One brief, as its editor reads it. Hidden or unknown: 404. */
+      brief: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const brief = yield* briefOrRefuse(params.briefId);
+        const edit = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.briefEdit(row.targetId, brief.id),
+        ).pipe(Effect.orDie);
+        return briefDetail(row.targetId, brief, edit, salt);
+      }),
+
+      /** Saves this target's text for one brief. See `saveAgentDefinition`. */
+      saveBrief: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const brief = yield* briefOrRefuse(params.briefId);
+        const checked = checkBriefDraft(brief, payload);
+        if (checked._tag === "invalid") {
+          return yield* new PromptInvalid({
+            record: brief.id,
+            problems: checked.problems,
+            detail: `${String(checked.problems.length)} problem${checked.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
+          });
+        }
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const current = yield* store.briefEdit(row.targetId, brief.id);
+            if (checked.isBuiltIn) {
+              if (current === undefined && payload.version === 0)
+                return undefined;
+              return yield* store.resetBriefEdit(
+                row.targetId,
+                brief.id,
+                payload.version,
+              );
+            }
+            return yield* store.saveBriefEdit(
+              row.targetId,
+              brief.id,
+              {
+                value: checked.text,
+                basedOnRevision:
+                  current?.text?.basedOnRevision ?? briefRevision(brief, salt),
+              },
+              payload.version,
+            );
+          }),
+        ).pipe(promptRefusal);
+        return briefDetail(row.targetId, brief, saved, salt);
+      }),
+
+      /** bit's text over this target's edit of one brief, readable or not. */
+      resetBrief: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const brief = yield* briefOrRefuse(params.briefId);
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.resetBriefEdit(row.targetId, brief.id, payload.version),
+        ).pipe(promptRefusal);
+        return briefDetail(row.targetId, brief, saved, salt);
+      }),
+
+      /**
        * The target's goal defaults: the saved record, or the built-in one while the target
        * has saved none (version 0). Read-only and transaction-free.
        */
@@ -2609,7 +2849,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalDefaultsView(
           row.targetId,
           saved,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
         );
       }),
 
@@ -2632,7 +2872,7 @@ const fleetHandlers = HttpApiBuilder.group(
         yield* checkSettings(
           "defaults",
           settings,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
           {
             previous: stored?.settings,
           },
@@ -2647,7 +2887,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalDefaultsView(
           row.targetId,
           saved,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
         );
       }),
 
@@ -2667,7 +2907,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
         );
       }),
 
@@ -2685,7 +2925,7 @@ const fleetHandlers = HttpApiBuilder.group(
               yield* checkSettings(
                 params.goalId,
                 settings,
-                settingsCatalogue(row.targetId),
+                yield* settingsCatalogue(row.targetId),
                 { goalAgent: false, previous: stored.settings },
               );
               const goal = yield* store.saveGoalSettings(
@@ -2701,7 +2941,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
         );
       }),
 
@@ -2733,7 +2973,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId),
         );
       }),
 
@@ -2752,7 +2992,7 @@ const fleetHandlers = HttpApiBuilder.group(
               yield* checkSettings(
                 "defaults",
                 current.settings,
-                settingsCatalogue(row.targetId),
+                yield* settingsCatalogue(row.targetId),
                 // The defaults are what changes here, so a pill on an instance no longer
                 // configured is kept only where the defaults already hold it (D3).
                 { goalAgent: false, previous: defaults?.settings },
@@ -2770,12 +3010,12 @@ const fleetHandlers = HttpApiBuilder.group(
           goal: goalSettingsView(
             saved.goal,
             saved.defaults.version,
-            settingsCatalogue(row.targetId),
+            yield* settingsCatalogue(row.targetId),
           ),
           defaults: goalDefaultsView(
             row.targetId,
             saved.defaults,
-            settingsCatalogue(row.targetId),
+            yield* settingsCatalogue(row.targetId),
           ),
         };
       }),

@@ -100,10 +100,9 @@ import { TargetStores } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
-import {
-  assembleGoalOpeningPrompt,
-  assembleGoalResumePrompt,
-} from "./goalPrompt";
+import { GOAL_AGENT_DEFINITION_ID } from "@bit/contracts";
+import { goalOpeningMessage, goalResumeMessage } from "@bit/prompts";
+import { definitionText } from "../agent/promptTexts";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
 import { uploadsFolderIn, type ReadUpload } from "../upload/uploads";
@@ -786,6 +785,34 @@ const make = Effect.fnUntraced(function* () {
           ),
         );
         if (current._tag === "Failure") return yield* refuse(current.failure);
+        /*
+         * **This target's text for the goal agent, as it stands now** (goal-loop slice 3):
+         * its edit, or bit's — so an edit saved a second ago is in this opening, on a goal
+         * that is already running too. Read here, inside the permit and outside any
+         * transaction; rendered when the opening is sent.
+         */
+        const texts = yield* Effect.result(
+          stores.open(input.targetId).pipe(
+            Effect.flatMap((store) =>
+              Effect.all({
+                opening: definitionText(
+                  store,
+                  input.targetId,
+                  GOAL_AGENT_DEFINITION_ID,
+                  "opening",
+                ),
+                resume: definitionText(
+                  store,
+                  input.targetId,
+                  GOAL_AGENT_DEFINITION_ID,
+                  "resume",
+                ),
+              }),
+            ),
+            Effect.scoped,
+          ),
+        );
+        if (texts._tag === "Failure") return yield* refuse(texts.failure);
         const recorded = current.success ?? priorSession;
         const reopen =
           recorded === undefined
@@ -891,20 +918,21 @@ const make = Effect.fnUntraced(function* () {
           // The message's files, stored by the spine in the checked directory (A6 F9).
           ...(input.uploads === undefined ? {} : { uploads: input.uploads }),
           /*
-           * Three situations and two assemblers, which is the split S3.1 argues for: a
-           * session this process created gets the whole preamble, and one it **resumed**
-           * gets three lines about the new authority above the operator's words, because
-           * the preamble is already in the conversation the agent is reading.
+           * Three situations and two texts, which is the split S3.1 argues for: a session
+           * this process created gets the goal agent's opening, and one it **resumed** gets
+           * the resume text about the new authority above the operator's words, because the
+           * opening is already in the conversation the agent is reading. Both in bit's tag,
+           * the operator's words after it (`@bit/prompts`).
            */
           openingPrompt: () =>
             resume === undefined
-              ? assembleGoalOpeningPrompt({
+              ? goalOpeningMessage(texts.success.opening, {
                   goalId: input.goalId,
                   targetName,
                   objective: goal.title,
                   message: input.text,
                 })
-              : assembleGoalResumePrompt({ message: input.text }),
+              : goalResumeMessage(texts.success.resume, input.text),
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,

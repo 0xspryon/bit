@@ -1,0 +1,133 @@
+/**
+ * bit's built-in templates produce what the old builders produced, apart from the tag.
+ *
+ * The golden files under `testdata/golden/` were written by the builders this package
+ * replaced (`import/importerPrompt.ts`, `plan/goalPrompt.ts`, `plan/roundPrompt.ts`, and
+ * `run/supervisor.ts`'s worker task), for the inputs in `testdata/goldenInputs.ts`, while
+ * those builders still existed. Every message here is rendered from bit's built-in text for
+ * the same input, the tag taken off, and compared byte for byte.
+ *
+ * The one deliberate difference is the worker's: the brief adds the data rule after the
+ * scope. Its golden file holds today's task with that one paragraph added, and
+ * `worker-today.*.txt` holds today's task unchanged, so the test can say exactly what moved.
+ */
+import { describe, expect, test } from "bun:test";
+
+import {
+  WORKER_DATA_RULE,
+  builtInBrief,
+  builtInDefinition,
+  goalOpeningMessage,
+  goalResumeMessage,
+  importerFollowUpMessage,
+  importerOpeningMessage,
+  importerResumeMessage,
+  momentOf,
+  roundMessage,
+  splitBitMessage,
+  steerMessage,
+  untagged,
+  workerAttemptMessage,
+  type DefinitionSpec,
+} from "./index";
+import {
+  GOAL_OPENING,
+  IMPORTER_OPENINGS,
+  OPERATOR_MESSAGE,
+  ROUNDS,
+  WORKERS,
+} from "./testdata/goldenInputs";
+
+const golden = (name: string): Promise<string> =>
+  Bun.file(`${import.meta.dir}/testdata/golden/${name}.txt`).text();
+
+const builtIn = (id: string, moment: "opening" | "followUp" | "resume") => {
+  const definition = builtInDefinition(id) as DefinitionSpec;
+  const spec = momentOf(definition, moment);
+  if (spec === undefined) throw new Error(`${id}.${moment}`);
+  return spec.builtIn;
+};
+
+describe("bit's built-in text renders what the old builders did", () => {
+  for (const [name, input] of Object.entries(IMPORTER_OPENINGS)) {
+    test(`the importer's opening: ${name}`, async () => {
+      const sent = importerOpeningMessage(
+        builtIn("importer", "opening"),
+        input,
+      );
+      expect(splitBitMessage(sent)?.kind).toBe("importer.opening");
+      expect(untagged(sent)).toBe(await golden(`importer-opening.${name}`));
+    });
+  }
+
+  test("the importer's resume", async () => {
+    const sent = importerResumeMessage(
+      builtIn("importer", "resume"),
+      OPERATOR_MESSAGE,
+    );
+    expect(splitBitMessage(sent)?.operatorText).toBe(OPERATOR_MESSAGE);
+    expect(untagged(sent)).toBe(await golden("importer-resume"));
+  });
+
+  test("the importer's follow-up is the operator's words, bare and untagged", async () => {
+    const sent = importerFollowUpMessage(
+      builtIn("importer", "followUp"),
+      OPERATOR_MESSAGE,
+    );
+    expect(sent).toBe(await golden("importer-follow-up"));
+    expect(splitBitMessage(sent)).toBeUndefined();
+  });
+
+  test("the goal agent's opening and resume", async () => {
+    const opening = goalOpeningMessage(
+      builtIn("goal-agent", "opening"),
+      GOAL_OPENING,
+    );
+    expect(untagged(opening)).toBe(await golden("goal-opening"));
+    expect(splitBitMessage(opening)?.operatorText).toBe(GOAL_OPENING.message);
+    const resume = goalResumeMessage(
+      builtIn("goal-agent", "resume"),
+      OPERATOR_MESSAGE,
+    );
+    expect(untagged(resume)).toBe(await golden("goal-resume"));
+  });
+
+  for (const [name, input] of Object.entries(ROUNDS)) {
+    test(`a planner round: ${name}`, async () => {
+      const sent = roundMessage(
+        {
+          opening: builtIn("main-agent", "opening"),
+          brief: builtInBrief("planner-round")?.builtIn ?? [],
+        },
+        input,
+      );
+      expect(untagged(sent.prompt)).toBe(await golden(`round.${name}`));
+      expect(sent.promptChars).toBe(sent.prompt.length);
+      expect(sent.briefingChars).toBe(input.briefing.length);
+      expect(splitBitMessage(sent.prompt)).toEqual({
+        kind: "planner-round",
+        framing: untagged(sent.prompt),
+        operatorText: undefined,
+      });
+    });
+  }
+
+  test("a steer", async () => {
+    expect(untagged(steerMessage("do X\nthen Y"))).toBe(await golden("steer"));
+  });
+
+  for (const [name, input] of Object.entries(WORKERS)) {
+    test(`a worker's attempt brief: ${name}, today's task plus the data rule`, async () => {
+      const sent = workerAttemptMessage(
+        builtInBrief("worker-attempt")?.builtIn ?? [],
+        input,
+      );
+      expect(untagged(sent)).toBe(await golden(`worker.${name}`));
+      expect(untagged(sent).replace(`${WORKER_DATA_RULE}\n\n`, "")).toBe(
+        await golden(`worker-today.${name}`),
+      );
+      // The question is still the last thing said.
+      expect(untagged(sent).endsWith(input.question)).toBe(true);
+    });
+  }
+});

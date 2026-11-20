@@ -13,6 +13,8 @@
  *   once, under the effect the label gave it.
  * - **Every item spells out its reach**, from the one renderer, so nothing is bare text.
  *
+ * (Moved from `apps/server/src/scope/scopePrompt.test.ts` with the renderer, slice 3.)
+ *
  * The two *wiring* properties — that a planner round and a worker attempt both receive it,
  * that the briefing's bytes are unchanged, and that `roundPromptOverhead` accounts for it
  * — are asserted in `plan/roundPrompt`'s own suite and in `plan/planSupervisor.test.ts`,
@@ -31,7 +33,7 @@ import {
   renderScopeBlock,
   scopeListsOf,
   type ScopeForPrompt,
-} from "./scopePrompt";
+} from "./scope";
 
 let nextEntry = 0;
 

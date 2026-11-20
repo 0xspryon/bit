@@ -217,6 +217,11 @@ export const AgentSessionView = Schema.Struct({
   resumable: Schema.Boolean,
   /** The row's group on this page: `needs_you`, `running`, `idle`, or `day:<YYYY-MM-DD>`. */
   group: Schema.String,
+  /**
+   * The agent definition the session runs as, by its label — "Importer", "Goal agent",
+   * "Planner main agent", "Worker" — from this target's definitions (goal-loop slice 3).
+   */
+  definition: Schema.String,
 });
 export type AgentSessionView = typeof AgentSessionView.Type;
 

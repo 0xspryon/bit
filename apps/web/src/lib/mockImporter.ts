@@ -3,7 +3,8 @@
  *
  * `mock.ts`'s pattern: what has no server behind it yet. There is no importer endpoint, no
  * session list and no feed for one, so every session below is declared, and the state
- * picker (`ScenarioBar`) loads them. Nothing outside the prototype may import this file.
+ * picker (`ScenarioBar`) loads them. Nothing outside the prototype may
+ * import this file.
  *
  * The content is deliberately a real-looking import — a program page read, entries written
  * in and out, assets recorded, an operator correcting it — because the point of building
@@ -40,6 +41,7 @@ import {
   type LiveItem,
   type ScopeImportTool,
 } from "@bit/contracts";
+import { IMPORTER_DEFINITION_ID, roleSpec } from "@bit/prompts";
 
 import { operatorTurn } from "./chat";
 import { NO_HISTORY } from "./conversationChat";
@@ -755,16 +757,16 @@ export const mockImporterModel = (): ImporterModelView => ({
 });
 
 /**
- * The agent registry the composer's chip lists while there is no server to ask: the
- * server's own one entry (`apps/server/src/agent/registry.ts`), as `GET /agents` answers.
+ * The agents the composer's chip lists while there is no server to ask: a target with no
+ * definitions of its own has bit's importer and nothing else, as `GET /targets/:id/agents`
+ * answers. Its label and what it writes come from the importer's role (`@bit/prompts`).
  */
 export const mockAgents = (): AgentsView => ({
   agents: [
     {
-      id: "importer",
-      label: "Importer",
-      writes:
-        "Scope entries and the hosts they name, from the program pages you give it",
+      id: IMPORTER_DEFINITION_ID,
+      label: roleSpec("importer").label,
+      writes: roleSpec("importer").writes,
     },
   ],
   defaultAgentId: "importer",

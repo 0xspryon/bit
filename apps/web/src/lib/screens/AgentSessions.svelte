@@ -292,9 +292,13 @@
           >{:else}{part.text}{/if}{/each}</span
     >
   </span>
-  <span class="agent">
+  <!-- The agent definition the session runs as (goal-loop slice 3), by its label; the
+       kind's own name (the Agent filter's words) is its title. -->
+  <span class="agent" title={AGENT_SESSION_AGENT_LABEL[session.kind]}>
     <span class="agent-glyph"><AgentGlyph width="13" height="13" /></span>
-    {AGENT_SESSION_AGENT_LABEL[session.kind]}
+    {session.definition === ""
+      ? AGENT_SESSION_AGENT_LABEL[session.kind]
+      : session.definition}
   </span>
   <span class="model mono" title={session.model ?? "model not recorded"}
     >{session.model === null

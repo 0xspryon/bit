@@ -318,12 +318,14 @@ describe("a fresh database", () => {
     );
     expect(outcome.journal).toHaveLength(Object.keys(MIGRATIONS).length);
     expect(outcome.tables).toEqual([
+      "agent_definition_edits",
       "asset_discoveries",
       "asset_imports",
       "asset_scope_labels",
       "assets",
       "attempt_recoveries",
       "attempts",
+      "brief_edits",
       "command_receipts",
       "effect_sql_migrations",
       "events",
@@ -382,6 +384,13 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
     const ids = Object.keys(MIGRATIONS);
     expect(ids.indexOf("0005_goal_loop_goals")).toBe(
       ids.indexOf("0004_import_session_process_gone") + 1,
+    );
+  });
+
+  test("goal-loop's 0005, prompt edits, follows it as 0006, in port order", () => {
+    const ids = Object.keys(MIGRATIONS);
+    expect(ids.indexOf("0006_prompt_edits")).toBe(
+      ids.indexOf("0005_goal_loop_goals") + 1,
     );
   });
 
@@ -446,8 +455,12 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
         };
       }),
     );
-    // Only this entry: main's own 0004 was already applied, and is not re-run.
-    expect(read.applied).toEqual([[5, "goal_loop_goals"]]);
+    // This entry and the ones after it: main's own 0004 was already applied, and is not
+    // re-run.
+    expect(read.applied).toEqual([
+      [5, "goal_loop_goals"],
+      [6, "prompt_edits"],
+    ]);
     expect(read.goals).toEqual([
       {
         id: "g-gone",

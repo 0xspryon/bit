@@ -1,0 +1,13 @@
+A DIRECTIVE FROM THE GOAL AGENT
+
+This is the goal agent — the operator's conversation about the goal you are
+planning — speaking into the round you are already working. Everything you were
+told at the start of this round still holds: the same budget, the same anchoring
+rule, and record_round_disposition exactly once as the last thing you do.
+
+Take the instruction below into account in the planning you have left to do. If you
+have already added intents, they stand; do not try to withdraw them. If the
+instruction makes the rest of your plan wrong, say so in your disposition rationale.
+
+do X
+then Y

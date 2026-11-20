@@ -40,6 +40,17 @@ import {
 
 import { AgentsView } from "./agents";
 import {
+  AgentDefinitionDetail,
+  AgentDefinitionDraft,
+  BriefDetail,
+  BriefDraft,
+  PromptConflict,
+  PromptInvalid,
+  PromptNotFound,
+  PromptResetDraft,
+  PromptsIndexView,
+} from "./prompts";
+import {
   ConversationModelDraft,
   ConversationModelRefused,
   ConversationModelSwitched,
@@ -129,7 +140,8 @@ export const HARNESSES_PATH = apiPath("harnesses");
 /** Which model the scope importer will run on, resolved against the live catalogue. */
 export const IMPORTER_MODEL_PATH = apiPath("importer-model");
 /** The agents a conversation can run as: the registry, as a chip lists it. */
-export const AGENTS_PATH = apiPath("agents");
+export const agentsPath = (targetId: string) =>
+  apiPath(`targets/${encodeURIComponent(targetId)}/agents`);
 
 /* ── Session ─────────────────────────────────────────────────────────────────── */
 
@@ -1929,15 +1941,18 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       error: [ImporterModelUnavailable],
     }),
     /**
-     * The agents a conversation can run as, for the agent chip.
+     * The agents a conversation can run as, for the agent chip: **this target's**
+     * definitions for the role the importer's conversation admits (goal-loop slice 3).
      *
      * A request rather than a list in the browser bundle, for `importerModel`'s reason: the
      * registry is the server's, and a list compiled into the screen would go on offering an
      * agent after the server stopped defining it. Each entry is its label and what it can
      * write; its prompt and its grant stay on the server, which applies them.
      */
-    HttpApiEndpoint.get("agents", "/agents", {
+    HttpApiEndpoint.get("agents", "/targets/:targetId/agents", {
+      params: { targetId: Schema.String },
       success: AgentsView,
+      error: [TargetNotFound, TargetUnavailable],
     }),
     HttpApiEndpoint.get("folders", "/folders", {
       query: { path: Schema.optional(Schema.String) },
@@ -2186,6 +2201,110 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           GoalSettingsInvalid,
           GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Target settings › Agents and › Briefs (A10 T2, T2b): every definition and brief this
+     * target can edit, with where each one's text comes from. Read-only.
+     */
+    HttpApiEndpoint.get("prompts", "/targets/:targetId/prompts", {
+      params: { targetId: Schema.String },
+      success: PromptsIndexView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /** One agent definition, as its editor reads it (A10 T3). */
+    HttpApiEndpoint.get(
+      "agentDefinition",
+      "/targets/:targetId/prompts/definitions/:definitionId",
+      {
+        params: { targetId: Schema.String, definitionId: Schema.String },
+        success: AgentDefinitionDetail,
+        error: [PromptNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Saves this target's text for one definition over the version the editor started from.
+     * Anything the checks flag refuses the save (`PromptInvalid`, A10 T7); a save over a later
+     * version is `PromptConflict`. The next message bit sends uses it, in running goals too.
+     */
+    HttpApiEndpoint.put(
+      "saveAgentDefinition",
+      "/targets/:targetId/prompts/definitions/:definitionId",
+      {
+        params: { targetId: Schema.String, definitionId: Schema.String },
+        payload: AgentDefinitionDraft,
+        success: AgentDefinitionDetail,
+        error: [
+          PromptInvalid,
+          PromptConflict,
+          PromptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Reset to built-in, or Use bit's new text: overwrites this target's edit with bit's
+     * text. No version is kept. Guarded by the version like a save.
+     */
+    HttpApiEndpoint.post(
+      "resetAgentDefinition",
+      "/targets/:targetId/prompts/definitions/:definitionId/reset",
+      {
+        params: { targetId: Schema.String, definitionId: Schema.String },
+        payload: PromptResetDraft,
+        success: AgentDefinitionDetail,
+        error: [
+          PromptConflict,
+          PromptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** One handoff brief, as its editor reads it (A10 T4). */
+    HttpApiEndpoint.get("brief", "/targets/:targetId/prompts/briefs/:briefId", {
+      // A string, not the literal set: an id bit does not send yet is a typed 404
+      // (`PromptNotFound`), not a decode failure.
+      params: { targetId: Schema.String, briefId: Schema.String },
+      success: BriefDetail,
+      error: [PromptNotFound, TargetNotFound, TargetUnavailable],
+    }),
+    /** Saves this target's text for one brief. See `saveAgentDefinition`. */
+    HttpApiEndpoint.put(
+      "saveBrief",
+      "/targets/:targetId/prompts/briefs/:briefId",
+      {
+        // A string, not the literal set: an id bit does not send yet is a typed 404
+        // (`PromptNotFound`), not a decode failure.
+        params: { targetId: Schema.String, briefId: Schema.String },
+        payload: BriefDraft,
+        success: BriefDetail,
+        error: [
+          PromptInvalid,
+          PromptConflict,
+          PromptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Overwrites this target's edit of one brief with bit's text. */
+    HttpApiEndpoint.post(
+      "resetBrief",
+      "/targets/:targetId/prompts/briefs/:briefId/reset",
+      {
+        // A string, not the literal set: an id bit does not send yet is a typed 404
+        // (`PromptNotFound`), not a decode failure.
+        params: { targetId: Schema.String, briefId: Schema.String },
+        payload: PromptResetDraft,
+        success: BriefDetail,
+        error: [
+          PromptConflict,
+          PromptNotFound,
           TargetNotFound,
           TargetUnavailable,
         ],

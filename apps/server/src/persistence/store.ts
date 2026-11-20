@@ -96,6 +96,7 @@ import {
   makeGoalSettingsOperations,
   type GoalSettingsOperations,
 } from "./goalSettingsStore";
+import { makePromptOperations, type PromptOperations } from "./promptStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -2222,6 +2223,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const settingsOperations = yield* makeGoalSettingsOperations({
     appendEvent,
   });
+  /** This target's edits of bit's definitions and briefs (`promptStore.ts`). */
+  const promptOperations = yield* makePromptOperations();
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -8929,6 +8932,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   return ObservationStore.of({
     ...goalSettingsOperations,
+    ...promptOperations,
     counts,
     recentRecoveries,
     seedAttempt,
@@ -9074,844 +9078,866 @@ export const decideRecovery = (
 
 export class ObservationStore extends Context.Service<
   ObservationStore,
-  Omit<GoalSettingsOperations, "resolveForNewGoal"> & {
-    /** How much this file holds. One read-only statement, no transaction. */
-    readonly counts: () => Effect.Effect<
-      StoredCounts,
-      DatabaseError | StoredRowError
-    >;
-    readonly seedAttempt: (
-      input: SeedInput,
-    ) => Effect.Effect<AttemptAuthority, DatabaseError | StoredRowError>;
-    readonly recordAsset: (
-      caller: CallerContext,
-      input: RecordAssetInput,
-    ) => Effect.Effect<
-      RecordAssetResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Records one asset the scope importer read off a program page, under the operator's
-     * own authority and with no intent or attempt in sight (D14).
-     *
-     * Same asset identity as {@link recordAsset} and a provenance row in `asset_imports`
-     * instead of `asset_discoveries`. `conflict` is the reused `operationId`, `invalid` is
-     * an identity refusal; see the implementation for why it queues no enrichment.
-     */
-    readonly importAsset: (
-      caller: HostContext,
-      input: ImportAssetInput,
-    ) => Effect.Effect<
-      ImportAssetResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly addIntent: (
-      host: HostContext,
-      input: AddIntentInput,
-    ) => Effect.Effect<
-      AddIntentResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * The same write under a planner round's own authority, with the three refusals only
-     * a round can earn. Wraps {@link addIntent}'s transaction body; see the
-     * implementation.
-     */
-    readonly addRoundIntent: (
-      caller: CallerContext,
-      input: AddIntentInput,
-    ) => Effect.Effect<
-      AddIntentResult & {
-        /** The round's budget, from its row. */
-        readonly budget: number;
-        /** How many intents it has now added, this one included. */
-        readonly intentsAdded: number;
-      },
-      MutationError | RoundIntentRefused | DatabaseError | StoredRowError
-    >;
-    /**
-     * Creates a goal, receipt-keyed like {@link addIntent}. See the implementation for
-     * the refusals.
-     */
-    readonly openGoal: (
-      host: HostContext,
-      input: OpenGoalInput,
-    ) => Effect.Effect<
-      OpenGoalResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Ends a goal once, recording who and why. Records state only: it interrupts nothing.
-     */
-    readonly endGoal: (
-      host: HostContext,
-      input: EndGoalInput,
-    ) => Effect.Effect<
-      EndGoalResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Pauses a running goal or resumes a paused one. Paused: no new planner rounds, no new
-     * attempts. Idempotent; an ended goal is refused. See the implementation.
-     */
-    readonly setGoalPaused: (
-      host: HostContext,
-      goalId: string,
-      paused: boolean,
-    ) => Effect.Effect<
-      { readonly changed: boolean },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /** Every goal in this file with its counts, newest first. Read-only. */
-    readonly goals: () => Effect.Effect<
-      readonly StoredGoal[],
-      DatabaseError | StoredRowError
-    >;
-    readonly loadGoal: (
-      goalId: string,
-    ) => Effect.Effect<StoredGoal | undefined, DatabaseError | StoredRowError>;
-    /**
-     * Takes an open intent for one attempt in a single statement, or refuses naming why.
-     * The refusal names the attempt already holding it. See the implementation.
-     */
-    readonly claimIntent: (
-      host: HostContext,
-      intentId: string,
-      attemptId: string,
-    ) => Effect.Effect<
-      ClaimResult,
-      ClaimRefused | DatabaseError | StoredRowError
-    >;
-    /**
-     * Gives a claimed intent back for a run that never settled an attempt. `heldBy`
-     * restricts it to a claim that attempt still holds.
-     */
-    readonly releaseIntent: (
-      intentId: string,
-      settledStatus: string,
-      heldBy?: string,
-    ) => Effect.Effect<void, DatabaseError | StoredRowError>;
-    /** Every intent under a goal, oldest first, with anchors and attempt counts. Read-only. */
-    readonly intentsForGoal: (
-      goalId: string,
-    ) => Effect.Effect<readonly StoredIntent[], DatabaseError | StoredRowError>;
-    /** One intent by id, or `undefined`. */
-    readonly intent: (
-      intentId: string,
-    ) => Effect.Effect<
-      StoredIntent | undefined,
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * Drops an open intent once, as the operator, recording why. Refuses a claimed or
-     * answered one.
-     */
-    readonly abandonIntent: (
-      host: HostContext,
-      input: AbandonIntentInput,
-    ) => Effect.Effect<
-      AbandonIntentResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Startup only: gives back claims held by an attempt that does not exist or is not
-     * running, as `open`, with an `intent.released` event each. See the implementation for
-     * why it may not run while starts are in flight.
-     */
-    readonly releaseOrphanedClaims: () => Effect.Effect<
-      readonly ReleasedClaim[],
-      DatabaseError | StoredRowError
-    >;
-    readonly eventsAfter: (
-      after?: number,
-      limit?: number,
-    ) => Effect.Effect<
-      readonly RecordedEvent[],
-      DatabaseError | StoredRowError
-    >;
-    readonly pendingRequests: () => Effect.Effect<
-      readonly OutboxEntry[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * The continuation requests the restart dispatcher reads (S7): the `pending` ones to
-     * send, the `in_flight` ones a dead process left a lease on, and — with `since` — the
-     * ones the chain cap counts. `cancelled` rows are excluded unless asked for.
-     */
-    readonly continuationRequests: (filter?: {
-      readonly status?: "pending" | "in_flight" | undefined;
-      readonly since?: number | undefined;
-      readonly includeCancelled?: boolean | undefined;
-    }) => Effect.Effect<readonly OutboxEntry[], DatabaseError | StoredRowError>;
-    /**
-     * Records that a continuation is owed and queues it, in one transaction: the
-     * `agent.continuation.requested` event and the `agent.continue` outbox row it explains.
-     */
-    readonly enqueueContinuation: (input: {
-      readonly targetId: string;
-      readonly subjectId: string;
-      readonly payload: Record<string, unknown>;
-    }) => Effect.Effect<
-      {
+  Omit<GoalSettingsOperations, "resolveForNewGoal"> &
+    PromptOperations & {
+      /** How much this file holds. One read-only statement, no transaction. */
+      readonly counts: () => Effect.Effect<
+        StoredCounts,
+        DatabaseError | StoredRowError
+      >;
+      readonly seedAttempt: (
+        input: SeedInput,
+      ) => Effect.Effect<AttemptAuthority, DatabaseError | StoredRowError>;
+      readonly recordAsset: (
+        caller: CallerContext,
+        input: RecordAssetInput,
+      ) => Effect.Effect<
+        RecordAssetResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Records one asset the scope importer read off a program page, under the operator's
+       * own authority and with no intent or attempt in sight (D14).
+       *
+       * Same asset identity as {@link recordAsset} and a provenance row in `asset_imports`
+       * instead of `asset_discoveries`. `conflict` is the reused `operationId`, `invalid` is
+       * an identity refusal; see the implementation for why it queues no enrichment.
+       */
+      readonly importAsset: (
+        caller: HostContext,
+        input: ImportAssetInput,
+      ) => Effect.Effect<
+        ImportAssetResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly addIntent: (
+        host: HostContext,
+        input: AddIntentInput,
+      ) => Effect.Effect<
+        AddIntentResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * The same write under a planner round's own authority, with the three refusals only
+       * a round can earn. Wraps {@link addIntent}'s transaction body; see the
+       * implementation.
+       */
+      readonly addRoundIntent: (
+        caller: CallerContext,
+        input: AddIntentInput,
+      ) => Effect.Effect<
+        AddIntentResult & {
+          /** The round's budget, from its row. */
+          readonly budget: number;
+          /** How many intents it has now added, this one included. */
+          readonly intentsAdded: number;
+        },
+        MutationError | RoundIntentRefused | DatabaseError | StoredRowError
+      >;
+      /**
+       * Creates a goal, receipt-keyed like {@link addIntent}. See the implementation for
+       * the refusals.
+       */
+      readonly openGoal: (
+        host: HostContext,
+        input: OpenGoalInput,
+      ) => Effect.Effect<
+        OpenGoalResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Ends a goal once, recording who and why. Records state only: it interrupts nothing.
+       */
+      readonly endGoal: (
+        host: HostContext,
+        input: EndGoalInput,
+      ) => Effect.Effect<
+        EndGoalResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Pauses a running goal or resumes a paused one. Paused: no new planner rounds, no new
+       * attempts. Idempotent; an ended goal is refused. See the implementation.
+       */
+      readonly setGoalPaused: (
+        host: HostContext,
+        goalId: string,
+        paused: boolean,
+      ) => Effect.Effect<
+        { readonly changed: boolean },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** Every goal in this file with its counts, newest first. Read-only. */
+      readonly goals: () => Effect.Effect<
+        readonly StoredGoal[],
+        DatabaseError | StoredRowError
+      >;
+      readonly loadGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        StoredGoal | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Takes an open intent for one attempt in a single statement, or refuses naming why.
+       * The refusal names the attempt already holding it. See the implementation.
+       */
+      readonly claimIntent: (
+        host: HostContext,
+        intentId: string,
+        attemptId: string,
+      ) => Effect.Effect<
+        ClaimResult,
+        ClaimRefused | DatabaseError | StoredRowError
+      >;
+      /**
+       * Gives a claimed intent back for a run that never settled an attempt. `heldBy`
+       * restricts it to a claim that attempt still holds.
+       */
+      readonly releaseIntent: (
+        intentId: string,
+        settledStatus: string,
+        heldBy?: string,
+      ) => Effect.Effect<void, DatabaseError | StoredRowError>;
+      /** Every intent under a goal, oldest first, with anchors and attempt counts. Read-only. */
+      readonly intentsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly StoredIntent[],
+        DatabaseError | StoredRowError
+      >;
+      /** One intent by id, or `undefined`. */
+      readonly intent: (
+        intentId: string,
+      ) => Effect.Effect<
+        StoredIntent | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Drops an open intent once, as the operator, recording why. Refuses a claimed or
+       * answered one.
+       */
+      readonly abandonIntent: (
+        host: HostContext,
+        input: AbandonIntentInput,
+      ) => Effect.Effect<
+        AbandonIntentResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Startup only: gives back claims held by an attempt that does not exist or is not
+       * running, as `open`, with an `intent.released` event each. See the implementation for
+       * why it may not run while starts are in flight.
+       */
+      readonly releaseOrphanedClaims: () => Effect.Effect<
+        readonly ReleasedClaim[],
+        DatabaseError | StoredRowError
+      >;
+      readonly eventsAfter: (
+        after?: number,
+        limit?: number,
+      ) => Effect.Effect<
+        readonly RecordedEvent[],
+        DatabaseError | StoredRowError
+      >;
+      readonly pendingRequests: () => Effect.Effect<
+        readonly OutboxEntry[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The continuation requests the restart dispatcher reads (S7): the `pending` ones to
+       * send, the `in_flight` ones a dead process left a lease on, and — with `since` — the
+       * ones the chain cap counts. `cancelled` rows are excluded unless asked for.
+       */
+      readonly continuationRequests: (filter?: {
+        readonly status?: "pending" | "in_flight" | undefined;
+        readonly since?: number | undefined;
+        readonly includeCancelled?: boolean | undefined;
+      }) => Effect.Effect<
+        readonly OutboxEntry[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Records that a continuation is owed and queues it, in one transaction: the
+       * `agent.continuation.requested` event and the `agent.continue` outbox row it explains.
+       */
+      readonly enqueueContinuation: (input: {
+        readonly targetId: string;
+        readonly subjectId: string;
+        readonly payload: Record<string, unknown>;
+      }) => Effect.Effect<
+        {
+          readonly outboxId: string;
+          readonly sequence: number;
+          readonly eventId: string;
+          readonly requestedAt: number;
+        },
+        DatabaseError | StoredRowError
+      >;
+      /** Takes a lease on one continuation request, or answers `false`. */
+      readonly claimContinuation: (input: {
         readonly outboxId: string;
-        readonly sequence: number;
-        readonly eventId: string;
-        readonly requestedAt: number;
-      },
-      DatabaseError | StoredRowError
-    >;
-    /** Takes a lease on one continuation request, or answers `false`. */
-    readonly claimContinuation: (input: {
-      readonly outboxId: string;
-      readonly leaseOwner: string;
-      readonly leaseFor: number;
-    }) => Effect.Effect<boolean, DatabaseError>;
-    /** Records what became of one continuation request. Guarded to `in_flight`. */
-    readonly settleContinuation: (input: {
-      readonly outboxId: string;
-      readonly status: "succeeded" | "failed" | "cancelled";
-      readonly detail?: string | undefined;
-    }) => Effect.Effect<boolean, DatabaseError>;
-    readonly anchorsForIntent: (
-      intentId: string,
-    ) => Effect.Effect<readonly string[], DatabaseError | StoredRowError>;
-    readonly assets: () => Effect.Effect<
-      readonly StoredAsset[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * Every asset with its effective scope state: the D5 ladder, in one read.
-     *
-     * The only read that answers "is this in scope", and no caller should assemble the
-     * ladder from the parts. A second implementation of it is the anti-goal about two
-     * code paths that can disagree.
-     */
-    readonly assetsWithScope: (targetId: string) => Effect.Effect<
-      readonly {
-        readonly asset: StoredAssetWithProvenance;
-        readonly scope: ScopeState;
-      }[],
-      DatabaseError | StoredRowError
-    >;
-    /** One target's entries and both label sets, for the prompt block and the view. */
-    readonly targetScope: (targetId: string) => Effect.Effect<
-      {
-        readonly entries: readonly ScopeEntry[];
-        readonly hostLabels: readonly HostScopeLabel[];
-        /**
-         * Each asset label with the identity and host of the asset it sits on.
-         *
-         * The prompt block names a labelled asset by its identity, and the join that
-         * bounds this read to one target already carries both, so neither needs a second
-         * read and neither can disagree with the row.
-         */
-        readonly assetLabels: readonly {
-          readonly label: AssetScopeLabel;
-          readonly identity: string;
+        readonly leaseOwner: string;
+        readonly leaseFor: number;
+      }) => Effect.Effect<boolean, DatabaseError>;
+      /** Records what became of one continuation request. Guarded to `in_flight`. */
+      readonly settleContinuation: (input: {
+        readonly outboxId: string;
+        readonly status: "succeeded" | "failed" | "cancelled";
+        readonly detail?: string | undefined;
+      }) => Effect.Effect<boolean, DatabaseError>;
+      readonly anchorsForIntent: (
+        intentId: string,
+      ) => Effect.Effect<readonly string[], DatabaseError | StoredRowError>;
+      readonly assets: () => Effect.Effect<
+        readonly StoredAsset[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Every asset with its effective scope state: the D5 ladder, in one read.
+       *
+       * The only read that answers "is this in scope", and no caller should assemble the
+       * ladder from the parts. A second implementation of it is the anti-goal about two
+       * code paths that can disagree.
+       */
+      readonly assetsWithScope: (targetId: string) => Effect.Effect<
+        readonly {
+          readonly asset: StoredAssetWithProvenance;
+          readonly scope: ScopeState;
+        }[],
+        DatabaseError | StoredRowError
+      >;
+      /** One target's entries and both label sets, for the prompt block and the view. */
+      readonly targetScope: (targetId: string) => Effect.Effect<
+        {
+          readonly entries: readonly ScopeEntry[];
+          readonly hostLabels: readonly HostScopeLabel[];
+          /**
+           * Each asset label with the identity and host of the asset it sits on.
+           *
+           * The prompt block names a labelled asset by its identity, and the join that
+           * bounds this read to one target already carries both, so neither needs a second
+           * read and neither can disagree with the row.
+           */
+          readonly assetLabels: readonly {
+            readonly label: AssetScopeLabel;
+            readonly identity: string;
+            readonly host: string;
+          }[];
+        },
+        DatabaseError | StoredRowError
+      >;
+      /** One host's or address's effective state, where there is no asset row for it. */
+      readonly scopeStateOfHost: (
+        targetId: string,
+        host: string,
+      ) => Effect.Effect<ScopeState, DatabaseError | StoredRowError>;
+      /**
+       * Adds one entry, idempotently, or refuses it.
+       *
+       * `invalid` is a normalisation refusal and `conflict` is D2's direct contradiction.
+       * An entry that already exists returns `created: false` and writes nothing.
+       */
+      readonly addScopeEntry: (
+        caller: HostContext,
+        input: {
+          readonly effect: ScopeEffect;
+          readonly kind: ScopeKind;
+          readonly value: string;
+          readonly source: ScopeEntrySource;
+          readonly note?: string | null;
+        },
+      ) => Effect.Effect<
+        { readonly entry: ScopeEntry; readonly created: boolean },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly removeScopeEntry: (
+        caller: HostContext,
+        entryId: string,
+      ) => Effect.Effect<
+        ScopeEntry,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** Sets or replaces one host's label. Covers every asset on it, now and later. */
+      readonly setHostScopeLabel: (
+        caller: HostContext,
+        input: {
           readonly host: string;
-        }[];
-      },
-      DatabaseError | StoredRowError
-    >;
-    /** One host's or address's effective state, where there is no asset row for it. */
-    readonly scopeStateOfHost: (
-      targetId: string,
-      host: string,
-    ) => Effect.Effect<ScopeState, DatabaseError | StoredRowError>;
-    /**
-     * Adds one entry, idempotently, or refuses it.
-     *
-     * `invalid` is a normalisation refusal and `conflict` is D2's direct contradiction.
-     * An entry that already exists returns `created: false` and writes nothing.
-     */
-    readonly addScopeEntry: (
-      caller: HostContext,
-      input: {
-        readonly effect: ScopeEffect;
-        readonly kind: ScopeKind;
-        readonly value: string;
-        readonly source: ScopeEntrySource;
-        readonly note?: string | null;
-      },
-    ) => Effect.Effect<
-      { readonly entry: ScopeEntry; readonly created: boolean },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly removeScopeEntry: (
-      caller: HostContext,
-      entryId: string,
-    ) => Effect.Effect<
-      ScopeEntry,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /** Sets or replaces one host's label. Covers every asset on it, now and later. */
-    readonly setHostScopeLabel: (
-      caller: HostContext,
-      input: {
-        readonly host: string;
-        readonly state: ScopeLabelState;
-        readonly reason?: string | null;
-      },
-    ) => Effect.Effect<
-      HostScopeLabel,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly clearHostScopeLabel: (
-      caller: HostContext,
-      host: string,
-    ) => Effect.Effect<
-      { readonly host: string },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /** Sets or replaces one asset's label, which beats its host's. */
-    readonly setAssetScopeLabel: (
-      caller: HostContext,
-      input: {
-        readonly assetId: string;
-        readonly state: ScopeLabelState;
-        readonly reason?: string | null;
-      },
-    ) => Effect.Effect<
-      AssetScopeLabel,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly clearAssetScopeLabel: (
-      caller: HostContext,
-      assetId: string,
-    ) => Effect.Effect<
-      { readonly assetId: string },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly discoveriesOfAsset: (
-      assetId: string,
-    ) => Effect.Effect<
-      readonly StoredAssetDiscovery[],
-      DatabaseError | StoredRowError
-    >;
-    /** Every import of one asset: the other half of its provenance (D14). */
-    readonly importsOfAsset: (
-      assetId: string,
-    ) => Effect.Effect<
-      readonly StoredAssetImport[],
-      DatabaseError | StoredRowError
-    >;
-    readonly settleAttempt: (
-      attemptId: string,
-      status: AttemptTerminalStatus,
-    ) => Effect.Effect<AttemptSettlement, DatabaseError | StoredRowError>;
-    readonly bindSessionToAttempt: (
-      attemptId: string,
-      harnessSessionId: string,
-    ) => Effect.Effect<string, DatabaseError>;
-    readonly recordObservation: (
-      caller: CallerContext,
-      input: RecordObservationInput,
-    ) => Effect.Effect<
-      RecordObservationResult,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly recordRecovery: (
-      write: RecoveryWrite,
-    ) => Effect.Effect<RecoveryOutcome, DatabaseError | StoredRowError>;
-    readonly openReplacementAttempt: (
-      input: ReplacementInput,
-    ) => Effect.Effect<
-      AttemptAuthority,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    readonly observationsForIntent: (
-      intentId: string,
-    ) => Effect.Effect<readonly Observation[], DatabaseError | StoredRowError>;
-    readonly dimensionLinksForIntent: (
-      intentId: string,
-    ) => Effect.Effect<
-      readonly DimensionLink[],
-      DatabaseError | StoredRowError
-    >;
-    readonly dimensionsForIntent: (
-      intentId: string,
-    ) => Effect.Effect<
-      readonly StoredDimension[],
-      DatabaseError | StoredRowError
-    >;
-    readonly dimensionSchedulesForIntent: (
-      intentId: string,
-    ) => Effect.Effect<
-      readonly DimensionScheduleRow[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * The same four reads over every intent of one goal, for the goal briefing.
-     *
-     * Not the `*ForIntent` reads in a loop: `dimensionSchedulesForGoal` is what makes a
-     * dimension's state derivable across the goal rather than per intent, and
-     * `observationsForGoal` returns one ascending sequence rather than N groups. See the
-     * block comment above the statements.
-     */
-    readonly observationsForGoal: (
-      goalId: string,
-    ) => Effect.Effect<readonly Observation[], DatabaseError | StoredRowError>;
-    readonly dimensionLinksForGoal: (
-      goalId: string,
-    ) => Effect.Effect<
-      readonly DimensionLink[],
-      DatabaseError | StoredRowError
-    >;
-    readonly dimensionsForGoal: (
-      goalId: string,
-    ) => Effect.Effect<
-      readonly StoredDimension[],
-      DatabaseError | StoredRowError
-    >;
-    readonly dimensionSchedulesForGoal: (
-      goalId: string,
-    ) => Effect.Effect<
-      readonly DimensionScheduleRow[],
-      DatabaseError | StoredRowError
-    >;
-    readonly currentSequence: Effect.Effect<number, DatabaseError>;
-    /** The event log's own last-assigned sequence. Not {@link currentSequence}. */
-    readonly currentEventSequence: Effect.Effect<number, DatabaseError>;
-    readonly loadIntent: (
-      intentId: string,
-    ) => Effect.Effect<IntentRow | undefined, DatabaseError>;
-    readonly loadAttempt: (
-      attemptId: string,
-      targetId: string,
-    ) => Effect.Effect<AttemptRow | undefined, DatabaseError | StoredRowError>;
-    readonly unsettledAttempts: () => Effect.Effect<
-      readonly AttemptRow[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * Every attempt some later attempt already replaces (S7): the set a restart
-     * continuation must not open a second replacement for.
-     */
-    readonly replacedAttemptIds: () => Effect.Effect<
-      ReadonlySet<string>,
-      DatabaseError | StoredRowError
-    >;
-    readonly recoveriesForAttempt: (
-      attemptId: string,
-    ) => Effect.Effect<
-      readonly AttemptRecoveryRow[],
-      DatabaseError | StoredRowError
-    >;
-    readonly recentRecoveries: () => Effect.Effect<
-      readonly (typeof RecentRecoveryRow.Type)[],
-      DatabaseError | StoredRowError
-    >;
-    /** The harness session this **goal**'s rounds should be opened under. A hint. */
-    readonly plannerLineage: (
-      goalId: string,
-    ) => Effect.Effect<string | undefined, DatabaseError | StoredRowError>;
-    readonly recordPlannerLineage: (
-      goalId: string,
-      harnessSessionId: string,
-    ) => Effect.Effect<void, DatabaseError>;
-    /**
-     * What kind of authority this caller holds, checked against stored state.
-     *
-     * The public face of the three authority paths. A caller of one kind cannot be read
-     * as another: the answer is tagged like the question.
-     */
-    readonly callerAuthority: (
-      caller: CallerContext,
-    ) => Effect.Effect<
-      CallerAuthority,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Opens a planner round and returns the authority a credential must carry. Refuses a
-     * reused id, a second running round on the goal, and an ended goal. See the
-     * implementation.
-     */
-    readonly openRound: (
-      host: HostContext,
-      input: OpenRoundInput,
-    ) => Effect.Effect<
-      RoundAuthority,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /** One round by id, or `undefined`. Read-only. */
-    readonly loadRound: (
-      roundId: string,
-    ) => Effect.Effect<StoredRound | undefined, DatabaseError | StoredRowError>;
-    /**
-     * Rounds a process left `running`, for the startup sweep. Narrower than
-     * `unsettledAttempts`: see the implementation for why an `uncertain` round is final.
-     */
-    readonly roundsLeftRunning: () => Effect.Effect<
-      readonly StoredRound[],
-      DatabaseError | StoredRowError
-    >;
-    /** Points a round at the session the harness created, when it ignored ours. */
-    readonly bindSessionToRound: (
-      roundId: string,
-      harnessSessionId: string,
-    ) => Effect.Effect<string, DatabaseError>;
-    /**
-     * Records a round's terminal status. Guarded to `running`, like `settleAttempt`, and
-     * appends `plan.round.settled` only when the status really moved.
-     */
-    readonly settleRound: (
-      roundId: string,
-      status: RoundTerminalStatus,
-      settledBy: RoundSettler,
-    ) => Effect.Effect<RoundSettlement, DatabaseError | StoredRowError>;
-    /**
-     * Supersedes a round's write authority and returns its new fence. `undefined` when
-     * there is no such round.
-     */
-    readonly supersedeRound: (
-      roundId: string,
-    ) => Effect.Effect<number | undefined, DatabaseError>;
-    /**
-     * Records what a round concluded, under the round's own authority. Refuses a caller
-     * of any other kind, and a round that already concluded.
-     *
-     * `objective_met` also ends the goal `met`, `endedBy: "planner"`, in the same
-     * transaction. `goalEnded` says whether this call was the one that did it — false when
-     * the goal had already been ended, which is not an error. See the implementation.
-     */
-    readonly recordRoundDisposition: (
-      caller: CallerContext,
-      disposition: RoundDisposition,
-      /** Why, in the planner's own words. Stored as given; empty is accepted. */
-      rationale: string,
-    ) => Effect.Effect<
-      {
-        readonly roundId: string;
-        readonly disposition: RoundDisposition;
-        readonly rationale: string;
-        readonly goalEnded: boolean;
-        readonly budget: number;
-        readonly intentsAdded: number;
-      },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * Records that the goal agent steered one of its goal's rounds, carrying no directive.
-     *
-     * Receipt-keyed, so a retried steer replays and appends one `plan.round.steered` event
-     * rather than two. Refuses `invalid` for a round that is not this goal's and
-     * `unauthorized` for a caller that is not a goal agent; it deliberately does **not**
-     * refuse a round that has since settled — see the implementation on why a steer that
-     * was delivered is recorded whatever the round did next.
-     */
-    readonly recordRoundSteer: (
-      caller: CallerContext,
-      input: {
-        readonly operationId: string;
-        readonly roundId: string;
-        /**
-         * Which way the directive reached the planner.
-         *
-         * `steered` appends `plan.round.steered`; `opened` appends nothing and writes only
-         * the receipt, because a round that started with the directive in its prompt was
-         * never redirected. Both are the operation's one delivery.
-         */
-        readonly how: "steered" | "opened";
-        readonly urgency: "queued" | "preemptive";
-        readonly messageId: string;
-      },
-    ) => Effect.Effect<
-      {
-        readonly roundId: string;
-        readonly goalId: string;
-        readonly how: "steered" | "opened";
-        readonly urgency: "queued" | "preemptive";
-        readonly messageId: string;
-        readonly steeredAt: number;
-      },
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * What one `steer_planner` operation already did, or `undefined` for a new one.
-     *
-     * Read **before** either of the tool's branches decides anything: one `operation_id` is
-     * one delivery, whichever way it reached the planner, and a retry replays this rather
-     * than delivering again. See the implementation on why it compares no request hash.
-     */
-    readonly steerReceipt: (
-      caller: CallerContext,
-      operationId: string,
-    ) => Effect.Effect<
-      | {
+          readonly state: ScopeLabelState;
+          readonly reason?: string | null;
+        },
+      ) => Effect.Effect<
+        HostScopeLabel,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly clearHostScopeLabel: (
+        caller: HostContext,
+        host: string,
+      ) => Effect.Effect<
+        { readonly host: string },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** Sets or replaces one asset's label, which beats its host's. */
+      readonly setAssetScopeLabel: (
+        caller: HostContext,
+        input: {
+          readonly assetId: string;
+          readonly state: ScopeLabelState;
+          readonly reason?: string | null;
+        },
+      ) => Effect.Effect<
+        AssetScopeLabel,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly clearAssetScopeLabel: (
+        caller: HostContext,
+        assetId: string,
+      ) => Effect.Effect<
+        { readonly assetId: string },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly discoveriesOfAsset: (
+        assetId: string,
+      ) => Effect.Effect<
+        readonly StoredAssetDiscovery[],
+        DatabaseError | StoredRowError
+      >;
+      /** Every import of one asset: the other half of its provenance (D14). */
+      readonly importsOfAsset: (
+        assetId: string,
+      ) => Effect.Effect<
+        readonly StoredAssetImport[],
+        DatabaseError | StoredRowError
+      >;
+      readonly settleAttempt: (
+        attemptId: string,
+        status: AttemptTerminalStatus,
+      ) => Effect.Effect<AttemptSettlement, DatabaseError | StoredRowError>;
+      readonly bindSessionToAttempt: (
+        attemptId: string,
+        harnessSessionId: string,
+      ) => Effect.Effect<string, DatabaseError>;
+      readonly recordObservation: (
+        caller: CallerContext,
+        input: RecordObservationInput,
+      ) => Effect.Effect<
+        RecordObservationResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly recordRecovery: (
+        write: RecoveryWrite,
+      ) => Effect.Effect<RecoveryOutcome, DatabaseError | StoredRowError>;
+      readonly openReplacementAttempt: (
+        input: ReplacementInput,
+      ) => Effect.Effect<
+        AttemptAuthority,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly observationsForIntent: (
+        intentId: string,
+      ) => Effect.Effect<
+        readonly Observation[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionLinksForIntent: (
+        intentId: string,
+      ) => Effect.Effect<
+        readonly DimensionLink[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionsForIntent: (
+        intentId: string,
+      ) => Effect.Effect<
+        readonly StoredDimension[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionSchedulesForIntent: (
+        intentId: string,
+      ) => Effect.Effect<
+        readonly DimensionScheduleRow[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The same four reads over every intent of one goal, for the goal briefing.
+       *
+       * Not the `*ForIntent` reads in a loop: `dimensionSchedulesForGoal` is what makes a
+       * dimension's state derivable across the goal rather than per intent, and
+       * `observationsForGoal` returns one ascending sequence rather than N groups. See the
+       * block comment above the statements.
+       */
+      readonly observationsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly Observation[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionLinksForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly DimensionLink[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly StoredDimension[],
+        DatabaseError | StoredRowError
+      >;
+      readonly dimensionSchedulesForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly DimensionScheduleRow[],
+        DatabaseError | StoredRowError
+      >;
+      readonly currentSequence: Effect.Effect<number, DatabaseError>;
+      /** The event log's own last-assigned sequence. Not {@link currentSequence}. */
+      readonly currentEventSequence: Effect.Effect<number, DatabaseError>;
+      readonly loadIntent: (
+        intentId: string,
+      ) => Effect.Effect<IntentRow | undefined, DatabaseError>;
+      readonly loadAttempt: (
+        attemptId: string,
+        targetId: string,
+      ) => Effect.Effect<
+        AttemptRow | undefined,
+        DatabaseError | StoredRowError
+      >;
+      readonly unsettledAttempts: () => Effect.Effect<
+        readonly AttemptRow[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Every attempt some later attempt already replaces (S7): the set a restart
+       * continuation must not open a second replacement for.
+       */
+      readonly replacedAttemptIds: () => Effect.Effect<
+        ReadonlySet<string>,
+        DatabaseError | StoredRowError
+      >;
+      readonly recoveriesForAttempt: (
+        attemptId: string,
+      ) => Effect.Effect<
+        readonly AttemptRecoveryRow[],
+        DatabaseError | StoredRowError
+      >;
+      readonly recentRecoveries: () => Effect.Effect<
+        readonly (typeof RecentRecoveryRow.Type)[],
+        DatabaseError | StoredRowError
+      >;
+      /** The harness session this **goal**'s rounds should be opened under. A hint. */
+      readonly plannerLineage: (
+        goalId: string,
+      ) => Effect.Effect<string | undefined, DatabaseError | StoredRowError>;
+      readonly recordPlannerLineage: (
+        goalId: string,
+        harnessSessionId: string,
+      ) => Effect.Effect<void, DatabaseError>;
+      /**
+       * What kind of authority this caller holds, checked against stored state.
+       *
+       * The public face of the three authority paths. A caller of one kind cannot be read
+       * as another: the answer is tagged like the question.
+       */
+      readonly callerAuthority: (
+        caller: CallerContext,
+      ) => Effect.Effect<
+        CallerAuthority,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Opens a planner round and returns the authority a credential must carry. Refuses a
+       * reused id, a second running round on the goal, and an ended goal. See the
+       * implementation.
+       */
+      readonly openRound: (
+        host: HostContext,
+        input: OpenRoundInput,
+      ) => Effect.Effect<
+        RoundAuthority,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** One round by id, or `undefined`. Read-only. */
+      readonly loadRound: (
+        roundId: string,
+      ) => Effect.Effect<
+        StoredRound | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Rounds a process left `running`, for the startup sweep. Narrower than
+       * `unsettledAttempts`: see the implementation for why an `uncertain` round is final.
+       */
+      readonly roundsLeftRunning: () => Effect.Effect<
+        readonly StoredRound[],
+        DatabaseError | StoredRowError
+      >;
+      /** Points a round at the session the harness created, when it ignored ours. */
+      readonly bindSessionToRound: (
+        roundId: string,
+        harnessSessionId: string,
+      ) => Effect.Effect<string, DatabaseError>;
+      /**
+       * Records a round's terminal status. Guarded to `running`, like `settleAttempt`, and
+       * appends `plan.round.settled` only when the status really moved.
+       */
+      readonly settleRound: (
+        roundId: string,
+        status: RoundTerminalStatus,
+        settledBy: RoundSettler,
+      ) => Effect.Effect<RoundSettlement, DatabaseError | StoredRowError>;
+      /**
+       * Supersedes a round's write authority and returns its new fence. `undefined` when
+       * there is no such round.
+       */
+      readonly supersedeRound: (
+        roundId: string,
+      ) => Effect.Effect<number | undefined, DatabaseError>;
+      /**
+       * Records what a round concluded, under the round's own authority. Refuses a caller
+       * of any other kind, and a round that already concluded.
+       *
+       * `objective_met` also ends the goal `met`, `endedBy: "planner"`, in the same
+       * transaction. `goalEnded` says whether this call was the one that did it — false when
+       * the goal had already been ended, which is not an error. See the implementation.
+       */
+      readonly recordRoundDisposition: (
+        caller: CallerContext,
+        disposition: RoundDisposition,
+        /** Why, in the planner's own words. Stored as given; empty is accepted. */
+        rationale: string,
+      ) => Effect.Effect<
+        {
+          readonly roundId: string;
+          readonly disposition: RoundDisposition;
+          readonly rationale: string;
+          readonly goalEnded: boolean;
+          readonly budget: number;
+          readonly intentsAdded: number;
+        },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Records that the goal agent steered one of its goal's rounds, carrying no directive.
+       *
+       * Receipt-keyed, so a retried steer replays and appends one `plan.round.steered` event
+       * rather than two. Refuses `invalid` for a round that is not this goal's and
+       * `unauthorized` for a caller that is not a goal agent; it deliberately does **not**
+       * refuse a round that has since settled — see the implementation on why a steer that
+       * was delivered is recorded whatever the round did next.
+       */
+      readonly recordRoundSteer: (
+        caller: CallerContext,
+        input: {
+          readonly operationId: string;
+          readonly roundId: string;
+          /**
+           * Which way the directive reached the planner.
+           *
+           * `steered` appends `plan.round.steered`; `opened` appends nothing and writes only
+           * the receipt, because a round that started with the directive in its prompt was
+           * never redirected. Both are the operation's one delivery.
+           */
+          readonly how: "steered" | "opened";
+          readonly urgency: "queued" | "preemptive";
+          readonly messageId: string;
+        },
+      ) => Effect.Effect<
+        {
           readonly roundId: string;
           readonly goalId: string;
           readonly how: "steered" | "opened";
           readonly urgency: "queued" | "preemptive";
           readonly messageId: string;
           readonly steeredAt: number;
-        }
-      | undefined,
-      MutationError | DatabaseError | StoredRowError
-    >;
-    /**
-     * The harness session this goal's conversation was last opened on.
-     *
-     * A hint about the harness's storage, never a claim that a conversation is live: the
-     * credential that made the session able to act died with the process that minted it.
-     */
-    readonly goalSession: (goalId: string) => Effect.Effect<
-      | {
+        },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * What one `steer_planner` operation already did, or `undefined` for a new one.
+       *
+       * Read **before** either of the tool's branches decides anything: one `operation_id` is
+       * one delivery, whichever way it reached the planner, and a retry replays this rather
+       * than delivering again. See the implementation on why it compares no request hash.
+       */
+      readonly steerReceipt: (
+        caller: CallerContext,
+        operationId: string,
+      ) => Effect.Effect<
+        | {
+            readonly roundId: string;
+            readonly goalId: string;
+            readonly how: "steered" | "opened";
+            readonly urgency: "queued" | "preemptive";
+            readonly messageId: string;
+            readonly steeredAt: number;
+          }
+        | undefined,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * The harness session this goal's conversation was last opened on.
+       *
+       * A hint about the harness's storage, never a claim that a conversation is live: the
+       * credential that made the session able to act died with the process that minted it.
+       */
+      readonly goalSession: (goalId: string) => Effect.Effect<
+        | {
+            readonly harnessSessionId: string;
+            readonly harnessInstanceId: string | null;
+            /** `null` on a row written before `0030`; never a guess. */
+            readonly model: string | null;
+            /** What the model is set to (`0003`); `null` for nothing chosen. */
+            readonly modelOptions: readonly ModelOptionSelection[] | null;
+            readonly openedAt: number;
+          }
+        | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /** Records which session a goal's conversation is on, replacing any earlier one. */
+      readonly recordGoalSession: (input: {
+        readonly goalId: string;
+        readonly targetId: string;
+        readonly harnessSessionId: string;
+        readonly harnessInstanceId: string | null;
+        /** `provider/model`, as the live registry reports it. */
+        readonly model: string;
+        /** The resolved selections the session is opened with. See `0003`. */
+        readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
+      }) => Effect.Effect<void, DatabaseError>;
+      /**
+       * Records a goal conversation's switch to another model of its harness (A6 F4), for the
+       * session the switch was made on. `false` when the row names no such session.
+       */
+      readonly recordGoalSessionModel: (input: {
+        readonly goalId: string;
+        readonly harnessSessionId: string;
+        readonly model: string;
+        readonly modelOptions: readonly ModelOptionSelection[] | undefined;
+      }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
+      /**
+       * The goal conversations a target has opened, newest first (S8). Records of opening, not
+       * of liveness. `model` is what the conversation ran on, or `null` for a row written before
+       * `0030`, which recorded none.
+       */
+      readonly goalSessionsForTarget: (targetId: string) => Effect.Effect<
+        readonly {
+          readonly goalId: string;
+          readonly goalName: string;
           readonly harnessSessionId: string;
           readonly harnessInstanceId: string | null;
-          /** `null` on a row written before `0030`; never a guess. */
           readonly model: string | null;
-          /** What the model is set to (`0003`); `null` for nothing chosen. */
+          readonly openedAt: number;
+          /** The goal's status, for the restart sweep. See {@link GoalSessionListRow}. */
+          readonly goalStatus: string;
+          /** Whether the goal needs the operator: {@link goalAttention}, for Needs you. */
+          readonly attention: GoalAttention;
+        }[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The harness sessions a target's worker attempts ran on, newest first and bounded by
+       * `limit`, with the number of such sessions in all (S8). An attempt with no session yet
+       * is not one.
+       */
+      readonly workerSessionsForTarget: (
+        targetId: string,
+        limit: number,
+      ) => Effect.Effect<
+        {
+          readonly sessions: readonly {
+            readonly attemptId: string;
+            readonly question: string;
+            readonly workerId: string;
+            readonly harnessSessionId: string;
+            readonly harnessInstanceId: string | null;
+            readonly model: string;
+            readonly status: string;
+            readonly startedAt: number;
+            readonly endedAt: number | null;
+          }[];
+          readonly total: number;
+        },
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The planner sessions a target's goals have, newest first (A7 U8b): one per goal's
+       * lineage, with its latest round, or `null` where none was recorded.
+       */
+      readonly plannerSessionsForTarget: (targetId: string) => Effect.Effect<
+        readonly {
+          readonly goalId: string;
+          readonly goalName: string;
+          readonly harnessSessionId: string;
+          readonly createdAt: number;
+          readonly round: {
+            readonly roundId: string;
+            readonly status: string;
+            readonly harnessInstanceId: string | null;
+            readonly model: string | null;
+            readonly startedAt: number;
+            readonly endedAt: number | null;
+            readonly disposition: string | null;
+          } | null;
+        }[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The harness sessions this target's scope imports have run on **and the harness confirmed
+       * creating**, newest first, each with what it wrote.
+       *
+       * An index of the harness's storage and never a claim the harness still holds a session.
+       * The figures are counted from the rows the writes left (`0024`), so they cannot go stale.
+       */
+      readonly importSessions: (targetId: string) => Effect.Effect<
+        readonly {
+          readonly harnessSessionId: string;
+          readonly harnessInstanceId: string | null;
+          /** The model of its latest run, which a switch may have changed (A6 F4). */
+          readonly model: string;
+          /** What that model is set to (`0028`), from the same run; `null` for nothing. */
           readonly modelOptions: readonly ModelOptionSelection[] | null;
           readonly openedAt: number;
-        }
-      | undefined,
-      DatabaseError | StoredRowError
-    >;
-    /** Records which session a goal's conversation is on, replacing any earlier one. */
-    readonly recordGoalSession: (input: {
-      readonly goalId: string;
-      readonly targetId: string;
-      readonly harnessSessionId: string;
-      readonly harnessInstanceId: string | null;
-      /** `provider/model`, as the live registry reports it. */
-      readonly model: string;
-      /** The resolved selections the session is opened with. See `0003`. */
-      readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
-    }) => Effect.Effect<void, DatabaseError>;
-    /**
-     * Records a goal conversation's switch to another model of its harness (A6 F4), for the
-     * session the switch was made on. `false` when the row names no such session.
-     */
-    readonly recordGoalSessionModel: (input: {
-      readonly goalId: string;
-      readonly harnessSessionId: string;
-      readonly model: string;
-      readonly modelOptions: readonly ModelOptionSelection[] | undefined;
-    }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
-    /**
-     * The goal conversations a target has opened, newest first (S8). Records of opening, not
-     * of liveness. `model` is what the conversation ran on, or `null` for a row written before
-     * `0030`, which recorded none.
-     */
-    readonly goalSessionsForTarget: (targetId: string) => Effect.Effect<
-      readonly {
-        readonly goalId: string;
-        readonly goalName: string;
-        readonly harnessSessionId: string;
-        readonly harnessInstanceId: string | null;
-        readonly model: string | null;
-        readonly openedAt: number;
-        /** The goal's status, for the restart sweep. See {@link GoalSessionListRow}. */
-        readonly goalStatus: string;
-        /** Whether the goal needs the operator: {@link goalAttention}, for Needs you. */
-        readonly attention: GoalAttention;
-      }[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * The harness sessions a target's worker attempts ran on, newest first and bounded by
-     * `limit`, with the number of such sessions in all (S8). An attempt with no session yet
-     * is not one.
-     */
-    readonly workerSessionsForTarget: (
-      targetId: string,
-      limit: number,
-    ) => Effect.Effect<
-      {
-        readonly sessions: readonly {
-          readonly attemptId: string;
-          readonly question: string;
-          readonly workerId: string;
-          readonly harnessSessionId: string;
-          readonly harnessInstanceId: string | null;
-          readonly model: string;
-          readonly status: string;
-          readonly startedAt: number;
+          /** Every import run on this session, so a caller can ask which are still live. */
+          readonly importIds: readonly string[];
+          readonly entriesIn: number;
+          readonly entriesOut: number;
+          readonly assets: number;
+          /** When the session was ended (`0026`), or `null` while any run of it is open. */
           readonly endedAt: number | null;
-        }[];
-        readonly total: number;
-      },
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * The planner sessions a target's goals have, newest first (A7 U8b): one per goal's
-     * lineage, with its latest round, or `null` where none was recorded.
-     */
-    readonly plannerSessionsForTarget: (targetId: string) => Effect.Effect<
-      readonly {
-        readonly goalId: string;
-        readonly goalName: string;
-        readonly harnessSessionId: string;
-        readonly createdAt: number;
-        readonly round: {
-          readonly roundId: string;
-          readonly status: string;
-          readonly harnessInstanceId: string | null;
-          readonly model: string | null;
-          readonly startedAt: number;
-          readonly endedAt: number | null;
-          readonly disposition: string | null;
-        } | null;
-      }[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * The harness sessions this target's scope imports have run on **and the harness confirmed
-     * creating**, newest first, each with what it wrote.
-     *
-     * An index of the harness's storage and never a claim the harness still holds a session.
-     * The figures are counted from the rows the writes left (`0024`), so they cannot go stale.
-     */
-    readonly importSessions: (targetId: string) => Effect.Effect<
-      readonly {
-        readonly harnessSessionId: string;
-        readonly harnessInstanceId: string | null;
-        /** The model of its latest run, which a switch may have changed (A6 F4). */
-        readonly model: string;
-        /** What that model is set to (`0028`), from the same run; `null` for nothing. */
-        readonly modelOptions: readonly ModelOptionSelection[] | null;
-        readonly openedAt: number;
-        /** Every import run on this session, so a caller can ask which are still live. */
-        readonly importIds: readonly string[];
-        readonly entriesIn: number;
-        readonly entriesOut: number;
-        readonly assets: number;
-        /** When the session was ended (`0026`), or `null` while any run of it is open. */
-        readonly endedAt: number | null;
-        /** Why its latest run ended (`0027`), or `null` while {@link endedAt} is. */
-        readonly endedReason: ImportSessionEndReason | null;
-        /** The newest run, which a message to the session is addressed to. */
-        readonly latestImportId: string;
-        /** The agent the session runs as (`0002`), from the run that opened it. */
-        readonly agentId: string;
-      }[],
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * Records that an import's authority period has ended, and why (`0026`, `0027`). The
-     * first close wins; idempotent after it.
-     */
-    readonly endImportSession: (
-      importId: string,
-      reason: ImportSessionEndReason,
-    ) => Effect.Effect<void, DatabaseError>;
-    /**
-     * How an import's authority period ended, or `undefined` while it has not. `undefined`
-     * too for an import with no row: the index is advisory, and its absence is not an
-     * ending. `reason` is `null` for a row ended before `0027`.
-     */
-    readonly importSessionEnd: (importId: string) => Effect.Effect<
-      | {
-          readonly endedAt: number;
-          readonly reason: ImportSessionEndReason | null;
-        }
-      | undefined,
-      DatabaseError | StoredRowError
-    >;
-    /** One import run's row, or `undefined` for an id this file does not hold. */
-    readonly importSession: (importId: string) => Effect.Effect<
-      | {
-          readonly targetId: string;
-          readonly harnessSessionId: string;
-          readonly harnessInstanceId: string | null;
-          readonly model: string;
-          /** What the session was opened with (`0028`); `null` for none, or not recorded. */
-          readonly modelOptions: readonly ModelOptionSelection[] | null;
-          /** The pages its entries may cite (`0029`); `null` on a row from before that. */
-          readonly pages: readonly string[] | null;
-          readonly endedAt: number | null;
+          /** Why its latest run ended (`0027`), or `null` while {@link endedAt} is. */
           readonly endedReason: ImportSessionEndReason | null;
-          /**
-           * When the harness confirmed creating the session this row names (`0025`), or
-           * `null` while it never did.
-           *
-           * **`null` is "nothing was ever said in this import", which is a different fact
-           * from every other kind of silence.** The row is written before the session exists,
-           * so an unconfirmed row names an id the harness may never have minted — and a
-           * replay of it must answer "nobody has talked to this yet" rather than the
-           * harness's "I no longer hold that session", which would tell an operator their
-           * message had been lost.
-           */
-          readonly confirmedAt: number | null;
-          /**
-           * The agent this run's session runs as (`0002`): pinned when the session's first
-           * message was sent, and what a reopen opens its successor as. `importer` on a row
-           * written before the column existed.
-           */
+          /** The newest run, which a message to the session is addressed to. */
+          readonly latestImportId: string;
+          /** The agent the session runs as (`0002`), from the run that opened it. */
           readonly agentId: string;
-          /**
-           * The newest confirmed run of this row's harness session on its target — the one
-           * {@link importSessions} lists as `latestImportId` and a message to the session is
-           * addressed to. Equal to this run's own id when it is that run; another id when a
-           * later run carried the session on (a reopen chain, A6 F4/F5); `null` when no run
-           * of the session was ever confirmed.
-           */
-          readonly latestImportId: string | null;
-        }
-      | undefined,
-      DatabaseError | StoredRowError
-    >;
-    /**
-     * Records that the harness created the session an import run's row names (`0025`). Until
-     * it has, {@link importSessions} does not list the row.
-     */
-    readonly confirmImportSession: (
-      importId: string,
-    ) => Effect.Effect<void, DatabaseError>;
-    /** Records that an import run is on a harness session. See `0024`. */
-    readonly recordImportSession: (input: {
-      readonly importId: string;
-      readonly targetId: string;
-      readonly harnessSessionId: string;
-      readonly harnessInstanceId: string | null;
-      readonly model: string;
-      /** The resolved selections the session is opened with. See `0028`. */
-      readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
-      /** The pages its entries may cite, as the import starts. See `0029`. */
-      readonly pages?: readonly string[] | undefined;
+        }[],
+        DatabaseError | StoredRowError
+      >;
       /**
-       * The agent the session runs as (`0002`). Required rather than defaulted: the opener
-       * is the one place that knows which agent it opened, and a row is written once.
+       * Records that an import's authority period has ended, and why (`0026`, `0027`). The
+       * first close wins; idempotent after it.
        */
-      readonly agentId: string;
-    }) => Effect.Effect<void, DatabaseError>;
-    /** Rewrites the pages an import's entries may cite, once a message widened them (`0029`). */
-    readonly recordImportPages: (
-      importId: string,
-      pages: readonly string[],
-    ) => Effect.Effect<void, DatabaseError>;
-    /**
-     * Records an import session's switch to another model of its harness (A6 F4). `false`
-     * when this file holds no such import.
-     */
-    readonly recordImportSessionModel: (input: {
-      readonly importId: string;
-      readonly model: string;
-      readonly modelOptions: readonly ModelOptionSelection[] | undefined;
-    }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
-    /**
-     * Every attempt made under one goal, oldest first, as one join.
-     *
-     * The rows as stored. What reads it is the goal agent's `list_attempts`, which is the
-     * one thing on its tool surface that neither the briefing nor the intent list answers:
-     * what has actually been *run*.
-     */
-    readonly attemptsForGoal: (
-      goalId: string,
-    ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
-    /**
-     * Every round of one goal, newest first, each with how many intents it added.
-     *
-     * The rows, not what this process is supervising: `running` here means the row was
-     * never settled, which a dead process can leave behind.
-     */
-    readonly roundsForGoal: (
-      goalId: string,
-    ) => Effect.Effect<
-      readonly (StoredRound & { readonly intentsAdded: number })[],
-      DatabaseError | StoredRowError
-    >;
-  }
+      readonly endImportSession: (
+        importId: string,
+        reason: ImportSessionEndReason,
+      ) => Effect.Effect<void, DatabaseError>;
+      /**
+       * How an import's authority period ended, or `undefined` while it has not. `undefined`
+       * too for an import with no row: the index is advisory, and its absence is not an
+       * ending. `reason` is `null` for a row ended before `0027`.
+       */
+      readonly importSessionEnd: (importId: string) => Effect.Effect<
+        | {
+            readonly endedAt: number;
+            readonly reason: ImportSessionEndReason | null;
+          }
+        | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /** One import run's row, or `undefined` for an id this file does not hold. */
+      readonly importSession: (importId: string) => Effect.Effect<
+        | {
+            readonly targetId: string;
+            readonly harnessSessionId: string;
+            readonly harnessInstanceId: string | null;
+            readonly model: string;
+            /** What the session was opened with (`0028`); `null` for none, or not recorded. */
+            readonly modelOptions: readonly ModelOptionSelection[] | null;
+            /** The pages its entries may cite (`0029`); `null` on a row from before that. */
+            readonly pages: readonly string[] | null;
+            readonly endedAt: number | null;
+            readonly endedReason: ImportSessionEndReason | null;
+            /**
+             * When the harness confirmed creating the session this row names (`0025`), or
+             * `null` while it never did.
+             *
+             * **`null` is "nothing was ever said in this import", which is a different fact
+             * from every other kind of silence.** The row is written before the session exists,
+             * so an unconfirmed row names an id the harness may never have minted — and a
+             * replay of it must answer "nobody has talked to this yet" rather than the
+             * harness's "I no longer hold that session", which would tell an operator their
+             * message had been lost.
+             */
+            readonly confirmedAt: number | null;
+            /**
+             * The agent this run's session runs as (`0002`): pinned when the session's first
+             * message was sent, and what a reopen opens its successor as. `importer` on a row
+             * written before the column existed.
+             */
+            readonly agentId: string;
+            /**
+             * The newest confirmed run of this row's harness session on its target — the one
+             * {@link importSessions} lists as `latestImportId` and a message to the session is
+             * addressed to. Equal to this run's own id when it is that run; another id when a
+             * later run carried the session on (a reopen chain, A6 F4/F5); `null` when no run
+             * of the session was ever confirmed.
+             */
+            readonly latestImportId: string | null;
+          }
+        | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Records that the harness created the session an import run's row names (`0025`). Until
+       * it has, {@link importSessions} does not list the row.
+       */
+      readonly confirmImportSession: (
+        importId: string,
+      ) => Effect.Effect<void, DatabaseError>;
+      /** Records that an import run is on a harness session. See `0024`. */
+      readonly recordImportSession: (input: {
+        readonly importId: string;
+        readonly targetId: string;
+        readonly harnessSessionId: string;
+        readonly harnessInstanceId: string | null;
+        readonly model: string;
+        /** The resolved selections the session is opened with. See `0028`. */
+        readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
+        /** The pages its entries may cite, as the import starts. See `0029`. */
+        readonly pages?: readonly string[] | undefined;
+        /**
+         * The agent the session runs as (`0002`). Required rather than defaulted: the opener
+         * is the one place that knows which agent it opened, and a row is written once.
+         */
+        readonly agentId: string;
+      }) => Effect.Effect<void, DatabaseError>;
+      /** Rewrites the pages an import's entries may cite, once a message widened them (`0029`). */
+      readonly recordImportPages: (
+        importId: string,
+        pages: readonly string[],
+      ) => Effect.Effect<void, DatabaseError>;
+      /**
+       * Records an import session's switch to another model of its harness (A6 F4). `false`
+       * when this file holds no such import.
+       */
+      readonly recordImportSessionModel: (input: {
+        readonly importId: string;
+        readonly model: string;
+        readonly modelOptions: readonly ModelOptionSelection[] | undefined;
+      }) => Effect.Effect<boolean, DatabaseError | StoredRowError>;
+      /**
+       * Every attempt made under one goal, oldest first, as one join.
+       *
+       * The rows as stored. What reads it is the goal agent's `list_attempts`, which is the
+       * one thing on its tool surface that neither the briefing nor the intent list answers:
+       * what has actually been *run*.
+       */
+      readonly attemptsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
+      /**
+       * Every round of one goal, newest first, each with how many intents it added.
+       *
+       * The rows, not what this process is supervising: `running` here means the row was
+       * never settled, which a dead process can leave behind.
+       */
+      readonly roundsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        readonly (StoredRound & { readonly intentsAdded: number })[],
+        DatabaseError | StoredRowError
+      >;
+    }
 >()("bit/persistence/ObservationStore") {
   /** Opens and migrates the database before exposing the store for this scope. */
   static readonly layer = (filename: string) =>

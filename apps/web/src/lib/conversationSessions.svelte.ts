@@ -739,7 +739,7 @@ export class ConversationSessions<
    * has read the list and the window again for it ({@link noteUsage}).
    */
   readonly #movedTo = new Map<string, string>();
-  /** The server's registry as last read, kept across visits: it is read once per page load. */
+  /** This target's agents as last read (`GET /targets/:id/agents`), kept across visits to it. */
   #serverAgents: AgentsView | undefined = undefined;
   #server: ConversationServer | undefined = undefined;
 
@@ -958,7 +958,7 @@ export class ConversationSessions<
   }
 
   /**
-   * The server's agent registry (`GET /agents`), read by the app once per page load. Shown
+   * This target's agents (`GET /targets/:id/agents`), read by the app when the importer opens on it. Shown
    * at once when the page is a real target's; kept for the next visit otherwise, so a
    * scenario's mock registry is not replaced under it.
    */
