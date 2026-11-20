@@ -1140,6 +1140,8 @@ describe("a challenger stage's grant is its tool list", () => {
 /* ── A challenger stage on Pi (goal port P3) ─────────────────────────────────── */
 
 const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+const GOAL_PI = "goal-pi";
+const ROUND_PI = "rnd-pi";
 
 /**
  * A challenger stage that runs on Pi gets its tools through `piBitTools.extension.ts`, which
@@ -1173,20 +1175,70 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
         ),
       );
       const harness = Context.get(context, AgentHarness);
-      // The stage's own credential, in a scope this test closes, as a stage's scope does.
+      // A round of its own, its challenger stage running on Pi, so the other tests' drafts
+      // do not count against this stage's limit; and the stage's own credential, in a scope
+      // this test closes, as a stage's scope does.
       const token = await runtime.runPromise(
         Effect.gen(function* () {
           const credentials = yield* McpCredentials;
           const store = yield* ObservationStore;
-          const round = yield* store.loadRound(ROUND_CHAIN);
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi",
+            goalId: GOAL_PI,
+            title: "A goal whose challenger runs on Pi.",
+          });
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI,
+            roundId: ROUND_PI,
+            budget: 2,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+            chain: {
+              plannerChain: [
+                {
+                  definitionId: "challenger",
+                  brief: "Narrow it.",
+                  pill: {
+                    harness: "pi-test",
+                    model: "fake/fake-1",
+                    thinking: null,
+                  },
+                },
+                {
+                  definitionId: "main-agent",
+                  brief: "",
+                  pill: { harness: null, model: null, thinking: null },
+                },
+              ],
+              intentsPerRound: 2,
+              requireApproval: false,
+              endAsNotMetAfter: 2,
+              defaultWorker: {
+                definitionId: "worker",
+                pill: { harness: null, model: null, thinking: null },
+              },
+            },
+          });
+          yield* store.startStage(ROUND_PI, 1, {
+            harnessSessionId: "ses_pi_challenger",
+            instanceId: "pi-test",
+            providerId: "fake",
+            modelId: "fake-1",
+            thinking: null,
+            message: "the stage's message",
+            givenDrafts: 0,
+            givenSuggestions: 0,
+          });
           const issued = yield* credentials
             .issue({
               _tag: "challenger",
               targetId: TARGET,
-              goalId: GOAL_CHAIN,
-              roundId: ROUND_CHAIN,
+              goalId: GOAL_PI,
+              roundId: ROUND_PI,
               stage: 1,
-              roundFence: round?.writeFence ?? 0,
+              roundFence: round.writeFence,
             })
             .pipe(Scope.provide(grantScope));
           return Redacted.value(issued.token);
@@ -1202,7 +1254,7 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
         }),
       );
       await Effect.runPromise(
-        harness.registerMcpServer(ref.id, "bit-rnd-chain-s1", {
+        harness.registerMcpServer(ref.id, "bit-rnd-pi-s1", {
           url: challengerUrl,
           headers: { authorization: Redacted.make(`Bearer ${token}`) },
           directory: work,
@@ -1240,7 +1292,7 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
       expect(offered).not.toContain("bit_add_intent");
       const drafts = await runtime.runPromise(
         Effect.flatMap(ObservationStore, (store) =>
-          store.roundDrafts(ROUND_CHAIN),
+          store.roundDrafts(ROUND_PI),
         ),
       );
       expect(
