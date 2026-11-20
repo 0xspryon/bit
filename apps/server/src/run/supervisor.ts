@@ -2382,6 +2382,15 @@ const make = Effect.fnUntraced(function* (options?: {
         // is **the first configured instance** (goal port P5, D4), named here so the
         // resolver refuses it by name when it is not ready rather than moving the worker
         // to whichever instance happens to be up — as the planner's stages do.
+        // The goal's default worker already carries the intent's own suggestion, which wins
+        // over it (`effectiveChain`, goal port P6): resolved by name like any pill, so a
+        // suggested instance that is down is refused, never left for the default.
+        // A pill's model and thinking are its instance's: an operator who picks another
+        // instance for this run does not take them along.
+        const pillApplies =
+          input.instanceId === undefined ||
+          worker.pill.harness === null ||
+          worker.pill.harness === input.instanceId;
         const explicit = {
           instanceId:
             input.instanceId ??
@@ -2389,7 +2398,10 @@ const make = Effect.fnUntraced(function* (options?: {
             (claim.suggestion.instanceId === null
               ? defaultPillInstance(resolver.instances)?.instance.instanceId
               : undefined),
-          model: input.model ?? worker.pill.model ?? undefined,
+          model:
+            input.model ??
+            (pillApplies ? worker.pill.model : null) ??
+            undefined,
           modelOptions: input.modelOptions,
         };
         const chosen = yield* Effect.result(
@@ -2400,7 +2412,9 @@ const make = Effect.fnUntraced(function* (options?: {
         // The worker's thinking level, when the operator chose no options of their own.
         const modelOptions =
           choice.modelOptions ??
-          (input.modelOptions === undefined && worker.pill.thinking !== null
+          (input.modelOptions === undefined &&
+          pillApplies &&
+          worker.pill.thinking !== null
             ? thinkingOptions(
                 choice.resolved.harness,
                 choice.model ?? choice.resolved.harness.instance.defaultModel,

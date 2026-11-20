@@ -30,6 +30,7 @@
     resumeWorkerIndex,
     whenText,
     workerFromText,
+    suggestionWords,
   } from "../goalFormat";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
@@ -75,6 +76,8 @@
 
   /** The attempt Resume in another worker… continues from (`resumableAttempt`). */
   let resumable = $derived(resumableAttempt(intent));
+  /** The intent's own suggestion, as a pill reads (goal port P6). */
+  let suggested = $derived(suggestionWords(intent.suggestion, app.harnesses));
 
   /**
    * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the
@@ -195,6 +198,15 @@
 
   <section>
     <h3>Workers · they run one after another</h3>
+    {#if suggested !== null}
+      <!-- The intent's own suggestion (goal port P6): what its goal-default worker runs on. -->
+      <p class="suggested">
+        Suggested for this intent: <span class="mono">{suggested}</span>
+        {#if intent.suggestion.instanceId !== null}
+          — the goal's default worker runs there.
+        {/if}
+      </p>
+    {/if}
     <ol class="workers">
       {#each intent.chain as worker, index (index)}
         {@const ran = ranAs(index, worker.pill)}
@@ -214,7 +226,7 @@
               <span class="planned mono">planned: {ran.planned}</span>
             {/if}
           </span>
-          <span class="from">{workerFromText(worker)}</span>
+          <span class="from">{workerFromText(worker, intent.suggestion)}</span>
           <span class="state">{workerState(index)}</span>
           {#if worker.why}<span class="why">“{worker.why}”</span>{/if}
         </li>
@@ -508,6 +520,11 @@
   .from,
   .state {
     color: var(--text-muted);
+  }
+  .suggested {
+    margin: 0 0 6px;
+    color: var(--text-muted);
+    font-size: 12px;
   }
   .attempts {
     display: flex;

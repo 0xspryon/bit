@@ -33,23 +33,50 @@ import {
 } from "../harness/agentHarness";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
 
-/** The workers an intent's chain runs, in order. Never empty. */
-export const effectiveChain = (
-  intent: Pick<StoredIntent, "workers" | "suggestedWorkers">,
-  defaultWorker: WorkerChoice,
-): readonly IntentWorker[] => [
-  ...(intent.workers.length === 0
-    ? [
-        {
-          definitionId: defaultWorker.definitionId,
-          pill: defaultWorker.pill,
-          from: "default" as const,
-          stage: null,
+/**
+ * A goal-default worker of an intent that suggested an instance of its own runs on that
+ * suggestion (goal port P6): the more specific choice wins. The suggestion's model goes
+ * with it, and the default pill's thinking does not — a level is per model. D3/D4 apply to
+ * it as to any pill: the supervisor resolves it by name and refuses it when it is not
+ * configured or not ready, never falling back.
+ */
+export const withIntentSuggestion = (
+  intent: Pick<StoredIntent, "suggestion">,
+  worker: IntentWorker,
+): IntentWorker =>
+  worker.from === "default" && intent.suggestion.instanceId !== null
+    ? {
+        ...worker,
+        pill: {
+          harness: intent.suggestion.instanceId,
+          model: intent.suggestion.model,
+          thinking: null,
         },
-      ]
-    : intent.workers),
-  ...intent.suggestedWorkers,
-];
+      }
+    : worker;
+
+/**
+ * The workers an intent's chain runs, in order. Never empty. The goal's default worker,
+ * where it is one, runs on the intent's own suggestion when it made one
+ * ({@link withIntentSuggestion}).
+ */
+export const effectiveChain = (
+  intent: Pick<StoredIntent, "workers" | "suggestedWorkers" | "suggestion">,
+  defaultWorker: WorkerChoice,
+): readonly IntentWorker[] =>
+  [
+    ...(intent.workers.length === 0
+      ? [
+          {
+            definitionId: defaultWorker.definitionId,
+            pill: defaultWorker.pill,
+            from: "default" as const,
+            stage: null,
+          },
+        ]
+      : intent.workers),
+    ...intent.suggestedWorkers,
+  ].map((worker) => withIntentSuggestion(intent, worker));
 
 /** How a settled attempt is told to the next worker (A10 T4's `attempt_outcome`). */
 export const handoffOutcomeOf = (

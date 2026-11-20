@@ -3000,8 +3000,13 @@ describe("two configured instances", () => {
     await runtime.dispose();
   });
 
-  test("a suggestion naming a dead instance falls back to the default and says so", async () => {
-    const { runtime, ready, routed, input, release } = suggested(
+  /*
+   * Goal port P6: an intent's suggestion is what its goal-default worker runs on — the more
+   * specific choice — and so it is resolved by name like any pill (D3/D4): a suggested
+   * instance that is down refuses the run, naming it, where main used to fall back.
+   */
+  test("a suggestion naming a dead instance is refused naming it, and never moved to the default (goal port P6, D3/D4)", async () => {
+    const { runtime, ready, routed, recorder, input } = suggested(
       { instanceId: "beta", model: "beta/other" },
       "beta would not start: no such binary",
     );
@@ -3011,24 +3016,70 @@ describe("two configured instances", () => {
       Effect.gen(function* () {
         const supervisor = yield* RunSupervisor;
         const draftInput = yield* input("probe it");
-        const run = yield* supervisor.start(draftInput);
-        yield* release(run.harnessSessionId);
-        return { run, intent: yield* intentOf(draftInput.intentId) };
+        const refused = yield* Effect.result(supervisor.start(draftInput));
+        return { refused, intent: yield* intentOf(draftInput.intentId) };
       }).pipe(Effect.orDie),
     );
 
-    // It ran, on the default, and the response carries what was wanted and why not.
-    expect(observed.run.instanceId).toBe("alpha");
-    expect(observed.run.instanceFallback).toMatchObject({ requested: "beta" });
-    expect(observed.run.instanceFallback?.reason).toContain("no such binary");
-    // The suggested *model* belonged to the instance that fell away, so it is not carried
-    // across: `beta/other` is not a name alpha knows.
-    expect(routed.prompted).toEqual([
-      { instanceId: "alpha", model: "alpha/default" },
-    ]);
-    // And the suggestion is still on the intent, untouched: advice that failed once is not
-    // erased, and nothing was pinned to it.
+    expect(observed.refused._tag).toBe("Failure");
+    if (observed.refused._tag === "Failure") {
+      expect(observed.refused.failure.reason).toBe("harness_not_ready");
+      expect(observed.refused.failure.detail).toContain("no such binary");
+    }
+    expect(routed.prompted).toEqual([]);
+    expect(recorder.created).toEqual([]);
+    // The suggestion stays on the intent, which stays open.
     expect(observed.intent?.suggestion.instanceId).toBe("beta");
+    expect(observed.intent?.status).toBe("open");
+    await runtime.dispose();
+  });
+
+  test("an intent's own suggestion wins over its goal's default worker naming another instance (goal port P6)", async () => {
+    const { runtime, ready, routed, input, release } = suggested({
+      instanceId: "beta",
+      model: "beta/other",
+    });
+    await ready;
+
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        const draftInput = yield* input("probe it");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, "alpha-target", (store) =>
+            Effect.gen(function* () {
+              const intent = yield* store.intent(draftInput.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    pill: {
+                      harness: "alpha",
+                      model: "alpha/default",
+                      thinking: null,
+                    },
+                  },
+                },
+                settings.version,
+              );
+            }),
+          ),
+        );
+        const run = yield* supervisor.start(draftInput);
+        yield* release(run.harnessSessionId);
+        return run;
+      }).pipe(Effect.orDie),
+    );
+
+    expect(started.instanceId).toBe("beta");
+    expect(started.instanceFallback).toBeNull();
+    expect(routed.prompted).toEqual([
+      { instanceId: "beta", model: "beta/other" },
+    ]);
     await runtime.dispose();
   });
 

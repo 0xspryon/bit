@@ -210,13 +210,41 @@ export const ranAsPlanned = (
     bareModel(planned.model) === bareModel(actual.model)) &&
   (planned.thinking === null || planned.thinking === actual.thinking);
 
-/** Where a chain worker came from, as its line says it. */
-export const workerFromText = (worker: IntentView["chain"][number]): string =>
+/**
+ * Where a chain worker came from, as its line says it. The goal's default worker of an
+ * intent that suggested an instance runs on that suggestion (goal port P6): its pill is the
+ * suggestion's, and its line says so.
+ */
+export const workerFromText = (
+  worker: IntentView["chain"][number],
+  suggestion?: IntentView["suggestion"],
+): string =>
   worker.from === "operator"
     ? "suggested by you"
     : worker.from === "default"
-      ? "the goal's default worker"
+      ? suggestion?.instanceId != null
+        ? "the goal's default worker, on this intent's suggestion"
+        : "the goal's default worker"
       : `main agent · as stage ${String(worker.stage ?? "?")} ran`;
+
+/**
+ * An intent's own suggestion as a pill reads (goal port P6), or `null` when it made none:
+ * the instance's name and the model's label, as every pill on this server says them.
+ */
+export const suggestionWords = (
+  suggestion: IntentView["suggestion"],
+  harnesses: readonly HarnessInstanceView[],
+): string | null =>
+  suggestion.instanceId === null && suggestion.model === null
+    ? null
+    : pillWords(
+        {
+          harness: suggestion.instanceId,
+          model: suggestion.model,
+          thinking: null,
+        },
+        harnesses,
+      );
 
 /**
  * Which row actions an intent's status allows (H4e): exactly these, so the menu never

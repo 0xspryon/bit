@@ -1035,3 +1035,58 @@ describe("an attempt's pill on main's instances (goal port P5)", () => {
     expect(words).not.toContain("gpt-5.6-luna");
   });
 });
+
+describe("an intent's own suggestion (goal port P6)", () => {
+  test("is shown in the instance's and model's words, and its goal-default worker says it runs there", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        suggestion: {
+          instanceId: "pi-main",
+          model: "openai/gpt-5.6-luna",
+          modelOptions: null,
+        },
+        // As the server derives it: the goal's default worker on the intent's suggestion.
+        chain: [
+          {
+            definitionId: "worker",
+            pill: {
+              harness: "pi-main",
+              model: "openai/gpt-5.6-luna",
+              thinking: null,
+            },
+            from: "default",
+            stage: null,
+          },
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-1");
+    expect(text(details?.querySelector(".suggested") ?? null)).toBe(
+      "Suggested for this intent: Pi › GPT-5.6 Luna (full access) — the goal's default worker runs there.",
+    );
+    expect(text(details?.querySelector(".worker .from") ?? null)).toBe(
+      "the goal's default worker, on this intent's suggestion",
+    );
+  });
+
+  test("an intent with no suggestion says nothing of one", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a")],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-1");
+    expect(details?.querySelector(".suggested")).toBeNull();
+    expect(text(details?.querySelector(".worker .from") ?? null)).toBe(
+      "the goal's default worker",
+    );
+  });
+});

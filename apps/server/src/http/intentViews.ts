@@ -29,6 +29,7 @@ import {
   attemptPill,
   attemptRunStatus,
   effectiveChain,
+  withIntentSuggestion,
   pillText,
 } from "../run/workerChain";
 
@@ -338,7 +339,9 @@ const intentViewOf = (
     const events = yield* store.intentEvents(intent.intentId);
     const chain =
       goal.defaultWorker === undefined
-        ? [...intent.workers, ...intent.suggestedWorkers]
+        ? [...intent.workers, ...intent.suggestedWorkers].map((worker) =>
+            withIntentSuggestion(intent, worker),
+          )
         : effectiveChain(intent, goal.defaultWorker);
 
     /** The definition an attempt ran as (slice 5b, fix 1, M1). */

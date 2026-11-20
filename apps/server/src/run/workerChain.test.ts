@@ -526,10 +526,84 @@ describe("the chain's pure parts", () => {
             stage: null,
           },
         ],
+        suggestion: { instanceId: null, model: null, modelOptions: null },
       },
       defaults,
     );
     expect(chain.map((worker) => worker.from)).toEqual(["default", "operator"]);
+  });
+
+  test("the goal's default worker runs on the intent's own suggested instance and model, and no other worker does (goal port P6)", () => {
+    const defaults = {
+      definitionId: "worker",
+      pill: {
+        harness: "pi-main",
+        model: "openai/gpt-5.6-luna",
+        thinking: "high",
+      },
+    };
+    const operator = {
+      definitionId: "worker",
+      pill: { harness: "pi-main", model: null, thinking: null },
+      from: "operator" as const,
+      stage: null,
+    };
+    const suggestion = {
+      instanceId: "claude-code",
+      model: "claude-haiku-4-5",
+      modelOptions: null,
+    };
+    const chain = effectiveChain(
+      { workers: [], suggestedWorkers: [operator], suggestion },
+      defaults,
+    );
+    expect(chain.map((worker) => [worker.from, worker.pill])).toEqual([
+      [
+        "default",
+        { harness: "claude-code", model: "claude-haiku-4-5", thinking: null },
+      ],
+      ["operator", operator.pill],
+    ]);
+    // A default worker the main agent's add_intent stored with the goal's pill, too.
+    const stored = effectiveChain(
+      {
+        workers: [{ ...defaults, from: "default", stage: null }],
+        suggestedWorkers: [],
+        suggestion,
+      },
+      defaults,
+    );
+    expect(stored[0]?.pill.harness).toBe("claude-code");
+    // A worker a stage of the round chose keeps its own pill: it is a choice too.
+    const staged = effectiveChain(
+      {
+        workers: [
+          { ...defaults, from: "stage", stage: 2 },
+          { ...defaults, from: "default", stage: null },
+        ],
+        suggestedWorkers: [],
+        suggestion,
+      },
+      defaults,
+    );
+    expect(staged.map((worker) => worker.pill.harness)).toEqual([
+      "pi-main",
+      "claude-code",
+    ]);
+    // No suggested instance: the default pill as it is.
+    const plain = effectiveChain(
+      {
+        workers: [],
+        suggestedWorkers: [],
+        suggestion: {
+          instanceId: null,
+          model: "claude-haiku-4-5",
+          modelOptions: null,
+        },
+      },
+      defaults,
+    );
+    expect(plain[0]?.pill).toEqual(defaults.pill);
   });
 
   test("how an attempt that ended is told to the next worker", () => {
