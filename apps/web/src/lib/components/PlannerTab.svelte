@@ -464,6 +464,7 @@
           onkeydown={onStepKey}
         >
           {#each stages as each (each.stage)}
+            {@const line = `${stageModel(each, app.harnesses)} · ${stageStatusWord(each.status)}`}
             {@const chosen = each.stage === stage?.stage}
             <button
               type="button"
@@ -489,11 +490,7 @@
               <span class="step-text">
                 <span class="step-name">{stageLabel(each)}</span>
                 <span class="step-definition">{each.definitionId}</span>
-                <span class="step-model"
-                  >{stageModel(each, app.harnesses)} · {stageStatusWord(
-                    each.status,
-                  )}</span
-                >
+                <span class="step-model" title={line}>{line}</span>
               </span>
             </button>
           {/each}
@@ -513,7 +510,8 @@
               {/if}
               {#if stage.status === "skipped" && stage.failure !== null}
                 <p class="skipped" role="status">
-                  Skipped: {stage.failure}. The chain carried on.
+                  Skipped: {stage.failure.replace(/\.+$/, "")}. The chain
+                  carried on.
                 </p>
               {/if}
               {#if view.narration?.key === stageKey}
@@ -949,9 +947,13 @@
     padding: 0 20px 4px;
     overflow-x: auto;
   }
+  /*
+   * A step gives way down to its minimum before the stepper scrolls: its pill line ellipses
+   * (the whole line is its title), so two stages fit at 1024 (goal port P3).
+   */
   .step {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     align-items: flex-start;
     gap: 8px;
     min-width: 170px;
@@ -1017,8 +1019,11 @@
     color: var(--text-muted);
   }
   .step-model {
+    overflow: hidden;
     font-size: 11px;
     color: var(--text-faint);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .step.running .step-model {
     color: var(--state-fg-info);

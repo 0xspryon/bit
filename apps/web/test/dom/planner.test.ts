@@ -82,7 +82,7 @@ const CHAINED: PlanRoundView = planRoundView({
       stage: 2,
       definitionId: "challenger-boundary",
       status: "skipped",
-      failure: "its session would not open: the model refused",
+      failure: "its session would not open: the model refused.",
       ran: null,
       drafts: 0,
       given: { drafts: 1, suggestions: 0 },
@@ -307,6 +307,7 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(text()).toContain(
       "Skipped: its session would not open: the model refused. The chain carried on.",
     );
+    expect(text()).not.toContain("..");
     expect(text()).toContain("Its brief: “Narrow each draft.”");
   });
 
