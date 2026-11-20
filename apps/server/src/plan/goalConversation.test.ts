@@ -43,6 +43,7 @@ import {
   Fiber,
   Layer,
   ManagedRuntime,
+  Queue,
   Redacted,
   Scope,
   Stream,
@@ -53,6 +54,7 @@ import type { ModelOptionSelection } from "@bit/contracts";
 import {
   AgentHarness,
   SESSION_NOT_FOUND_TAG,
+  type HarnessNarration,
   type McpRegistration,
   type SessionContinuation,
 } from "../harness/agentHarness";
@@ -221,6 +223,12 @@ const fakeHarness = (
     /** What `interruptSession` answers (A6 F5). The stub's `false` unless a test says. */
     readonly interrupt?:
       Effect.Effect<boolean, HarnessTransportError> | undefined;
+    /**
+     * Slice 6b: what the session narrates, for a test that plays a `taken`; and where the
+     * ids its steers were delivered under are written, for the test to name.
+     */
+    readonly events?: Queue.Queue<HarnessNarration> | undefined;
+    readonly steerIds?: string[] | undefined;
   },
 ): AgentHarness["Service"] =>
   stubHarness({
@@ -299,6 +307,8 @@ const fakeHarness = (
                 yield* Deferred.await(options.openPromptGate);
               }
             }
+            if (delivery._tag === "steer")
+              options?.steerIds?.push(delivery.messageId);
             recorder.prompts.push({
               sessionId,
               text,
@@ -332,7 +342,10 @@ const fakeHarness = (
           at: undefined,
         }));
       }),
-    sessionEvents: () => Stream.never,
+    sessionEvents: () =>
+      options?.events === undefined
+        ? Stream.never
+        : Stream.fromQueue(options.events),
     ...(options?.interrupt === undefined
       ? {}
       : { interruptSession: () => options.interrupt ?? Effect.succeed(false) }),
@@ -376,6 +389,8 @@ const world = (options?: {
   readonly harness?: AgentHarness["Service"] | undefined;
   /** Where the goal endpoint is, for a real driver that calls it at start (Pi's extension). */
   readonly goalMcp?: string | undefined;
+  readonly events?: Queue.Queue<HarnessNarration> | undefined;
+  readonly steerIds?: string[] | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -2851,4 +2866,54 @@ describe("a goal chat's turn in flight is marked durably for a restart (goal por
       );
     }
   }
+});
+
+/* ── Slice 6b: a message is told when the session takes it ───────────────────── */
+
+describe("a message's onTaken (slice 6b, 6a review 5)", () => {
+  test("runs when the session's narration says it took that message, and not on acceptance or another message's take", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await sending(first.runtime, "hello");
+    let ran = 0;
+    const accepted = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: "bit's answer",
+          bitMessage: true,
+          onTaken: Effect.sync(() => {
+            ran += 1;
+          }),
+        }),
+      ).pipe(Effect.orDie),
+    );
+    expect(accepted.conversation).toBe("continued");
+    const id = steerIds.at(-1) ?? "";
+    expect(id).not.toBe("");
+    // Accepted is not taken: a queued message can still be lost.
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    const taken = (messageIds: readonly string[]): HarnessNarration => ({
+      type: "user",
+      sequence: undefined,
+      at: Date.now(),
+      outcome: undefined,
+      detail: { _tag: "taken", messageIds },
+    });
+    Queue.offerUnsafe(events, taken(["someone-else"]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
+    // Once: a second take naming it runs nothing.
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
+    await first.runtime.dispose();
+  });
 });

@@ -148,6 +148,10 @@ const createRoleSession = (
     multiTurn: true,
   });
 
+/** A fresh id for one delivered message: random, never derived (see `deliver`). */
+export const newDeliveryId = (): string =>
+  crypto.randomUUID().replaceAll("-", "");
+
 /** One session this process is holding, as the registry knows it. */
 export interface LiveAgentSession<Meta> {
   /** The surface's own key: a goal id, an import id. */
@@ -641,6 +645,12 @@ export interface LiveAgentSessions<Meta> {
      * was never asked.
      */
     uploads?: readonly ReadUpload[],
+    /**
+     * The id to deliver under, minted by a caller that must know it before the harness can
+     * take the message (slice 6b: the goal chat waits for a `taken` naming it). Absent: one
+     * is minted here. Either way a fresh random id, never derived.
+     */
+    messageId?: string,
   ) => Effect.Effect<
     {
       /**
@@ -1341,6 +1351,7 @@ export const makeLiveAgentSessions = <Meta>(
       prompt,
       urgency,
       uploads,
+      minted,
     ) =>
       Effect.gen(function* () {
         // Stored before the harness is asked, and a failure here closes nothing.
@@ -1348,7 +1359,7 @@ export const makeLiveAgentSessions = <Meta>(
           uploads === undefined || uploads.length === 0
             ? []
             : yield* storeUploads(entry.directory, uploads);
-        const messageId = crypto.randomUUID().replaceAll("-", "");
+        const messageId = minted ?? newDeliveryId();
         if (role.turns !== undefined) yield* markTurn(entry, role.turns);
         const accepted = yield* Effect.result(
           entry.harness.prompt(
