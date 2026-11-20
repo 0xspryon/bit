@@ -406,11 +406,20 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
    * A supervisor that ran the chain to its end has already closed every stage, so this only
    * changes anything after a stop, a crash or the startup sweep.
    */
-  const closeOpenStages = (roundId: string, endedAt: number) =>
+  const closeOpenStages = (
+    roundId: string,
+    endedAt: number,
+    /**
+     * Why the stage was cut, when the caller knows: the startup sweep says the server
+     * stopped under it (`STAGE_STOPPED_BY_SERVER`), so a stage a `SIGKILL` cut reads
+     * like one a `SIGTERM` cut rather than like Stop round (goal port P4 review, low).
+     */
+    failure = "the round ended while this stage was running",
+  ) =>
     Effect.andThen(
       sql`UPDATE round_stages
             SET status = 'interrupted', ended_at = ${endedAt},
-                failure = COALESCE(failure, 'the round ended while this stage was running')
+                failure = COALESCE(failure, ${failure})
           WHERE round_id = ${roundId} AND status = 'running'`,
       sql`UPDATE round_stages SET status = 'not_run'
           WHERE round_id = ${roundId} AND status = 'waiting'`,

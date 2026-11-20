@@ -26,6 +26,7 @@
  *   identity, and that a failure while writing one leaves nothing behind.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { STAGE_STOPPED_BY_SERVER } from "@bit/contracts";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2343,11 +2344,69 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
       "interrupted",
       "not_run",
     ]);
+    // A server stop cut it, and it says so rather than reading as Stop round.
+    expect(outcome.stages[0]?.failure).toBe(STAGE_STOPPED_BY_SERVER);
     // The goal is free: Plan next opens a round again.
     expect(outcome.next._tag).toBe("Success");
     // The note the swept round took is still waiting, and the next round took it.
     expect(outcome.notes.map((note) => note.state)).toEqual(["waiting"]);
     expect(outcome.nextNotes.map((note) => note.number)).toEqual([1]);
+  });
+
+  test("a stage a killed server left running reads as cut by a server stop, not as Stop round (goal port P4 review, low)", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-killed");
+        yield* store.startStage("rnd-killed", 1, {
+          harnessSessionId: "ses_stage_k",
+          instanceId: "opencode",
+          providerId: "p",
+          modelId: "m",
+          thinking: null,
+          message: "stage 1",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+      }),
+    );
+    // A SIGKILL: Pi reads the session file as abandoned, Claude Code as missing.
+    for (const observed of ["abandoned", "missing"] as const) {
+      const roundId = observed === "abandoned" ? "rnd-killed" : "rnd-killed-2";
+      if (observed === "missing") {
+        await withEnds(path, {}, ended, (store) =>
+          Effect.gen(function* () {
+            yield* openChainRound(store, "goal-1", roundId);
+            yield* store.startStage(roundId, 1, {
+              harnessSessionId: "ses_stage_k2",
+              instanceId: "opencode",
+              providerId: "p",
+              modelId: "m",
+              thinking: null,
+              message: "stage 1",
+              givenDrafts: 0,
+              givenSuggestions: 0,
+            });
+          }),
+        );
+      }
+      const stages = await withEnds(
+        path,
+        { ses_stage_k: observed, ses_stage_k2: observed },
+        ended,
+        (store) =>
+          Effect.gen(function* () {
+            yield* reconcileRunningRounds();
+            return yield* store.roundStages(roundId);
+          }),
+      );
+      expect(stages.map((stage) => [stage.status, stage.failure])).toEqual([
+        ["interrupted", STAGE_STOPPED_BY_SERVER],
+        ["not_run", null],
+      ]);
+    }
   });
 
   test("4a: a round this process opened while the sweep ran, and a steer queued into it, are left alone", async () => {

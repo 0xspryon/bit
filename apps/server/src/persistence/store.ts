@@ -90,6 +90,7 @@ import {
   type RoundDisposition,
   type RoundStatus,
   RoundSteerState,
+  STAGE_STOPPED_BY_SERVER,
   SteerNotDeliveredReason,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
@@ -7084,7 +7085,13 @@ const makeStore = Effect.fnUntraced(function* () {
             WHERE id = ${roundId} AND status = 'running'`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
-          yield* chainOperations.closeOpenStages(roundId, endedAt);
+          yield* chainOperations.closeOpenStages(
+            roundId,
+            endedAt,
+            ...(settledBy._tag === "recovery"
+              ? [STAGE_STOPPED_BY_SERVER]
+              : []),
+          );
           const verdict = yield* nothingNewVerdict(before, status);
           yield* sql`UPDATE planner_rounds
               SET nothing_new = ${verdict.nothingNew === null ? null : verdict.nothingNew ? 1 : 0},
