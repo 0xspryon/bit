@@ -84,11 +84,15 @@ describe("the bit_message tag", () => {
 
 import {
   GOAL_OPENING,
+  GOAL_RESUME,
   IMPORTER_FOLLOW_UP,
   WORKER_BRIEF,
+  answerQuestionMessage,
   bitMessagePieces,
+  builtInBrief,
   builtInRoundMessage,
   goalOpeningMessage,
+  goalResumeMessage,
   importerFollowUpMessage,
   operatorWordsOf,
   steerMessage,
@@ -214,5 +218,77 @@ describe("several sends merged into one entry (L9)", () => {
   test("an empty follow-up framing stays untagged", () => {
     expect(importerFollowUpMessage(IMPORTER_FOLLOW_UP, "hi")).toBe("hi");
     expect(operatorWordsOf("hi")).toBeUndefined();
+  });
+});
+
+/*
+ * Two of bit's sends that bit itself writes as one entry, joined by a blank line (goal port
+ * P4 review, M1): Answer on a goal with no chat opens a session whose first message is the
+ * opening (or the resume text) and then Answer's brief, each in its own tag. The second tag
+ * starts the line after the blank one and is bit's too.
+ */
+describe("two of bit's tags joined by a blank line (goal port P4 review, M1)", () => {
+  const brief = answerQuestionMessage(
+    builtInBrief("answer-question")?.builtIn ?? [],
+    {
+      questionId: "pq_1",
+      question: "Is acct_7731 a test account?",
+      suggestedAnswers: ["Yes"],
+      why: "It decides the drafts.",
+    },
+  );
+
+  test("an opening then Answer's brief: both bit's, no words of the operator's", () => {
+    const sent = `${goalOpeningMessage(GOAL_OPENING, {
+      goalId: "g",
+      targetName: "t",
+      objective: "o",
+    })}\n\n${brief}`;
+    const pieces = bitMessagePieces(sent);
+    expect(
+      pieces.map((piece) =>
+        piece.kind === "bit" ? piece.messageKind : "other",
+      ),
+    ).toEqual(["goal-agent.opening", "answer-question"]);
+    expect(operatorWordsOf(sent)?.words).toBeUndefined();
+    expect(operatorWordsOf(sent)?.kinds).toEqual([
+      "goal-agent.opening",
+      "answer-question",
+    ]);
+  });
+
+  test("a resume text then Answer's brief: both bit's", () => {
+    const sent = `${goalResumeMessage(GOAL_RESUME)}\n\n${brief}`;
+    expect(operatorWordsOf(sent)?.kinds).toEqual([
+      "goal-agent.resume",
+      "answer-question",
+    ]);
+    expect(operatorWordsOf(sent)?.words).toBeUndefined();
+  });
+
+  test("the operator's words after a tag keep no newline of the join, and a tag after them is still found", () => {
+    const sent = `${goalOpeningMessage(GOAL_OPENING, {
+      goalId: "g",
+      targetName: "t",
+      objective: "o",
+      message: "first words",
+    })}\n${brief}`;
+    expect(operatorWordsOf(sent)?.words).toBe("first words");
+    expect(operatorWordsOf(sent)?.kinds).toEqual([
+      "goal-agent.opening",
+      "answer-question",
+    ]);
+  });
+
+  test("two bit-only messages joined by a blank line are two pieces, neither swallowing the other", () => {
+    const sent = `${steerMessage("one")}\n\n${steerMessage("two")}`;
+    const pieces = bitMessagePieces(sent);
+    expect(pieces.map((piece) => piece.kind)).toEqual(["bit", "bit"]);
+    expect(
+      pieces.map((piece) => (piece.kind === "bit" ? piece.framing : "")),
+    ).toEqual([
+      untagged(steerMessage("one")),
+      untagged(steerMessage("two")),
+    ]);
   });
 });

@@ -176,7 +176,9 @@ const OPENING_ANYWHERE = /(?:^|\n)<bit_message kind="([A-Za-z.-]+)">\n/g;
  * One entry can hold several sends: Claude Code merges messages delivered together — a Send
  * now and the queued ones behind it — into **one** `user` entry joined by a newline (A6). A
  * merged entry of two tagged follow-ups reads `<tag>…</tag>\n\nfirst\n<tag>…</tag>\n\nsecond`,
- * and every tag in it is bit's, not only the first. So a tag is recognised wherever it
+ * and every tag in it is bit's, not only the first. bit writes one such entry itself: Answer
+ * on a goal with no chat opens a session with the opening and the brief, `<tag>…</tag>\n\n<tag>…`.
+ * So a tag is recognised wherever it
  * starts a line; its framing ends at its closing tag (the last one before the next tag or the
  * end, for a bit-only kind); and the blank line after it, and the newline that joined the
  * next send, belong to the join rather than to anybody's words.
@@ -191,7 +193,11 @@ export const bitMessagePieces = (text: string): readonly BitMessagePiece[] => {
   };
   let at = 0;
   while (at <= text.length) {
-    OPENING_ANYWHERE.lastIndex = at;
+    // From the newline before `at` when there is one: the blank line after the last piece
+    // was taken as the join's, and its second newline is also the one a tag that starts the
+    // next line is found by. Two sends bit writes as one entry (an opening and Answer's
+    // brief, `<tag>…</tag>\n\n<tag>…`) are found that way (goal port P4 review, M1).
+    OPENING_ANYWHERE.lastIndex = at > 0 && text[at - 1] === "\n" ? at - 1 : at;
     let match: RegExpExecArray | null = null;
     for (
       let found = OPENING_ANYWHERE.exec(text);
