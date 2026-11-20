@@ -14,10 +14,12 @@
  *
  * - `importer` — reads a program's pages and writes the scope it finds (D13). Endpoint
  *   `importer/mcp`, credential `importer`.
- * - `goal` — the goal chat's agent: steers the planner and reads the record; it cannot
- *   create an intent or end the goal. Endpoint `goal/mcp`, credential `goal`.
+ * - `goal` — the goal chat's agent: steers the planner, sends it notes, records the answers
+ *   the operator confirms to the planner's questions (slice 4b) and reads the record; it
+ *   cannot create an intent or end the goal. Endpoint `goal/mcp`, credential `goal`.
  * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
- *   promotes intents, closes drafts that attempts already answer, and records the round's
+ *   promotes intents, closes drafts that attempts already answer, resolves the operator's
+ *   notes, may ask the operator a question (slice 4b), and records the round's
  *   disposition. Endpoint `planner/mcp`, credential `round`.
  * - `worker` — runs one intent and records what it observed. Endpoint `mcp`, credential
  *   `attempt`.
@@ -36,6 +38,8 @@ export const ROLE_TOOLS = {
   goal: [
     "steer_planner",
     "wake_planner",
+    "send_planner_note",
+    "answer_planner_question",
     "get_goal_briefing",
     "list_intents",
     "list_attempts",
@@ -46,6 +50,8 @@ export const ROLE_TOOLS = {
     "add_intent",
     "close_draft",
     "record_round_disposition",
+    "resolve_planner_note",
+    "ask_operator",
     "read_drafts",
     "list_intents",
     "list_observations",
@@ -102,14 +108,14 @@ export const ROLES: readonly RoleSpec[] = [
     id: "goal",
     label: "Goal agent",
     writes:
-      "Steers for the planner; it reads the goal's record and creates nothing",
+      "Steers and notes for the planner, and the answers you confirm to its questions; it creates no intent",
     tools: ROLE_TOOLS.goal,
   },
   {
     id: "main",
     label: "Planner main agent",
     writes:
-      "Intents promoted from the round's drafts, drafts it closes, and the round's disposition",
+      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, and the round's disposition",
     tools: ROLE_TOOLS.main,
   },
   {

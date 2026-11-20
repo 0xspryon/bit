@@ -26,6 +26,7 @@ import { Schema } from "effect";
 import { SteerUrgency } from "./conversationTurn";
 import { LiveItem } from "./live";
 import { MessageAttachmentView } from "./messageUpload";
+import { PendingQuestion } from "./question";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -257,5 +258,12 @@ export const GoalConversationView = Schema.Struct({
   omittedBlank: Schema.Int,
   /** When this answer was built. The client's join floor for the live tail. */
   at: EpochMillis,
+  /**
+   * The question the goal agent is waiting on the operator for, when this server holds its
+   * session and the harness says one waits (goal-loop slice 4b: the goal chat's question
+   * dock, for "Send this note to the planner?" and an answer's confirmation). Absent or
+   * null when none waits.
+   */
+  question: Schema.optionalKey(Schema.NullOr(PendingQuestion)),
 });
 export type GoalConversationView = typeof GoalConversationView.Type;

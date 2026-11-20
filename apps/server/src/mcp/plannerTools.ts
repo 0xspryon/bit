@@ -7,12 +7,16 @@
  * listed `record_observation` and every call it made was refused by the store. The
  * authority boundary held and the tool surface disagreed with it.
  *
- * ## Six tools, two that write and four that read
+ * ## The tools
  *
  * | Tool | Writes |
  * | --- | --- |
  * | `add_intent` | yes — wraps `store.addRoundIntent` |
- * | `record_round_disposition` | yes — and ends the goal on `objective_met` |
+ * | `close_draft` | yes — closes a draft attempts already answer (slice 4a) |
+ * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b) |
+ * | `resolve_planner_note` | yes — adopts or declines one of the round's notes (slice 4b) |
+ * | `ask_operator` | yes — at most two questions per round; they hold nothing back (slice 4b) |
+ * | `read_drafts` | no |
  * | `list_intents` | no |
  * | `list_observations` | no |
  * | `list_open_questions` | no |
@@ -54,6 +58,7 @@ import {
   ObservationOutcome,
   FollowUpStatus,
   IntentStatus,
+  PLANNER_QUESTIONS_PER_ROUND,
   RoundDisposition,
   dimensionsOf,
   type Observation,
@@ -124,6 +129,12 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "own_draft",
       "worker_stage",
       "citation",
+      "question_limit",
+      "duplicate_question",
+      "unknown_note",
+      "note_not_in_round",
+      "note_resolved",
+      "notes_unresolved",
     ]),
     detail: Schema.String,
     /**
@@ -154,6 +165,23 @@ export const CHAIN_REASONS = [
   "own_draft",
   "worker_stage",
   "citation",
+] as const;
+
+/**
+ * The planner channels' reasons (goal-loop slice 4b), answered as they are: each detail is
+ * written to be acted on — which note, which question, what to do instead.
+ */
+export const CHANNEL_REASONS = [
+  "invalid",
+  "conflict",
+  "unauthorized",
+  "stale",
+  "question_limit",
+  "duplicate_question",
+  "unknown_note",
+  "note_not_in_round",
+  "note_resolved",
+  "notes_unresolved",
 ] as const;
 
 const refused = (
@@ -719,11 +747,137 @@ export const ReadDrafts = Tool.make("read_drafts", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── ask_operator (goal-loop slice 4b) ──────────────────────────────────────── */
+
+export const ASK_OPERATOR_DESCRIPTION = [
+  "Ask the operator one question. It is shown on the goal's Overview with the answers",
+  "you suggest; the operator answers it in the goal chat, and later rounds read the",
+  "answer in their briefing as settled.",
+  "",
+  "ASK SPARINGLY: at most two questions in a round, and only when the answer would",
+  "change what you promote and nothing in the record can settle it. A question HOLDS",
+  "NOTHING BACK — not this round, not any intent. Carry on: promote what the record",
+  "supports and record your disposition as usual. You will not see the answer in this",
+  "round.",
+  "",
+  'Do not ask what the briefing\'s "Questions to the operator" lists: an answered one',
+  "is settled and an open one is already waiting. A question that repeats one of them",
+  "is refused with reason 'duplicate_question', naming it.",
+  "",
+  "suggested_answers are short options the operator can pick (two or three is best).",
+  "why says what the answer changes. intent_ids names intents of this goal it concerns,",
+  "if any. operation_id is yours: reuse it to retry safely.",
+].join("\n");
+
+export const AskOperatorArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
+  }),
+  question: Schema.NonEmptyString.annotate({
+    description:
+      "The question, in one or two sentences the operator can answer.",
+  }),
+  suggested_answers: Schema.optional(
+    Schema.Array(Schema.NonEmptyString),
+  ).annotate({
+    description: "Short answers the operator can pick, in order. May be empty.",
+  }),
+  intent_ids: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
+    description: "Intents of this goal the question concerns. May be empty.",
+  }),
+  why: Schema.NonEmptyString.annotate({
+    description: "What the answer would change, in a sentence.",
+  }),
+});
+
+export const AskOperatorOutcome = Schema.Struct({
+  question_id: Schema.String,
+  /** Its place among the goal's questions, from 1. */
+  number: Schema.Int,
+  replayed: Schema.Boolean,
+  /** How many questions this round has asked, this one included. */
+  asked_this_round: Schema.Int,
+  /** How many more it may ask. */
+  questions_remaining: Schema.Int,
+});
+
+export const AskOperator = Tool.make("ask_operator", {
+  description: ASK_OPERATOR_DESCRIPTION,
+  parameters: AskOperatorArgs,
+  success: AskOperatorOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── resolve_planner_note (goal-loop slice 4b) ───────────────────────────────── */
+
+export const RESOLVE_NOTE_DESCRIPTION = [
+  "Resolve one note the operator sent the planner. Every note your briefing lists under",
+  '"Notes from the operator" must be resolved before record_round_disposition is',
+  "accepted.",
+  "",
+  "  adopted  — the note became intents of this goal: name them in intent_ids (ones you",
+  "             promoted this round with add_intent, or ones already under the goal).",
+  "             reason may say how, briefly.",
+  "  declined — no intent carries it: reason says why, in words the operator reads on",
+  "             the goal's Overview. A real reason is a legitimate answer.",
+  "",
+  "Only this round's notes can be resolved: a note sent after the round started waits",
+  "for the next round (reason 'note_not_in_round'), and a note is resolved once",
+  "('note_resolved'). operation_id is yours: reuse it to retry safely.",
+].join("\n");
+
+export const ResolveNoteArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
+  }),
+  note_id: Schema.NonEmptyString.annotate({
+    description: "The note's id, as your briefing lists it (note_id: …).",
+  }),
+  outcome: Schema.Literals(["adopted", "declined"]).annotate({
+    description: "adopted (name the intents) or declined (say why).",
+  }),
+  reason: Schema.String.annotate({
+    description:
+      "Why. Required for declined; for adopted, how the note was taken up.",
+  }),
+  intent_ids: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
+    description:
+      "For adopted: the intents of this goal the note became, at least one.",
+  }),
+});
+
+export const ResolveNoteOutcome = Schema.Struct({
+  note_id: Schema.String,
+  /** "Note #3". */
+  number: Schema.Int,
+  outcome: Schema.Literals(["adopted", "declined"]),
+  replayed: Schema.Boolean,
+  /** This round's notes still to resolve, by number. Empty: the disposition is unblocked. */
+  unresolved_notes: Schema.Array(Schema.Int),
+});
+
+export const ResolvePlannerNote = Tool.make("resolve_planner_note", {
+  description: RESOLVE_NOTE_DESCRIPTION,
+  parameters: ResolveNoteArgs,
+  success: ResolveNoteOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const PlannerToolkit = roleToolkit("main", {
   add_intent: AddIntent,
   close_draft: CloseDraft,
   read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
+  resolve_planner_note: ResolvePlannerNote,
+  ask_operator: AskOperator,
   list_intents: ListIntents,
   list_observations: ListObservations,
   list_open_questions: ListOpenQuestions,
@@ -821,6 +975,11 @@ const asRefusal = (error: {
           ? "budget_spent"
           : (CHAIN_REASONS.find((reason) => reason === error.reason) ??
               "stale"),
+        error.detail ?? error.message ?? "that write was refused",
+      );
+    case "ChannelWriteRefused":
+      return refused(
+        CHANNEL_REASONS.find((reason) => reason === error.reason) ?? "invalid",
         error.detail ?? error.message ?? "that write was refused",
       );
     case "RoundIntentRefused":
@@ -1228,6 +1387,57 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             };
           },
         ),
+
+        resolve_planner_note: Effect.fn("resolve_planner_note")(
+          function* (input) {
+            const caller = yield* roundCaller();
+            const resolved = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.resolveNote(caller, {
+                  operationId: input.operation_id,
+                  noteId: input.note_id,
+                  outcome: input.outcome,
+                  reason: input.reason,
+                  intentIds: input.intent_ids ?? [],
+                }),
+            );
+            return {
+              note_id: resolved.noteId,
+              number: resolved.number,
+              outcome: resolved.outcome,
+              replayed: resolved.replayed,
+              unresolved_notes: resolved.unresolved.map((note) => note.number),
+            };
+          },
+        ),
+
+        ask_operator: Effect.fn("ask_operator")(function* (input) {
+          const caller = yield* roundCaller();
+          const asked = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              store.askOperator(caller, {
+                operationId: input.operation_id,
+                question: input.question,
+                suggestedAnswers: input.suggested_answers ?? [],
+                why: input.why,
+                intentIds: input.intent_ids ?? [],
+              }),
+          );
+          return {
+            question_id: asked.questionId,
+            number: asked.number,
+            replayed: asked.replayed,
+            asked_this_round: asked.askedThisRound,
+            questions_remaining: Math.max(
+              0,
+              PLANNER_QUESTIONS_PER_ROUND - asked.askedThisRound,
+            ),
+          };
+        }),
 
         ...graphReads(stores),
 

@@ -8,12 +8,14 @@
  * `mcp/server.ts` additionally refuses a credential whose tag is not the role an endpoint
  * serves.
  *
- * ## Seven tools, and the ones that are deliberately absent
+ * ## The tools, and the ones that are deliberately absent
  *
  * | Tool | Writes |
  * | --- | --- |
  * | `steer_planner` | yes — delivers a directive into a live round, or opens one carrying it |
  * | `wake_planner` | yes — opens a planner round |
+ * | `send_planner_note` | yes — a note for the next round's main agent to resolve (slice 4b) |
+ * | `answer_planner_question` | yes — the answer the operator confirmed (slice 4b) |
  * | `get_goal_briefing` | no |
  * | `list_intents` | no |
  * | `list_attempts` | no |
@@ -52,6 +54,7 @@
 import {
   FollowUpStatus,
   IntentStatus,
+  PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
   steerNotDeliveredWords,
   type Observation,
@@ -215,6 +218,9 @@ export class GoalBriefingCeiling extends Context.Service<
  * - `unauthorized` — this credential is not a goal agent's, or names another goal.
  * - `unavailable` — the target's database could not be reached. Nothing was read or
  *   recorded, and this is the one reason that says nothing about what was asked for.
+ * - `unknown_question` / `question_not_open` — `answer_planner_question` on a question this
+ *   goal does not have, or one already answered (goal-loop slice 4b).
+ * - `invalid` — intents named that are not this goal's.
  */
 export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
   "GoalToolRefused",
@@ -227,6 +233,9 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "conflict",
       "unauthorized",
       "unavailable",
+      "unknown_question",
+      "question_not_open",
+      "invalid",
     ]),
     detail: Schema.String,
   },
@@ -406,6 +415,106 @@ export const WakePlanner = Tool.make("wake_planner", {
   description: WAKE_PLANNER_DESCRIPTION,
   parameters: Tool.EmptyParams,
   success: WakePlannerOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── send_planner_note (goal-loop slice 4b) ──────────────────────────────────── */
+
+export const SEND_PLANNER_NOTE_DESCRIPTION = [
+  "Send the planner a note: an idea from this conversation that the operator wants",
+  "considered. Call it ONLY after the operator confirmed the exact text in their",
+  'question dock ("Send this note to the planner?" → Send note). The note is the',
+  "idea restated in one or two sentences, in your words, as they confirmed it.",
+  "",
+  "A note is NEVER added to a round that is already running: it waits for the next",
+  "round, whose main agent must resolve it — adopted as intents, or declined with a",
+  "reason. Nothing starts a round by itself yet, so tell the operator it waits for the",
+  "next round, which they start with Plan next on the Planner tab. The result's",
+  "running_round_number names a round running now, which will not see it.",
+  "",
+  "Sent is not adopted: the operator sees what became of it on the goal's Overview.",
+  "Never say the planner took it up before that shows.",
+  "",
+  "intent_ids may name intents of this goal the note is about. operation_id is yours:",
+  "reuse it to retry safely, and use a new one for a new note.",
+].join("\n");
+
+export const SendPlannerNoteArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry sends nothing twice; the same id with different text is refused as a conflict.",
+  }),
+  text: Schema.NonEmptyString.check(
+    Schema.isMaxLength(PLANNER_NOTE_MAX_CHARS),
+  ).annotate({
+    description:
+      "The note, in one or two sentences, exactly as the operator confirmed it.",
+  }),
+  intent_ids: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
+    description: "Intents of this goal the note is about. May be empty.",
+  }),
+});
+
+export const SendPlannerNoteOutcome = Schema.Struct({
+  note_id: Schema.String,
+  /** "Note #3": its number in this goal. */
+  number: Schema.Int,
+  /** Always `waiting` when sent: only a main agent resolves a note. */
+  state: Schema.Literals(["waiting", "adopted", "declined"]),
+  /** A round running now, which will NOT see this note; null when none runs. */
+  running_round_number: Schema.NullOr(Schema.Int),
+  replayed: Schema.Boolean,
+});
+
+export const SendPlannerNote = Tool.make("send_planner_note", {
+  description: SEND_PLANNER_NOTE_DESCRIPTION,
+  parameters: SendPlannerNoteArgs,
+  success: SendPlannerNoteOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── answer_planner_question (goal-loop slice 4b) ────────────────────────────── */
+
+export const ANSWER_PLANNER_QUESTION_DESCRIPTION = [
+  "Record the operator's answer to a question the planner asked them. Call it ONLY",
+  "after they confirmed the answer in their question dock: restate it in one or two",
+  'sentences and ask "Record this answer for the planner?" first. Never record an',
+  "answer they did not confirm.",
+  "",
+  "question_id is the id in the message you were sent when they clicked Answer. Once",
+  "recorded, later rounds read it as settled in their briefing, and Overview shows it",
+  "with this chat; the operator can Reopen it there. A question already answered is",
+  "refused with 'question_not_open'. operation_id is yours: reuse it to retry safely.",
+].join("\n");
+
+export const AnswerPlannerQuestionArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry records nothing twice.",
+  }),
+  question_id: Schema.NonEmptyString.annotate({
+    description: "The planner question's id.",
+  }),
+  answer: Schema.NonEmptyString.annotate({
+    description: "The answer, as the operator confirmed it.",
+  }),
+});
+
+export const AnswerPlannerQuestionOutcome = Schema.Struct({
+  question_id: Schema.String,
+  number: Schema.Int,
+  state: Schema.Literal("answered"),
+  replayed: Schema.Boolean,
+});
+
+export const AnswerPlannerQuestion = Tool.make("answer_planner_question", {
+  description: ANSWER_PLANNER_QUESTION_DESCRIPTION,
+  parameters: AnswerPlannerQuestionArgs,
+  success: AnswerPlannerQuestionOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -628,6 +737,8 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
 export const GoalToolkit = roleToolkit("goal", {
   steer_planner: SteerPlanner,
   wake_planner: WakePlanner,
+  send_planner_note: SendPlannerNote,
+  answer_planner_question: AnswerPlannerQuestion,
   get_goal_briefing: GetGoalBriefing,
   list_intents: ListIntents,
   list_attempts: ListAttempts,
@@ -664,6 +775,21 @@ const asRefusal = (error: {
 }): GoalToolRefused => {
   const detail = error.detail ?? error.message ?? "that call was refused";
   switch (error._tag) {
+    case "ChannelWriteRefused":
+      switch (error.reason) {
+        case "unknown_question":
+          return refused("unknown_question", detail);
+        case "question_not_open":
+          return refused("question_not_open", detail);
+        case "invalid":
+          return refused("invalid", detail);
+        case "unauthorized":
+          return refused("unauthorized", detail);
+        case "stale":
+          return refused("goal_ended", detail);
+        default:
+          return refused("conflict", detail);
+      }
     case "MutationError":
       switch (error.reason) {
         case "conflict":
@@ -1163,6 +1289,46 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             briefing_chars: started.briefingChars,
           };
         }),
+
+        send_planner_note: Effect.fn("send_planner_note")(function* (input) {
+          const caller = yield* goalCaller();
+          const sent = yield* onCallersStore(stores, caller.targetId, (store) =>
+            store.sendNote(caller, {
+              operationId: input.operation_id,
+              text: input.text,
+              intentIds: input.intent_ids ?? [],
+            }),
+          );
+          return {
+            note_id: sent.noteId,
+            number: sent.number,
+            state: sent.state,
+            running_round_number: sent.runningRound?.number ?? null,
+            replayed: sent.replayed,
+          };
+        }),
+
+        answer_planner_question: Effect.fn("answer_planner_question")(
+          function* (input) {
+            const caller = yield* goalCaller();
+            const answered = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.answerQuestion(caller, {
+                  operationId: input.operation_id,
+                  questionId: input.question_id,
+                  answer: input.answer,
+                }),
+            );
+            return {
+              question_id: answered.questionId,
+              number: answered.number,
+              state: "answered" as const,
+              replayed: answered.replayed,
+            };
+          },
+        ),
 
         get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
           const caller = yield* goalCaller();

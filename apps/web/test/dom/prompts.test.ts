@@ -297,19 +297,29 @@ describe("Target settings › Agents (A10 T2)", () => {
 });
 
 describe("Target settings › Briefs (A10 T2b)", () => {
-  test("lists only the three briefs whose moment exists, with when they are sent and who to", async () => {
+  test("lists only the five briefs whose moment exists, with when they are sent and who to", async () => {
     await open("briefs");
     const rows = [...document.querySelectorAll("li[data-brief]")].map((row) =>
       text(row),
     );
-    expect(rows.length).toBe(3);
+    expect(rows.length).toBe(5);
     expect(rows[0]).toContain("Planner round brief");
     expect(rows[0]).toContain("Sent when: A round starts");
     expect(rows[0]).toContain("App → first stage");
-    expect(rows[1]).toContain("Challenger stage brief");
-    expect(rows[1]).toContain("Stage → next stage");
-    expect(rows[2]).toContain("Worker attempt brief");
-    expect(rows[2]).toContain("App → Worker");
+    // The planner channels' two (goal-loop slice 4b): their moments exist now.
+    expect(rows[1]).toContain("Planner notes");
+    expect(rows[1]).toContain(
+      "Sent when: Inside every round's briefing while any note is unresolved",
+    );
+    expect(rows[1]).toContain("App → every stage");
+    expect(rows[2]).toContain("Challenger stage brief");
+    expect(rows[2]).toContain("Stage → next stage");
+    expect(rows[3]).toContain("Worker attempt brief");
+    expect(rows[3]).toContain("App → Worker");
+    expect(rows[4]).toContain("Answer the planner's question");
+    expect(rows[4]).toContain(
+      "Sent when: You click Answer on a planner question on Overview",
+    );
     expect(text()).not.toContain("Next-worker handoff");
   });
 });
@@ -631,7 +641,7 @@ describe("fix round 1: what the review asked for", () => {
     expect(text()).not.toContain("Save");
     mounted.forEach((each) => each.destroy());
     mounted = [];
-    await open("briefs", "planner-notes");
+    await open("briefs", "next-worker-handoff");
     expect(text()).toContain("No such brief");
     expect(textareas().length).toBe(0);
   });

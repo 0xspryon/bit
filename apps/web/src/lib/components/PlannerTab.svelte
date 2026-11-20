@@ -36,6 +36,7 @@
   import CopyButton from "./CopyButton.svelte";
   import Markdown from "./Markdown.svelte";
   import { whenText, workersText } from "../goalFormat";
+  import { carriedLine, notesCarried } from "../plannerChannels";
   import {
     PlannerView,
     promotedChip,
@@ -209,6 +210,51 @@
       ?.focus();
   };
 
+  /**
+   * Whether focus is on Plan next, or was until the button was disabled under it (slice 4a
+   * review 3, 4c): a round started elsewhere — another tab, the goal agent — reaches this tab
+   * on the live feed and disables the focused button, which drops focus to the page. A
+   * focus moving somewhere else clears it; one simply lost (no `relatedTarget`) does not.
+   */
+  let planFocused = false;
+  const onPlanFocusIn = (): void => {
+    planFocused = true;
+  };
+  const onPlanFocusOut = (event: FocusEvent): void => {
+    if (event.relatedTarget !== null) planFocused = false;
+  };
+  $effect(() => {
+    const running = inFlight?.roundId;
+    if (running === undefined || app.planStarting) return;
+    untrack(() => {
+      if (!planFocused) return;
+      const active = document.activeElement;
+      if (active !== null && active !== document.body) {
+        if (!side?.querySelector(".side-head")?.contains(active)) return;
+        if (!(active instanceof HTMLButtonElement) || !active.disabled) return;
+      }
+      planFocused = false;
+      void tick().then(() =>
+        side
+          ?.querySelector<HTMLElement>(
+            `.rounds .round[data-round-id="${CSS.escape(running)}"]`,
+          )
+          ?.focus(),
+      );
+    });
+  });
+
+  /**
+   * A round header's note link, by name (fix 1): "Note #2: <its text>", from the goal's
+   * channels; "Note #2" alone when they are not read.
+   */
+  const noteLinkName = (number: number): string => {
+    const text = app.plannerNote(number)?.view.text;
+    return text === undefined
+      ? `Note #${String(number)}`
+      : `Note #${String(number)}: ${text}`;
+  };
+
   /** Stop round, then focus on Plan next, or the round's heading (M1). */
   const stop = async (roundId: string): Promise<void> => {
     await app.stopRound(roundId);
@@ -250,7 +296,11 @@
   <h2 id="planner-heading" class="sr-only">Planner</h2>
 
   <aside class="side" bind:this={side}>
-    <div class="side-head">
+    <div
+      class="side-head"
+      onfocusin={onPlanFocusIn}
+      onfocusout={onPlanFocusOut}
+    >
       {#if goal !== undefined && goal.status === "running"}
         <Button
           variant="primary"
@@ -313,6 +363,7 @@
             <button
               type="button"
               class={["round", chosen && "chosen"]}
+              data-round-id={round.roundId}
               aria-current={chosen ? "true" : undefined}
               onclick={() => {
                 view.pickRound(round.roundId);
@@ -360,6 +411,22 @@
             {whenText(selected.endedAt ?? selected.startedAt)}</span
           >
         </h3>
+        {#if selected.notes.length > 0}
+          <!-- The notes this round took when it started (H3's "notes: #3"), each to Overview. -->
+          <span class="round-notes"
+            >notes:
+            {#each selected.notes as note, index (note.noteId)}{#if index > 0},{/if}
+              <button
+                type="button"
+                class="note-link"
+                aria-label={noteLinkName(note.number)}
+                title="{noteLinkName(note.number)} · on Overview"
+                onclick={() => app.showPlannerNote(note.number)}
+                >#{note.number}</button
+              >
+            {/each}
+          </span>
+        {/if}
         <span class="spacer"></span>
         {#if stages.length > 0 && stage !== undefined}
           <div
@@ -401,6 +468,17 @@
       </div>
       {#if app.roundStopDetail !== ""}
         <p class="error pad" role="alert">{app.roundStopDetail}</p>
+      {/if}
+      {#if notesCarried(selected.notes, selected.status !== "running").length > 0}
+        {@const carried = notesCarried(
+          selected.notes,
+          selected.status !== "running",
+        )}
+        <!--
+          A round that ended without resolving a note it took (stopped, failed, a skipped
+          main stage, a restart): the note was never lost, it went on to the next round.
+        -->
+        <p class="carried pad" role="note">{carriedLine(carried)}</p>
       {/if}
       {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
         <p class="rationale pad">{selected.dispositionRationale}</p>
@@ -686,8 +764,7 @@
     {/if}
     <p class="footer">
       <IconLock width="11" height="11" aria-hidden="true" />
-      The planner can't be prompted. To steer a running round, tell the goal agent
-      in Chat.
+      The planner can't be prompted. To give it an idea, send a note from Chat.
     </p>
   </div>
 </section>
@@ -898,6 +975,30 @@
   .sub {
     margin-left: 6px;
     font-weight: 400;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .round-notes {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .note-link {
+    margin-left: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-base);
+    font: 600 12px/var(--lh-compact) var(--font-mono);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .note-link:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .carried {
+    margin: 0;
     font-size: 12px;
     color: var(--text-muted);
   }

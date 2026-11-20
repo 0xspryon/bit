@@ -1103,6 +1103,15 @@ interface SweptTarget {
   readonly attempts: readonly Reconciliation[];
 }
 
+/**
+ * When this process started, taken when the module loads — before the layer graph, so before
+ * the listener accepts anything. The startup sweep runs after the listener accepts goal,
+ * planner and challenger work, so it sweeps only what started before this moment
+ * (slice 4a review 3's carry-over, 4a): a round this process opens while the sweep runs, and
+ * a steer queued into it, are this process's own.
+ */
+const PROCESS_STARTED_AT = Date.now();
+
 const reconcile = Effect.gen(function* () {
   if (!SETTINGS.reconcileOnStart) {
     console.log("startup reconciliation skipped (RECONCILE_ON_START=0)");
@@ -1111,6 +1120,10 @@ const reconcile = Effect.gen(function* () {
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
   const rows = yield* registry.targets();
+  // And never a round this process is driving, whatever its start time.
+  const driving = new Set(
+    (yield* (yield* PlanSupervisor).running).map((round) => round.roundId),
+  );
   const sweptTargets: SweptTarget[] = [];
   let swept = 0;
   let attempts = 0;
@@ -1128,7 +1141,10 @@ const reconcile = Effect.gen(function* () {
           Effect.gen(function* () {
             return {
               attempts: yield* reconcileUnsettledAttempts(),
-              rounds: yield* reconcileRunningRounds(),
+              rounds: yield* reconcileRunningRounds({
+                startedBefore: PROCESS_STARTED_AT,
+                driving,
+              }),
             };
           }).pipe(Effect.provideService(ObservationStore, store)),
         ),

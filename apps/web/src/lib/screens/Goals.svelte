@@ -47,7 +47,7 @@
     IconTrash,
     IconWarning,
   } from "../icons";
-  import { goalListOrder, statusLabel } from "../goalFormat";
+  import { attentionLine, goalListOrder, statusLabel } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -289,7 +289,7 @@
       {#if goal.attention.needed}
         <span class="attention">
           <IconWarning width="11" height="11" />
-          Needs your attention
+          {attentionLine(goal)}
         </span>
       {/if}
     </td>

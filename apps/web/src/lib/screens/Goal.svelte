@@ -25,6 +25,7 @@
   import IntentList from "../components/IntentList.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import { IconPlus } from "../icons";
+  import { attentionLine } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -104,8 +105,10 @@
             {#if each === "chat" && attention}
               <span
                 class="dot warning"
-                title="This goal needs your attention"
-                aria-label="needs your attention"
+                title={goal === undefined ? "" : attentionLine(goal)}
+                aria-label={goal === undefined
+                  ? "needs your attention"
+                  : attentionLine(goal).toLowerCase()}
               ></span>
             {:else if each === "planner" && planning}
               <span

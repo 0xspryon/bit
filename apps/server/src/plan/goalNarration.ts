@@ -59,8 +59,16 @@ import { Effect, type Duration } from "effect";
 import type { GoalConversationView } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
-import { operatorWordsOf } from "@bit/prompts";
+import {
+  answerBriefLine,
+  bitMessagePieces,
+  isBitOnlyKind,
+  operatorWordsOf,
+  type BitMessagePiece,
+} from "@bit/prompts";
+import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 import type { HarnessResolver } from "../harness/resolver";
+import type { MessageEntry } from "../harness/agentHarness";
 import { projectReplay } from "../run/liveTranscript";
 
 /** How long the harness is given to answer about one conversation. */
@@ -155,6 +163,16 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   readonly uploadsFolder?: string | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
+  /**
+   * The goal's planner questions by id (goal-loop slice 4b fix 1, M2): an Answer brief in
+   * the transcript is drawn as bit's line naming the question, never as the operator's.
+   */
+  readonly plannerQuestions?:
+    | ReadonlyMap<
+        string,
+        { readonly number: number; readonly question: string }
+      >
+    | undefined;
 }) {
   const at = Date.now();
   const limit = input.limit ?? GOAL_NARRATION_READ_LIMIT;
@@ -266,19 +284,9 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    */
   // `user` entries only, and every tag in one: Claude Code merges sends delivered together
   // into one entry (L9).
-  const trimmed = fetched.success.map((entry) => {
-    const message =
-      entry.type === "user" ? operatorWordsOf(entry.text) : undefined;
-    if (message === undefined) return entry;
-    if (
-      message.words !== undefined ||
-      message.kinds.includes("goal-agent.opening")
-    )
-      return { ...entry, text: message.words ?? message.framing };
-    // All bit's and not an opener — a restart's continuation, sent inside the resume tag:
-    // bit speaking, drawn as bit's note and never as the operator's (goal port P3).
-    return { ...entry, text: message.framing, marker: "bit" };
-  });
+  const trimmed = fetched.success.flatMap((entry) =>
+    bitAndOperatorEntries(entry, input.plannerQuestions),
+  );
   const framingOmitted = trimmed.some(
     (entry, index) => entry.text !== fetched.success[index]?.text,
   );
@@ -350,3 +358,123 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
     at,
   } satisfies GoalConversationView;
 });
+
+/**
+ * The first line of the message bit sends a conversation it continues after a restart
+ * (`recovery/continuation.ts`'s `continuationMessage`), which goes after the resume tag where
+ * the operator's words would: bit's words, never the operator's (slice 4b fix 1, M2). A test
+ * holds the two together.
+ */
+export { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
+
+const QUESTION_ID = /\bpq_[0-9a-f]{26}\b/u;
+
+/** The line a restart's continuation replays as, in the goal chat. */
+const CONTINUATION_LINE =
+  "bit told the goal agent this server had restarted and asked it to carry on.";
+
+/**
+ * Whether a piece of bit's carries the restart continuation **inside** its tag: since goal
+ * port P3 the note goes in the resume tag, and since P4 in the opener's when the session
+ * could not be resumed. Bit-only kinds never carry it.
+ */
+const continuationInside = (piece: BitMessagePiece): boolean =>
+  piece.kind === "bit" &&
+  !isBitOnlyKind(piece.messageKind) &&
+  piece.framing.includes(CONTINUATION_FIRST_LINE);
+
+/**
+ * One stored entry as a replay draws it (slice 4b fix 1, M2): bit's framing taken off the
+ * operator's words, as before, and **nothing bit wrote under the operator**:
+ *
+ * - a bit-only message (an Answer brief) is its own line, marked `bit`, in its place;
+ * - the restart continuation, which travels where operator words would, is too;
+ * - the operator's words, if the entry holds any, stay theirs, with the files and the steer
+ *   ids the entry carried.
+ *
+ * An entry Claude Code merged from several sends can hold both, and is split in its order.
+ * An entry with no operator words and nothing bit-only keeps its framing, as before (it is
+ * the operator's opening with nothing after it, which bit never sends).
+ */
+const bitAndOperatorEntries = (
+  entry: MessageEntry,
+  questions:
+    | ReadonlyMap<
+        string,
+        { readonly number: number; readonly question: string }
+      >
+    | undefined,
+): readonly MessageEntry[] => {
+  if (entry.type !== "user" || entry.marker !== undefined) return [entry];
+  const message = operatorWordsOf(entry.text);
+  const pieces = bitMessagePieces(entry.text);
+  const bitOnly = pieces.some(
+    (piece) => piece.kind === "bit" && isBitOnlyKind(piece.messageKind),
+  );
+  const continued = pieces.some(
+    (piece) =>
+      (piece.kind === "other" &&
+        piece.text.trimStart().startsWith(CONTINUATION_FIRST_LINE)) ||
+      continuationInside(piece),
+  );
+  if (message === undefined && !continued) return [entry];
+  if (!bitOnly && !continued) {
+    return message === undefined
+      ? [entry]
+      : [{ ...entry, text: message.words ?? message.framing }];
+  }
+  const out: MessageEntry[] = [];
+  /** The entry without what belongs to the operator's first words (files, steer ids). */
+  const bare: MessageEntry = {
+    type: entry.type,
+    text: entry.text,
+    error: undefined,
+    parts: [],
+    model: entry.model,
+    at: entry.at,
+    ...(entry.endedAt === undefined ? {} : { endedAt: entry.endedAt }),
+  };
+  let words: string[] = [];
+  let wordsTaken = false;
+  const flush = () => {
+    const text = words.join("\n");
+    words = [];
+    if (text.trim() === "") return;
+    // The entry's files and steer ids are the operator's words', so they go with the first
+    // group of them.
+    out.push(wordsTaken ? { ...bare, text } : { ...entry, text, parts: [] });
+    wordsTaken = true;
+  };
+  const bitLine = (text: string) => out.push({ ...bare, text, marker: "bit" });
+  for (const piece of pieces) {
+    if (piece.kind === "other") {
+      if (piece.text.trimStart().startsWith(CONTINUATION_FIRST_LINE)) {
+        flush();
+        bitLine(CONTINUATION_LINE);
+      } else words.push(piece.text);
+      continue;
+    }
+    if (!isBitOnlyKind(piece.messageKind)) {
+      // The opening or resume text is taken off — unless it carries the continuation inside
+      // it (goal port P3/P4), which is bit's line in its place.
+      if (continuationInside(piece)) {
+        flush();
+        bitLine(CONTINUATION_LINE);
+      }
+      continue;
+    }
+    flush();
+    const id = QUESTION_ID.exec(piece.framing)?.[0];
+    bitLine(
+      piece.messageKind === "answer-question"
+        ? answerBriefLine(id === undefined ? undefined : questions?.get(id))
+        : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+    );
+  }
+  flush();
+  // A `user` entry carries no parts of its own; any the driver gave stay on the last line.
+  const last = out.at(-1);
+  if (last !== undefined && entry.parts.length > 0)
+    out[out.length - 1] = { ...last, parts: entry.parts };
+  return out;
+};

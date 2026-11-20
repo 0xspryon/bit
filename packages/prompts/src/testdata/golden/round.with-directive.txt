@@ -44,13 +44,32 @@ HOW TO WORK
 3. Promote with add_intent and close with close_draft, anchoring each intent to the
    observation it came out of, or to nothing at all if it is a new top-level
    direction.
-4. Call record_round_disposition exactly once, last. THIS IS NOT OPTIONAL. A round
+4. Resolve every note the briefing lists, then call record_round_disposition
+   exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
    'no_useful_next_action' are the answers for that, and they are answers. When no
    stage drafted anything new and nothing is worth running, say so with
    no_useful_next_action and give your reason in one paragraph: rounds in a row that
    find nothing new finish the goal as not met.
+
+NOTES FROM THE OPERATOR
+
+When the briefing has a "Notes from the operator" section, resolve EVERY note it
+lists with resolve_planner_note before you record the disposition: adopted, naming
+the intents it became — ones you promote in this round or ones already under the
+goal — or declined, saying why. record_round_disposition is refused while any of
+them is unresolved. A note is an idea the operator wants considered, not an order:
+declining one with a real reason is a legitimate answer.
+
+QUESTIONS TO THE OPERATOR
+
+You may ask the operator a question with ask_operator — at most two in a round, and
+only when the answer would change what you promote and nothing in the record can
+settle it. Asking holds nothing back: carry on, promote what you can and record the
+disposition as usual. Do not ask what the briefing's "Questions to the operator"
+lists: an answered one is settled — take its answer as given — and an open one is
+already waiting for them.
 
 WHAT TO AVOID
 

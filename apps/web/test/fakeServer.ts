@@ -467,6 +467,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   endedInRound: null,
   pinned: false,
   attention: { needed: false, reasons: [] },
+  openPlannerQuestions: 0,
   updatedAt: AT,
   ...over,
 });
@@ -666,6 +667,7 @@ export const planRoundView = (
   nothingNewStreak: 0,
   notMetAfter: null,
   steers: [],
+  notes: [],
   ...over,
 });
 
@@ -1834,6 +1836,55 @@ export class FakeServer implements ServerClient {
       detail: "Stopped the sub-agents and the turn running in this session.",
     });
 
+  /** A goal with no planner questions or notes, by default (goal-loop slice 4b). */
+  onPlannerChannels: (
+    ...args: Parameters<ServerClient["plannerChannels"]>
+  ) => Answer<"plannerChannels"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, questions: [], notes: [] });
+
+  /** Answer on a planner question: the turn the brief started. */
+  onAnswerPlannerQuestion: (
+    ...args: Parameters<ServerClient["answerPlannerQuestion"]>
+  ) => Answer<"answerPlannerQuestion"> = (_baseUrl, targetId, goalId) =>
+    ok({
+      targetId,
+      goalId,
+      harnessSessionId: "ses_goal",
+      instanceId: "opencode",
+      providerId: "openai",
+      modelId: "gpt-5.6-sol",
+      conversation: "continued",
+      priorUnavailable: false,
+      note: "",
+      acceptedAt: 1,
+    });
+
+  /** Reopen: the channels as they stand, by default unchanged. */
+  onReopenPlannerQuestion: (
+    ...args: Parameters<ServerClient["reopenPlannerQuestion"]>
+  ) => Answer<"reopenPlannerQuestion"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, questions: [], notes: [] });
+
+  /** An answer the goal agent's harness took. */
+  onAnswerGoalQuestion: (
+    ...args: Parameters<ServerClient["answerGoalQuestion"]>
+  ) => Answer<"answerGoalQuestion"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    questionId,
+  ) => ok({ questionId, settled: "answered" });
+
+  /** A dismissal the goal agent's harness took. */
+  onDismissGoalQuestion: (
+    ...args: Parameters<ServerClient["dismissGoalQuestion"]>
+  ) => Answer<"dismissGoalQuestion"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    questionId,
+  ) => ok({ questionId, settled: "dismissed" });
+
   /** An answer the harness took (A7-Q). */
   onAnswerImporterQuestion: (
     ...args: Parameters<ServerClient["answerImporterQuestion"]>
@@ -2203,6 +2254,37 @@ export class FakeServer implements ServerClient {
   ) =>
     this.record("dismissImporterQuestion", args, () =>
       this.onDismissImporterQuestion(...args),
+    );
+
+  plannerChannels = (...args: Parameters<ServerClient["plannerChannels"]>) =>
+    this.record("plannerChannels", args, () => this.onPlannerChannels(...args));
+
+  answerPlannerQuestion = (
+    ...args: Parameters<ServerClient["answerPlannerQuestion"]>
+  ) =>
+    this.record("answerPlannerQuestion", args, () =>
+      this.onAnswerPlannerQuestion(...args),
+    );
+
+  reopenPlannerQuestion = (
+    ...args: Parameters<ServerClient["reopenPlannerQuestion"]>
+  ) =>
+    this.record("reopenPlannerQuestion", args, () =>
+      this.onReopenPlannerQuestion(...args),
+    );
+
+  answerGoalQuestion = (
+    ...args: Parameters<ServerClient["answerGoalQuestion"]>
+  ) =>
+    this.record("answerGoalQuestion", args, () =>
+      this.onAnswerGoalQuestion(...args),
+    );
+
+  dismissGoalQuestion = (
+    ...args: Parameters<ServerClient["dismissGoalQuestion"]>
+  ) =>
+    this.record("dismissGoalQuestion", args, () =>
+      this.onDismissGoalQuestion(...args),
     );
 
   stopGoalTurn = (...args: Parameters<ServerClient["stopGoalTurn"]>) =>

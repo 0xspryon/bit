@@ -21,7 +21,9 @@ HOW TO WORK
    live, and list_intents, list_observations and list_open_questions read the graph.
 2. Drop any direction an intent already covers or an observation already answers.
    Keep at most 3 drafts; prefer one endpoint and one
-   condition per draft.
+   condition per draft. You may draft from a note the briefing's "Notes from the
+   operator" lists; only the main agent resolves notes, and only it asks the
+   operator questions.
 3. Save each draft with save_draft — at most 3 in all. Each: thesis,
    conditions, requests that would show it, why it is new. Append a suggestion to an
    earlier draft with append_suggestion. Text output is not parsed: a direction you

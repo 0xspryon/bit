@@ -179,6 +179,21 @@ export const EventKind = Schema.Literals([
   "plan.round.steer.queued",
   "plan.round.steer.not_delivered",
   /*
+   * The two channels between the operator and the planner (goal-loop slice 4b).
+   *
+   * `plan.question.asked` is a main agent's `ask_operator` (round caller scope, subject the
+   * question); `answered` is the goal agent's `answer_planner_question` (goal caller scope,
+   * so it reaches the goal chat); `reopened` is the operator's Reopen on Overview (operator
+   * scope). `plan.note.sent` is the goal agent's `send_planner_note` (goal caller scope,
+   * subject the note), and `plan.note.resolved` a main agent's `resolve_planner_note`.
+   * Every one carries the goal id in its payload.
+   */
+  "plan.question.asked",
+  "plan.question.answered",
+  "plan.question.reopened",
+  "plan.note.sent",
+  "plan.note.resolved",
+  /*
    * The scope, authored and labelled.
    *
    * Six kinds and not two, because the six are what an operator reading the log needs to

@@ -1353,7 +1353,7 @@ const promptEdits = statements(
 );
 
 /**
- * `0006` — the planner chain (goal-loop slice 4a).
+ * `0007` — the planner chain (goal-loop slice 4a).
  *
  * - **`round_stages`**: one row per stage of a round's chain, written when the round opens,
  *   so the chain a round runs is fixed then (a settings change applies from the next round).
@@ -1433,7 +1433,7 @@ const plannerChain = statements(
 );
 
 /**
- * `0007` — steers queued for a round's main agent, held durably (goal-loop slice 4a, fix 2).
+ * `0008` — steers queued for a round's main agent, held durably (goal-loop slice 4a, fix 2).
  *
  * A steer sent while a round's challengers run waits for that round's main agent. Until
  * fix 2 that wait lived only in the server's memory, so a Stop round, a skipped main stage
@@ -1472,6 +1472,89 @@ const roundSteers = statements(
 );
 
 /**
+ * `0009` — the planner channels (goal-loop slice 4b, its `0008`): questions a round's main agent asks the
+ * operator, and notes the operator sends the planner from the goal chat.
+ *
+ * - `planner_questions` — one row per `ask_operator`, numbered per goal. It stores the round
+ *   and stage that asked, the text, the suggested answers and the intents it concerns (JSON
+ *   arrays), `why`, and its state. A question never holds anything back.
+ * - `planner_question_answers` — every answer a question received, kept: the current one has
+ *   `reopened_at` null, and a Reopen stamps it rather than deleting it, so the earlier answer
+ *   stays on the record.
+ * - `planner_notes` — one row per `send_planner_note`, numbered per goal ("Note #3"). It is
+ *   `waiting` until a main agent's `resolve_planner_note` succeeds; then it holds the outcome,
+ *   the reason, the intents it became and the round that resolved it. The CHECKs make
+ *   "resolved" and "has a resolving round" one fact, and a decline without a reason
+ *   unwritable.
+ * - `round_notes` — the notes a round took when it opened, written in `openRound`'s
+ *   transaction: the round's set, fixed like its chain. A note a round did not resolve stays
+ *   `waiting` and is taken again by the next round, so a note may have several rows here.
+ */
+const plannerChannels = statements(
+  `CREATE TABLE planner_questions (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number >= 1),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     question TEXT NOT NULL CHECK (length(question) > 0),
+     suggested_answers TEXT NOT NULL DEFAULT '[]',
+     why TEXT NOT NULL,
+     intent_ids TEXT NOT NULL DEFAULT '[]',
+     state TEXT NOT NULL DEFAULT 'open'
+       CHECK (state IN ('open', 'answered', 'withdrawn')),
+     asked_at INTEGER NOT NULL,
+     UNIQUE (goal_id, number)
+   )`,
+  `CREATE INDEX planner_questions_goal_idx ON planner_questions(goal_id, state)`,
+  `CREATE INDEX planner_questions_round_idx ON planner_questions(round_id)`,
+  `CREATE TABLE planner_question_answers (
+     id TEXT PRIMARY KEY,
+     question_id TEXT NOT NULL REFERENCES planner_questions(id),
+     answer TEXT NOT NULL CHECK (length(answer) > 0),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     harness_session_id TEXT,
+     answered_at INTEGER NOT NULL,
+     reopened_at INTEGER
+   )`,
+  `CREATE INDEX planner_question_answers_question_idx
+     ON planner_question_answers(question_id, answered_at)`,
+  `CREATE TABLE planner_notes (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number >= 1),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     text TEXT NOT NULL CHECK (length(text) > 0),
+     intent_ids TEXT NOT NULL DEFAULT '[]',
+     harness_session_id TEXT,
+     sent_at INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (state IN ('waiting', 'adopted', 'declined')),
+     outcome_reason TEXT,
+     resolved_intent_ids TEXT,
+     resolved_round_id TEXT REFERENCES planner_rounds(id),
+     resolved_at INTEGER,
+     CHECK ((state = 'waiting') = (resolved_round_id IS NULL)),
+     CHECK ((state = 'waiting') = (resolved_at IS NULL)),
+     CHECK (state <> 'declined' OR length(trim(coalesce(outcome_reason, ''))) > 0),
+     UNIQUE (goal_id, number)
+   )`,
+  `CREATE INDEX planner_notes_goal_idx ON planner_notes(goal_id, state)`,
+  `CREATE TABLE round_notes (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     note_id TEXT NOT NULL REFERENCES planner_notes(id),
+     PRIMARY KEY (round_id, note_id)
+   )`,
+  `CREATE INDEX round_notes_note_idx ON round_notes(note_id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1498,6 +1581,7 @@ export const MIGRATIONS: Record<
   "0006_prompt_edits": promptEdits,
   "0007_planner_chain": plannerChain,
   "0008_round_steers": roundSteers,
+  "0009_planner_channels": plannerChannels,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

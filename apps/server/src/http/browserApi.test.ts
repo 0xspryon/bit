@@ -75,6 +75,7 @@ import { multiCaseInput } from "../persistence/fixtures";
 import {
   MutationError,
   ObservationStore,
+  operatorScope,
   type AttemptCaller,
   type StoredGoal,
   type StoredIntent,
@@ -266,12 +267,36 @@ const recordUploads = (
 /** Every goal whose conversation a route closed, oldest first (U13 review 3). */
 const conversationsClosed: string[] = [];
 
-/** `GoalConversations.unavailable`, with each `close` recorded. */
+/** Every whole message of bit's a route gave a goal's agent (slice 4b's Answer). */
+const bitMessagesSent: { goalId: string; text: string }[] = [];
+
+/**
+ * `GoalConversations.unavailable`, with each `close` recorded — and a message of bit's
+ * (Answer's brief) accepted and recorded rather than refused, so the route can be read.
+ */
 const conversationsRecordingClose = Layer.effect(
   GoalConversations,
   Effect.map(GoalConversations, (base) =>
     GoalConversations.of({
       ...base,
+      send: (input) =>
+        input.bitMessage === true
+          ? Effect.sync(() => {
+              bitMessagesSent.push({ goalId: input.goalId, text: input.text });
+              return {
+                targetId: input.targetId,
+                goalId: input.goalId,
+                harnessSessionId: "ses_goal_test",
+                instanceId: "stub",
+                providerId: "stub",
+                modelId: "stub",
+                conversation: "opened" as const,
+                priorUnavailable: false,
+                note: "",
+                acceptedAt: Date.now(),
+              };
+            })
+          : base.send(input),
       close: (goalId) =>
         Effect.sync(() => {
           conversationsClosed.push(goalId);
@@ -1662,8 +1687,10 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
       "planner-round",
+      "planner-notes",
       "challenger-stage",
       "worker-attempt",
+      "answer-question",
     ]);
   });
 
@@ -1808,8 +1835,8 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     for (const path of [
       `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
       `/targets/${targetId}/prompts/definitions/quota-probe`,
-      `/targets/${targetId}/prompts/briefs/planner-notes`,
       `/targets/${targetId}/prompts/briefs/next-worker-handoff`,
+      `/targets/${targetId}/prompts/briefs/resume-after-pause`,
     ]) {
       const brief = path.includes("/briefs/");
       const responses = [
@@ -3842,6 +3869,7 @@ describe("what a goal refusal is allowed to claim", () => {
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
+    openPlannerQuestions: 0,
     intentStatus: {
       proposed: 0,
       open: 0,
@@ -4682,6 +4710,238 @@ describe("a goal's planner briefing", () => {
 });
 
 /* ── The planner routes ──────────────────────────────────────────────────────── */
+
+describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
+  const targetId = "channels-target";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  const withHunt = <A, E>(
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  /** A goal with one running round that asked one question, and one note waiting. */
+  const seeded = async () => {
+    const created = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Does each account see only its own records?" },
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const roundId = `rnd_${goalId}`;
+    const ids = await withHunt((store) =>
+      Effect.gen(function* () {
+        yield* store.openRound(
+          { callerScope: operatorScope(targetId), targetId },
+          {
+            goalId,
+            roundId,
+            budget: 2,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          },
+        );
+        const asked = yield* store.askOperator(
+          {
+            callerScope: `${targetId}/round/${roundId}`,
+            targetId,
+            goalId,
+            roundId,
+            roundFence: 0,
+          },
+          {
+            operationId: "op-q",
+            question: "Is acct_7731 a test account?",
+            suggestedAnswers: ["Test account", "Real customer"],
+            why: "Two drafts would change its invoices.",
+            intentIds: [],
+          },
+        );
+        const note = yield* store.sendNote(
+          {
+            callerScope: `${targetId}/goal/${goalId}`,
+            targetId,
+            goalId,
+          },
+          { operationId: "op-n", text: "Try the export route.", intentIds: [] },
+        );
+        return { questionId: asked.questionId, noteId: note.noteId };
+      }),
+    );
+    return { goalId, ...ids };
+  };
+
+  test("the channels read lists the question and the note; the goal counts the question and needs attention", async () => {
+    const { goalId, questionId, noteId } = await seeded();
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect(channels.status).toBe(200);
+    expect(channels.body).toMatchObject({
+      goalId,
+      questions: [
+        {
+          questionId,
+          number: 1,
+          state: "open",
+          roundNumber: 1,
+          suggestedAnswers: ["Test account", "Real customer"],
+          answer: null,
+        },
+      ],
+      notes: [{ noteId, number: 1, state: "waiting", resolution: null }],
+    });
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body).toMatchObject({
+      openPlannerQuestions: 1,
+      attention: { needed: true, reasons: ["planner_questions"] },
+    });
+  });
+
+  test("Answer sends the Answer the planner's question brief to the goal agent, tagged, with the question and its id", async () => {
+    const { goalId, questionId } = await seeded();
+    const before = bitMessagesSent.length;
+    const answered = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(answered.status).toBe(202);
+    const sent = bitMessagesSent.slice(before);
+    expect(sent.map((each) => each.goalId)).toEqual([goalId]);
+    const text = sent[0]?.text ?? "";
+    expect(text.startsWith('<bit_message kind="answer-question">')).toBe(true);
+    expect(text).toContain("Is acct_7731 a test account?");
+    expect(text).toContain(questionId);
+    // Nothing is recorded as answered by the click.
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect((channels.body["questions"] as { state: string }[])[0]?.state).toBe(
+      "open",
+    );
+  });
+
+  test("Answer refuses an unknown question, and Reopen refuses one that is not answered", async () => {
+    const { goalId, questionId } = await seeded();
+    const unknown = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/pq_nope/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(unknown.status).toBe(409);
+    expect(unknown.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "unknown_question",
+    });
+    const reopen = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopen.status).toBe(409);
+    expect(reopen.body).toMatchObject({ reason: "not_answered" });
+  });
+
+  test("Reopen opens an answered question again and keeps its answer as an earlier one", async () => {
+    const { goalId, questionId } = await seeded();
+    await withHunt((store) =>
+      store.answerQuestion(
+        { callerScope: `${targetId}/goal/${goalId}`, targetId, goalId },
+        {
+          operationId: "op-a",
+          questionId,
+          answer: "A test account; workers may change it.",
+        },
+      ),
+    );
+    const answeredGoal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(answeredGoal.body).toMatchObject({ openPlannerQuestions: 0 });
+    const notOpen = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(notOpen.body).toMatchObject({ reason: "not_open" });
+    const reopened = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopened.status).toBe(200);
+    expect(reopened.body).toMatchObject({
+      questions: [
+        {
+          questionId,
+          state: "open",
+          answer: null,
+          earlierAnswers: [
+            {
+              answer: "A test account; workers may change it.",
+              confirmedBy: "operator",
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("the goal chat's question routes answer 409 settled when no question waits", async () => {
+    const { goalId } = await seeded();
+    for (const path of ["answer", "dismiss"]) {
+      const answer = await read(
+        await signedIn(
+          `/targets/${targetId}/goals/${goalId}/conversation/questions/toolu_x/${path}`,
+          {
+            method: "POST",
+            ...(path === "answer" ? { body: { answers: {} } } : {}),
+          },
+        ),
+      );
+      expect(answer.status).toBe(409);
+      expect(answer.body).toMatchObject({
+        _tag: "QuestionRefused",
+        reason: "settled",
+      });
+    }
+  });
+});
 
 describe("opening a planner round over HTTP", () => {
   let counter = 0;

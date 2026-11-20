@@ -22,6 +22,7 @@ export * from "./intent";
 export * from "./goal";
 export * from "./goalSettings";
 export * from "./plan";
+export * from "./plannerChannels";
 export * from "./goalAgent";
 export * from "./messageUpload";
 export * from "./event";

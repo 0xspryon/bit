@@ -62,7 +62,15 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GoalConversations } from "./goalConversation";
-import { OPERATOR_MESSAGE_FOLLOWS, splitBitMessage } from "@bit/prompts";
+import {
+  GOAL_RESUME,
+  OPERATOR_MESSAGE_FOLLOWS,
+  answerQuestionMessage,
+  builtInBrief,
+  goalResumeMessage,
+  splitBitMessage,
+} from "@bit/prompts";
+import { CONTINUATION_FIRST_LINE } from "./goalNarration";
 
 /** The operator's words after bit's tag, as the replay splits them. */
 const operatorTextOf = (text: string): string | undefined =>
@@ -981,7 +989,44 @@ describe("a restart with a goal conversation live", () => {
     const view = await replaying(third.runtime);
     expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
     expect(view.items[0]?.headline).toBe("bit");
-    expect(view.items[0]?.body).toContain("[bit] This server restarted");
+    expect(view.items[0]?.body).toContain(
+      "had restarted and asked it to carry on",
+    );
+    await third.runtime.dispose();
+  });
+
+  test("a restart's continuation into a goal conversation that cannot be resumed opens a fresh one, with the note inside the opener's tag, and replays as bit's (goal port P4, L2)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.dispose();
+
+    const note = continuationMessage({ kind: "goal", goalId: GOAL });
+    // No continuation given: the harness holds nothing to resume.
+    const second = make();
+    await second.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: note,
+          fromBit: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(splitBitMessage(prompt)?.kind).toBe("goal-agent.opening");
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    expect(prompt.endsWith(`${note}\n</bit_message>`)).toBe(true);
+    await second.runtime.dispose();
+
+    const third = make({ messages: [{ type: "user", text: prompt }] });
+    const view = await replaying(third.runtime);
+    expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
+    expect(view.items[0]?.headline).toBe("bit");
+    expect(view.items[0]?.body).toContain(
+      "had restarted and asked it to carry on",
+    );
     await third.runtime.dispose();
   });
 
@@ -1052,6 +1097,90 @@ describe("a restart with a goal conversation live", () => {
     expect(view.note).toContain("shown as you wrote them");
 
     await second.runtime.dispose();
+  });
+
+  test("nothing bit wrote replays under the operator: an Answer brief, alone or merged, and the restart continuation (fix 1, M2)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "is anything running right now?");
+    await first.runtime.dispose();
+    // A planner question for the brief to name, on this goal.
+    const second = make({ messages: [] });
+    const asked = await second.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.openRound(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                goalId: GOAL,
+                roundId: "rnd_q",
+                budget: 1,
+                harnessInstanceId: null,
+                providerId: null,
+                modelId: null,
+                harnessSessionId: null,
+              },
+            );
+            return yield* store.askOperator(
+              {
+                callerScope: `${TARGET}/round/rnd_q`,
+                targetId: TARGET,
+                goalId: GOAL,
+                roundId: "rnd_q",
+                roundFence: 0,
+              },
+              {
+                operationId: "op-q",
+                question: "Is acct_7731 a test account?",
+                suggestedAnswers: [],
+                why: "It decides the drafts.",
+                intentIds: [],
+              },
+            );
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await second.runtime.dispose();
+    const brief = answerQuestionMessage(
+      builtInBrief("answer-question")?.builtIn ?? [],
+      {
+        questionId: asked.questionId,
+        question: "Is acct_7731 a test account?",
+        suggestedAnswers: [],
+        why: "It decides the drafts.",
+      },
+    );
+    const continuation = `${goalResumeMessage(GOAL_RESUME)}\n\n${continuationMessage({ kind: "goal", goalId: GOAL })}`;
+    expect(
+      continuationMessage({ kind: "goal", goalId: GOAL }).startsWith(
+        CONTINUATION_FIRST_LINE,
+      ),
+    ).toBe(true);
+    const third = make({
+      messages: [
+        { type: "user", text: brief },
+        { type: "user", text: `can you check the export route?\n${brief}` },
+        { type: "user", text: continuation },
+      ],
+    });
+    const view = await replaying(third.runtime);
+    const rows = view.items.map(
+      (item) => `${item.kind}|${item.headline}|${item.body}`,
+    );
+    const line = `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`;
+    expect(rows).toEqual([
+      line,
+      "turn.operator|You|can you check the export route?",
+      line,
+      "turn.other|bit|bit told the goal agent this server had restarted and asked it to carry on.",
+    ]);
+    for (const item of view.items.filter(
+      (each) => each.kind === "turn.operator",
+    ))
+      expect(item.body).not.toMatch(/bit_message|planner's question|\[bit\]/);
+    await third.runtime.dispose();
   });
 
   test("the replay is told the goal's own uploads folder, held or not, and reads files nowhere else", async () => {

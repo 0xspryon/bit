@@ -16,6 +16,7 @@ import {
 } from "@bit/contracts";
 
 import { IMPORTER_DEFINITION_ID } from "./catalogue";
+import { answerQuestionValues, plannerNotesValues } from "./channels";
 import { goalOpeningValues } from "./goalAgent";
 import { importerOpeningValues } from "./importer";
 import {
@@ -287,6 +288,50 @@ export const briefScenarios = (
         values: challengerStageBriefValues({
           briefing: SAMPLE_BRIEFING,
           drafts: SAMPLE_DRAFTS,
+        }),
+      },
+    ];
+  }
+  if (id === "planner-notes") {
+    return [
+      {
+        id: "two-notes",
+        label: "Two notes waiting",
+        detail: "Sample goal · notes #2 and #3, sent from the goal chat.",
+        values: plannerNotesValues([
+          {
+            noteId: "pn_01hzx2",
+            number: 2,
+            text: "Try redeeming SAVE10 on two orders placed from two sessions of the same buyer.",
+            harnessSessionId: "ses_sample_goal",
+            sentAt: Date.UTC(2026, 10, 7, 18, 40),
+          },
+          {
+            noteId: "pn_01hzx3",
+            number: 3,
+            text: "Check whether a cancelled order gives the coupon back for a second use.",
+            harnessSessionId: "ses_sample_goal",
+            sentAt: Date.UTC(2026, 10, 8, 10, 12),
+          },
+        ]),
+      },
+    ];
+  }
+  if (id === "answer-question") {
+    return [
+      {
+        id: "sample-question",
+        label: "Sample question",
+        detail: "Sample goal · asked by the main agent of round 4.",
+        values: answerQuestionValues({
+          questionId: "pq_01hzx9",
+          question:
+            "Is the buyer account shop-b a test account that workers may place orders with, or a real customer?",
+          suggestedAnswers: [
+            "Test account · orders allowed",
+            "Real customer · read only",
+          ],
+          why: "Two drafts need a second order placed as the same buyer.",
         }),
       },
     ];

@@ -41,6 +41,9 @@ import {
   type GoalConversationView,
   type GoalObservationView,
   type GoalView,
+  type GoalPlannerChannelsView,
+  type PendingQuestion,
+  type QuestionAnswers,
   type ImporterTurnAccepted,
   type AgentSessionView,
   type AgentSessionsView,
@@ -108,6 +111,9 @@ import {
 } from "./modelMemory";
 import { modelDescriptorsIn, modelNameIn } from "./modelNames";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
+import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
+import { answerBriefLine } from "@bit/prompts";
+import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
   type ImporterScenario,
@@ -919,6 +925,32 @@ export class App {
    * the text the planner gets, and a browser that built any part of it could not make that
    * claim.
    */
+  /**
+   * The open goal's planner questions and notes (goal-loop slice 4b), as the server last
+   * told us: Overview's "Questions from the planner" and "Notes to the planner". Re-read
+   * when a question or note record arrives and when a round settles.
+   */
+  plannerChannels = $state<GoalPlannerChannelsView | undefined>(undefined);
+  /** A sentence about the channels' read, or about Answer or Reopen, by question id. */
+  plannerChannelsDetail = $state("");
+  plannerQuestionDetail = $state<Readonly<Record<string, string>>>({});
+  /** The questions an Answer or Reopen is with the server for. */
+  plannerQuestionBusy = $state<readonly string[]>([]);
+  /** The question just answered, highlighted until the page is left (H1e). */
+  plannerQuestionAnswered = $state("");
+  /**
+   * A note a link asked Overview to show ("notes: #3" on a round, the chat's note card): its
+   * number, which Overview scrolls to and focuses once, then sets back to 0.
+   */
+  plannerNoteShown = $state(0);
+  /**
+   * The question the goal agent waits on the operator for, in the goal chat's dock (slice
+   * 4b; A7-Q's dock): the replay's answer, moved by live `question` frames since.
+   */
+  goalQuestion = $state<PendingQuestion | undefined>(undefined);
+  goalQuestionBusy = $state(false);
+  goalQuestionRefusal = $state<ErrorNotice | undefined>(undefined);
+
   goalBriefing = $state<GoalBriefingView | undefined>(undefined);
   goalBriefingGoalId = $state("");
   goalBriefingState = $state<GoalsState>("idle");
@@ -2588,6 +2620,14 @@ export class App {
     this.goalAgentRuntime = undefined;
     this.goalTurns = [];
     this.goalFiles.clear();
+    this.goalQuestion = undefined;
+    this.goalQuestionBusy = false;
+    this.goalQuestionRefusal = undefined;
+    this.plannerChannels = undefined;
+    this.plannerChannelsDetail = "";
+    this.plannerQuestionDetail = {};
+    this.plannerQuestionBusy = [];
+    this.plannerQuestionAnswered = "";
   }
 
   /** Puts every goal-briefing field back where a fresh goal leaves it. */
@@ -3167,6 +3207,7 @@ export class App {
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
+    void this.loadPlannerChannels(goalId);
     // And the other agent's half of the page, for the same reason: a reloaded tab has no
     // conversation of its own, and the harness is the only other place it exists.
     void this.loadGoalConversation(goalId);
@@ -3592,6 +3633,13 @@ export class App {
     this.openGoalTab = tab;
   }
 
+  /** Shows one planner note on Overview (goal-loop slice 4b): its entry is scrolled to. */
+  showPlannerNote(number: number) {
+    if (this.openGoalId === "") return;
+    this.plannerNoteShown = number;
+    this.openGoalTab = "overview";
+  }
+
   /**
    * Opens Target settings on one of its pages (A10): the sidenav footer's Settings button,
    * the Goals list's Defaults button and a goal Settings tab's "goal defaults" link — and,
@@ -3974,6 +4022,7 @@ export class App {
       nothingNewStreak: 0,
       notMetAfter: null,
       steers: [],
+      notes: [],
     };
     this.planRoundsGoalId = started.goalId;
     this.planRounds = [
@@ -4061,6 +4110,286 @@ export class App {
     this.goalConversationFloor = floor;
     this.goalConversationThrough = through;
     this.goalConversationState = "ready";
+    // What the agent waits on the operator for, as the server holds it now (slice 4b).
+    this.goalQuestion = call.value.question ?? undefined;
+  }
+
+  /** Reads the open goal's planner questions and notes into {@link plannerChannels}. */
+  async loadPlannerChannels(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const call = await this.client.plannerChannels(
+      this.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    // A read that failed shows no state at all rather than the last one, which may no
+    // longer be true (fix 1, M1): the sentence says why.
+    if (call._tag === "Unreachable") {
+      this.plannerChannels = undefined;
+      this.plannerChannelsDetail = "No server answered at this address.";
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.plannerChannels = undefined;
+      this.plannerChannelsDetail = this.#refusalText(
+        call.error,
+        "This goal's planner questions and notes could not be read.",
+      );
+      return;
+    }
+    this.plannerChannelsDetail = "";
+    // A question that was open on the last read and is answered now is the one just
+    // answered: Overview highlights it until the page is left (H1e).
+    const before =
+      this.plannerChannels?.goalId === goalId
+        ? this.plannerChannels
+        : undefined;
+    const answered = call.value.questions.find(
+      (question) =>
+        question.state === "answered" &&
+        before?.questions.find((was) => was.questionId === question.questionId)
+          ?.state === "open",
+    );
+    if (answered !== undefined)
+      this.plannerQuestionAnswered = answered.questionId;
+    this.plannerChannels = call.value;
+  }
+
+  /**
+   * One note of the open goal and its state, as its channels say it now (fix 1, M1): what
+   * Overview and the chat's card both draw. `undefined` when the channels are not read, so
+   * nothing guesses a state.
+   */
+  plannerNote(number: number):
+    | {
+        readonly view: GoalPlannerChannelsView["notes"][number];
+        readonly state: NoteState;
+        readonly intents: readonly string[];
+      }
+    | undefined {
+    const channels = this.plannerChannels;
+    if (channels === undefined || channels.goalId !== this.openGoalId)
+      return undefined;
+    const view = channels.notes.find((note) => note.number === number);
+    if (view === undefined) return undefined;
+    const rounds =
+      this.planRoundsGoalId === this.openGoalId ? this.planRounds : [];
+    return {
+      view,
+      state: noteState(view, this.openGoalView?.status, rounds),
+      intents: (view.resolution?.intentIds ?? []).map(
+        (id) =>
+          this.intents.find((intent) => intent.intentId === id)?.question ?? id,
+      ),
+    };
+  }
+
+  #plannerQuestionSays(questionId: string, detail: string) {
+    this.plannerQuestionDetail = {
+      ...this.plannerQuestionDetail,
+      [questionId]: detail,
+    };
+  }
+
+  /**
+   * Answer on a planner question (H1): the server sends the goal agent the question in the
+   * goal chat, opening one if none is open (V2(slice 6): a new session per Answer). The page
+   * goes to Chat, where the agent works the answer out with the operator and confirms it in
+   * the dock; nothing is answered until the agent records it.
+   */
+  async answerPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    const question = this.plannerChannels?.questions.find(
+      (each) => each.questionId === questionId,
+    );
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const after = this.#activityHighWater() ?? 0;
+    const call = await this.client.answerPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the goal agent was not asked.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The goal agent was not asked."),
+      );
+      void this.loadPlannerChannels(goalId);
+      return;
+    }
+    // The click, in this tab's chat, as **bit's** line (fix 1, M2): bit sent the brief, not
+    // the operator. The same words the replay draws for the stored brief.
+    this.goalTurns = [
+      ...this.goalTurns,
+      {
+        index: this.goalTurns.length + 1,
+        text: answerBriefLine(question),
+        at: Date.now(),
+        after,
+        from: "bit",
+      },
+    ];
+    this.goalSessionNote =
+      call.value.conversation === "continued" ? "" : call.value.note;
+    this.goalAgentRuntime = {
+      instanceId: call.value.instanceId,
+      providerId: call.value.providerId,
+      modelId: call.value.modelId,
+    };
+    if (call.value.conversation !== "continued") {
+      void this.loadGoalConversation(goalId);
+    }
+    this.showGoalTab("chat");
+  }
+
+  /** Reopen on an answered planner question (H1e): open again, its answer kept. */
+  async reopenPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const call = await this.client.reopenPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the question was not reopened.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The question was not reopened."),
+      );
+      return;
+    }
+    this.plannerChannels = call.value;
+    void this.refreshGoal(goalId);
+    void this.loadGoalBriefing(goalId);
+  }
+
+  /**
+   * Sends the operator's answers to the goal agent's question (slice 4b's dock). **Edit
+   * first** on "Send this note to the planner?" also puts the quoted note in the composer,
+   * so the operator can reword it (A9 H2e).
+   */
+  async answerGoalQuestion(answers: QuestionAnswers) {
+    await this.#settleGoalQuestion("answer", answers);
+  }
+
+  /** Dismisses the goal agent's question: it is told the operator declined. */
+  async dismissGoalQuestion() {
+    await this.#settleGoalQuestion("dismiss", undefined);
+  }
+
+  dismissGoalQuestionRefusal() {
+    this.goalQuestionRefusal = undefined;
+  }
+
+  async #settleGoalQuestion(
+    how: "answer" | "dismiss",
+    answers: QuestionAnswers | undefined,
+  ) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    const question = this.goalQuestion;
+    if (
+      targetId === "" ||
+      goalId === "" ||
+      question === undefined ||
+      this.goalQuestionBusy
+    )
+      return;
+    this.goalQuestionBusy = true;
+    const call =
+      how === "answer"
+        ? await this.client.answerGoalQuestion(
+            this.serverUrl,
+            targetId,
+            goalId,
+            question.questionId,
+            answers ?? {},
+          )
+        : await this.client.dismissGoalQuestion(
+            this.serverUrl,
+            targetId,
+            goalId,
+            question.questionId,
+          );
+    this.goalQuestionBusy = false;
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      if (this.goalQuestion?.questionId === question.questionId)
+        this.goalQuestion = undefined;
+      const edit =
+        how === "answer" ? noteToEdit(question, answers ?? {}) : undefined;
+      if (edit !== undefined && this.goalMessage.trim() === "")
+        this.goalMessage = edit;
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalQuestionRefusal = {
+      title: how === "answer" ? "Answers not sent" : "Question not dismissed",
+      sentence:
+        call._tag === "Refused"
+          ? this.#refusalText(call.error, "The goal agent's harness refused.")
+          : "No server answered at this address, so whether it was passed on is not known. Your answers are kept; try again once the server is back.",
+    };
+    // No longer waiting: read the conversation again, which says what it holds now.
+    if (
+      call._tag === "Refused" &&
+      call.error._tag === "QuestionRefused" &&
+      call.error.reason === "settled"
+    ) {
+      this.goalQuestion = undefined;
+      void this.loadGoalConversation(goalId);
+    }
   }
 
   /**
@@ -6072,6 +6401,13 @@ export class App {
       // gives the box back, and Needs you and the rail's count move now, not at the next
       // quiet moment.
       this.importer.noteQuestion(frame);
+      // The goal chat's dock (slice 4b): a question its agent asked, or one it stopped
+      // waiting on.
+      if (frame.goalId !== null && frame.goalId === this.openGoalId) {
+        if (frame.question !== null) this.goalQuestion = frame.question;
+        else if (this.goalQuestion?.questionId === frame.questionId)
+          this.goalQuestion = undefined;
+      }
       this.#agentSessionsMoved(targetId);
       return;
     }
@@ -6131,6 +6467,7 @@ export class App {
     this.#refreshIntentsFor(targetId, frame);
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
+    this.#refreshPlannerChannelsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -6208,6 +6545,37 @@ export class App {
     }
     void this.loadPlanRounds(this.openGoalId);
     void this.loadRunningRounds();
+  }
+
+  /**
+   * Re-reads the open goal's planner questions and notes when one of their records arrives
+   * (goal-loop slice 4b), or a round settles — a round's notes move from "this round" to
+   * "the next" then. The goal itself is re-read too: an open question is in its count and
+   * Needs attention, and the briefing lists both.
+   */
+  #refreshPlannerChannelsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.openGoalId === "") return;
+    const channel =
+      frame.kind === "plan.question.asked" ||
+      frame.kind === "plan.question.answered" ||
+      frame.kind === "plan.question.reopened" ||
+      frame.kind === "plan.note.sent" ||
+      frame.kind === "plan.note.resolved";
+    // A round takes its notes when it starts, and leaves the unresolved ones when it ends.
+    if (
+      !channel &&
+      frame.kind !== "plan.round.started" &&
+      frame.kind !== "plan.round.settled"
+    )
+      return;
+    void this.loadPlannerChannels(this.openGoalId);
+    if (channel) {
+      void this.refreshGoal(this.openGoalId);
+      void this.loadGoalBriefing(this.openGoalId);
+      if (frame.kind === "plan.note.resolved")
+        void this.loadPlanRounds(this.openGoalId);
+    }
   }
 
   #refreshGoalBriefingFor(targetId: string, frame: LiveItem) {

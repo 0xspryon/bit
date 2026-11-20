@@ -68,12 +68,18 @@ import {
   type ModelOptionSelection,
   type GoalConversationView,
   type GoalTurnAccepted,
+  type QuestionAnswers,
+  type QuestionSettled,
   type SteerUrgency,
+  QuestionRefused,
   goalIsOpen,
+  questionAnswersProblem,
 } from "@bit/contracts";
 import { Context, Effect, Layer, type Duration } from "effect";
 
-import type { AgentHarness } from "../harness/agentHarness";
+import type { AgentHarness, HarnessFailure } from "../harness/agentHarness";
+import type { QuestionNotPending } from "../harness/errors";
+import { pendingQuestionView } from "../harness/questions";
 import {
   makeLiveAgentSessions,
   type LiveAgentSession,
@@ -124,6 +130,36 @@ type LiveConversation = LiveAgentSession<{
   readonly providerId: string;
   readonly modelId: string;
 }>;
+
+/** No question of this goal's agent is waiting: answered, dismissed, withdrawn, or let go. */
+const notWaiting = (questionId: string): QuestionRefused =>
+  new QuestionRefused({
+    questionId,
+    reason: "settled",
+    detail:
+      "The goal agent is no longer waiting on these questions: they were answered or dismissed, a Stop withdrew them, or this server no longer holds the conversation. Send your answers as a message instead.",
+  });
+
+/** A harness's refusal of an answer or a dismissal, as the route's. */
+const questionRefusal =
+  (questionId: string, how: "answer" | "dismiss") =>
+  (failure: HarnessFailure | QuestionNotPending): QuestionRefused =>
+    failure._tag === "QuestionNotPending"
+      ? failure.reason === "settled"
+        ? notWaiting(questionId)
+        : new QuestionRefused({
+            questionId,
+            reason: failure.reason,
+            detail: failure.detail,
+          })
+      : new QuestionRefused({
+          questionId,
+          reason: "harness_unreachable",
+          detail:
+            how === "answer"
+              ? `the harness did not answer (${failure.message}), so whether it took this is not known. Your answers are kept; try again.`
+              : `the harness did not answer (${failure.message}), so whether the agent was told you declined is not known.`,
+        });
 
 /** Collapses everything opening a conversation can fail with into one typed refusal. */
 const refuse = (error: {
@@ -224,7 +260,30 @@ export class GoalConversations extends Context.Service<
        * was retired (U13).
        */
       readonly uploads?: readonly ReadUpload[] | undefined;
+      /**
+       * `text` is a whole message of bit's, already tagged — Answer's brief (goal-loop slice
+       * 4b) — not the operator's words. Delivered as written; on a session this opens, after
+       * the opening (or the resume text) in a tag of its own.
+       */
+      readonly bitMessage?: boolean | undefined;
     }) => Effect.Effect<GoalTurnAccepted, GoalConversationRefused>;
+    /**
+     * Answers the question the goal agent is waiting on (goal-loop slice 4b; A7-Q's dock in
+     * the goal chat). Refused `settled` when this server holds no session for the goal or the
+     * harness no longer lists the question, `invalid` when the answers do not fit it.
+     */
+    readonly answerQuestion: (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly questionId: string;
+      readonly answers: QuestionAnswers;
+    }) => Effect.Effect<QuestionSettled, QuestionRefused>;
+    /** Dismisses the goal agent's question: it is told the operator declined. */
+    readonly dismissQuestion: (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly questionId: string;
+    }) => Effect.Effect<QuestionSettled, QuestionRefused>;
     /**
      * One goal's conversation as a reloaded tab replays it, from the harness.
      *
@@ -347,6 +406,8 @@ export class GoalConversations extends Context.Service<
           ),
         live: () => undefined,
         close: () => Effect.void,
+        answerQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
+        dismissQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
         // No harness, so no session this server could hold.
         stopTurn: (input) =>
           Effect.succeed(
@@ -932,11 +993,11 @@ const make = Effect.fnUntraced(function* () {
           // parenting a conversation onto it would hand the goal agent a prompt-cache
           // prefix built from a different role's prompts.
           title: `bit goal agent: ${targetName}`,
-          // V2(chat): no `operatorQuestions` (A7-Q): the goal chat draws no question dock
-          // yet, so Claude Code is not offered `AskUserQuestion` here. OpenCode offers its
-          // `question` tool to every session, so a goal agent on OpenCode can still ask, and
-          // that question waits with nothing on screen until the turn is stopped. The goal
-          // chat's rebuild on the shared shell takes the dock and should open with it.
+          // The goal agent asks the operator in the goal chat's question dock (goal-loop
+          // slice 4b: "Send this note to the planner?", an answer's confirmation), so
+          // Claude Code is offered `AskUserQuestion` (A7-Q). V2(slice 6): the goal chat's
+          // rebuild on the shared shell takes over the dock with the importer's re-check.
+          operatorQuestions: true,
           ensureDirectory: fleet.ensureGoalDirectory(
             input.targetId,
             input.goalId,
@@ -969,24 +1030,36 @@ const make = Effect.fnUntraced(function* () {
            * the operator's words after it (`@bit/prompts`).
            */
           openingPrompt: () =>
-            resume === undefined
-              ? goalOpeningMessage(
-                  texts.success.opening,
-                  {
-                    goalId: input.goalId,
-                    targetName,
-                    objective: goal.title,
-                    message: input.text,
-                  },
-                  // A continuation whose session could not be resumed still speaks as
-                  // bit, inside the tag (goal port P4, L2).
-                  input.fromBit === true ? "bit" : "operator",
-                )
-              : goalResumeMessage(
-                  texts.success.resume,
-                  input.text,
-                  input.fromBit === true ? "bit" : "operator",
-                ),
+            input.bitMessage === true
+              ? // Answer's brief (slice 4b): bit's whole message, after the opening (or the
+                // resume text) in a tag of its own — there are no operator words to frame.
+                `${
+                  resume === undefined
+                    ? goalOpeningMessage(texts.success.opening, {
+                        goalId: input.goalId,
+                        targetName,
+                        objective: goal.title,
+                      })
+                    : goalResumeMessage(texts.success.resume)
+                }\n\n${input.text}`
+              : resume === undefined
+                ? goalOpeningMessage(
+                    texts.success.opening,
+                    {
+                      goalId: input.goalId,
+                      targetName,
+                      objective: goal.title,
+                      message: input.text,
+                    },
+                    // A continuation whose session could not be resumed still speaks as
+                    // bit, inside the tag (goal port P4, L2).
+                    input.fromBit === true ? "bit" : "operator",
+                  )
+                : goalResumeMessage(
+                    texts.success.resume,
+                    input.text,
+                    input.fromBit === true ? "bit" : "operator",
+                  ),
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,
@@ -1060,19 +1133,96 @@ const make = Effect.fnUntraced(function* () {
     } catch {
       uploadsFolder = undefined;
     }
-    return yield* goalConversationNarration({
+    // The goal's planner questions, so an Answer brief replays as bit's line naming its
+    // question (slice 4b fix 1, M2). A read that fails names none.
+    const asked = yield* Effect.result(
+      stores.open(input.targetId).pipe(
+        Effect.flatMap((store) => store.plannerQuestions(input.goalId)),
+        Effect.scoped,
+      ),
+    );
+    const view = yield* goalConversationNarration({
       resolver,
       targetId: input.targetId,
       goalId: input.goalId,
       recorded,
       liveSessionId: here?.sessionId,
       uploadsFolder,
+      plannerQuestions: new Map(
+        (asked._tag === "Success" ? asked.success : []).map((question) => [
+          question.questionId,
+          { number: question.number, question: question.question },
+        ]),
+      ),
       ...(input.limit === undefined ? {} : { limit: input.limit }),
       ...(input.fetchTimeout === undefined
         ? {}
         : { fetchTimeout: input.fetchTimeout }),
     });
+    // The question the agent waits on, when this server holds its session (slice 4b). A
+    // conversation it does not hold offers none: its request died with the old process.
+    // V2(slice 6): read the transcript's last question as the importer does.
+    if (here === undefined) return view;
+    const pending = yield* Effect.result(
+      here.harness.pendingQuestions(here.sessionId),
+    );
+    const newest =
+      pending._tag === "Success" ? pending.success.at(-1) : undefined;
+    return {
+      ...view,
+      question:
+        newest === undefined
+          ? null
+          : pendingQuestionView({
+              question: newest,
+              harnessSessionId: here.sessionId,
+              subject: {
+                attemptId: null,
+                roundId: null,
+                goalId: input.goalId,
+                importId: null,
+              },
+              answerability: "live",
+            }),
+    };
   });
+
+  const answerQuestion: GoalConversations["Service"]["answerQuestion"] =
+    Effect.fn("GoalConversations.answerQuestion")(function* (input) {
+      const held = sessions.get(input.goalId);
+      if (held === undefined || held.targetId !== input.targetId)
+        return yield* notWaiting(input.questionId);
+      const asked = yield* held.harness
+        .pendingQuestions(held.sessionId)
+        .pipe(Effect.mapError(questionRefusal(input.questionId, "answer")));
+      const question = asked.find(
+        (candidate) => candidate.questionId === input.questionId,
+      );
+      if (question === undefined) return yield* notWaiting(input.questionId);
+      const problem = questionAnswersProblem(question.fields, input.answers);
+      if (problem !== null) {
+        return yield* new QuestionRefused({
+          questionId: input.questionId,
+          reason: "invalid",
+          detail: problem,
+        });
+      }
+      yield* held.harness
+        .answerQuestion(held.sessionId, input.questionId, input.answers)
+        .pipe(Effect.mapError(questionRefusal(input.questionId, "answer")));
+      return { questionId: input.questionId, settled: "answered" as const };
+    });
+
+  const dismissQuestion: GoalConversations["Service"]["dismissQuestion"] =
+    Effect.fn("GoalConversations.dismissQuestion")(function* (input) {
+      const held = sessions.get(input.goalId);
+      if (held === undefined || held.targetId !== input.targetId)
+        return yield* notWaiting(input.questionId);
+      yield* held.harness
+        .dismissQuestion(held.sessionId, input.questionId)
+        .pipe(Effect.mapError(questionRefusal(input.questionId, "dismiss")));
+      return { questionId: input.questionId, settled: "dismissed" as const };
+    });
 
   const switchModel: GoalConversations["Service"]["switchModel"] = Effect.fn(
     "GoalConversations.switchModel",
@@ -1237,6 +1387,8 @@ const make = Effect.fnUntraced(function* () {
     replay,
     switchModel,
     stopTurn,
+    answerQuestion,
+    dismissQuestion,
     // The surface's intentional close. The goal surface records no ending of its own (the
     // goal's status is its authority), so the reason reaches nothing yet.
     close: (goalId) => sessions.close(goalId, "operator"),

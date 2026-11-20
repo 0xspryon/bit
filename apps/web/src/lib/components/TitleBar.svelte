@@ -39,7 +39,12 @@
     IconTheme,
     IconWarning,
   } from "../icons";
-  import { goalTitle, shortGoalTitle, statusLabel } from "../goalFormat";
+  import {
+    attentionLine,
+    goalTitle,
+    shortGoalTitle,
+    statusLabel,
+  } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { modelNameIn, modelWithOptions } from "../modelNames";
@@ -385,7 +390,7 @@
               {#if row.attention.needed}
                 <span class="goal-state attention">
                   <IconWarning width="10" height="10" />
-                  Needs your attention
+                  {attentionLine(row)}
                 </span>
               {:else}
                 <span class={["goal-state", ended && "dim"]}>

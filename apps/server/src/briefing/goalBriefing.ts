@@ -61,6 +61,8 @@ import {
   renderOpenQuestions,
 } from "./briefing";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
+import { briefingTime, plannerNotesSection } from "@bit/prompts";
+import { briefText } from "../agent/promptTexts";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -207,6 +209,18 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const links = yield* store.dimensionLinksForGoal(goalId);
   const schedules = yield* store.dimensionSchedulesForGoal(goalId);
   const sequence = yield* store.currentSequence;
+  // The planner channels (goal-loop slice 4b): what rounds asked the operator, and the notes
+  // waiting — the set a round started on this briefing takes. The notes are printed through
+  // the target's own "Planner notes" brief.
+  const operatorQuestions = yield* store.briefingQuestions(goalId);
+  const operatorNotes = yield* store.waitingNotes(goalId);
+  const notesSection =
+    operatorNotes.length === 0
+      ? ""
+      : plannerNotesSection(
+          yield* briefText(store, goal.targetId, "planner-notes"),
+          operatorNotes,
+        );
   // Each round's place in the goal, for a closed intent's "closed in round N".
   const rounds = yield* store.roundsForGoal(goalId);
   const roundNumbers = new Map(
@@ -236,6 +250,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     // Replaced below with the measured length. `renderGoalBriefing` does not read it —
     // see its note — so rendering the draft gives the same text as rendering the result.
     sizeChars: 0,
+    operatorQuestions,
+    operatorNotes,
+    notesSection,
   };
 
   const rendered = renderGoalBriefing(draft);
@@ -323,8 +340,51 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   lines.push(...renderNegatives(briefing));
   lines.push(...renderClosed(briefing.intents));
   lines.push(``, ...renderOpenQuestions(briefing.openQuestions));
+  lines.push(...renderOperatorQuestions(briefing));
+  lines.push(...renderOperatorNotes(briefing));
 
   return lines.join("\n");
+};
+
+/**
+ * The questions the goal's rounds asked the operator (goal-loop slice 4b, H5): answered ones
+ * with the answer the operator confirmed, settled; open ones marked so later rounds do not
+ * ask them again. Absent when no question was ever asked.
+ */
+const renderOperatorQuestions = (briefing: GoalBriefing): readonly string[] => {
+  const questions = briefing.operatorQuestions ?? [];
+  if (questions.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Questions to the operator (${String(questions.length)})`,
+    ``,
+    `Questions planner rounds asked the operator. An answered one is SETTLED: take its answer`,
+    `as given. An open one is waiting for them: do not ask it again. None holds anything back.`,
+  ];
+  questions.forEach((question, index) => {
+    lines.push(
+      ``,
+      question.state === "answered"
+        ? `${String(index + 1)}. Answered — ${question.question} → ${question.answer ?? ""} (confirmed by the operator${question.answeredAt === null ? "" : `, ${briefingTime(question.answeredAt)}`})`
+        : `${String(index + 1)}. Open, do not ask again — ${question.question}`,
+    );
+  });
+  return lines;
+};
+
+/**
+ * The notes waiting to be resolved (H5's "Notes from the operator"), printed through the
+ * target's "Planner notes" brief. Absent when none waits.
+ */
+const renderOperatorNotes = (briefing: GoalBriefing): readonly string[] => {
+  const section = briefing.notesSection ?? "";
+  if (section === "") return [];
+  return [
+    ``,
+    `## Notes from the operator (${String(briefing.operatorNotes?.length ?? 0)})`,
+    ``,
+    section,
+  ];
 };
 
 const INTENT_STATUS_NOTES: Readonly<

@@ -192,9 +192,10 @@ const ENDED_IMPORTER_FAILURES: ReadonlySet<ImporterSessionEndReason> = new Set([
  * does. It is what the Needs you group, the toggle, the hidden-line counts and the rail's
  * warning count turn on.
  *
- * V2(chat): only the importer asks questions today (`operatorQuestions`), so goal, worker
- * and planner rows read `waiting` as importer rows do but never have one; a planner waiting
- * for its plan to be approved is not a question and is not reported either.
+ * The importer and, since goal-loop slice 4b, the goal agent ask questions
+ * (`operatorQuestions`); goal rows read `waiting` as importer rows do. V2(chat): worker and
+ * planner rows never have one yet; a planner waiting for its plan to be approved is not a
+ * question and is not reported either.
  */
 export const unionAgentSessions = (
   sources: AgentSessionSources,

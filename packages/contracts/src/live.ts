@@ -254,6 +254,17 @@ export const LIVE_ITEM_KINDS = [
    */
   "plan.round.steer.queued",
   "plan.round.steer.not_delivered",
+  /**
+   * The planner channels (goal-loop slice 4b), from the events of the same names. A note
+   * sent and a question answered carry the goal agent's scope, so they reach the goal's
+   * conversation — a note's item is the "Note #N · waiting for the next round" card there.
+   * The question asked and the note resolved are a round's writes, under the round.
+   */
+  "plan.question.asked",
+  "plan.question.answered",
+  "plan.question.reopened",
+  "plan.note.sent",
+  "plan.note.resolved",
   "record.other",
   /* Live activity. */
   "turn.reply",

@@ -358,6 +358,49 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     round.harnessInstanceId,
   );
   const proposed = mapObservedRound(report.observed);
+  if (
+    proposed === undefined &&
+    round.chain !== null &&
+    round.harnessSessionId !== null
+  ) {
+    /*
+     * A **chain** round whose stage session the harness still reports live (in practice
+     * OpenCode, which outlives bit's process). No fiber in this process can carry the chain
+     * on — the next stage, the main agent's opening, its steers — so leaving it `running`
+     * would block the goal until the next restart: Plan next refused, Stop round answering
+     * `unknown_round` (slice 4a review 3). So the sweep ends the live stage's session
+     * properly, then settles the round `uncertain` with its stages closed as for a killed
+     * process, supersedes its fence and revokes its grants.
+     */
+    const ended = yield* harness.end(
+      round.harnessSessionId,
+      round.harnessInstanceId,
+    );
+    yield* Effect.logWarning(
+      "a chain round's stage was still live in the harness after a restart; its session was ended and the round settled uncertain, because nothing here can continue its chain",
+      { roundId: round.roundId, goalId: round.goalId, ended },
+    );
+    const settlement = yield* store.settleRound(round.roundId, "uncertain", {
+      _tag: "recovery",
+      observed: report.observed,
+    });
+    const fenceAfter = settlement.changed
+      ? yield* store.supersedeRound(round.roundId)
+      : undefined;
+    const revokedGrants =
+      settlement.changed && Option.isSome(credentials)
+        ? (yield* credentials.value.revokeRound(round.roundId)) +
+          (yield* credentials.value.revokeStage(round.roundId))
+        : 0;
+    return {
+      round,
+      observed: report.observed,
+      harnessDetail: `${report.detail}; ${ended}`,
+      settlement,
+      fenceAfter,
+      revokedGrants,
+    } satisfies RoundReconciliation;
+  }
   if (proposed === undefined) {
     // The harness says the session is live. Left alone, authority intact — this is the
     // whole reason the sweep does not simply mark what it finds as interrupted. The round
@@ -427,9 +470,26 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
  *   attempt sweep does with a rule.
  */
 export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
-  function* () {
+  function* (
+    options: {
+      /**
+       * When this process started (slice 4a review 3's carry-over, 4a). The sweep runs while
+       * the listener already accepts, so a round this process opened in that window — and a
+       * steer queued into it — is this process's, not a dead one's: only rounds started, and
+       * steers queued, before this moment are swept.
+       */
+      readonly startedBefore?: number | undefined;
+      /** Rounds this process is driving: never swept, whatever their start time. */
+      readonly driving?: ReadonlySet<string> | undefined;
+    } = {},
+  ) {
     const store = yield* ObservationStore;
-    const running = yield* store.roundsLeftRunning();
+    const running = (yield* store.roundsLeftRunning()).filter(
+      (round) =>
+        (options.startedBefore === undefined ||
+          round.startedAt < options.startedBefore) &&
+        options.driving?.has(round.roundId) !== true,
+    );
     if (running.length > 0)
       yield* Effect.logInfo(
         `reconciling ${String(running.length)} planner round(s) left running: ` +
@@ -439,7 +499,7 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
       running.length === 0
         ? []
         : yield* Effect.forEach(running, reconcileRound);
-    yield* abandonQueuedSteers();
+    yield* abandonQueuedSteers(options.startedBefore);
     return reconciled;
   },
 );
@@ -454,23 +514,24 @@ export const reconcileRunningRounds = Effect.fn("reconcileRunningRounds")(
  * delivered any more, and saying so is the honest record. Nothing moves one to a later
  * round.
  */
-export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(
-  function* () {
-    const store = yield* ObservationStore;
-    const given = yield* store.markSteersNotDelivered({
-      roundId: undefined,
-      reason: "server_stopped",
-    });
-    if (given.length > 0)
-      yield* Effect.logWarning(
-        `marked ${String(given.length)} queued steer(s) not delivered: the server stopped before their rounds' main agents ran: ` +
-          given
-            .map((steer) => `${steer.roundId}:${steer.messageId}`)
-            .join(", "),
-      );
-    return given;
-  },
-);
+export const abandonQueuedSteers = Effect.fn("abandonQueuedSteers")(function* (
+  queuedBefore?: number,
+) {
+  const store = yield* ObservationStore;
+  // Only steers queued before this process started: a later one belongs to a round this
+  // process opened and is its supervisor's to deliver.
+  const given = yield* store.markSteersNotDelivered({
+    roundId: undefined,
+    reason: "server_stopped",
+    queuedBefore,
+  });
+  if (given.length > 0)
+    yield* Effect.logWarning(
+      `marked ${String(given.length)} queued steer(s) not delivered: the server stopped before their rounds' main agents ran: ` +
+        given.map((steer) => `${steer.roundId}:${steer.messageId}`).join(", "),
+    );
+  return given;
+});
 
 /** One line per reconciled round, in the register of {@link renderReconciliation}. */
 export const renderRoundReconciliation = (entry: RoundReconciliation): string =>

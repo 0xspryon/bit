@@ -52,6 +52,7 @@ export const BIT_MESSAGE_KINDS = [
   "planner-challenger",
   "planner-steer",
   "worker-attempt",
+  "answer-question",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -103,7 +104,15 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-challenger",
   "planner-steer",
   "worker-attempt",
+  "answer-question",
 ]);
+
+/**
+ * Whether a kind's whole message is bit's — nothing of the operator's follows it — so a
+ * replay must never draw it as the operator's words (slice 4b fix 1, M2).
+ */
+export const isBitOnlyKind = (kind: BitMessageKind): boolean =>
+  BIT_ONLY_KINDS.has(kind);
 
 const OPENING = /^<bit_message kind="([A-Za-z.-]+)">\n/;
 
