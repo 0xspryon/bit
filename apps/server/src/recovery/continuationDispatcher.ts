@@ -180,7 +180,16 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       });
     });
 
-    /* Worker attempts, from the sweep's own answers. */
+    /*
+     * Worker attempts, from the sweep's own answers.
+     *
+     * They carry no turn mark (`conversation_turns`, P4 fix 1), deliberately (goal port P5):
+     * an attempt's own row is its mark — it is `running` from the start to the settlement,
+     * and a stop leaves it so for the sweep — and since slice 5a every attempt is a chain
+     * attempt, which a restart does not continue: the sweep settles it `uncertain`, its
+     * intent shows it with Resume in another worker…, and the operator decides. A mark would
+     * add nothing the row does not say.
+     */
     const replaced = yield* store.replacedAttemptIds();
     for (const entry of input.attempts) {
       const attemptId = entry.attempt.id;
