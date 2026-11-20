@@ -12,9 +12,10 @@
    * says so, with Discard and Save; the same validator the server runs
    * (`goalSettingsProblems`) says what would be refused before it is sent.
    *
-   * **Honest about what runs.** The main agent's harness and model choose a planner round's
-   * today. The rest is stored with the record and applied by later slices; each such control
-   * says so in one muted line rather than pretending.
+   * **Honest about what runs.** The planner chain (each stage on its pill), intents per
+   * round, approval, End as not met after and the goal agent's pill run today (goal-loop
+   * slice 4a, goal port P3). The rest is stored with the record and applied by later slices;
+   * each such control says so in one muted line rather than pretending.
    */
   import {
     GOAL_AGENT_DEFINITION_ID,
@@ -254,7 +255,6 @@
         <label for="settings-intents-per-round">Intents per round</label>
       </h3>
       <p>How many intents the main agent may promote from one round.</p>
-      {@render later()}
     </div>
     <div class="control">
       <input
@@ -283,7 +283,6 @@
         Off: they arrive Open — except any the main agent flags as needing
         approval.
       </p>
-      {@render later()}
     </div>
     <div class="control">
       {@render toggle(
@@ -311,7 +310,6 @@
           such round. A stage skipped for quota still counts.
         </p>
       {/if}
-      {@render later()}
     </div>
     <div class="control inline">
       <span class="unit">after</span>
@@ -343,7 +341,6 @@
         <div class="about">
           <h3>Harness, model and thinking</h3>
           <p>Preselected in a new goal's chat; each goal changes it there.</p>
-          {@render later()}
         </div>
         <div class="control pills">
           <span class="definition">{GOAL_AGENT_DEFINITION_ID}</span>

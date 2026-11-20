@@ -202,10 +202,6 @@
       </div>
     {/if}
   </div>
-  <p class="later">
-    Challengers run from a later release: a round runs the main agent alone
-    today.
-  </p>
   <p class="visually-hidden" role="status">{announcement}</p>
 </div>
 
@@ -304,11 +300,6 @@
     grid-column: 2 / -1;
     margin: 0;
     color: var(--state-fg-danger);
-    font: 400 12px/16px var(--font-sans);
-  }
-  .later {
-    margin: 8px 0 0;
-    color: var(--text-faint);
     font: 400 12px/16px var(--font-sans);
   }
 </style>

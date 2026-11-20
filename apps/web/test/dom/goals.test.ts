@@ -841,12 +841,38 @@ describe("a goal's Settings tab (H6)", () => {
     );
   });
 
+  test("the controls that run now say nothing of a later release; the ones that do not still say so (goal port P3)", async () => {
+    await open([COUPON], { goal: "goal_coupon", tab: "settings" });
+    const fieldOf = (heading: string): Element | null =>
+      [...document.querySelectorAll(".field")].find((field) =>
+        (field.querySelector("h3")?.textContent ?? "").includes(heading),
+      ) ?? null;
+    const saysLater = (heading: string): boolean =>
+      (fieldOf(heading)?.textContent ?? "").includes(
+        "applied from a later release",
+      );
+    for (const live of [
+      "Intents per round",
+      "New intents need my approval",
+      "End as not met",
+    ]) {
+      expect(fieldOf(live), live).not.toBeNull();
+      expect(saysLater(live), live).toBe(false);
+    }
+    for (const later of ["Default worker", "Plan automatically"]) {
+      expect(fieldOf(later), later).not.toBeNull();
+      expect(saysLater(later), later).toBe(true);
+    }
+  });
+
   test("adding a challenger and saving sends the chain with the main agent last", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",
       tab: "settings",
     });
-    expect(text()).toContain("Challengers run from a later release");
+    // The chain runs (goal-loop slice 4a): no "later release" line on it (goal port P3).
+    expect(text()).not.toContain("Challengers run from a later release");
+    expect(text()).not.toContain("a round runs the main agent alone");
     click(button("Add challenger"));
     await settle();
     // An empty brief is a problem until it is filled in.
