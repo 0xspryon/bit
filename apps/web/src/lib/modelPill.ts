@@ -59,7 +59,10 @@ export const thinkingSegment = (
 export interface ResolvedPill {
   /** The instance the pill runs on, when this server configures it. */
   readonly instance: HarnessInstanceView | undefined;
-  /** The harness name to show: a configured instance's name, or the id the record names. */
+  /**
+   * The harness name to show: a configured instance's name, or the id the record names
+   * followed by "(not configured)" when this server no longer configures it (D3).
+   */
   readonly harness: string;
   /** The model id: the stored one, else the instance's default. */
   readonly model: string;
@@ -107,7 +110,11 @@ export const resolvePill = (
         );
   return {
     instance,
-    harness: instance?.displayName ?? pill.harness ?? "Server default",
+    harness:
+      instance?.displayName ??
+      (pill.harness === null
+        ? "Server default"
+        : `${pill.harness} (not configured)`),
     model,
     modelName: model === "" ? "" : modelDisplayName(instance?.models, model),
     descriptors,

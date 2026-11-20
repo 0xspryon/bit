@@ -19,6 +19,9 @@
    */
   import { IconAngleDown } from "../icons";
 
+  /** How much of a long model name stays readable when the pill is squeezed. */
+  const MODEL_MIN_CHARACTERS = 10;
+
   let {
     harness,
     model,
@@ -65,6 +68,15 @@
   } = $props();
 
   let modelWords = $derived(model === "" ? "No model" : (modelLabel ?? model));
+  /**
+   * The model's name keeps its first {@link MODEL_MIN_CHARACTERS} characters (all of a
+   * shorter name) however narrow the row: the instance, the level and the full-access mark
+   * ellipse first (goal port P1 review, M1: at 1024 a Pi pill in Goal defaults had left the
+   * model 7 px). The chip's face is monospaced, so a count of characters is a width.
+   */
+  let modelMinWidth = $derived(
+    `${String(Math.min([...modelWords].length, MODEL_MIN_CHARACTERS))}ch`,
+  );
   /** The pill's words as a sighted user reads them, separators included. */
   let visible = $derived(
     [
@@ -80,7 +92,7 @@
     <span class="harness">{harness}</span>
     <span class="sep" aria-hidden="true">›</span>
   {/if}
-  <span class="model">{modelWords}</span>
+  <span class="model" style:min-width={modelMinWidth}>{modelWords}</span>
   {#if thinking !== undefined && thinking !== ""}
     <span class="sep" aria-hidden="true">›</span>
     <span class="thinking">{thinking}</span>
@@ -161,12 +173,14 @@
     background: var(--state-bg-warning);
   }
   /*
-   * The instance's name, in the sans face. It keeps its width while the model's name
-   * ellipses, so a narrow row still says which instance it is on; a fixed cap rather than a
-   * share of the chip, whose width is its content's (a percentage of it is circular).
+   * Who gives way when the row is short of room (M1): the model's name keeps its first ten
+   * characters (its inline `min-width`), and the instance's name, the level and the
+   * full-access mark ellipse down to a few characters each, in that order of width. The
+   * whole pill is in the button's accessible name and in the picker it opens.
    */
   .harness {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 3ch;
     max-width: 150px;
     overflow: hidden;
     color: var(--text-muted);
@@ -179,24 +193,35 @@
     color: var(--icon-muted);
   }
   .model {
-    min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
   .thinking {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 4ch;
+    overflow: hidden;
     color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  /* D5: Pi has no permission gate. Small, and in warning colours, never hidden. */
+  /*
+   * D5: Pi has no permission gate. Small, and in warning colours, never hidden: squeezed,
+   * it ellipses to "full…" but keeps its box.
+   */
   .access {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 4.5em;
+    overflow: hidden;
     padding: 0 5px;
+    box-sizing: border-box;
     border: 1px solid var(--state-border-warning);
     border-radius: var(--radius-sm);
     background: var(--state-bg-warning);
     color: var(--text-base);
     font: 500 10px/16px var(--font-sans);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .chip :global(.caret) {

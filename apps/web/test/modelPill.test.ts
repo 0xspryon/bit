@@ -164,14 +164,14 @@ describe("a settings pill read through this server's instances", () => {
     expect(pillText(resolved)).toBe("Claude Code › claude-haiku-4-5 › Default");
   });
 
-  test("a harness this server does not configure is named by its id, with what it stored", () => {
+  test("a harness this server does not configure is named by its id and marked not configured, with what it stored", () => {
     const resolved = resolvePill(
       { harness: "gone", model: "x/y", thinking: "high" },
       INSTANCES,
     );
     expect(resolved.instance).toBeUndefined();
     expect(resolved.fullAccess).toBe(false);
-    expect(pillText(resolved)).toBe("gone › x/y › high");
+    expect(pillText(resolved)).toBe("gone (not configured) › x/y › high");
   });
 });
 

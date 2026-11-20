@@ -165,9 +165,23 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     ]);
   });
 
-  test("a pill naming an instance this server no longer configures is named by its id", () => {
+  test("a pill naming an instance this server no longer configures is named by its id, and says so", () => {
     expect(
       said(mount({ harness: "cc-removed", model: "opus", thinking: "high" })),
-    ).toBe("cc-removed › opus › high");
+    ).toBe("cc-removed (not configured) › opus › high");
+  });
+
+  test("squeezed, the model keeps its first ten characters, all of a shorter name (M1)", () => {
+    const pi = mount({
+      harness: "pi-zai",
+      model: "zai/glm-5.3-flash",
+      thinking: null,
+    });
+    const minWidth = (chip: Element) =>
+      chip.querySelector<HTMLElement>(".model")?.style.minWidth;
+    expect(minWidth(pi)).toBe("10ch");
+    const short = mount({ harness: "cc-zai", model: "opus", thinking: null });
+    expect(said(short.querySelector(".model"))).toBe("GLM-5.3");
+    expect(minWidth(short)).toBe("7ch");
   });
 });
