@@ -3130,6 +3130,49 @@ describe("the live transcript's silence watchdog", () => {
   });
 });
 
+describe("a page put in the back/forward cache (goal port P7)", () => {
+  /*
+   * Chrome keeps a page left by a navigation in its back/forward cache, and its open
+   * `/live` stream kept its connection: after a few navigations the new page's API calls
+   * queued behind six old feeds. Leaving closes the feed; coming back reopens it after
+   * the cursor it had.
+   */
+  test("leaving closes the live feed, and coming back re-watches the same target after its cursor", async () => {
+    const { app, fake } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    const first = fake.watch;
+    first.send(liveOpened({ from: 0, latest: 1 }));
+    first.send(liveItem({ id: "record:e1", sequence: 1, kind: "run.settled" }));
+    first.send(liveCursor({ sequence: 1, caughtUp: true }));
+    const opened = fake.countOf("watchLive");
+
+    app.pageHidden();
+    expect(first.stopped()).toBe(true);
+    expect(app.liveWatching).toBe(false);
+    expect(fake.countOf("watchLive")).toBe(opened);
+
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(opened + 1);
+    expect(fake.watch.targetId).toBe("acme-corp");
+    expect(fake.watch.cursor).toBe(1);
+    expect(app.liveWatching).toBe(true);
+    // Shown again with nothing left: nothing more opens.
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(opened + 1);
+  });
+
+  test("a page left before it watched anything reopens nothing", async () => {
+    const { app, fake } = open();
+    await signIn(app);
+    app.pageHidden();
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(0);
+  });
+});
+
 describe("the goal conversation", () => {
   /** Signs in, opens a target holding one active goal, and opens that goal. */
   const onGoal = async (

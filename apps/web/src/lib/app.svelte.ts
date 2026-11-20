@@ -6805,6 +6805,40 @@ export class App {
    * transcript the operator may still be reading, and the stop itself is not news:
    * {@link liveDetail} stays empty because nothing went wrong.
    */
+  /**
+   * The page was left for another (goal port P7): its live feed is closed now, not when the
+   * document is thrown away.
+   *
+   * **A left page is not always thrown away.** Chrome keeps it in its back/forward cache
+   * (`pagehide` with `persisted`, measured on the dev stack at every Overview ↔ Intents
+   * navigation), and a cached page's open `/live` stream kept its connection. HTTP/1.1
+   * allows six per host, so after a few navigations the new page's own API calls queued
+   * behind the old pages' feeds for 10–25 s. Closed here, a page put away holds none; one
+   * brought back by Back is re-watched by {@link pageShown}.
+   */
+  pageHidden() {
+    if (
+      this.liveTargetId !== "" &&
+      (this.liveWatching || this.liveReconnecting)
+    )
+      this.#watchOnShow = this.liveTargetId;
+    this.stopLive();
+  }
+
+  /**
+   * The page is shown again: a page brought back from the back/forward cache re-watches the
+   * target it was watching when it was left, resuming after its cursor.
+   */
+  pageShown() {
+    const targetId = this.#watchOnShow;
+    this.#watchOnShow = undefined;
+    if (targetId !== undefined && targetId === this.liveTargetId)
+      this.watchLive(targetId);
+  }
+
+  /** The target {@link pageHidden} stopped watching, for {@link pageShown}. */
+  #watchOnShow: string | undefined = undefined;
+
   stopLive() {
     ++this.#liveGeneration;
     this.#stopLive?.();
