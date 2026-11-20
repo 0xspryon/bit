@@ -1104,9 +1104,9 @@ describe("a database another build of bit wrote (journal guard, goal port S1)", 
     const before = Object.fromEntries(
       Object.entries(MIGRATIONS).filter(([key]) => Number(key.slice(0, 4)) < 3),
     );
-    expect(
-      (await runChain(path, SqliteMigrator.fromRecord(before)))._tag,
-    ).toBe("Success");
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
     const outcome = await runChain(path, migrationLoader);
     expect(outcome._tag).toBe("Success");
     expect(await journalAt(path)).toEqual(

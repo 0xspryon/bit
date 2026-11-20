@@ -261,7 +261,9 @@ describe("what each CLI is given", () => {
           args: ["-c", `env > '${out}.part' && mv '${out}.part' '${out}'`],
           env: {
             ...args.options?.env,
-            ...Object.fromEntries(ENV_NAMES.map((name) => [name, `bit-${name}`])),
+            ...Object.fromEntries(
+              ENV_NAMES.map((name) => [name, `bit-${name}`]),
+            ),
           },
           signal: new AbortController().signal,
         });
