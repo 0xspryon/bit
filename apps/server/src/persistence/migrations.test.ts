@@ -41,6 +41,7 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
@@ -1788,5 +1789,36 @@ describe("0010: the conversation turns in flight (goal port P4 fix 1, M2)", () =
       marked: ["ses-1", "ses-2"],
       after: ["ses-2"],
     });
+  });
+
+  test("each write of a mark answers a new identity, and a settle naming one takes away only that one (goal port P6, P5 review F3)", async () => {
+    const path = newDatabasePath();
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const mark = () =>
+          store.openConversationTurn({
+            harnessSessionId: "ses-1",
+            targetId: "t",
+          });
+        // Within one millisecond, as a follow-up right behind a message is.
+        const first = yield* mark();
+        const second = yield* mark();
+        yield* store.settleConversationTurn("ses-1", { openedAt: first });
+        const afterStale = yield* store.openConversationTurns();
+        yield* store.settleConversationTurn("ses-1", { openedAt: second });
+        const afterOwn = yield* store.openConversationTurns();
+        return {
+          moved: second > first,
+          afterStale: [...afterStale],
+          afterOwn: [...afterOwn],
+        };
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(ObservationStore.layer(path)),
+        Effect.provide(TestClock.layer()),
+      ),
+    );
+    expect(read).toEqual({ moved: true, afterStale: ["ses-1"], afterOwn: [] });
   });
 });

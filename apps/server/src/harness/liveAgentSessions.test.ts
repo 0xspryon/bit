@@ -162,35 +162,51 @@ const gatedHarness = (
  * `conversation/turnMarks.ts` does to the target's store, without the store.
  */
 interface TurnMarksRecorder {
-  readonly marked: Set<string>;
+  readonly marked: { readonly has: (sessionId: string) => boolean };
   readonly trail: string[];
   readonly role: {
     readonly open: (entry: {
       readonly sessionId: string;
-    }) => Effect.Effect<void>;
-    readonly settled: (entry: {
-      readonly sessionId: string;
-    }) => Effect.Effect<void>;
+    }) => Effect.Effect<number | undefined>;
+    readonly settled: (
+      entry: { readonly sessionId: string },
+      mark?: number,
+    ) => Effect.Effect<void>;
   };
 }
 
-const turnMarksRecorder = (): TurnMarksRecorder => {
-  const marked = new Set<string>();
+/**
+ * Each mark gets an identity as the store's `opened_at` does, and a settle that names one
+ * takes away only that one. `beforeSettle` runs between a settle being asked for and its
+ * delete, where a store's open and statement are.
+ */
+const turnMarksRecorder = (
+  beforeSettle: Effect.Effect<void> = Effect.void,
+): TurnMarksRecorder => {
+  const marks = new Map<string, number>();
+  const marked = { has: (sessionId: string) => marks.has(sessionId) };
   const trail: string[] = [];
+  let next = 0;
   return {
     marked,
     trail,
     role: {
       open: (entry) =>
         Effect.sync(() => {
-          marked.add(entry.sessionId);
+          next += 1;
+          marks.set(entry.sessionId, next);
           trail.push(`open:${entry.sessionId}`);
+          return next;
         }),
-      settled: (entry) =>
-        Effect.sync(() => {
-          marked.delete(entry.sessionId);
-          trail.push(`settled:${entry.sessionId}`);
-        }),
+      settled: (entry, mark) =>
+        Effect.andThen(
+          beforeSettle,
+          Effect.sync(() => {
+            if (mark === undefined || marks.get(entry.sessionId) === mark)
+              marks.delete(entry.sessionId);
+            trail.push(`settled:${entry.sessionId}`);
+          }),
+        ),
     },
   };
 };
@@ -1846,6 +1862,54 @@ describe("a turn marked in flight for a restart", () => {
       { turns },
     );
     expect(outcome.result.inWindow).toBe(true);
+    expect(outcome.result.whileFollowUpRuns).toBe(true);
+    expect(outcome.result.afterFollowUp).toBe(false);
+  });
+
+  test("a follow-up marked between the earlier turn's settle check and its delete keeps its mark (P5 review F3)", async () => {
+    /*
+     * The earlier turn's watcher has checked that no mark was written since its wait began
+     * and is on its way to the store — parked here where the store's open and statement are.
+     * The follow-up's mark goes in then. The delete names the earlier mark, so the
+     * follow-up's stays until its own turn ends.
+     */
+    const settleEntered = Effect.runSync(Deferred.make<void>());
+    const settleGate = Effect.runSync(Deferred.make<void>());
+    let parked = false;
+    const turns = turnMarksRecorder(
+      Effect.suspend(() => {
+        if (parked) return Effect.void;
+        parked = true;
+        return Effect.andThen(
+          Deferred.succeed(settleEntered, undefined),
+          Deferred.await(settleGate),
+        );
+      }),
+    );
+    const { harness, endTurn } = perTurnHarness();
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          yield* endTurn;
+          yield* Deferred.await(settleEntered);
+          // The opening turn's settle is past its check; the follow-up is marked now.
+          yield* sessions.deliver(entry, "and the API hosts", "queued");
+          yield* Deferred.succeed(settleGate, undefined);
+          yield* settleFibers;
+          const whileFollowUpRuns = turns.marked.has(entry.sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          return {
+            whileFollowUpRuns,
+            afterFollowUp: turns.marked.has(entry.sessionId),
+          };
+        }),
+      { turns },
+    );
     expect(outcome.result.whileFollowUpRuns).toBe(true);
     expect(outcome.result.afterFollowUp).toBe(false);
   });

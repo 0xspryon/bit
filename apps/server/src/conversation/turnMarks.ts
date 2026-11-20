@@ -24,30 +24,38 @@ export interface TurnEntry {
 }
 
 export interface ConversationTurnMarks {
-  readonly open: (entry: TurnEntry) => Effect.Effect<void>;
-  readonly settled: (entry: TurnEntry) => Effect.Effect<void>;
+  /** Answers the mark written, or `undefined` when it could not be written. */
+  readonly open: (entry: TurnEntry) => Effect.Effect<number | undefined>;
+  /**
+   * Takes the session's mark away: only `mark`, as `open` answered it, when one is given —
+   * a later message's mark stays (goal port P6, P5 review F3) — or any mark without one.
+   */
+  readonly settled: (entry: TurnEntry, mark?: number) => Effect.Effect<void>;
 }
 
 export const conversationTurnMarks = (
   stores: TargetStores["Service"],
   what: string,
 ): ConversationTurnMarks => {
-  const write = (
+  const write = <A>(
     entry: TurnEntry,
     action: "open" | "settled",
     run: (
       store: ObservationStore["Service"],
-    ) => Effect.Effect<void, { readonly message: string }>,
-  ) =>
+    ) => Effect.Effect<A, { readonly message: string }>,
+  ): Effect.Effect<A | undefined> =>
     stores.open(entry.targetId).pipe(
       Effect.flatMap(run),
       Effect.scoped,
       Effect.catchCause((cause) =>
-        Effect.logWarning(
-          action === "open"
-            ? "a conversation turn could not be marked in flight; a restart while it runs will not continue it"
-            : "a conversation turn could not be marked settled; a restart may continue a conversation that was idle",
-          { what, id: entry.id, sessionId: entry.sessionId, cause },
+        Effect.as(
+          Effect.logWarning(
+            action === "open"
+              ? "a conversation turn could not be marked in flight; a restart while it runs will not continue it"
+              : "a conversation turn could not be marked settled; a restart may continue a conversation that was idle",
+            { what, id: entry.id, sessionId: entry.sessionId, cause },
+          ),
+          undefined,
         ),
       ),
     );
@@ -59,9 +67,14 @@ export const conversationTurnMarks = (
           targetId: entry.targetId,
         }),
       ),
-    settled: (entry) =>
-      write(entry, "settled", (store) =>
-        store.settleConversationTurn(entry.sessionId),
+    settled: (entry, mark) =>
+      Effect.asVoid(
+        write(entry, "settled", (store) =>
+          store.settleConversationTurn(
+            entry.sessionId,
+            mark === undefined ? undefined : { openedAt: mark },
+          ),
+        ),
       ),
   };
 };

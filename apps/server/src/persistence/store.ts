@@ -7581,10 +7581,29 @@ const makeStore = Effect.fnUntraced(function* () {
     });
   });
 
+  const upsertConversationTurn = SqlSchema.findOne({
+    Request: Schema.Struct({
+      harnessSessionId: Schema.String,
+      targetId: Schema.String,
+      now: Schema.Number,
+    }),
+    Result: Schema.Struct({ opened_at: Schema.Number }),
+    execute: (input) =>
+      sql`INSERT INTO conversation_turns (harness_session_id, target_id, opened_at)
+          VALUES (${input.harnessSessionId}, ${input.targetId}, ${input.now})
+          ON CONFLICT(harness_session_id) DO UPDATE SET
+            opened_at = MAX(excluded.opened_at, conversation_turns.opened_at + 1)
+          RETURNING opened_at`,
+  });
+
   /**
    * Marks a turn in flight on one conversation's harness session (`0010`): written before
    * a message goes to the harness, so a server that dies the instant after has the mark.
    * Writing it again moves `opened_at` on and changes nothing else.
+   *
+   * Answers the mark's `opened_at`, which is also its identity: each write for a session
+   * moves it strictly on (by a millisecond when two land within one), so a settle that names
+   * it takes away this mark and never a later one (goal port P6, P5 review F3).
    */
   const openConversationTurn = Effect.fn(
     "ObservationStore.openConversationTurn",
@@ -7593,12 +7612,10 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly targetId: string;
   }) {
     const now = yield* Clock.currentTimeMillis;
-    yield* sql`INSERT INTO conversation_turns (harness_session_id, target_id, opened_at)
-          VALUES (${input.harnessSessionId}, ${input.targetId}, ${now})
-          ON CONFLICT(harness_session_id) DO UPDATE SET
-            opened_at = excluded.opened_at`.pipe(
-      Effect.mapError(asDatabaseError("query")),
+    const row = yield* upsertConversationTurn({ ...input, now }).pipe(
+      Effect.mapError(lift("conversation_turns", input.harnessSessionId)),
     );
+    return row.opened_at;
   });
 
   /**
@@ -7607,18 +7624,28 @@ const makeStore = Effect.fnUntraced(function* () {
    * With `openedAtOrBefore`, only a mark written no later than that instant: the restart's sweep of
    * marks it never asked about (P4 review 2, L4) must not take away one a message wrote
    * since the sweep read them.
+   *
+   * With `openedAt`, only that very mark, as {@link openConversationTurn} answered it: the
+   * idle of a turn takes away its own mark and never a follow-up's written since (P5 review
+   * F3). The condition is in the statement, so no write can land between a check and the
+   * delete.
    */
   const settleConversationTurn = Effect.fn(
     "ObservationStore.settleConversationTurn",
   )(function* (
     harnessSessionId: string,
-    options?: { readonly openedAtOrBefore: number },
+    options?:
+      { readonly openedAtOrBefore: number } | { readonly openedAt: number },
   ) {
     yield* (
       options === undefined
         ? sql`DELETE FROM conversation_turns
         WHERE harness_session_id = ${harnessSessionId}`
-        : sql`DELETE FROM conversation_turns
+        : "openedAt" in options
+          ? sql`DELETE FROM conversation_turns
+        WHERE harness_session_id = ${harnessSessionId}
+          AND opened_at = ${options.openedAt}`
+          : sql`DELETE FROM conversation_turns
         WHERE harness_session_id = ${harnessSessionId}
           AND opened_at <= ${options.openedAtOrBefore}`
     ).pipe(Effect.mapError(asDatabaseError("query")));
@@ -11230,11 +11257,15 @@ export class ObservationStore extends Context.Service<
       readonly openConversationTurn: (input: {
         readonly harnessSessionId: string;
         readonly targetId: string;
-      }) => Effect.Effect<void, DatabaseError>;
-      /** Takes one session's turn mark away. A session with none is not an error. */
+      }) => Effect.Effect<number, DatabaseError | StoredRowError>;
+      /**
+       * Takes one session's turn mark away — every mark, one written by a given instant, or
+       * the one mark `openConversationTurn` answered. A session with none is not an error.
+       */
       readonly settleConversationTurn: (
         harnessSessionId: string,
-        options?: { readonly openedAtOrBefore: number },
+        options?:
+          { readonly openedAtOrBefore: number } | { readonly openedAt: number },
       ) => Effect.Effect<void, DatabaseError>;
       /** Every session with a turn marked in flight on this target. */
       readonly openConversationTurns: () => Effect.Effect<

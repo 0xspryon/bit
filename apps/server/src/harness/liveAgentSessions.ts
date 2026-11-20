@@ -259,8 +259,18 @@ export interface LiveSessionRole<Meta> {
    * finds the mark only on a session whose turn the stop cut off. Neither may fail.
    */
   readonly turns?: {
-    readonly open: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
-    readonly settled: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
+    /** Answers the mark written — its identity for `settled` — or `undefined` if none was. */
+    readonly open: (
+      entry: LiveAgentSession<Meta>,
+    ) => Effect.Effect<number | undefined>;
+    /**
+     * With `mark`, takes away only that mark, so a later message's mark written meanwhile
+     * stays (goal port P6, P5 review F3); without one, any mark the session has.
+     */
+    readonly settled: (
+      entry: LiveAgentSession<Meta>,
+      mark?: number,
+    ) => Effect.Effect<void>;
   };
   /** The log lines, in the surface's own words. */
   readonly words: {
@@ -524,6 +534,13 @@ interface TurnState {
    * {@link epoch} has not moved (goal port P5, P4 review 2 L2).
    */
   marks: number;
+  /**
+   * The last mark written, by its number in {@link marks} and what `turns.open` answered
+   * for it: the watcher settles a mark by its identity, so the delete itself cannot take a
+   * follow-up's mark that lands between the watcher's check and the write (P5 review F3).
+   */
+  written:
+    { readonly seq: number; readonly mark: number | undefined } | undefined;
 }
 
 /**
@@ -908,10 +925,29 @@ export const makeLiveAgentSessions = <Meta>(
         epoch: 0,
         watching: false,
         marks: 0,
+        written: undefined,
       };
       turns.set(scope, made);
       return made;
     };
+
+    /**
+     * Writes the durable mark of a message's turn before the message goes to the harness:
+     * numbered first, so a watcher whose wait began earlier sees it coming (L2), and kept by
+     * its identity once written, for the watcher that settles it (F3).
+     */
+    const markTurn = (
+      entry: LiveAgentSession<Meta>,
+      marks: NonNullable<LiveSessionRole<Meta>["turns"]>,
+    ) =>
+      Effect.gen(function* () {
+        const state = turnsOf(entry.scope);
+        state.marks += 1;
+        const seq = state.marks;
+        const mark = yield* marks.open(entry);
+        if (state.written === undefined || state.written.seq < seq)
+          state.written = { seq, mark };
+      });
 
     /**
      * Records that a prompt was accepted into one session, and watches for it going idle.
@@ -955,14 +991,24 @@ export const makeLiveAgentSessions = <Meta>(
                  * before `epoch` moves. Its own acceptance starts a watcher of its own, which
                  * settles it; a prompt the harness refuses closes the session, which does.
                  */
+                /*
+                 * And only the mark this turn's message wrote, named in the delete itself
+                 * (P5 review F3): a follow-up can still write its own between this check and
+                 * the statement, and the write moves the mark's identity on. A mark whose
+                 * write has not answered yet is a message not yet accepted, so not this
+                 * turn's: it stays for that message's own watcher. A mark that could not be
+                 * written leaves nothing to name, and takes away whatever is there.
+                 */
+                const written = state.written;
                 if (
                   idle._tag === "Success" &&
                   state.marks === marks &&
                   !stopping &&
                   !ended.has(entry.scope) &&
-                  role.turns !== undefined
+                  role.turns !== undefined &&
+                  (marks === 0 || written?.seq === marks)
                 ) {
-                  yield* role.turns.settled(entry);
+                  yield* role.turns.settled(entry, written?.mark);
                 }
                 return;
               }
@@ -1215,10 +1261,8 @@ export const makeLiveAgentSessions = <Meta>(
                   if (plan.beforePrompt !== undefined)
                     yield* plan.beforePrompt(entry);
 
-                  if (role.turns !== undefined) {
-                    turnsOf(entry.scope).marks += 1;
-                    yield* role.turns.open(entry);
-                  }
+                  if (role.turns !== undefined)
+                    yield* markTurn(entry, role.turns);
                   const prompted = yield* Effect.result(
                     harness.prompt(
                       entry.sessionId,
@@ -1303,10 +1347,7 @@ export const makeLiveAgentSessions = <Meta>(
             ? []
             : yield* storeUploads(entry.directory, uploads);
         const messageId = crypto.randomUUID().replaceAll("-", "");
-        if (role.turns !== undefined) {
-          turnsOf(entry.scope).marks += 1;
-          yield* role.turns.open(entry);
-        }
+        if (role.turns !== undefined) yield* markTurn(entry, role.turns);
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,
