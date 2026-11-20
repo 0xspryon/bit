@@ -32,10 +32,11 @@
  * against its own mistake.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ROLE_TOOLS } from "@bit/prompts";
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
 import { IMPORTER_AGENT } from "../agent/registry";
@@ -49,6 +50,7 @@ import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import bitTools from "../harness/piBitTools.extension";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-importer-tools-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -475,6 +477,54 @@ describe("the importer's three tools exist here and nowhere else", () => {
   test("no credential at all is refused", async () => {
     const listed = await rpc(importerUrl, "tools/list", {}, null);
     expect(listed.status).toBe(401);
+  });
+});
+
+describe("each role's tools reach Pi through its extension (goal port P2)", () => {
+  /**
+   * Pi cannot speak bit's MCP revision, so `piBitTools.extension.ts` lists bit's tools at
+   * load and registers each as a native `bit_<tool>` (`pi-mcp-isolation-spike`). What a Pi
+   * session of a role is offered is therefore exactly what its endpoint lists for its
+   * credential — the role list in `@bit/prompts`, through `roleToolkit` — and nothing a
+   * prompt says. Loaded here as Pi loads it: the URL in the environment, the bearer on a
+   * descriptor.
+   */
+  const loadFor = async (url: string, token: string): Promise<string[]> => {
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("bit.piBitTools.endpoint")
+    ];
+    const file = join(directory, `pi-token-${String(nextId++)}`);
+    writeFileSync(file, token);
+    process.env["BIT_MCP_URL"] = url;
+    process.env["BIT_MCP_TOKEN_FD"] = String(openSync(file, "r"));
+    const registered: string[] = [];
+    try {
+      await bitTools({
+        registerTool: (definition: { name: string }) => {
+          registered.push(definition.name);
+        },
+      } as never);
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[
+        Symbol.for("bit.piBitTools.endpoint")
+      ];
+    }
+    return registered.sort();
+  };
+
+  const asPi = (role: keyof typeof ROLE_TOOLS) =>
+    ROLE_TOOLS[role].map((name) => `bit_${name}`).sort();
+
+  test("each role's Pi session is offered its role's tools, and only them", async () => {
+    expect(await loadFor(importerUrl, importerToken)).toEqual(asPi("importer"));
+    expect(await loadFor(workerUrl, workerToken)).toEqual(asPi("worker"));
+    expect(await loadFor(plannerUrl, roundToken)).toEqual(asPi("main"));
+    expect(await loadFor(goalUrl, goalToken)).toEqual(asPi("goal"));
+  });
+
+  test("a role's credential at another role's endpoint loads no tools: the load fails", async () => {
+    await expect(loadFor(importerUrl, workerToken)).rejects.toThrow();
+    await expect(loadFor(goalUrl, importerToken)).rejects.toThrow();
   });
 });
 
