@@ -38,7 +38,13 @@ import {
   Redacted,
   Scope,
 } from "effect";
-import { ROLE_TOOLS } from "@bit/prompts";
+import {
+  GOAL_OPENING,
+  ROLE_TOOLS,
+  answerQuestionMessage,
+  builtInBrief,
+  goalOpeningMessage,
+} from "@bit/prompts";
 
 import { dimensionAddress } from "@bit/contracts";
 
@@ -57,6 +63,8 @@ import { AgentHarness } from "../harness/agentHarness";
 import { InstanceId } from "../harness/identity";
 import { piHarness } from "../harness/piClient";
 import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
+import { HarnessResolver } from "../harness/resolver";
+import { goalConversationNarration } from "../plan/goalNarration";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-planner-tools-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -1324,6 +1332,399 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
         ?.messages.filter((message) => message.role === "tool")
         .at(-1);
       expect(lastTool?.text ?? "").toContain("401");
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── The main agent on Pi: planner questions and notes (goal port P4) ────────── */
+
+const GOAL_PI_MAIN = "goal-pi-main";
+const ROUND_PI_MAIN = "rnd-pi-main";
+
+/**
+ * Slice 4b's main-agent tools reach a main stage that runs on Pi through the extension, by
+ * the same `tools/list` as every other role's: `ask_operator` and `resolve_planner_note` are
+ * offered, the goal agent's `send_planner_note` and `answer_planner_question` are not. The
+ * model asks the operator a question and declines the round's note, and both land in the
+ * store under the round. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("the main agent on Pi (goal port P4)", () => {
+  test("Pi offers the main agent's tools, ask_operator writes a planner question, and resolve_planner_note resolves the round's note", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-main-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      // A goal with one note waiting, then a round that takes it, its main agent on Pi.
+      const { token, noteId } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi-main",
+            goalId: GOAL_PI_MAIN,
+            title: "A goal whose main agent runs on Pi.",
+          });
+          const note = yield* store.sendNote(
+            {
+              _tag: "goal",
+              callerScope: `${TARGET}/goal/${GOAL_PI_MAIN}`,
+              targetId: TARGET,
+              goalId: GOAL_PI_MAIN,
+            },
+            {
+              operationId: "op-note-pi",
+              text: "Try the refund path.",
+              intentIds: [],
+            },
+          );
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI_MAIN,
+            roundId: ROUND_PI_MAIN,
+            budget: 1,
+            harnessInstanceId: "pi-test",
+            providerId: "fake",
+            modelId: "fake-1",
+            harnessSessionId: "ses_pi_main",
+          });
+          const issued = yield* credentials
+            .issue({
+              _tag: "round",
+              targetId: TARGET,
+              goalId: GOAL_PI_MAIN,
+              roundId: ROUND_PI_MAIN,
+              roundFence: round.writeFence,
+            })
+            .pipe(Scope.provide(grantScope));
+          return { token: Redacted.value(issued.token), noteId: note.noteId };
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "main agent on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-rnd-pi-main", {
+          url: plannerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([
+            {
+              tool: "bit_ask_operator",
+              args: {
+                operation_id: "op-pi-ask",
+                question: "Is the refund endpoint in scope?",
+                suggested_answers: ["Yes", "No"],
+                why: "Two drafts depend on it.",
+              },
+            },
+            {
+              tool: "bit_resolve_planner_note",
+              args: {
+                operation_id: "op-pi-resolve",
+                note_id: noteId,
+                outcome: "declined",
+                reason:
+                  "The refund path is out of scope until the operator answers.",
+              },
+            },
+            { text: "asked and resolved" },
+          ]),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.main.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).toContain("bit_ask_operator");
+      expect(offered).toContain("bit_resolve_planner_note");
+      expect(offered).not.toContain("bit_send_planner_note");
+      expect(offered).not.toContain("bit_answer_planner_question");
+
+      const stored = await runtime.runPromise(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          return {
+            questions: yield* store.plannerQuestions(GOAL_PI_MAIN),
+            notes: yield* store.plannerNotes(GOAL_PI_MAIN),
+          };
+        }),
+      );
+      expect(
+        stored.questions.map((question) => [
+          question.question,
+          question.roundId,
+          question.state,
+        ]),
+      ).toEqual([["Is the refund endpoint in scope?", ROUND_PI_MAIN, "open"]]);
+      expect(
+        stored.notes.map((note) => [
+          note.noteId,
+          note.state,
+          note.resolution?.reason,
+        ]),
+      ).toEqual([
+        [
+          noteId,
+          "declined",
+          "The refund path is out of scope until the operator answers.",
+        ],
+      ]);
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── The goal chat on Pi: notes, answers and the question tool (goal port P4) ── */
+
+const GOAL_PI_CHAT = "goal-pi-chat";
+const ROUND_PI_CHAT = "rnd-pi-chat";
+
+/**
+ * A goal conversation on Pi: the goal agent is offered its role's tools — slice 4b's
+ * `send_planner_note` and `answer_planner_question` among them, the main agent's
+ * `ask_operator` not — and Pi's own question tool, `ask_user_question`, because the goal chat
+ * docks questions. Answer's brief, delivered into the live session as bit's tagged message,
+ * comes back from **Pi's own transcript** as bit's line naming the question, never as the
+ * operator's words. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
+  test("Pi offers the goal agent's tools and its question tool, a note it sends is stored, and Answer's brief replays from Pi's transcript as bit's", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-goal-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { token, goalUrl, asked } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          const endpoint = yield* ControlPlaneEndpoint;
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi-chat",
+            goalId: GOAL_PI_CHAT,
+            title: "A goal whose chat runs on Pi.",
+          });
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI_CHAT,
+            roundId: ROUND_PI_CHAT,
+            budget: 1,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          });
+          const question = yield* store.askOperator(
+            {
+              callerScope: `${TARGET}/round/${ROUND_PI_CHAT}`,
+              targetId: TARGET,
+              goalId: GOAL_PI_CHAT,
+              roundId: ROUND_PI_CHAT,
+              roundFence: round.writeFence,
+            },
+            {
+              operationId: "op-pi-chat-q",
+              question: "Is acct_7731 a test account?",
+              suggestedAnswers: ["Yes", "No"],
+              why: "It decides the drafts.",
+              intentIds: [],
+            },
+          );
+          const issued = yield* credentials
+            .issue({ _tag: "goal", targetId: TARGET, goalId: GOAL_PI_CHAT })
+            .pipe(Scope.provide(grantScope));
+          return {
+            token: Redacted.value(issued.token),
+            goalUrl: endpoint.goalMcpUrl,
+            asked: question,
+          };
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "goal chat on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+          operatorQuestions: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, `bit-${GOAL_PI_CHAT}`, {
+          url: goalUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      // The operator's first message, as the goal chat sends it: the opening in bit's tag,
+      // the operator's words after it.
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          goalOpeningMessage(GOAL_OPENING, {
+            goalId: GOAL_PI_CHAT,
+            targetName: "Acme",
+            objective: "A goal whose chat runs on Pi.",
+            message: script([
+              {
+                tool: "bit_send_planner_note",
+                args: {
+                  operation_id: "op-pi-chat-note",
+                  text: "Try the refund path.",
+                },
+              },
+              { text: "sent the note" },
+              { text: "I will ask you about it" },
+            ]),
+          }),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter(
+          (name) => name.startsWith("bit_") || name === "ask_user_question",
+        )
+        .sort();
+      expect(offered).toEqual(
+        [
+          ...ROLE_TOOLS.goal.map((name) => `bit_${name}`),
+          "ask_user_question",
+        ].sort(),
+      );
+      expect(offered).not.toContain("bit_ask_operator");
+
+      // Answer's brief, into the live session as the route sends it: bit's whole message.
+      const brief = answerQuestionMessage(
+        builtInBrief("answer-question")?.builtIn ?? [],
+        {
+          questionId: asked.questionId,
+          question: "Is acct_7731 a test account?",
+          suggestedAnswers: ["Yes", "No"],
+          why: "It decides the drafts.",
+        },
+      );
+      await Effect.runPromise(
+        harness.prompt(ref.id, brief, {
+          _tag: "steer",
+          urgency: "queued",
+          messageId: "msg-answer",
+        }),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const notes = await runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.plannerNotes(GOAL_PI_CHAT),
+        ),
+      );
+      expect(notes.map((note) => [note.text, note.state])).toEqual([
+        ["Try the refund path.", "waiting"],
+      ]);
+
+      const view = await Effect.runPromise(
+        goalConversationNarration({
+          resolver: HarnessResolver.fromEntries([
+            { instance: harness.instance, harness },
+          ]),
+          targetId: TARGET,
+          goalId: GOAL_PI_CHAT,
+          recorded: {
+            harnessSessionId: ref.id,
+            harnessInstanceId: "pi-test",
+          },
+          liveSessionId: ref.id,
+          plannerQuestions: new Map([
+            [
+              asked.questionId,
+              {
+                number: asked.number,
+                question: "Is acct_7731 a test account?",
+              },
+            ],
+          ]),
+        }),
+      );
+      const rows = view.items
+        .filter((item) => item.kind.startsWith("turn."))
+        .map((item) => `${item.kind}|${item.headline}`);
+      const bit = view.items.find(
+        (item) => item.kind === "turn.other" && item.headline === "bit",
+      );
+      expect(bit?.body).toBe(
+        `bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`,
+      );
+      // Only the first message is the operator's; the brief is never "You".
+      expect(
+        rows.filter((row) => row.startsWith("turn.operator")),
+      ).toHaveLength(1);
+      for (const item of view.items.filter(
+        (each) => each.kind === "turn.operator",
+      ))
+        expect(item.body).not.toMatch(/bit_message|planner's question/);
     } finally {
       await Effect.runPromise(Scope.close(grantScope, Exit.void));
       await Effect.runPromise(Scope.close(harnessScope, Exit.void));
