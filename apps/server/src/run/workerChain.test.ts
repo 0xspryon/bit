@@ -3073,6 +3073,40 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
     }
   });
 
+  test('a withdrawn action\'s history line says "withdrawn" once (goal port P7, live)', async () => {
+    const world = newWorld();
+    const service = await lasting(world);
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "once-1",
+      });
+      if (asked._tag !== "Success") throw new Error("not asked");
+      await onStore(world, (store) =>
+        store.endGoalSession("gas_one", "operator"),
+      );
+      await service.run((actions) =>
+        actions.withdrawForSession(TARGET, "gas_one"),
+      );
+      const view = await viewOf(world, intentId);
+      const line = view?.history
+        .map((each) => each.text)
+        .find((text) => text.includes("was withdrawn"));
+      expect(line).toBe(
+        "The goal agent's critical message to Worker 1 was withdrawn (the operator ended this goal-agent session before answering; nothing was sent or stopped).",
+      );
+    } finally {
+      await service.runtime.dispose();
+      await world.runtime.dispose();
+    }
+  });
+
   test("an action settled while its session was not held stays untold until a resume names it (fix 4, L1)", async () => {
     told.length = 0;
     const world = newWorld();

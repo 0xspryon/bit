@@ -64,7 +64,8 @@
           ? "put away; nothing was stopped"
           : "put away; nothing was sent";
       case "withdrawn":
-        return `withdrawn${request.outcome === null ? "" : `: ${request.outcome}`}`;
+        // The stored outcome already starts "withdrawn: " (goal port P7, live): said once.
+        return `withdrawn${request.outcome === null ? "" : `: ${request.outcome.replace(/^withdrawn: /, "")}`}`;
     }
   };
 

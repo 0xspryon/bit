@@ -295,7 +295,7 @@ export const historyLine = (
           return {
             at,
             who: "loop",
-            text: `The goal agent's ${stop ? "request to stop" : "critical message to"} ${worker} was withdrawn${outcome === null ? "" : ` (${outcome})`}.`,
+            text: `The goal agent's ${stop ? "request to stop" : "critical message to"} ${worker} was withdrawn${outcome === null ? "" : ` (${outcome.replace(/^withdrawn: /, "")})`}.`,
           };
       }
     }

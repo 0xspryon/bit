@@ -1131,6 +1131,43 @@ describe("intent history in the pills' words (goal port P6, Q2)", () => {
   });
 });
 
+describe("a withdrawn critical action on the card (goal port P7, live)", () => {
+  test('says "withdrawn" once', async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-w",
+        status: "open",
+        attemptList: [
+          attempt({
+            criticalRequests: [
+              {
+                actionId: "cra_w",
+                kind: "message",
+                goalSessionId: "gas_1",
+                sessionTitle: null,
+                message: "Change the memo.",
+                why: "it writes to another account",
+                state: "withdrawn",
+                outcome:
+                  "withdrawn: the operator ended this goal-agent session before answering; nothing was sent or stopped",
+                requestedAt: AT + 10_000,
+                settledAt: AT + 20_000,
+              },
+            ],
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-w").querySelector("button.expand") ?? document.body);
+    await settle();
+    const words = text(document.getElementById("intent-details-i-w"));
+    expect(words).toContain(
+      "withdrawn: the operator ended this goal-agent session before answering",
+    );
+    expect(words).not.toContain("withdrawn: withdrawn");
+  });
+});
+
 describe("slice 6a fix 4", () => {
   test("F1 and L5: an uncertain approval on the card and in the history; an agent-requested stop with its reason on its own line", async () => {
     await openIntents([
