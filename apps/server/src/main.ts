@@ -97,7 +97,7 @@
  */
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
-import { Context, Effect, Latch, Layer } from "effect";
+import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
@@ -160,7 +160,7 @@ import { GoalConversations } from "./plan/goalConversation";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
-import { FleetStore } from "./persistence/fleet";
+import { FleetStore, startupRefusal } from "./persistence/fleet";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
@@ -1547,7 +1547,7 @@ const program = Effect.gen(function* () {
 // built, because `targetStoreLayer` asks the registry whether that target migrated and
 // refuses it when nothing has swept it. Running the sweep as part of the same layer would
 // make that ordering a matter of luck.
-await Effect.runPromise(
+const booted = await Effect.runPromiseExit(
   Effect.scoped(
     // `raceFirst`, so a signal arriving mid-boot interrupts the boot instead of being
     // acted on once it finishes: the loser is interrupted either way, and the scope this
@@ -1593,6 +1593,16 @@ await Effect.runPromise(
     ),
   ),
 );
+// A data folder this build must not write is refused in one sentence, like the other
+// unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
+if (Exit.isFailure(booted)) {
+  const refusal = startupRefusal(booted.cause);
+  if (refusal !== undefined) {
+    console.error(refusal);
+    process.exit(1);
+  }
+  throw Cause.squash(booted.cause);
+}
 
 /**
  * Ends the process, because finishing the work is not the same thing as finishing. **This
@@ -1617,8 +1627,8 @@ await Effect.runPromise(
  * Unconditional rather than `if (watching)`, because there is nothing to detect and nothing
  * to lose: under plain `bun` the process was going to exit here anyway, and this only says
  * so. `0` because arriving here *is* the successful path — the only way out of the race
- * above is a signal we asked for or a boot that failed, and a failed boot rejects the
- * promise rather than reaching this line.
+ * above is a signal we asked for or a boot that failed, and a failed boot exits or throws
+ * just above rather than reaching this line.
  */
 console.log("bit control plane: stopped");
 process.exit(0);

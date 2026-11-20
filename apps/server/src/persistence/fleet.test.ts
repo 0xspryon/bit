@@ -25,7 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { AWKWARD_TEXT } from "./fixtures";
@@ -36,6 +36,7 @@ import {
   fleetPaths,
   isRoleDirectoryId,
   isTargetId,
+  startupRefusal,
   targetStoreLayer,
 } from "./fleet";
 import { ObservationStore, type AttemptCaller } from "./store";
@@ -491,6 +492,57 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
     }
     // Not a byte of the control database changed: it was never opened.
     expect(controlBytes(root)).toEqual(before);
+  });
+
+  test("the boot exits with its one sentence rather than a crash dump (goal port P2 review)", async () => {
+    const root = newRoot();
+    await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "alpha");
+        yield* fleet.migrateFleet();
+      }),
+    );
+    const hunt = join(root, "targets", "alpha", "hunt.sqlite");
+    const database = new Database(hunt, { strict: true });
+    database.run(
+      `INSERT INTO effect_sql_migrations (migration_id, name) VALUES (40, 'goal_loop_far_ahead')`,
+    );
+    database.close();
+
+    // Built the way the entrypoint builds it: the fleet as a layer, the boot as an exit.
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(
+        Effect.flatMap(FleetStore, (fleet) => fleet.targets()).pipe(
+          Effect.provide(FleetStore.layer(root)),
+        ),
+      ),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isFailure(exit)) {
+      const sentence = startupRefusal(exit.cause);
+      expect(sentence).toBeDefined();
+      expect(sentence).toStartWith(
+        `${root} is a data folder another build of bit wrote`,
+      );
+      expect(sentence).toContain("0040_goal_loop_far_ahead");
+      expect(sentence).toEndWith("start this server on a fresh data folder");
+      expect(sentence).not.toContain("\n");
+    }
+  });
+
+  test("any other boot failure is not taken for a refusal", () => {
+    expect(
+      startupRefusal(
+        Cause.fail(
+          new DatabaseError({
+            operation: "open",
+            reason: "could not create the fleet root /nope",
+            cause: new Error("EACCES"),
+          }),
+        ),
+      ),
+    ).toBeUndefined();
+    expect(startupRefusal(Cause.die(new Error("boom")))).toBeUndefined();
   });
 
   test("a folder of this build's targets opens as before", async () => {

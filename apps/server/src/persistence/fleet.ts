@@ -75,7 +75,7 @@
  */
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { migrateControl } from "./controlMigrations";
@@ -386,6 +386,37 @@ const toSchemaState = (
 });
 
 /**
+ * What a foreign folder's refusal carries as its cause, so the entrypoint can tell it from a
+ * crash and exit with its sentence ({@link startupRefusal}).
+ */
+export class ForeignDataFolder {
+  readonly _tag = "ForeignDataFolder";
+  constructor(readonly refusal: DatabaseError) {}
+}
+
+/**
+ * The one sentence a boot failure should exit with, when it is a refusal of the data folder
+ * rather than a crash (goal port P2 review): the operator pointed the server at a folder it
+ * must not write, which is an unusable startup input like a malformed `HARNESS_INSTANCES`,
+ * and gets the same treatment — the sentence, exit 1, no stack. `undefined` for anything
+ * else, which the entrypoint rethrows as it always did.
+ */
+export const startupRefusal = (
+  cause: Cause.Cause<unknown>,
+): string | undefined => {
+  for (const reason of cause.reasons) {
+    const value = Cause.isFailReason(reason)
+      ? reason.error
+      : Cause.isDieReason(reason)
+        ? reason.defect
+        : undefined;
+    if (value instanceof DatabaseError && value.cause instanceof ForeignDataFolder)
+      return value.reason;
+  }
+  return undefined;
+};
+
+/**
  * Refuses a data folder another build of bit wrote, before anything in it is written
  * (goal port P1 review, L3).
  *
@@ -427,7 +458,7 @@ const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
       return yield* new DatabaseError({
         operation: "open",
         reason: `${root} is a data folder another build of bit wrote, so nothing in it is opened for writing, ${CONTROL_FILE} included: ${refusal.reason}`,
-        cause: refusal,
+        cause: new ForeignDataFolder(refusal),
       });
     }
   }
