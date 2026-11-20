@@ -8,6 +8,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -769,6 +770,51 @@ describe("an instance's session whose prompts are all bit's tagged messages (goa
         harness.sessionContinuation(SESSION),
       );
       expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+    }
+  });
+
+  test("a session whose first entry is longer than any fixed head is still resumable (goal port P2 review)", async () => {
+    // The first user entry carries a pasted attachment of 600 KB, so its `cwd` sits past
+    // the 256 KB head the reader once stopped at.
+    const long = "00000000-0000-4000-8000-0000000000b5";
+    const paste = "x".repeat(600 * 1024);
+    writeFileSync(
+      join(project, `${long}.jsonl`),
+      [
+        entry(
+          "00000000-0000-4000-9000-0000000000c1",
+          null,
+          "user",
+          `<bit_message kind="importer.opening">\nrules\n</bit_message>\n\n${paste}`,
+        ).replace(SESSION, long),
+        JSON.stringify({
+          type: "last-prompt",
+          leafUuid: "00000000-0000-4000-9000-0000000000c1",
+          sessionId: long,
+        }),
+      ].join("\n") + "\n",
+    );
+    const answer = await withHarness({ ...ZAI, configDir }, (harness) =>
+      harness.sessionContinuation(long),
+    );
+    expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+  });
+
+  test("a transcript the server cannot read is unresumable, with a sentence, not a transport failure (goal port P2 review)", async () => {
+    const locked = "00000000-0000-4000-8000-0000000000b6";
+    const file = join(project, `${locked}.jsonl`);
+    writeFileSync(file, readFileSync(join(project, `${SESSION}.jsonl`)));
+    chmodSync(file, 0o000);
+    try {
+      const answer = await withHarness({ ...ZAI, configDir }, (harness) =>
+        harness.sessionContinuation(locked),
+      );
+      expect(answer._tag).toBe("unresumable");
+      expect(answer.detail).toContain(`session ${locked}'s transcript`);
+      expect(answer.detail).toContain("EACCES");
+      expect(answer.detail).toContain("cannot be carried on");
+    } finally {
+      chmodSync(file, 0o600);
     }
   });
 

@@ -208,6 +208,7 @@ import { workerHistorySdk } from "./claudeHistory";
 import {
   defaultClaudeConfigDir,
   transcriptDirectory,
+  type TranscriptDirectory,
 } from "./claudeTranscriptFile";
 import {
   CLAUDE_CODE_DRIVER,
@@ -525,7 +526,7 @@ export interface ClaudeCodeSdk {
    */
   readonly sessionDirectory?: (
     sessionId: string,
-  ) => Promise<string | undefined>;
+  ) => Promise<TranscriptDirectory>;
 }
 
 /** The real SDK. The default, and the only thing the server passes. */
@@ -5288,19 +5289,26 @@ export const claudeCodeHarness = (
                * transcript that is there, names the directory it ran in and holds a user
                * entry is a conversation to carry on.
                */
-              const directory =
+              const found: TranscriptDirectory =
                 sdk.sessionDirectory === undefined
-                  ? undefined
+                  ? { _tag: "absent" }
                   : yield* Effect.tryPromise({
                       try: () =>
                         sdk.sessionDirectory?.(sessionId) ??
-                        Promise.resolve(undefined),
+                        Promise.resolve({ _tag: "absent" } as const),
                       catch: (cause) =>
                         transport(
                           "session.get",
                           `could not read session ${sessionId}'s transcript file: ${String(cause)}`,
                         ),
                     });
+              // A transcript the server cannot read cannot be carried on, and reading it
+              // again would fail the same way: an answer, not a transport failure.
+              if (found._tag === "unreadable") {
+                return { _tag: "unresumable", detail: found.sentence };
+              }
+              const directory =
+                found._tag === "found" ? found.directory : undefined;
               const stored =
                 directory !== undefined &&
                 (yield* Effect.tryPromise({
