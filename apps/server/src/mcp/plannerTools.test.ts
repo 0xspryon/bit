@@ -1909,3 +1909,91 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
     expect(atPlanner.status).toBe(401);
   });
 });
+
+/* ── A worker on Pi: its tools and the attempt reads (goal port P5) ──────────── */
+
+/**
+ * A worker attempt that runs on Pi gets its tools through `piBitTools.extension.ts`, which
+ * lists them at load with the attempt's credential: what the model is offered is exactly the
+ * worker endpoint's list — `list_attempts` and `read_attempt` among them, nothing of the
+ * planner's — and the reads are scoped in code to the worker's own intent, from Pi's side
+ * as from any other. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("a worker on Pi (goal port P5)", () => {
+  test("Pi offers the model exactly the worker's tools, list_attempts lists its own intent's attempts and read_attempt refuses another intent's", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-worker-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "worker on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-attempt-1", {
+          url: workerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${workerToken}`) },
+          directory: work,
+        }),
+      );
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          `SCRIPT:${JSON.stringify([
+            { tool: "bit_list_attempts", args: {} },
+            {
+              tool: "bit_read_attempt",
+              args: { attempt_id: "attempt-other" },
+            },
+            { text: "read what I may" },
+          ])}`,
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.worker.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).toContain("bit_read_attempt");
+      expect(offered).toContain("bit_list_attempts");
+      expect(offered).not.toContain("bit_steer_attempt");
+      const results = (model.requests.at(-1)?.messages ?? [])
+        .filter((message) => message.role === "tool")
+        .map((message) => message.text);
+      expect(results).toHaveLength(2);
+      expect(results[0]).toContain(ATTEMPT.attemptId);
+      expect(results[0]).not.toContain("attempt-other");
+      expect(results[1]).toContain("not_yours");
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
