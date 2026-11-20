@@ -261,10 +261,13 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
      * on. One the harness could not be asked about, or says is still running, keeps it for the
      * next boot.
      */
-    const inFlight = yield* store.openConversationTurns();
+    // The clock first (P5 review F4). The sweep at the end clears only a mark written no
+    // later than this instant, so only one the read below saw: a message that marks a
+    // session from the next millisecond on keeps its mark.
     const marksReadAt = yield* Effect.clockWith(
       (clock) => clock.currentTimeMillis,
     );
+    const inFlight = yield* store.openConversationTurns();
     const idleDetail = (sessionId: string) =>
       `no turn was in flight on session ${sessionId} when this server stopped (its last turn had gone idle), so nothing was cut off and nothing is continued`;
     /** Every session this pass asked about or decided for, whatever it decided. */

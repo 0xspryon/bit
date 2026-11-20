@@ -163,6 +163,8 @@ const boot = <A>(input: {
   readonly policy?: ContinuationPolicy | undefined;
   /** Told each session the harness is asked about, for a test that it was not asked. */
   readonly onAsk?: ((sessionId: string) => void) | undefined;
+  /** Run as each session is asked about, before the harness answers: a write meanwhile. */
+  readonly whenAsked?: ((sessionId: string) => Effect.Effect<void>) | undefined;
   readonly before?: (
     store: ObservationStore["Service"],
   ) => Effect.Effect<unknown, never, ObservationStore>;
@@ -193,7 +195,7 @@ const boot = <A>(input: {
         Effect.provide(
           Layer.mergeAll(
             ObservationStore.layer(input.path),
-            input.onAsk === undefined
+            input.onAsk === undefined && input.whenAsked === undefined
               ? HarnessSessionStatus.fromAnswers(input.answers)
               : Layer.effect(
                   HarnessSessionStatus,
@@ -209,7 +211,12 @@ const boot = <A>(input: {
                         end: scripted.end,
                         of: (sessionId, instanceId) => {
                           if (sessionId !== null) input.onAsk?.(sessionId);
-                          return scripted.of(sessionId, instanceId);
+                          return Effect.andThen(
+                            sessionId === null || input.whenAsked === undefined
+                              ? Effect.void
+                              : input.whenAsked(sessionId),
+                            scripted.of(sessionId, instanceId),
+                          );
                         },
                       }),
                   ),
@@ -805,6 +812,62 @@ describe("the conversations a restart interrupted", () => {
     ]);
     expect(outcome.marks).toEqual([]);
     expect(outcome.late).toEqual(["ses_late"]);
+  });
+
+  /*
+   * Goal port P6 (P5 review F4): the bound held by the dispatcher itself. A message marks an
+   * unasked session while the pass is still asking the harness about another — after the
+   * pass read the marks, before its sweep — and the sweep leaves that mark: it is the new
+   * turn's.
+   */
+  test("a mark written on an unasked session while the restart asks about another is left by the sweep (L4 bound)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    let held: ObservationStore["Service"] | undefined;
+    const outcome = await boot({
+      path,
+      answers: { ses_new: "abandoned" },
+      routing: recordingRouting().make,
+      whenAsked: (sessionId) =>
+        sessionId === "ses_new" && held !== undefined
+          ? Effect.andThen(
+              // Past the millisecond the pass read the marks in.
+              Effect.sleep("5 millis"),
+              inFlight(held, "ses_orphan"),
+            ).pipe(Effect.asVoid)
+          : Effect.void,
+      before: (store) =>
+        Effect.gen(function* () {
+          held = store;
+          yield* store.openGoal(host, {
+            operationId: "op_goal_bound",
+            goalId: "goal_bound",
+            title: "Objective goal_bound.",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_bound",
+            targetId: TARGET,
+            harnessSessionId: "ses_new",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_new");
+          yield* inFlight(store, "ses_orphan");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_bound" },
+    ]);
+    expect(outcome.marks).toEqual(["ses_orphan"]);
   });
 
   /**
