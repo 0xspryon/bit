@@ -86,7 +86,8 @@
             {#each intent.chain as worker, index (index)}
               <li>
                 <span class="number">{index + 1}</span>
-                <span class="mono">{pillWords(worker.pill)}</span>
+                <span class="mono">{pillWords(worker.pill, app.harnesses)}</span
+                >
                 <span class="quiet">{workerFromText(worker)}</span>
               </li>
             {/each}
@@ -150,7 +151,9 @@
                 />
                 <span>
                   Worker {index + 1} ·
-                  <span class="mono">{pillWords(worker.pill)}</span>
+                  <span class="mono"
+                    >{pillWords(worker.pill, app.harnesses)}</span
+                  >
                   <span class="quiet">{workerFromText(worker)}</span>
                   {#if index === attempt?.chainIndex && attempt !== undefined && ranAsPlanned(worker.pill, attempt.pill)}
                     <!-- The pill that ran the attempt: choosing it runs that again (fix 2

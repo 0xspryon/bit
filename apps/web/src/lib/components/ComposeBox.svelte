@@ -239,8 +239,8 @@
                  first worker, not the picker's display default. -->
             <p class="note">
               Runs its chain from worker 1 —
-              <strong>{pillWords(intent.chain[0].pill)}</strong>{intent.chain
-                .length > 1
+              <strong>{pillWords(intent.chain[0].pill, app.harnesses)}</strong
+              >{intent.chain.length > 1
                 ? `, then ${String(intent.chain.length - 1)} more, one after another`
                 : ""} — unless you pick a harness or model below.
             </p>

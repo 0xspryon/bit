@@ -87,6 +87,7 @@
 import {
   RunRefused,
   bitMcpServerName,
+  defaultPillInstance,
   deriveIntentOutcome,
   type IntentOutcomeStatus,
   type ModelOptionSelection,
@@ -2252,9 +2253,17 @@ const make = Effect.fnUntraced(function* (options?: {
         }
 
         // The operator's explicit pick, else the chain worker's pill, else the intent's old
-        // suggestion and the server's default (`chooseHarness`).
+        // suggestion (`chooseHarness`). A pill on "the server's default" with no suggestion
+        // is **the first configured instance** (goal port P5, D4), named here so the
+        // resolver refuses it by name when it is not ready rather than moving the worker
+        // to whichever instance happens to be up — as the planner's stages do.
         const explicit = {
-          instanceId: input.instanceId ?? worker.pill.harness ?? undefined,
+          instanceId:
+            input.instanceId ??
+            worker.pill.harness ??
+            (claim.suggestion.instanceId === null
+              ? defaultPillInstance(resolver.instances)?.instance.instanceId
+              : undefined),
           model: input.model ?? worker.pill.model ?? undefined,
           modelOptions: input.modelOptions,
         };

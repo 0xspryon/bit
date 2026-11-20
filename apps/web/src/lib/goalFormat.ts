@@ -146,15 +146,20 @@ export const INTENT_STATUS_FILTER: readonly IntentStatus[] = [
   "rejected",
 ];
 
-/** One worker as its pill reads: `harness › model › thinking`, defaults named. */
-export const pillWords = (pill: {
-  readonly harness: string | null;
-  readonly model: string | null;
-  readonly thinking: string | null;
-}): string =>
-  [pill.harness ?? "default harness", pill.model ?? "default model"]
-    .concat(pill.thinking === null ? [] : [pill.thinking])
-    .join(" › ");
+/**
+ * One worker as its pill reads, in the words every other pill on this server uses (goal port
+ * P5): the instance's name, the model's label and the level's — a `null` harness is the first
+ * configured instance (D4), and an instance this server no longer configures is named
+ * "(not configured)" (D3). `instance › model › thinking`, with " (full access)" on Pi (D5).
+ */
+export const pillWords = (
+  pill: {
+    readonly harness: string | null;
+    readonly model: string | null;
+    readonly thinking: string | null;
+  },
+  harnesses: readonly HarnessInstanceView[],
+): string => pillText(resolvePill(pill, harnesses));
 
 /** A model id without its provider prefix: `opencode/glm-5` and `glm-5` are one model. */
 const bareModel = (model: string | null): string | null =>

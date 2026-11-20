@@ -90,8 +90,10 @@
       .at(-1);
     if (last === undefined) return null;
     return {
-      actual: pillWords(last.pill),
-      planned: ranAsPlanned(planned, last.pill) ? null : pillWords(planned),
+      actual: pillWords(last.pill, app.harnesses),
+      planned: ranAsPlanned(planned, last.pill)
+        ? null
+        : pillWords(planned, app.harnesses),
     };
   };
 
@@ -188,7 +190,7 @@
                own (fix 2 nit). -->
           <span class="pill-cell">
             <span class="pill mono"
-              >{ran?.actual ?? pillWords(worker.pill)}</span
+              >{ran?.actual ?? pillWords(worker.pill, app.harnesses)}</span
             >
             {#if ran?.planned != null}
               <span class="planned mono">planned: {ran.planned}</span>
@@ -226,7 +228,9 @@
                 {attempt.chainIndex === null
                   ? "Worker"
                   : `Worker ${String(attempt.chainIndex + 1)}`} ·
-                <span class="mono">{pillWords(attempt.pill)}</span>
+                <span class="mono"
+                  >{pillWords(attempt.pill, app.harnesses)}</span
+                >
                 · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
                 {#if attempt.resumedFrom !== null}
                   · resumed from <span class="mono">{attempt.resumedFrom}</span>

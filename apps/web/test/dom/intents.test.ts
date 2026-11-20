@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { IntentView } from "@bit/contracts";
+import type { HarnessInstanceView, IntentView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
@@ -31,10 +31,39 @@ const AT = 1_790_000_000_000;
 const text = (root: ParentNode | null = document.body): string =>
   (root?.textContent ?? "").replace(/\s+/g, " ").trim();
 
+/**
+ * The instances this server configures in these tests: pills read through them (goal port
+ * P5), so a worker on `opencode` reads "OpenCode › …" and one on an instance missing from
+ * here reads "… (not configured)" (D3).
+ */
+const instance = (
+  instanceId: string,
+  displayName: string,
+  models: readonly { readonly id: string; readonly label?: string }[],
+): HarnessInstanceView => ({
+  instanceId,
+  driver: instanceId,
+  displayName,
+  version: "1.0.0",
+  ready: true,
+  auth: "authenticated",
+  isDefault: false,
+  defaultModel: models[0]?.id ?? "",
+  models,
+});
+const INSTANCES: readonly HarnessInstanceView[] = [
+  instance("opencode", "OpenCode", [
+    { id: "gpt-5.6-sol" },
+    { id: "claude-opus-5", label: "Claude Opus 5" },
+    { id: "glm-5.3-flash-free" },
+  ]),
+];
+
 const openIntents = async (
   intents: readonly IntentView[],
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
+  fake.onHarnesses = () => ok([...INSTANCES]);
   const goal = goalView({ goalId: "goal_1", status: "running" });
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
@@ -221,7 +250,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     const words = text(details);
     expect(words).toContain("Workers · they run one after another");
     expect(words).toContain(
-      "opencode › claude-opus-5 suggested by you running now",
+      "OpenCode › Claude Opus 5 suggested by you running now",
     );
     expect(words).toContain("Attempt 2 Running");
     expect(words).toContain("Attempt 1 Inconclusive");
@@ -478,7 +507,7 @@ describe("fix round 1", () => {
     await settle();
     const words = text(document.getElementById("intent-details-i-1"));
     expect(words).toContain(
-      "claude-code › haiku planned: opencode › planned-model",
+      "claude-code (not configured) › haiku planned: OpenCode › planned-model",
     );
     // The status box's sentence ends once: no "notes.txt..".
     expect(words).toContain("conditions tested: notes.txt.");
@@ -699,7 +728,7 @@ describe("fix round 2", () => {
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
     const words = text(document.getElementById("intent-details-i-1"));
-    expect(words).toContain("opencode › glm-5.3-flash-free");
+    expect(words).toContain("OpenCode › glm-5.3-flash-free");
     expect(words).not.toContain("planned:");
   });
 
