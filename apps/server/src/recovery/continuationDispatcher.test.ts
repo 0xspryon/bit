@@ -689,6 +689,77 @@ describe("the conversations a restart interrupted", () => {
     expect(outcome.marks).toEqual([SESSION]);
   });
 
+  /*
+   * Goal port P5 (P4 review 2, L4): a mark on a session no conversation accounts for — here
+   * a goal's earlier session, which a fresh one replaced before the stop — would never be
+   * asked about, so the restart clears it deliberately. The marks it did decide on behave
+   * as before: the replacing session's is consumed once queued.
+   */
+  test("a turn mark on a session the restart does not ask about is cleared, and nothing is continued for it (L4)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: { ses_old: "abandoned", ses_new: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* store.openGoal(host, {
+            operationId: "op_goal_swap",
+            goalId: "goal_swap",
+            title: "Objective goal_swap.",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_swap",
+            targetId: TARGET,
+            harnessSessionId: "ses_old",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_old");
+          // A fresh session replaced the first one; the first's mark was never settled.
+          yield* store.recordGoalSession({
+            goalId: "goal_swap",
+            targetId: TARGET,
+            harnessSessionId: "ses_new",
+            harnessInstanceId: "opencode",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_new");
+          // One that no conversation records at all.
+          yield* inFlight(store, "ses_orphan");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          const marks = [
+            ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+          ];
+          // A message marked after the pass read the marks is that turn's: the sweep's
+          // conditional clear leaves it.
+          yield* inFlight(store, "ses_late");
+          yield* store
+            .settleConversationTurn("ses_late", {
+              openedAtOrBefore:
+                (yield* Effect.clockWith((clock) => clock.currentTimeMillis)) -
+                60_000,
+            })
+            .pipe(Effect.orDie);
+          return {
+            dispatched,
+            marks,
+            late: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_swap" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+    expect(outcome.late).toEqual(["ses_late"]);
+  });
+
   /**
    * The bound on how many conversations one boot asks about, and the fact that it is a
    * *recency* rule: the indexes grow and are never pruned, so without it a long-lived

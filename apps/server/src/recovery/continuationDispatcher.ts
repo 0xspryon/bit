@@ -231,8 +231,13 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
      * next boot.
      */
     const inFlight = yield* store.openConversationTurns();
+    const marksReadAt = yield* Effect.clockWith(
+      (clock) => clock.currentTimeMillis,
+    );
     const idleDetail = (sessionId: string) =>
       `no turn was in flight on session ${sessionId} when this server stopped (its last turn had gone idle), so nothing was cut off and nothing is continued`;
+    /** Every session this pass asked about or decided for, whatever it decided. */
+    const looked = new Set<string>();
     const consumeMark = (sessionId: string) =>
       inFlight.has(sessionId)
         ? store.settleConversationTurn(sessionId)
@@ -244,6 +249,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
      */
     const imports = yield* store.importSessions(input.targetId);
     for (const session of imports.slice(0, CONTINUATION_SESSIONS_ASKED)) {
+      looked.add(session.harnessSessionId);
       const subject: ContinuationSubject = {
         kind: "importer",
         importId: session.latestImportId,
@@ -301,6 +307,7 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
     /* The goal conversations: one per goal, the latest session each, same bound. */
     const goals = yield* store.goalSessionsForTarget(input.targetId);
     for (const session of goals.slice(0, CONTINUATION_SESSIONS_ASKED)) {
+      looked.add(session.harnessSessionId);
       const subject: ContinuationSubject = {
         kind: "goal",
         goalId: session.goalId,
@@ -353,6 +360,28 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
         detail: trigger.detail,
       });
       yield* consumeMark(session.harnessSessionId);
+    }
+
+    /*
+     * The marks no conversation above accounts for (P4 review 2, L4): a session past
+     * {@link CONTINUATION_SESSIONS_ASKED}, a goal's earlier session that a fresh one has
+     * since replaced, a conversation whose record is gone. Nothing will ever ask about them,
+     * so they are cleared here, deliberately, rather than lie in the table for ever — and a
+     * conversation that later reopens one of those sessions writes a fresh mark of its own.
+     * Only a mark written by the time this pass read them: one a message wrote since is that
+     * turn's.
+     */
+    const unasked = [...inFlight].filter((sessionId) => !looked.has(sessionId));
+    for (const sessionId of unasked) {
+      yield* store.settleConversationTurn(sessionId, {
+        openedAtOrBefore: marksReadAt,
+      });
+    }
+    if (unasked.length > 0) {
+      yield* Effect.logInfo(
+        "turn marks on sessions this restart did not ask about were cleared; nothing is continued for them",
+        { targetId: input.targetId, cleared: unasked.length },
+      );
     }
 
     const notAsked =

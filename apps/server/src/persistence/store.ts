@@ -7420,14 +7420,27 @@ const makeStore = Effect.fnUntraced(function* () {
     );
   });
 
-  /** Takes a session's turn mark away: it went idle, or nothing more is owed for it. */
+  /**
+   * Takes a session's turn mark away: it went idle, or nothing more is owed for it.
+   *
+   * With `openedAtOrBefore`, only a mark written no later than that instant: the restart's sweep of
+   * marks it never asked about (P4 review 2, L4) must not take away one a message wrote
+   * since the sweep read them.
+   */
   const settleConversationTurn = Effect.fn(
     "ObservationStore.settleConversationTurn",
-  )(function* (harnessSessionId: string) {
-    yield* sql`DELETE FROM conversation_turns
-        WHERE harness_session_id = ${harnessSessionId}`.pipe(
-      Effect.mapError(asDatabaseError("query")),
-    );
+  )(function* (
+    harnessSessionId: string,
+    options?: { readonly openedAtOrBefore: number },
+  ) {
+    yield* (
+      options === undefined
+        ? sql`DELETE FROM conversation_turns
+        WHERE harness_session_id = ${harnessSessionId}`
+        : sql`DELETE FROM conversation_turns
+        WHERE harness_session_id = ${harnessSessionId}
+          AND opened_at <= ${options.openedAtOrBefore}`
+    ).pipe(Effect.mapError(asDatabaseError("query")));
   });
 
   const selectOpenConversationTurns = SqlSchema.findAll({
@@ -11014,6 +11027,7 @@ export class ObservationStore extends Context.Service<
       /** Takes one session's turn mark away. A session with none is not an error. */
       readonly settleConversationTurn: (
         harnessSessionId: string,
+        options?: { readonly openedAtOrBefore: number },
       ) => Effect.Effect<void, DatabaseError>;
       /** Every session with a turn marked in flight on this target. */
       readonly openConversationTurns: () => Effect.Effect<
