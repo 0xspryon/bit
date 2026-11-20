@@ -57,6 +57,12 @@ const INSTANCES: readonly HarnessInstanceView[] = [
     { id: "claude-opus-5", label: "Claude Opus 5" },
     { id: "glm-5.3-flash-free" },
   ]),
+  {
+    ...instance("pi-main", "Pi", [
+      { id: "openai/gpt-5.6-luna", label: "GPT-5.6 Luna" },
+    ]),
+    driver: "pi",
+  },
 ];
 
 const openIntents = async (
@@ -826,5 +832,35 @@ describe("fix round 3", () => {
     expect(
       document.querySelector('[aria-label="Transcript of attempt 1"]'),
     ).not.toBeNull();
+  });
+});
+
+describe("an attempt's pill on main's instances (goal port P5)", () => {
+  test("a Pi attempt's recorded model is named by its catalogue label, with Pi's full-access mark", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "completed_negative",
+        chain: [
+          {
+            definitionId: "worker",
+            pill: { harness: null, model: null, thinking: null },
+            from: "default",
+            stage: null,
+          },
+        ],
+        attemptList: [
+          attempt({
+            result: "negative",
+            pill: { harness: "pi-main", model: "gpt-5.6-luna", thinking: null },
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const words = text(document.getElementById("intent-details-i-1"));
+    expect(words).toContain("Pi › GPT-5.6 Luna (full access)");
+    expect(words).not.toContain("gpt-5.6-luna");
   });
 });

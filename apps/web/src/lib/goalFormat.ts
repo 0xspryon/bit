@@ -159,7 +159,31 @@ export const pillWords = (
     readonly thinking: string | null;
   },
   harnesses: readonly HarnessInstanceView[],
-): string => pillText(resolvePill(pill, harnesses));
+): string =>
+  pillText(resolvePill(catalogueSpelling(pill, harnesses), harnesses));
+
+/**
+ * A pill whose model an attempt recorded as provenance — the bare model, without the
+ * provider (`gpt-5.6-luna`) — spelled the way its instance's catalogue lists it, where the
+ * catalogue lists exactly one model of that name under a provider (`openai/gpt-5.6-luna`,
+ * Pi's spelling), so the pill can say its label. Anything else is left as it is.
+ */
+const catalogueSpelling = <
+  P extends { readonly harness: string | null; readonly model: string | null },
+>(
+  pill: P,
+  harnesses: readonly HarnessInstanceView[],
+): P => {
+  const model = pill.model;
+  if (model === null || model.includes("/")) return pill;
+  const models =
+    harnesses.find((each) => each.instanceId === pill.harness)?.models ?? [];
+  if (models.some((entry) => entry.id === model)) return pill;
+  const spelled = models.filter((entry) => entry.id.endsWith(`/${model}`));
+  return spelled.length === 1 && spelled[0] !== undefined
+    ? { ...pill, model: spelled[0].id }
+    : pill;
+};
 
 /** A model id without its provider prefix: `opencode/glm-5` and `glm-5` are one model. */
 const bareModel = (model: string | null): string | null =>
