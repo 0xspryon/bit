@@ -1315,6 +1315,192 @@ describe.skipIf(!hasPi)(
   },
 );
 
+/* ── A goal agent's message into a running worker (goal port P7, slice 6a) ───── */
+
+describe.skipIf(!hasPi)(
+  "a goal-agent session's message_worker into a running worker (goal port P7, slice 6a)",
+  () => {
+    const SESSION_ID = "gas_p7";
+    /** A goal-agent session of goal-1, as the goal chat records one. */
+    const withGoalSession = (world: World) =>
+      onStore(world, (store) =>
+        store.recordGoalSession({
+          goalSessionId: SESSION_ID,
+          goalId: "goal-1",
+          targetId: TARGET,
+          harnessSessionId: "ses-goal-p7",
+          harnessInstanceId: CC,
+          model: "claude-haiku-4-5",
+        }),
+      );
+    const messageInto = (
+      world: World,
+      attemptId: string,
+      message: string,
+      goalId = "goal-1",
+    ) =>
+      world.run(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          Effect.result(
+            supervisor.goalMessage({
+              targetId: TARGET,
+              goalId,
+              goalSessionId: SESSION_ID,
+              attemptId,
+              message,
+              why: "it would change another account",
+              actionId: null,
+              callerScope: `${TARGET}/goal/${goalId}/${SESSION_ID}`,
+              operationId: `op-${message}`,
+              messageId: `msg${randomBytes(8).toString("hex")}`,
+            }),
+          ),
+        ),
+      );
+    const messagesOf = (world: World, attemptId: string) =>
+      onStore(world, (store) =>
+        Effect.map(store.attemptGoalMessagesForIntent("int-drivers"), (rows) =>
+          rows.filter((each) => each.attemptId === attemptId),
+        ),
+      );
+
+    test("on Pi: a Pi steer the model reads at its next step, inside the attempt's turn, recorded with its session once Pi took it", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Can a refund be issued twice? ${S([
+            { tool: "bash", args: { command: "sleep 2" } },
+            { text: "Done after the message." },
+            { text: "summary" },
+          ])}`,
+          [],
+        );
+        await withGoalSession(world);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        expect(started.instanceId).toBe(PI);
+        // Another goal's agent may not message it: refused, nothing sent.
+        const other = await messageInto(
+          world,
+          started.attemptId,
+          "OTHER-GOAL",
+          "goal-other",
+        );
+        expect(other._tag).toBe("Failure");
+        if (other._tag === "Failure")
+          expect(other.failure.reason).toBe("other_goal");
+        const sent = await messageInto(
+          world,
+          started.attemptId,
+          "GOALMSG-PI: read only, please.",
+        );
+        expect(sent._tag).toBe("Success");
+        if (sent._tag === "Success") expect(sent.success.delivered).toBe(true);
+        expect(
+          (await messagesOf(world, started.attemptId)).map((each) => [
+            each.message,
+            each.goalSessionId,
+            each.critical,
+          ]),
+        ).toEqual([["GOALMSG-PI: read only, please.", SESSION_ID, false]]);
+        await until(
+          async () => requestsWith("GOALMSG-PI").length,
+          (count) => count > 0,
+        );
+        const seen = requestsWith("GOALMSG-PI")[0]?.messages ?? [];
+        expect(
+          seen.some(
+            (message) =>
+              message.text.includes('<bit_message kind="goal-agent-message"') &&
+              message.text.includes("GOALMSG-PI"),
+          ),
+        ).toBe(true);
+        // A Pi steer, not a follow-up: inside the attempt's turn, before its last reply.
+        expect(
+          seen.some(
+            (message) =>
+              message.role === "assistant" &&
+              message.text.includes("Done after the message."),
+          ),
+        ).toBe(false);
+        expect(requestsWith("OTHER-GOAL")).toEqual([]);
+        await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status !== "claimed",
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("on Claude Code: a Send now (priority 'now'), recorded with its session once the CLI took it", async () => {
+      const world = await newWorld({
+        ccHangs: (content) => content.includes("worker-attempt"),
+      });
+      try {
+        const intentId = await seed(
+          world,
+          "Is the coupon bound to one cart?",
+          [],
+          { instanceId: CC, model: "claude-haiku-4-5" },
+        );
+        await withGoalSession(world);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        expect(started.instanceId).toBe(CC);
+        await until(
+          async () => world.cli.sent.length,
+          (count) => count > 0,
+        );
+        const sent = await messageInto(
+          world,
+          started.attemptId,
+          "GOALMSG-CC: look at the cart id.",
+        );
+        expect(sent._tag).toBe("Success");
+        await until(
+          async () =>
+            world.cli.sent.filter((each) => each.content.includes("GOALMSG-CC"))
+              .length,
+          (count) => count > 0,
+        );
+        const message = world.cli.sent.find((each) =>
+          each.content.includes("GOALMSG-CC"),
+        );
+        expect(message?.priority).toBe("now");
+        // bit's tag (the CLI's content is the JSON of what it was sent).
+        expect(message?.content).toContain("bit_message kind=");
+        expect(message?.content).toContain("goal-agent-message");
+        expect(
+          (await messagesOf(world, started.attemptId)).map((each) => [
+            each.message,
+            each.goalSessionId,
+          ]),
+        ).toEqual([["GOALMSG-CC: look at the cart id.", SESSION_ID]]);
+        await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status !== "claimed",
+        );
+        // Settled: a message now is refused, and nothing is recorded.
+        const late = await messageInto(world, started.attemptId, "LATE");
+        expect(late._tag).toBe("Failure");
+        if (late._tag === "Failure")
+          expect(late.failure.reason).toBe("not_running");
+        expect(await messagesOf(world, started.attemptId)).toHaveLength(1);
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+  },
+);
+
 /* ── The folder after a Stop during the opening prompt (goal port P6) ─────────── */
 
 describe.skipIf(!hasPi)(
