@@ -111,8 +111,7 @@ const withGoal = <A, E>(
         yield* store.openGoal(HOST, {
           operationId: "open-goal-1",
           goalId: GOAL,
-          name: "Login limiter",
-          description: OBJECTIVE,
+          title: OBJECTIVE,
         });
         return yield* use(store);
       }).pipe(Effect.provide(ObservationStore.layer(newDatabasePath()))),
@@ -142,9 +141,8 @@ describe("buildGoalBriefing", () => {
     expect(prepared.briefing.intents).toEqual([]);
     expect(prepared.briefing.omittedObservationIds).toEqual([]);
     expect(prepared.briefing.truncated).toBe(false);
-    // The objective and the label are the goal's own, printed above anything that moves.
+    // The objective is the goal's own title, printed above anything that moves.
     expect(prepared.rendered).toContain(OBJECTIVE);
-    expect(prepared.rendered).toContain("Name: Login limiter");
     expect(prepared.rendered).toContain(
       "Nothing has been recorded under this goal yet",
     );

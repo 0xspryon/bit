@@ -53,6 +53,7 @@
   import Badge from "./Badge.svelte";
   import { IconSearch } from "../icons";
   import { composing } from "../composing";
+  import { isFullAccess } from "../modelPill";
   import type { HarnessInstanceView } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
@@ -239,6 +240,14 @@
           <span class="rail-meta mono">
             {instance.ready ? instance.version : "unusable"}
           </span>
+          {#if isFullAccess(instance)}
+            <!-- D5 of the goal port: Pi has no permission gate. -->
+            <span
+              class="rail-access"
+              title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
+              >full access</span
+            >
+          {/if}
           {#if instance.ready && instance.notice !== undefined}
             <!--
               Something the server says of a usable instance (follow-ups B, item 2): marked
@@ -474,6 +483,16 @@
     color: var(--state-fg-warning);
     font-size: 11px;
     line-height: var(--lh-compact);
+  }
+  .rail-access {
+    align-self: flex-start;
+    padding: 0 5px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: var(--radius-sm);
+    background: var(--state-bg-warning);
+    color: var(--text-base);
+    font-size: 10px;
+    line-height: 16px;
   }
   .rail-note {
     color: var(--state-fg-warning);

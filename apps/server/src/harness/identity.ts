@@ -185,6 +185,13 @@ export interface HarnessInstance {
    * systemd user manager (`piClient.ts`). Absent when there is nothing to say.
    */
   readonly notice?: string | undefined;
+  /**
+   * Whether {@link models} is the harness's catalogue as read, or a stand-in because it
+   * could not be read (OpenCode's `GET /api/model` failed: the list is the default model
+   * alone). Absent means read. A settings check uses it to tell "this model is not listed"
+   * from "nothing is known about this harness's models right now".
+   */
+  readonly catalogueRead?: boolean;
 }
 
 /**

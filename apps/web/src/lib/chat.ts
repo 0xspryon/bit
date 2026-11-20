@@ -224,6 +224,9 @@ export const BETWEEN_TURNS_EXIT_HEADLINE = "process ended between turns";
 export const outcomeTint = (
   outcome: string,
 ): "danger" | "success" | "warning" | "plain" => {
+  // A goal ending's chip reads in its status's words (`goal.ended`'s outcome). Completed ·
+  // Met is the one success; Not met and Ended by operator are plain, as the goal status
+  // chips are, since neither is a failure of anything.
   switch (outcome) {
     case "failed":
       return "danger";
@@ -232,7 +235,11 @@ export const outcomeTint = (
     case "positive":
     case "met":
     case "finished":
+    case "Completed · Met":
       return "success";
+    case "Completed · Not met":
+    case "Ended by operator":
+      return "plain";
     case "negative":
     case "inconclusive":
     case "uncertain":
@@ -314,7 +321,11 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * `true`.
    */
   steer_planner: "plan.round.steered",
-  /** The agent ending its own goal, one `goal.ended`. One-way, so exactly one of each. */
+  /**
+   * The agent ending its own goal, one `goal.ended`. **Retired** (2026-11-07: ending a goal
+   * is the operator's), and kept so a replay of a conversation from before still collapses
+   * the call into its record.
+   */
   end_goal: "goal.ended",
   /**
    * The scope importer's two writes (`ScopeImportTool` in `scopeImport.ts`; D13, D14).

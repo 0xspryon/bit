@@ -30,6 +30,8 @@
    * which is the same `--bg-inverse` every primary action in this app uses. Nothing here
    * relies on a hue to tell two speakers apart.
    */
+  import { goalIsOpen } from "@bit/contracts";
+
   import Button from "./Button.svelte";
   import Chat from "./Chat.svelte";
   import ComposerTray from "./ComposerTray.svelte";
@@ -55,7 +57,7 @@
    * away rather than submitting into a refusal — and the sentence that replaces it says
    * which, because a box that is simply gone is a question.
    */
-  let active = $derived(goal?.status === "active");
+  let active = $derived(goal === undefined || goalIsOpen(goal.status));
   /**
    * Words, or files: a message of files alone is let through to Send, which refuses it in
    * the dialog with the reason (A6 U13) rather than leaving the arrow dead without one.

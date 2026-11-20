@@ -452,8 +452,8 @@ export const LiveItem = Schema.Struct({
    * - **The goal agent's own narration** — published under the goal whose session the
    *   conversation service opened, exactly as an attempt's is published under its attempt.
    * - **A record the goal agent wrote** — read from the event's caller scope, which slice
-   *   4 namespaced as `<targetId>/goal/<goalId>`. Today that is `goal.ended` from
-   *   `end_goal` and `plan.round.steered` from `steer_planner`.
+   *   4 namespaced as `<targetId>/goal/<goalId>`. Today that is `plan.round.steered`
+   *   from `steer_planner` (and `goal.ended` from the retired `end_goal`, on older rows).
    *
    * `null` for everything else, including every record a round or a worker wrote.
    */

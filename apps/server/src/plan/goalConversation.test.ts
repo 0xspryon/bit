@@ -415,8 +415,7 @@ const world = (options?: {
           {
             operationId: "op_goal",
             goalId: GOAL,
-            name: "Rate limits",
-            description: "Determine whether the login limiter can be bypassed.",
+            title: "Determine whether the login limiter can be bypassed.",
           },
         ),
       );
@@ -503,7 +502,8 @@ describe("the first message on a goal", () => {
     // The goal's own objective, so the agent knows what it is talking about without
     // spending a tool call on the briefing.
     expect(prompt?.text).toContain("login limiter");
-    expect(prompt?.text).toContain("Rate limits");
+    // The goal agent cannot end the goal, and is told where the operator does it.
+    expect(prompt?.text).toContain("YOU CANNOT END THIS GOAL");
     // The ruling, in the prompt as well as in the toolkit: it steers, it does not write.
     expect(prompt?.text).toContain("YOU CANNOT CREATE AN INTENT");
     // The operator's text is last and untouched, below the separator the framing names.
@@ -1079,7 +1079,7 @@ describe("when a conversation may not be had", () => {
             {
               operationId: "op_end",
               goalId: GOAL,
-              status: "abandoned",
+              status: "ended",
               // The operator ending it through the browser, which is the ordinary way a
               // goal ends under a conversation that is open.
               endedBy: "operator",
@@ -1105,7 +1105,7 @@ describe("when a conversation may not be had", () => {
     expect(refusal._tag).toBe("Failure");
     if (refusal._tag === "Failure") {
       expect(refusal.failure.reason).toBe("goal_not_active");
-      expect(refusal.failure.detail).toContain("abandoned");
+      expect(refusal.failure.detail).toContain("is ended");
     }
     // Nothing was built for it: no session, no directory, no credential.
     expect(first.recorder.created).toEqual([]);

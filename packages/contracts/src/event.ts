@@ -148,6 +148,17 @@ export const EventKind = Schema.Literals([
   "attempt.settled",
   "goal.added",
   "goal.ended",
+  /*
+   * The operator pausing or resuming a goal (goal-loop slice 2): paused starts no new
+   * planner round and no new attempt. Host-originated, subject the goal.
+   */
+  "goal.paused",
+  "goal.resumed",
+  /*
+   * A save of the target's goal defaults: a settings record, so the subject is the target,
+   * never a goal. The payload names the version written and the sections that changed.
+   */
+  "goal.defaults.saved",
   "intent.abandoned",
   "intent.released",
   "plan.round.started",

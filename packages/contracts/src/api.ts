@@ -52,7 +52,18 @@ import {
 import { ConversationContext } from "./conversationContext";
 import { AssetView } from "./asset";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
-import { GoalDraft, GoalEndDraft, GoalView } from "./goal";
+import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
+import {
+  BriefingCeilingView,
+  GoalDefaultsView,
+  SettingsProblem,
+  GoalPinDraft,
+  GoalSettingsDraft,
+  GoalSettingsResetDraft,
+  GoalSettingsView,
+  SaveAsDefaultsDraft,
+  SaveAsDefaultsResult,
+} from "./goalSettings";
 import {
   GoalConversationRefused,
   GoalConversationView,
@@ -965,9 +976,10 @@ export class GoalNotFound extends Schema.TaggedError<GoalNotFound>()(
 /**
  * A goal change the server will not make.
  *
- * - `already_ended` — the goal is `met` or `abandoned` already. Ending is one-way, so this
- *   is a refusal and never an overwrite; `detail` names the status it holds and who ended
- *   it, which is the sentence a second tab's operator needs to see.
+ * - `already_ended` — the goal has ended already (completed or ended by the operator).
+ *   Ending is one-way, so this is a refusal and never an overwrite; `detail` names the
+ *   status it holds and who ended it, which is the sentence a second tab's operator needs
+ *   to see. Pausing or resuming an ended goal is refused the same way.
  *
  * `409`, like {@link RunRefused}: the request is well formed and the state of the world is
  * what stops it.
@@ -983,6 +995,60 @@ export class GoalRefused extends Schema.TaggedError<GoalRefused>()(
 ) {
   override get message(): string {
     return `${this.reason} (${this.goalId}): ${this.detail}`;
+  }
+}
+
+/**
+ * A settings save the server will not store, with every problem named (goal-loop slice 2).
+ *
+ * The record's shape decoded, but it breaks the settings' rules (`goalSettingsProblems`):
+ * a definition the target does not have, a harness, model or thinking level this server
+ * does not offer, a challenger with no brief. Each problem carries the field it is about,
+ * so the form shows the sentence next to that field. `400`: the request is what is wrong.
+ */
+export class GoalSettingsInvalid extends Schema.TaggedError<GoalSettingsInvalid>()(
+  "GoalSettingsInvalid",
+  {
+    /** `"defaults"` for the target's defaults, else the goal's id. */
+    record: Schema.String,
+    problems: Schema.Array(SettingsProblem),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return `invalid settings (${this.record}): ${this.detail}`;
+  }
+}
+
+/**
+ * A settings save made over a version that is no longer the latest.
+ *
+ * `version` guards concurrent edits of one settings record — a target's goal defaults, or
+ * one goal's settings — so two tabs editing the same record cannot overwrite each other
+ * silently: the second save is refused naming the version it started from and the one that
+ * is current, and the operator reloads the record before saving again. `409`, like
+ * {@link GoalRefused}: the request is well formed and the state of the world refuses it.
+ *
+ * - `stale` — the record moved on since the edit started.
+ * - `goal_ended` — a goal that has ended keeps the settings it ended with.
+ */
+export class GoalSettingsConflict extends Schema.TaggedError<GoalSettingsConflict>()(
+  "GoalSettingsConflict",
+  {
+    reason: Schema.Literals(["stale", "goal_ended"]),
+    /** `"defaults"` for the target's defaults, else the goal's id. */
+    record: Schema.String,
+    /** The version the save started from. */
+    expected: Schema.Int,
+    /** The version the record is at now. */
+    current: Schema.Int,
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return `${this.reason} (${this.record}): ${this.detail}`;
   }
 }
 
@@ -1219,6 +1285,13 @@ export const HarnessInstanceView = Schema.Struct({
    * nothing to say.
    */
   notice: Schema.optional(Schema.String),
+  /**
+   * Whether {@link models} is this instance's catalogue as read. False for an instance that
+   * is not ready (its listing is a placeholder) or whose catalogue could not be read: its
+   * models are then not known right now, which is not the same as "not listed". Absent on
+   * older answers, and read as true.
+   */
+  catalogueKnown: Schema.optional(Schema.Boolean),
 });
 export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 
@@ -1933,6 +2006,14 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: Schema.Array(HarnessInstanceView),
     }),
     /**
+     * The server's ceiling on a rendered goal briefing, in characters: a fact about the
+     * process, like `harnesses`, read from `@bit/env`. Goal settings show it read-only (A9
+     * H6, A10 T1). Before this route the number appeared only inside a refusal.
+     */
+    HttpApiEndpoint.get("briefingCeiling", "/briefing-ceiling", {
+      success: BriefingCeilingView,
+    }),
+    /**
      * One past attempt's transcript: ours if we kept one, the harness's if we did not.
      *
      * The attempt is under its target in the path because that is where it is recorded —
@@ -2085,12 +2166,120 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * stop an attempt. A goal that is already ended is refused as {@link GoalRefused}, naming
      * what ended it.
      */
+    /** The target's goal defaults: what a new goal copies. */
+    HttpApiEndpoint.get("goalDefaults", "/targets/:targetId/goal-defaults", {
+      params: { targetId: Schema.String },
+      success: GoalDefaultsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * Saves the target's goal defaults over the version the edit started from. Each save
+     * bumps the version and is recorded on the target's event log as `goal.defaults.saved`.
+     */
+    HttpApiEndpoint.put(
+      "saveGoalDefaults",
+      "/targets/:targetId/goal-defaults",
+      {
+        params: { targetId: Schema.String },
+        payload: GoalSettingsDraft,
+        success: GoalDefaultsView,
+        error: [
+          GoalSettingsInvalid,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** One goal's settings, with where they came from and what changed since. */
+    HttpApiEndpoint.get(
+      "goalSettings",
+      "/targets/:targetId/goals/:goalId/settings",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalSettingsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** Saves one goal's settings over the version the edit started from. */
+    HttpApiEndpoint.put(
+      "saveGoalSettings",
+      "/targets/:targetId/goals/:goalId/settings",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalSettingsDraft,
+        success: GoalSettingsView,
+        error: [
+          GoalSettingsInvalid,
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Copies the target's current defaults over one goal's settings, and re-stamps it. */
+    HttpApiEndpoint.post(
+      "resetGoalSettings",
+      "/targets/:targetId/goals/:goalId/settings/reset",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalSettingsResetDraft,
+        success: GoalSettingsView,
+        error: [
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Makes one goal's saved settings the target's goal defaults. */
+    HttpApiEndpoint.post(
+      "saveGoalSettingsAsDefaults",
+      "/targets/:targetId/goals/:goalId/settings/save-as-defaults",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: SaveAsDefaultsDraft,
+        success: SaveAsDefaultsResult,
+        error: [
+          GoalSettingsInvalid,
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Pins a goal to the top of the list, or unpins it. */
+    HttpApiEndpoint.post("pinGoal", "/targets/:targetId/goals/:goalId/pin", {
+      params: { targetId: Schema.String, goalId: Schema.String },
+      payload: GoalPinDraft,
+      success: GoalView,
+      error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+    }),
     HttpApiEndpoint.post("endGoal", "/targets/:targetId/goals/:goalId/end", {
       params: { targetId: Schema.String, goalId: Schema.String },
       payload: GoalEndDraft,
       success: GoalView,
       error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * Pauses a running goal or resumes a paused one: the row's Pause/Resume slot and the
+     * goal page's Pause. Paused means no new planner rounds and no new attempts start;
+     * Resume clears that. Idempotent: pausing a paused goal answers it as it is. An ended
+     * goal is refused as {@link GoalRefused}.
+     */
+    HttpApiEndpoint.post(
+      "pauseGoal",
+      "/targets/:targetId/goals/:goalId/pause",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalPauseDraft,
+        success: GoalView,
+        error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The intents under one goal, oldest first, each with its anchors, status and attempt
      * count.

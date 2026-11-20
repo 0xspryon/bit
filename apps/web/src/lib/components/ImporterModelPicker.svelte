@@ -51,10 +51,11 @@
   } from "@bit/contracts";
 
   import { withModelOptionPicked, type App } from "../app.svelte";
-  import { modelNameIn, modelWithOptions } from "../modelNames";
+  import { modelNameIn } from "../modelNames";
   import ErrorDialog from "./ErrorDialog.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelSelector from "./ModelSelector.svelte";
+  import { isFullAccess, thinkingSegment } from "../modelPill";
 
   /** A started session, as far as its model goes. */
   interface PinnedModel {
@@ -117,7 +118,7 @@
     pinned?.harness ?? app.importInstance?.displayName ?? "",
   );
   let model = $derived(pinned?.model ?? app.effectiveImportModel);
-  /** What the chip's accessible name calls {@link model}: its name, never an alias (L2). */
+  /** What the held chip calls {@link model}: its name, never an alias (L2). */
   let modelName = $derived(
     modelNameIn(
       app.harnesses,
@@ -142,6 +143,20 @@
       : pinned.instanceId !== undefined
         ? app.harnesses.find((each) => each.instanceId === pinned.instanceId)
         : app.harnesses.find((each) => each.displayName === pinned.harness),
+  );
+  /**
+   * The pill's thinking segment for a started session: what this tab knows the session is
+   * set to on its own model, or that model's default.
+   */
+  let sessionThinking = $derived(
+    pinned === null
+      ? undefined
+      : thinkingSegment(
+          modelOptionDescriptors(
+            sessionInstance?.models.find((entry) => entry.id === pinned.model),
+          ),
+          pinned.modelOptions ?? [],
+        ),
   );
   /** The session on screen, as a value: a new `pinned` for the same session is no change. */
   let sessionKey = $derived(pinned?.sessionId);
@@ -269,8 +284,8 @@
         stagedInstanceId} is another harness, so this opens a new session on it and
       leaves this one as it is.
     {:else}
-      This session stays on {harness} — picking another harness opens a new one. Models
-      and reasoning inside it can change at any time, including mid-run.
+      This session stays on {harness} — picking another harness opens a new one. The
+      model and thinking level inside it can change at any time, including mid-run.
     {/if}
   </p>
   <button
@@ -313,9 +328,8 @@
     onPickModel={(modelId) => app.pickImportModel(modelId)}
     onPickOption={(descriptorId, value) =>
       app.pickImportModelOption(descriptorId, value)}
-    chipLabel="Harness and model: {harness}, {modelName}"
+    chipLabel="Harness, model and thinking"
     onLeave={closesWithBranch}
-    namesHarness
   >
     {#snippet note()}
       A session is pinned to the harness it starts on. Changing harness starts a
@@ -343,23 +357,18 @@
     onPickModel={(modelId) => (stagedModel = modelId)}
     onPickOption={pickOption}
     switching={switching !== undefined}
-    chipLabel="Model: {harness}, {modelName}. Change this session's model"
-    chipTitle="The model this session runs on. Models and reasoning can change at any time, including mid-run; the harness is fixed."
+    chipLabel="This session's harness, model and thinking"
+    chipTitle="The harness, model and thinking level this session runs on. The model and thinking level can change at any time, including mid-run; the harness is fixed."
     footer={sessionFooter}
-    namesHarness
   />
 {:else}
   <ModelChip
     kind="held"
     {harness}
     {model}
-    instance={harness === "" ? undefined : harness}
-    modelLabel={modelWithOptions(
-      app.harnesses,
-      { instanceId: sessionInstance?.instanceId, harness },
-      model,
-      pinned?.modelOptions,
-    )}
+    modelLabel={modelName}
+    thinking={sessionThinking}
+    fullAccess={isFullAccess(sessionInstance)}
     title="The model this session ran on. Changing harness starts a new session; it never moves this one."
   />
 {/if}

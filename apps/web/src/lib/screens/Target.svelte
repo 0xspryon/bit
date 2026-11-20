@@ -35,6 +35,7 @@
   import Button from "../components/Button.svelte";
   import ComposeBox from "../components/ComposeBox.svelte";
   import Goal from "./Goal.svelte";
+  import TargetSettings from "./TargetSettings.svelte";
   import AgentSessions from "./AgentSessions.svelte";
   import Assets from "./Assets.svelte";
   import AutoLoad from "./AutoLoad.svelte";
@@ -77,7 +78,9 @@
       <p class="notice" role="status">{app.viewDetail}</p>
     {/if}
 
-    {#if app.navItem === "goals"}
+    {#if app.navItem === "settings"}
+      <TargetSettings {app} />
+    {:else if app.navItem === "goals"}
       {#if app.openGoalId === ""}
         <Goals {app} />
       {:else}

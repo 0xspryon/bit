@@ -525,7 +525,7 @@ describe("the conversations a restart interrupted", () => {
             {
               operationId: "op-end-1",
               goalId: GOAL,
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "not worth it",
             },
@@ -572,8 +572,7 @@ describe("the conversations a restart interrupted", () => {
             yield* store.openGoal(host, {
               operationId: `op_${goalId}`,
               goalId,
-              name: "",
-              description: `Objective ${String(at)}.`,
+              title: `Objective ${String(at)}.`,
             });
             yield* store.recordGoalSession({
               goalId,

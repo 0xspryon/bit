@@ -47,6 +47,12 @@ import type { NarrationSubject } from "../run/narration";
  */
 export const WORKER_SESSIONS_LISTED = 1_000;
 
+/**
+ * What a goal row's `waiting` says when its goal needs the operator and no question is docked:
+ * A8's one generic line. What exactly it needs is on the goal's page.
+ */
+export const GOAL_ATTENTION_WORDS = "Needs your attention";
+
 /** What `unionAgentSessions` needs from the four reads and from this process's registries. */
 export interface AgentSessionSources {
   readonly goals: readonly {
@@ -57,8 +63,14 @@ export interface AgentSessionSources {
     /** What the conversation was recorded as running on, or null (`0030`; older rows). */
     readonly model: string | null;
     readonly openedAt: number;
-    /** The goal's status: `met` and `abandoned` say how a conversation not held ended. */
+    /** The goal's status: an ended goal says how a conversation not held ended. */
     readonly goalStatus?: string | undefined;
+    /**
+     * Whether the goal waits on the operator (the store's `goalAttention`, the one
+     * derivation). Puts the goal's conversation under Needs you even when no question is
+     * docked in it.
+     */
+    readonly attention?: { readonly needed: boolean } | undefined;
   }[];
   /** The goal conversation registry's answer for one goal, or `undefined` when not held. */
   readonly goalLive: (
@@ -208,9 +220,9 @@ export const unionAgentSessions = (
       surface: { section: "goals", place: "Conversation", gone: false },
       lastActivityAt: Math.max(goal.openedAt, doing?.at ?? 0),
       activity: doing,
-      waiting: live
-        ? (waitingOn({ _tag: "goal", goalId: goal.goalId }) ?? null)
-        : null,
+      waiting:
+        (live ? waitingOn({ _tag: "goal", goalId: goal.goalId }) : undefined) ??
+        (goal.attention?.needed === true ? GOAL_ATTENTION_WORDS : null),
       // A conversation this server does not hold has ended only if its goal has: a met goal
       // completed it, an abandoned one stopped it, and a message to either is refused
       // (`plan/goalConversation.ts` answers `goal_not_active`). An active goal's conversation
@@ -218,14 +230,17 @@ export const unionAgentSessions = (
       // and a message carries it on.
       outcome: live
         ? null
-        : goal.goalStatus === "met"
+        : goal.goalStatus === "completed_met" ||
+            goal.goalStatus === "completed_not_met"
           ? "completed"
-          : goal.goalStatus === "abandoned"
+          : goal.goalStatus === "ended"
             ? "stopped"
             : null,
       resumable:
         !live &&
-        (goal.goalStatus === undefined || goal.goalStatus === "active"),
+        (goal.goalStatus === undefined ||
+          goal.goalStatus === "running" ||
+          goal.goalStatus === "paused"),
     };
   });
 

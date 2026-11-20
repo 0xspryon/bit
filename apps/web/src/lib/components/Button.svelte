@@ -10,6 +10,8 @@
     expanded,
     onclick,
     type = "button",
+    title,
+    unavailable,
     children,
   }: {
     variant?: "primary" | "neutral" | "quiet" | "outline" | "danger";
@@ -22,20 +24,35 @@
     expanded?: boolean;
     onclick?: () => void;
     type?: "button" | "submit";
+    /** A tooltip: why a disabled button is disabled, or what a terse one does. */
+    title?: string | undefined;
+    /**
+     * Shown but not yet working, said in these words: the button stays focusable with
+     * `aria-disabled`, the words are its accessible description, and a press does nothing.
+     * A native `disabled` would drop it from the tab order and leave the reason in `title`.
+     */
+    unavailable?: string | undefined;
     children: Snippet;
   } = $props();
+  const describedBy = $props.id();
 </script>
 
 <button
-  {type}
-  {onclick}
+  type={unavailable === undefined ? type : "button"}
+  onclick={unavailable === undefined ? onclick : undefined}
+  {title}
   aria-expanded={expanded}
+  aria-disabled={unavailable === undefined ? undefined : "true"}
+  aria-describedby={unavailable === undefined ? undefined : describedBy}
   disabled={disabled || loading}
   class={["btn", variant, size, full && "full", loading && "loading"]}
 >
   {#if loading}<span class="spinner" aria-hidden="true"></span>{/if}
   <span class="label">{@render children()}</span>
 </button>
+{#if unavailable !== undefined}
+  <span id={describedBy} class="visually-hidden">{unavailable}</span>
+{/if}
 
 <style>
   .btn {
@@ -68,7 +85,8 @@
   .full {
     width: 100%;
   }
-  .btn:disabled {
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
     cursor: not-allowed;
     opacity: 0.5;
   }
@@ -78,7 +96,7 @@
     background: var(--bg-inverse);
     color: var(--text-inverse);
   }
-  .primary:hover:not(:disabled) {
+  .primary:hover:not(:disabled):not([aria-disabled="true"]) {
     opacity: 0.88;
   }
 
@@ -87,7 +105,7 @@
     border-color: var(--border-base);
     color: var(--text-base);
   }
-  .neutral:hover:not(:disabled) {
+  .neutral:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--bg-layer-02);
   }
 
@@ -97,7 +115,7 @@
     color: var(--text-muted);
     font-weight: 400;
   }
-  .outline:hover:not(:disabled) {
+  .outline:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--overlay-hover);
     color: var(--text-base);
   }
@@ -106,7 +124,7 @@
     background: transparent;
     color: var(--text-muted);
   }
-  .quiet:hover:not(:disabled) {
+  .quiet:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--overlay-hover);
     color: var(--text-base);
   }

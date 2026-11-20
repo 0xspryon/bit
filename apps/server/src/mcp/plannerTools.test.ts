@@ -161,8 +161,7 @@ class Seeded extends Context.Service<
       yield* store.openGoal(HOST, {
         operationId: "op-open-goal-met",
         goalId: GOAL_MET,
-        name: "",
-        description: "A goal a planner will declare met.",
+        title: "A goal a planner will declare met.",
       });
 
       const planned = yield* store.openRound(HOST, {
@@ -723,7 +722,7 @@ describe("record_round_disposition", () => {
     const goal = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL)),
     );
-    expect(goal?.status).toBe("active");
+    expect(goal?.status).toBe("running");
   });
 
   test("a round concludes once; a second call is a conflict naming what was recorded", async () => {
@@ -774,7 +773,7 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     const goal = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL_MET)),
     );
-    expect(goal?.status).toBe("met");
+    expect(goal?.status).toBe("completed_met");
     // The one disposition with a consequence beyond the round, and the record says who.
     expect(goal?.endedBy).toBe("planner");
     expect(goal?.endReason).toContain("establish the objective");
@@ -805,7 +804,7 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     expect(outcome.isError).toBe(true);
     expect(outcome.data["reason"]).toBe("goal_ended");
     const detail = String(outcome.data["detail"]);
-    expect(detail).toContain("is met");
+    expect(detail).toContain("is completed_met");
     expect(detail).toContain("NOT created");
     // Instructive: it says what the round may still do.
     expect(detail).toContain("record this round's disposition");

@@ -206,8 +206,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const draft: GoalBriefing = {
     targetId: goal.targetId,
     goalId: goal.goalId,
-    name: goal.name,
-    description: goal.description,
+    title: goal.title,
     preparedAtSequence: sequence,
     intents: intents.map(briefingIntent),
     observations,
@@ -258,9 +257,8 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     ``,
     `Target: ${briefing.targetId}`,
     `Goal: ${briefing.goalId}`,
-    `Name: ${briefing.name === "" ? "(none given)" : briefing.name}`,
     `Objective (the broad aim, NOT settled by any single observation below):`,
-    `  ${briefing.description}`,
+    `  ${briefing.title}`,
     ``,
     `## Recorded observations across this goal, oldest first`,
   ];

@@ -55,7 +55,15 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
   ],
   [
     "/t/acme-corp/goals/goal_1",
-    { kind: "goal", targetId: T, goalId: "goal_1" },
+    { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
+  ],
+  [
+    "/t/acme-corp/goals/goal_1/settings",
+    { kind: "goal", targetId: T, goalId: "goal_1", tab: "settings" },
+  ],
+  [
+    "/t/acme-corp/goals/goal_1/chat",
+    { kind: "goal", targetId: T, goalId: "goal_1", tab: "chat" },
   ],
   [
     "/t/acme-corp/assets/estate",
@@ -85,8 +93,8 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     { kind: "attempt", targetId: T, attemptId: "attempt-7" },
   ],
   [
-    "/t/acme-corp/settings",
-    { kind: "section", targetId: T, section: "settings" },
+    "/t/acme-corp/settings/goal-defaults",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
 ];
 
@@ -132,8 +140,9 @@ describe("the addressable inventory", () => {
       kind: "goal",
       targetId: "acme/corp",
       goalId: "goal/1",
+      tab: "intents",
     };
-    expect(pathOf(place)).toBe("/t/acme%2Fcorp/goals/goal%2F1");
+    expect(pathOf(place)).toBe("/t/acme%2Fcorp/goals/goal%2F1/intents");
     expect(parsePath(pathOf(place))).toEqual(place);
   });
 });
@@ -167,14 +176,28 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   // The goal list is the target's landing page, so a goals path with no goal is that.
   ["/t/acme-corp/goals", { kind: "target", targetId: T }],
   ["/t/acme-corp/goals/", { kind: "target", targetId: T }],
-  // Trailing junk is ignored rather than refused: the resource is already named.
+  // A tab this app does not have is the goal on its landing tab: the resource is named.
   [
     "/t/acme-corp/goals/goal_1/notes",
-    { kind: "goal", targetId: T, goalId: "goal_1" },
+    { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
   ],
   [
-    "/t/acme-corp/settings/notifications",
-    { kind: "section", targetId: T, section: "settings" },
+    "/t/acme-corp/goals/goal_1/overview",
+    { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
+  ],
+  // Target settings with no page, or a page this build does not have yet: Goal defaults.
+  [
+    "/t/acme-corp/settings",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+  ],
+  [
+    "/t/acme-corp/settings/quotas",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
+  ],
+  // Where an older build put the defaults page.
+  [
+    "/t/acme-corp/goals/defaults",
+    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
   // The Assets page without a tab, and with a tab it does not have.
   ["/t/acme-corp/assets", { kind: "estate", targetId: T, filter: "all" }],
@@ -211,7 +234,7 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   ["/t/100%", { kind: "target", targetId: "100%" }],
   [
     "/t/acme-corp/goals/goal%ZZ",
-    { kind: "goal", targetId: T, goalId: "goal%ZZ" },
+    { kind: "goal", targetId: T, goalId: "goal%ZZ", tab: "overview" },
   ],
 ];
 
@@ -436,16 +459,75 @@ describe("replaying a place", () => {
     });
   });
 
-  test("a goal opens the goal, on the Goals section", async () => {
-    const app = await landed({ kind: "goal", targetId: T, goalId: "goal_1" });
+  test("a goal opens the goal, on the Goals section, on the tab the path names", async () => {
+    const app = await landed({
+      kind: "goal",
+      targetId: T,
+      goalId: "goal_1",
+      tab: "planner",
+    });
     expect(app.navItem).toBe("goals");
     expect(app.openGoalId).toBe("goal_1");
+    expect(app.openGoalTab).toBe("planner");
+  });
+
+  test("another tab of the goal already open changes the tab and reads nothing again", async () => {
+    const app = await landed({
+      kind: "goal",
+      targetId: T,
+      goalId: "goal_1",
+      tab: "overview",
+    });
+    app.goalMessage = "kept across tabs";
+    await applyPlace(app, {
+      kind: "goal",
+      targetId: T,
+      goalId: "goal_1",
+      tab: "chat",
+    });
+    expect(app.openGoalTab).toBe("chat");
+    // Reopening the goal would have cleared the conversation's draft.
+    expect(app.goalMessage).toBe("kept across tabs");
+  });
+
+  test("Target settings opens on Goal defaults with no goal open, and Goals leaves it", async () => {
+    const app = await landed({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
+    expect(app.navItem).toBe("settings");
+    expect(app.targetSettingsPage).toBe("goal-defaults");
+    expect(app.openGoalId).toBe("");
+    expect(placeOf(app)).toEqual({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
+    applyPlace(app, { kind: "target", targetId: T });
+    expect(app.navItem).toBe("goals");
+  });
+
+  test("the sidenav's Settings button opens Target settings, addressable", async () => {
+    const app = await landed({ kind: "target", targetId: T });
+    app.toSettings();
+    expect(placeOf(app)).toEqual({
+      kind: "targetSettings",
+      targetId: T,
+      page: "goal-defaults",
+    });
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/settings/goal-defaults");
   });
 
   test("the goal list closes a goal that is open", async () => {
     // The way *back* out of a goal, which is what Back will need of it: `openTarget` is
     // skipped for a target already open, so `toSection("goals")` is what closes the goal.
-    const app = await landed({ kind: "goal", targetId: T, goalId: "goal_1" });
+    const app = await landed({
+      kind: "goal",
+      targetId: T,
+      goalId: "goal_1",
+      tab: "overview",
+    });
     applyPlace(app, { kind: "target", targetId: T });
     expect(app.openGoalId).toBe("");
     expect(app.navItem).toBe("goals");

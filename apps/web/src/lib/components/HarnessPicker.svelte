@@ -35,10 +35,10 @@
    * feature with its own provenance questions.
    */
   import { modelDisplayName } from "@bit/contracts";
-  import Badge from "./Badge.svelte";
   import HarnessChoice from "./HarnessChoice.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
   import { IconAngleDown } from "../icons";
+  import { isFullAccess, thinkingSegment } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -53,6 +53,10 @@
    * than nothing.
    */
   let active = $derived(app.pickedInstance);
+  /** The pill's third segment: the run's thinking level, when the model offers one. */
+  let thinking = $derived(
+    thinkingSegment(app.modelDescriptors, app.pickedModelOptions),
+  );
 
   /**
    * Tab wraps inside the panel; the arrows belong to the columns.
@@ -94,11 +98,27 @@
     onclick={() => app.togglePicker()}
   >
     {#if active !== undefined}
-      <Badge name={active.displayName} size={16} />
-      <!-- Its name, never an alias (follow-ups A review, L2). -->
-      <span class="trigger-model"
+      <!--
+        The model pill (A6): instance › model › thinking, each by its name — the instance's,
+        so two Claude Code instances never read the same, and the model's, never an alias
+        (follow-ups A review, L2; goal port, H1–H3).
+      -->
+      <span class="trigger-harness">{active.displayName}</span>
+      <span class="trigger-sep" aria-hidden="true">›</span>
+      <span class="trigger-model mono"
         >{modelDisplayName(active.models, app.effectiveModel)}</span
       >
+      {#if thinking !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{thinking}</span>
+      {/if}
+      {#if isFullAccess(active)}
+        <span
+          class="trigger-access"
+          title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
+          >full access</span
+        >
+      {/if}
     {:else}
       <span class="trigger-model">No harness</span>
     {/if}
@@ -172,15 +192,17 @@
    *
    * 28px tall, transparent, hover-only background: the same geometry as the other
    * controls on that strip, and no border of its own because it already sits inside the
-   * composer's. The width cap is 220px — a model name is the longest thing on the strip
-   * and it ellipsises rather than pushing the submit button off the edge.
+   * composer's. The width cap is 300px — the instance's and the model's names are the
+   * longest things on the strip, and they ellipsise rather than push the submit button off
+   * the edge.
    */
   .trigger {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     height: 28px;
-    max-width: 220px;
+    max-width: 300px;
     padding: 0 6px;
     border: 0;
     border-radius: var(--radius-md);
@@ -193,6 +215,33 @@
   .trigger:hover {
     background: var(--overlay-hover);
     color: var(--text-base);
+  }
+  .trigger-harness {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .trigger-thinking {
+    flex: none;
+    color: var(--text-muted);
+  }
+  /* D5: Pi has no permission gate. */
+  .trigger-access {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: var(--radius-sm);
+    background: var(--state-bg-warning);
+    color: var(--text-base);
+    font: 500 10px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+  .trigger-sep {
+    flex: none;
+    color: var(--icon-muted);
   }
   .trigger-model {
     min-width: 0;

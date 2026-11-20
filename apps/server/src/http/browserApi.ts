@@ -31,6 +31,12 @@
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
 import {
+  SettingsConflict,
+  SettingsGoalMissing,
+  type StoredGoalDefaults,
+  type StoredGoalSettings,
+} from "../persistence/goalSettingsStore";
+import {
   AttemptNotFound,
   BitApi,
   dimensionsOf,
@@ -38,6 +44,11 @@ import {
   GoalNotFound,
   GoalMessageDraft,
   GoalRefused,
+  GoalSettingsConflict,
+  GoalSettingsInvalid,
+  builtInGoalSettings,
+  type GoalDefaultsView,
+  type GoalSettingsView,
   ImporterConversationDraft,
   ImporterConversationRefused,
   ImporterMessageDraft,
@@ -64,6 +75,13 @@ import {
   type GoalBriefingView,
   type GoalObservationView,
   type GoalView,
+  goalIsOpen,
+  goalSettingsCheck,
+  goalSettingsProblems,
+  normalizedGoalSettings,
+  type GoalSettings,
+  type SettingsCatalogue,
+  type SettingsCheckScope,
   type HarnessInstanceView,
   type IntentView,
   type HostScopeLabel,
@@ -136,6 +154,8 @@ import {
   DEFAULT_AGENT_ID,
   agentById,
   agentView,
+  BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  agentDefinitionsFor,
   unknownAgentDetail,
 } from "../agent/registry";
 import { chooseImporterModel } from "../import/importerModel";
@@ -619,8 +639,7 @@ const openableTarget = Effect.fnUntraced(function* (
 const goalView = (goal: StoredGoal): GoalView => ({
   goalId: goal.goalId,
   targetId: goal.targetId,
-  name: goal.name,
-  description: goal.description,
+  title: goal.title,
   status: goal.status,
   createdAt: goal.createdAt,
   endedAt: goal.endedAt,
@@ -631,7 +650,167 @@ const goalView = (goal: StoredGoal): GoalView => ({
     attempts: goal.attemptCount,
     observations: goal.observationCount,
   },
+  intentStatus: goal.intentStatus,
+  pinned: goal.pinned,
+  attention: goal.attention,
+  updatedAt: goal.updatedAt,
 });
+
+/** A target's goal defaults as the defaults page reads them; built-in while none are saved. */
+const goalDefaultsView = (
+  targetId: string,
+  saved: StoredGoalDefaults | undefined,
+  catalogue: SettingsCatalogue,
+): GoalDefaultsView => ({
+  targetId,
+  settings: saved?.settings ?? builtInGoalSettings(),
+  version: saved?.version ?? 0,
+  updatedAt: saved?.updatedAt ?? null,
+  updatedBy: saved?.updatedBy ?? null,
+  builtIn: builtInGoalSettings(),
+  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  // Checked against itself as the stored record, so a pill naming an instance taken out of
+  // the configuration shows as the warning a save would keep it under (D3).
+  warnings: goalSettingsCheck(
+    saved?.settings ?? builtInGoalSettings(),
+    catalogue,
+    {
+      previous: saved?.settings,
+    },
+  ).warnings,
+});
+
+/** One goal's settings as its Settings tab reads them. */
+const goalSettingsView = (
+  stored: StoredGoalSettings,
+  defaultsVersion: number,
+  catalogue: SettingsCatalogue,
+): GoalSettingsView => ({
+  goalId: stored.goalId,
+  settings: stored.settings,
+  version: stored.version,
+  origin: stored.origin,
+  // H6 does not show the goal agent (it is chosen in the Chat tab), so its strip never
+  // says the goal agent changed.
+  changedSince: stored.changedSince.filter(
+    (section) => section !== "goal_agent",
+  ),
+  defaultsVersion,
+  definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+  // The goal agent is picked in the Chat tab's composer and checked there, not on H6.
+  warnings: goalSettingsCheck(stored.settings, catalogue, {
+    goalAgent: false,
+    previous: stored.settings,
+  }).warnings,
+});
+
+/**
+ * Refuses a goal id this target's file does not hold, or holds under another target, as the
+ * store's own missing-goal refusal so {@link settingsRefusal} answers it as `GoalNotFound`.
+ */
+const settingsGoal = (
+  store: Pick<ObservationStore["Service"], "loadGoal">,
+  targetId: string,
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.targetId !== targetId) {
+      return yield* new SettingsGoalMissing({ goalId });
+    }
+    return goal;
+  });
+
+/**
+ * Keeps the two refusals an operator can act on, and turns everything else — a file that
+ * would not open or answer, a stored record this build cannot read — into a defect, as the
+ * other goal routes do.
+ */
+const keepSettingsRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalNotFound ||
+      error instanceof GoalSettingsInvalid
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for a route that copies rather than checks: Reset. */
+const keepConflictOrMissing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict || error instanceof GoalNotFound
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for a route that can only miss its goal. */
+const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalNotFound ? Effect.fail(error) : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for the defaults, which belong to no goal. */
+const keepConflict = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalSettingsInvalid
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/**
+ * Refuses a settings record that breaks the settings' rules, naming every problem: the one
+ * check every save route runs (goal defaults, a goal's settings, Save as defaults), against
+ * the definitions the target may name and the harnesses this server configures.
+ */
+const checkSettings = (
+  record: string,
+  settings: GoalSettings,
+  catalogue: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
+): Effect.Effect<void, GoalSettingsInvalid> => {
+  const problems = goalSettingsProblems(settings, catalogue, scope);
+  return problems.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new GoalSettingsInvalid({
+          record,
+          problems,
+          detail: problems.map((problem) => problem.message).join(" "),
+        }),
+      );
+};
+
+/** The store's settings refusals, as the contract's. */
+const settingsRefusal = (targetId: string) =>
+  Effect.catchTags({
+    SettingsConflict: (conflict: SettingsConflict) =>
+      Effect.fail(
+        new GoalSettingsConflict({
+          reason: conflict.reason,
+          record: conflict.record,
+          expected: conflict.expected,
+          current: conflict.current,
+          detail: conflict.detail,
+        }),
+      ),
+    SettingsGoalMissing: (missing: SettingsGoalMissing) =>
+      Effect.fail(
+        new GoalNotFound({
+          targetId,
+          goalId: missing.goalId,
+          detail: `no goal '${missing.goalId}' is recorded in this target`,
+        }),
+      ),
+  });
 
 /**
  * One stored asset as the Assets screen reads it.
@@ -788,7 +967,7 @@ export const goalRefusal = (
     }
     if (error.reason === "conflict") {
       const goal = yield* store.loadGoal(goalId);
-      if (goal !== undefined && goal.status !== "active") {
+      if (goal !== undefined && !goalIsOpen(goal.status)) {
         return yield* new GoalRefused({
           reason: "already_ended",
           goalId,
@@ -981,6 +1160,33 @@ const fleetHandlers = HttpApiBuilder.group(
     // And the resolver holds the built harnesses — for OpenCode, a child process. One per
     // process, resolved here, for exactly the reason the two above are.
     const harnesses = yield* HarnessResolver;
+    /** Every configured harness instance as the browser sees it, ready or not. */
+    const harnessViews = (): HarnessInstanceView[] =>
+      harnesses.instances.map((listing): HarnessInstanceView => ({
+        instanceId: listing.instance.instanceId,
+        driver: listing.instance.driver,
+        displayName: listing.instance.displayName,
+        version: listing.instance.version,
+        ready: isReady(listing),
+        ...(listing.reason === undefined ? {} : { reason: listing.reason }),
+        ...(listing.setup === undefined ? {} : { setup: listing.setup }),
+        auth: listing.instance.auth,
+        isDefault: listing.isDefault,
+        defaultModel: listing.instance.defaultModel,
+        models: listing.instance.models,
+        ...(listing.instance.notice === undefined
+          ? {}
+          : { notice: listing.instance.notice }),
+        // A placeholder listing, or a catalogue that could not be read, is not a list a
+        // settings check may refuse a model against.
+        catalogueKnown:
+          isReady(listing) && listing.instance.catalogueRead !== false,
+      }));
+    /** What a target's settings are checked against: its definitions, this server's harnesses. */
+    const settingsCatalogue = (targetId: string): SettingsCatalogue => ({
+      definitions: agentDefinitionsFor(targetId),
+      instances: harnessViews(),
+    });
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
     // above: it holds the fiber map for the whole process, and `main.ts` hands this layer
     // the instance the rest of the program uses rather than letting a second one be built
@@ -1922,25 +2128,14 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      harnesses: () =>
-        Effect.succeed(
-          harnesses.instances.map((listing): HarnessInstanceView => ({
-            instanceId: listing.instance.instanceId,
-            driver: listing.instance.driver,
-            displayName: listing.instance.displayName,
-            version: listing.instance.version,
-            ready: isReady(listing),
-            ...(listing.reason === undefined ? {} : { reason: listing.reason }),
-            ...(listing.setup === undefined ? {} : { setup: listing.setup }),
-            auth: listing.instance.auth,
-            isDefault: listing.isDefault,
-            defaultModel: listing.instance.defaultModel,
-            models: listing.instance.models,
-            ...(listing.instance.notice === undefined
-              ? {}
-              : { notice: listing.instance.notice }),
-          })),
-        ),
+      /** The server's briefing ceiling, for the settings pages to show read-only. */
+      briefingCeiling: () =>
+        Effect.succeed({
+          maxChars:
+            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        }),
+
+      harnesses: () => Effect.succeed(harnessViews()),
 
       /**
        * One past attempt's transcript, asked of the harness now. This server keeps no copy.
@@ -2355,6 +2550,10 @@ const fleetHandlers = HttpApiBuilder.group(
        * operator did.
        */
       createGoal: Effect.fn(function* ({ params, payload }) {
+        // The new goal copies the defaults (or the built-in ones) **without checking them**,
+        // by decision: a goal is a snapshot of its defaults, and a check here would refuse
+        // to create goals at all while, say, a harness the defaults name is gone. Anything
+        // wrong with the copy is marked on the goal's Settings tab, as after a Reset.
         const row = yield* openableTarget(fleet, params.targetId);
         const goalId = identifier.newGoalId();
         const created = yield* withTargetStore(stores, row.targetId, (store) =>
@@ -2367,8 +2566,8 @@ const fleetHandlers = HttpApiBuilder.group(
               {
                 operationId: identifier.prefixed("op"),
                 goalId,
-                name: payload.name ?? "",
-                description: payload.description,
+                title: payload.title,
+                settingsFrom: payload.settingsFrom ?? "defaults",
               },
             );
             return yield* store.loadGoal(goalId);
@@ -2399,6 +2598,211 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * The target's goal defaults: the saved record, or the built-in one while the target
+       * has saved none (version 0). Read-only and transaction-free.
+       */
+      goalDefaults: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.goalDefaults(row.targetId),
+        ).pipe(Effect.orDie);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          settingsCatalogue(row.targetId),
+        );
+      }),
+
+      /**
+       * Saves the target's goal defaults over the version the edit started from.
+       *
+       * The version check and the write are one transaction in the store, so of two tabs
+       * saving over the same version exactly one wins and the other is refused
+       * `GoalSettingsConflict` naming both numbers. The save is logged on the target's
+       * event log (`goal.defaults.saved`). Goals that already exist are not touched: they
+       * hold copies.
+       */
+      saveGoalDefaults: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // `default` is stored as `null`, whoever sent it (H4).
+        const settings = normalizedGoalSettings(payload.settings);
+        const stored = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.goalDefaults(row.targetId),
+        ).pipe(Effect.orDie);
+        yield* checkSettings(
+          "defaults",
+          settings,
+          settingsCatalogue(row.targetId),
+          {
+            previous: stored?.settings,
+          },
+        );
+        const saved = yield* keepConflict(
+          withTargetStore(stores, row.targetId, (store) =>
+            store
+              .saveGoalDefaults(row.targetId, settings, payload.version)
+              .pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          settingsCatalogue(row.targetId),
+        );
+      }),
+
+      /** One goal's settings, where they came from and what changed since. */
+      goalSettings: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepGoalNotFound(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const goal = yield* store.goalSettings(params.goalId);
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
+      }),
+
+      /** Saves one goal's settings over the version the edit started from. */
+      saveGoalSettings: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepSettingsRefusals(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const settings = normalizedGoalSettings(payload.settings);
+              const stored = yield* store.goalSettings(params.goalId);
+              // H6 does not show the goal agent (it is picked in the Chat tab's composer
+              // and checked there), so a goal's own save does not check it either.
+              yield* checkSettings(
+                params.goalId,
+                settings,
+                settingsCatalogue(row.targetId),
+                { goalAgent: false, previous: stored.settings },
+              );
+              const goal = yield* store.saveGoalSettings(
+                params.goalId,
+                settings,
+                payload.version,
+              );
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
+      }),
+
+      /**
+       * Copies the target's current defaults over one goal's settings.
+       *
+       * **A copy, not a check** (fix round 2, by decision). A goal is a snapshot of its
+       * defaults, and refusing to copy them because, say, a harness they name has since gone
+       * would strand the operator with no way back to the defaults. Whatever is wrong with
+       * the copy shows on the goal's Settings tab as marked fields, and the next save there
+       * is checked.
+       */
+      resetGoalSettings: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepConflictOrMissing(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const goal = yield* store.resetGoalSettings(
+                row.targetId,
+                params.goalId,
+                payload.version,
+              );
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          settingsCatalogue(row.targetId),
+        );
+      }),
+
+      /** One goal's saved settings become the target's goal defaults. */
+      saveGoalSettingsAsDefaults: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const saved = yield* keepSettingsRefusals(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              // What would become the defaults is the goal's saved record, checked as any
+              // defaults save is since every new goal will copy it — except the goal agent,
+              // which H6 does not show and the store does not copy (the defaults keep theirs).
+              const current = yield* store.goalSettings(params.goalId);
+              const defaults = yield* store.goalDefaults(row.targetId);
+              yield* checkSettings(
+                "defaults",
+                current.settings,
+                settingsCatalogue(row.targetId),
+                // The defaults are what changes here, so a pill on an instance no longer
+                // configured is kept only where the defaults already hold it (D3).
+                { goalAgent: false, previous: defaults?.settings },
+              );
+              return yield* store.saveGoalSettingsAsDefaults(
+                row.targetId,
+                params.goalId,
+                payload.goalVersion,
+                payload.defaultsVersion,
+              );
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return {
+          goal: goalSettingsView(
+            saved.goal,
+            saved.defaults.version,
+            settingsCatalogue(row.targetId),
+          ),
+          defaults: goalDefaultsView(
+            row.targetId,
+            saved.defaults,
+            settingsCatalogue(row.targetId),
+          ),
+        };
+      }),
+
+      /** Pins a goal to the top of the list, or unpins it. */
+      pinGoal: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* keepGoalNotFound(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              yield* store.setGoalPinned(params.goalId, payload.pinned);
+              return yield* store.loadGoal(params.goalId);
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        if (goal === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return goalView(goal);
+      }),
+
+      /**
        * Ends a goal as the operator.
        *
        * `endedBy` is the literal `"operator"` and nothing in the payload can change it:
@@ -2416,11 +2820,6 @@ const fleetHandlers = HttpApiBuilder.group(
        * Code — would otherwise stay until the server stops. Closing ends that session and
        * revokes its credential; the transcript stays the harness's and still replays. A
        * turn still running is cut, as a Stop would: the goal it worked for is over.
-       *
-       * V2(chat): a goal the goal agent ends itself (`end_goal`, `mcp/goalTools.ts`) keeps
-       * its conversation until the server stops — the call comes from inside that
-       * session's own turn, and closing it there would cut the agent's reply to it. Proper
-       * V2: close it when that turn ends.
        */
       endGoal: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
@@ -2465,6 +2864,46 @@ const fleetHandlers = HttpApiBuilder.group(
         // Idempotent, never fails, and a goal with no session held here closes nothing.
         yield* conversations.close(params.goalId);
         return goalView(ended);
+      }),
+
+      /**
+       * Pauses a running goal or resumes a paused one, as the operator. Paused: no new
+       * planner rounds and no new attempts start (the store's `openRound` and `claimIntent`
+       * refuse them). Nothing running is stopped this slice; the wind-down is slice 6's.
+       */
+      pauseGoal: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* store
+              .setGoalPaused(
+                {
+                  callerScope: operatorScope(row.targetId),
+                  targetId: row.targetId,
+                },
+                params.goalId,
+                payload.paused,
+              )
+              .pipe(
+                Effect.catchTag("MutationError", (error) =>
+                  goalRefusal(store, row.targetId, params.goalId, error),
+                ),
+              );
+            return yield* store.loadGoal(params.goalId);
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (goal === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `goal ${params.goalId} was paused and could not be read back`,
+            ),
+          );
+        }
+        return goalView(goal);
       }),
 
       /** The intents under one goal. A goal another target holds is not found here. */

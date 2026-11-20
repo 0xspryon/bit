@@ -1,0 +1,126 @@
+/**
+ * The model pill's words: `Claude Code · z.ai › GLM-5.3 Flash › High` (A6, A7, A9, A10).
+ *
+ * Plain functions over the harness catalogue, so the importer's composer chip and a settings
+ * row's pill say the same three things the same way, and a test can read them without a DOM.
+ *
+ * **On instances** (goal port, H1–H3): the harness is the instance's display name, since two
+ * Claude Code instances must not both read "cc"; the model is its display name (label, else
+ * the provider's own name, never an alias); the thinking level is its choice's label ("High",
+ * "Pi's default"). Ids stay what a pill stores and a run sends.
+ */
+import {
+  catalogueEntryOf,
+  defaultPillInstance,
+  displayedModelOption,
+  modelDisplayName,
+  modelOptionDescriptors,
+  type HarnessInstanceView,
+  type ModelOptionDescriptor,
+  type ModelOptionSelection,
+  type ModelPill,
+} from "@bit/contracts";
+
+/** The driver whose agents run with no permission gate: bash, edit and write always run. */
+const FULL_ACCESS_DRIVERS: readonly string[] = ["pi"];
+
+/**
+ * Whether an instance's agents run with full access (D5): Pi has no permission gate, so a
+ * pill or a picker row on it carries a mark. Driver-based, like 6b's role marker.
+ */
+export const isFullAccess = (
+  instance: Pick<HarnessInstanceView, "driver"> | undefined,
+): boolean =>
+  instance !== undefined && FULL_ACCESS_DRIVERS.includes(instance.driver);
+
+/**
+ * The model's thinking option: the one select descriptor a model offers today, Claude Code's
+ * `effort`, Pi's `thinkingLevel` or OpenCode's `variant`. `undefined` for a model that offers
+ * none, which then shows a two-part pill.
+ */
+export const thinkingDescriptor = (
+  descriptors: readonly ModelOptionDescriptor[],
+): ModelOptionDescriptor | undefined => descriptors[0];
+
+/**
+ * The thinking segment for a chat composer: the chosen level's label, or the model's own
+ * default's ("Default", "Pi's default"). `undefined` when the model offers no thinking option.
+ */
+export const thinkingSegment = (
+  descriptors: readonly ModelOptionDescriptor[],
+  selections: readonly ModelOptionSelection[],
+): string | undefined => {
+  const descriptor = thinkingDescriptor(descriptors);
+  if (descriptor === undefined) return undefined;
+  return displayedModelOption(descriptor, selections).label;
+};
+
+/** What a settings pill resolves to on this server now: `null` parts read through defaults. */
+export interface ResolvedPill {
+  /** The instance the pill runs on, when this server configures it. */
+  readonly instance: HarnessInstanceView | undefined;
+  /** The harness name to show: a configured instance's name, or the id the record names. */
+  readonly harness: string;
+  /** The model id: the stored one, else the instance's default. */
+  readonly model: string;
+  /** What a screen calls {@link model}: its label, else the provider's name, else the id. */
+  readonly modelName: string;
+  readonly descriptors: readonly ModelOptionDescriptor[];
+  /** The thinking level's id: the stored one, else the model's default; none if it offers none. */
+  readonly thinking: string | undefined;
+  /** The thinking segment as shown: the level's label ("High", "Pi's default"). */
+  readonly thinkingLabel: string | undefined;
+  /** The instance runs its agents with no permission gate (D5). */
+  readonly fullAccess: boolean;
+}
+
+/**
+ * The instance a `null` harness means: **the first configured one**, ready or not (D4). A
+ * pill on the server's default never moves to another provider because the first is down.
+ */
+export const defaultInstance = (
+  instances: readonly HarnessInstanceView[],
+): HarnessInstanceView | undefined => defaultPillInstance(instances);
+
+/** Reads a stored pill through this server's catalogue and defaults. */
+export const resolvePill = (
+  pill: ModelPill,
+  instances: readonly HarnessInstanceView[],
+): ResolvedPill => {
+  const instance =
+    pill.harness === null
+      ? defaultInstance(instances)
+      : instances.find((each) => each.instanceId === pill.harness);
+  const model = pill.model ?? instance?.defaultModel ?? "";
+  const descriptors = modelOptionDescriptors(
+    catalogueEntryOf(instance?.models, model),
+  );
+  const descriptor = thinkingDescriptor(descriptors);
+  const shown =
+    descriptor === undefined
+      ? undefined
+      : displayedModelOption(
+          descriptor,
+          pill.thinking === null
+            ? []
+            : [{ id: descriptor.id, value: pill.thinking }],
+        );
+  return {
+    instance,
+    harness: instance?.displayName ?? pill.harness ?? "Server default",
+    model,
+    modelName: model === "" ? "" : modelDisplayName(instance?.models, model),
+    descriptors,
+    thinking: shown?.value ?? pill.thinking ?? undefined,
+    thinkingLabel: shown?.label ?? pill.thinking ?? undefined,
+    fullAccess: isFullAccess(instance),
+  };
+};
+
+/** The pill as one line of text: `Claude Code · z.ai › GLM-5.3 Flash › High`. */
+export const pillText = (resolved: ResolvedPill): string =>
+  [
+    resolved.harness,
+    resolved.model === "" ? "No model" : resolved.modelName,
+    ...(resolved.thinkingLabel === undefined ? [] : [resolved.thinkingLabel]),
+  ].join(" › ") + (resolved.fullAccess ? " (full access)" : "");

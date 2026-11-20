@@ -44,7 +44,7 @@
   let { app }: { app: App } = $props();
 
   let goal = $derived(app.openGoalView);
-  let goalActive = $derived(goal?.status === "active");
+  let goalActive = $derived(goal?.status === "running");
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
   let dimensionChoices = $derived(
     app.goalObservations.flatMap((observation) =>

@@ -34,7 +34,14 @@
  * means re-scoping the session's MCP credential to the new agent's authority and sending the
  * new agent's prompt mid-session, with the new agent reading the transcript so far.
  */
-import type { AgentView } from "@bit/contracts";
+import {
+  CHALLENGER_DEFINITION_ID,
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+  type AgentDefinitionView,
+  type AgentView,
+} from "@bit/contracts";
 
 import {
   assembleImporterFollowUpPrompt,
@@ -138,3 +145,57 @@ export const agentView = (
   label: agent.label,
   writes: agent.writes,
 });
+
+/* ── Goal agent definitions ───────────────────────────────────────────────── */
+
+/**
+ * The agent definitions a goal's settings may name, by id (goal-loop slice 2).
+ *
+ * A settings record stores an id, never a copy of a definition, so a definition removed here
+ * leaves the settings that named it intact and flagged — Target settings › Goal defaults and
+ * the goal's Settings tab say which id no longer resolves — rather than failing a goal's
+ * creation or silently substituting another agent.
+ *
+ * **The built-ins only.** A target's own challenger and worker definitions (`challenger-…`,
+ * `worker-…`) are editable data in slice 3, which also gives each its words; until then a
+ * challenger has an id and a description and no prompt, because running a chain is slice 4.
+ */
+export const BUILT_IN_GOAL_AGENT_DEFINITIONS: readonly AgentDefinitionView[] = [
+  {
+    id: CHALLENGER_DEFINITION_ID,
+    role: "challenger",
+    description:
+      "Reads every earlier stage's drafts and drafts what they missed.",
+    builtIn: true,
+  },
+  {
+    id: MAIN_AGENT_DEFINITION_ID,
+    role: "main",
+    description:
+      "Reads the briefing and every stage's drafts, closes the round and promotes its intents.",
+    builtIn: true,
+  },
+  {
+    id: WORKER_DEFINITION_ID,
+    role: "worker",
+    description:
+      "Runs one intent against the target and records what it observed.",
+    builtIn: true,
+  },
+  {
+    id: GOAL_AGENT_DEFINITION_ID,
+    role: "goal",
+    description:
+      "Talks with you about the goal and passes ideas to the planner.",
+    builtIn: true,
+  },
+];
+
+/**
+ * The agent definitions one target's goal settings may name. **The one lookup** every save
+ * route checks definition ids against: today the built-ins, for every target; once a target
+ * has definitions of its own (goal-loop slice 3) they join here and nowhere else.
+ */
+export const agentDefinitionsFor = (
+  _targetId: string,
+): readonly AgentDefinitionView[] => BUILT_IN_GOAL_AGENT_DEFINITIONS;

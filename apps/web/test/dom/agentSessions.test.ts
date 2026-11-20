@@ -340,7 +340,7 @@ describe("the Agent sessions list", () => {
     ]);
     expect(document.querySelector(".crumb.gone")).not.toBeNull();
     expect(document.querySelector("a.row.go")?.getAttribute("href")).toBe(
-      "/t/acme-corp/goals/goal_1",
+      "/t/acme-corp/goals/goal_1/chat",
     );
   });
 
@@ -854,11 +854,11 @@ describe("a row that leads somewhere", () => {
       }),
     ]);
     const links = [...document.querySelectorAll<HTMLAnchorElement>("a.row.go")];
-    // The planner lives on its goal's page, beside the conversation.
+    // The conversation and the planner live on their goal's page, each on its own tab.
     expect(links.map((each) => each.getAttribute("href"))).toEqual([
       "/t/acme-corp/assets/chat/ses_import_1",
-      "/t/acme-corp/goals/goal_1",
-      "/t/acme-corp/goals/goal_1",
+      "/t/acme-corp/goals/goal_1/chat",
+      "/t/acme-corp/goals/goal_1/planner",
     ]);
   });
 

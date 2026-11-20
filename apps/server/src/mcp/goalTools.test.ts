@@ -14,8 +14,8 @@
  * **The two writes, and the ordering inside the one that is not atomic.** `steer_planner`
  * delivers a directive and then records that it happened, and the record carries no
  * directive text — which is the only reason a steered round's conclusion can be read
- * correctly later (DECISIONS.md §24.1, consequence 6). `end_goal` ends the caller's own
- * goal and nothing else, as `goal_agent`.
+ * correctly later (DECISIONS.md §24.1, consequence 6). There is no `end_goal`: ending a
+ * goal is the operator's (2026-11-07).
  *
  * The planning half is a stub ({@link planning}) and the store half is real, which is the
  * split that matters here: what this file is about is the **tool's** branching — steer a
@@ -50,7 +50,7 @@ const databaseFile = join(directory, "hunt.sqlite");
 const TARGET = "target-1";
 /** The goal this suite's agent is the agent for. */
 const GOAL = "goal-1";
-/** A second goal, so `end_goal` can be driven without ending the one everything reads. */
+/** A second goal, which a call naming the retired `end_goal` must leave active. */
 const GOAL_TO_END = "goal-to-end";
 const ROUND = "rnd-1";
 /** The round the `openRound` stub answers with, which the store also holds a row for. */
@@ -253,14 +253,12 @@ class Seeded extends Context.Service<
       yield* store.openGoal(HOST, {
         operationId: "op-open-endable",
         goalId: GOAL_TO_END,
-        name: "Endable",
-        description: "A goal the agent will end.",
+        title: "A goal the agent will end.",
       });
       yield* store.openGoal(HOST, {
         operationId: "op-open-oversized",
         goalId: GOAL_TOO_BIG,
-        name: "Oversized",
-        description: OVERSIZED_OBJECTIVE,
+        title: OVERSIZED_OBJECTIVE,
       });
       /*
        * The round the `opened` branch's stub answers with, as a real row.
@@ -497,10 +495,9 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered its eight tools and neither write the other roles have", async () => {
+  test("it is offered its seven tools and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
-      "end_goal",
       "get_goal_briefing",
       "list_attempts",
       "list_intents",
@@ -920,80 +917,42 @@ describe("waking the planner", () => {
   });
 });
 
-/* ── end_goal ────────────────────────────────────────────────────────────────── */
+/* ── Ending the goal is not the agent's ─────────────────────────────────────── */
 
 describe("ending the goal", () => {
-  test("it ends the caller's own goal as goal_agent, with the reason it gave", async () => {
-    const outcome = await callGoal(
-      "end_goal",
+  /*
+   * The operator's decision of 2026-11-07: the goal agent does not end goals. Ending is the
+   * operator's own act on Overview (`ended_by: operator`) or a planner round's
+   * `objective_met`. Asserted on the toolkit served, for the first describe's reason, and on
+   * a call naming the tool anyway, which must end nothing.
+   */
+  test("end_goal is not offered, and a call naming it ends nothing", async () => {
+    const names = await toolNames(goalUrl, goalToken);
+    expect(names).not.toContain("end_goal");
+
+    const response = await rpc(
+      goalUrl,
+      "tools/call",
       {
-        operation_id: "op-end-1",
-        status: "met",
-        reason: "The operator agreed the objective is established.",
+        name: "end_goal",
+        arguments: {
+          operation_id: "op-end-1",
+          status: "met",
+          reason: "The coupon could be applied twice to one order.",
+        },
       },
       endableGoalToken,
     );
-
-    expect(outcome.isError).toBe(false);
-    /*
-     * `goal_agent`, not `planner`, and the third literal exists for this.
-     *
-     * A planner round records `objective_met` on its disposition and that ends the goal as
-     * `planner`; this is a different writer with different authority and no `add_intent` at
-     * all. Reusing `planner` would make the goal page say "ended by the planner" for an
-     * ending no planner round reached, which is the one claim about an ending a later
-     * reader cannot check against anything else.
-     */
-    expect(outcome.data["ended_by"]).toBe("goal_agent");
-    expect(outcome.data["status"]).toBe("met");
+    // An unknown tool is a JSON-RPC error rather than a tool result; either way, no success.
+    const result = response.body?.["result"] as
+      { isError?: boolean } | undefined;
+    expect(
+      response.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
 
     const goal = await readStore((store) => store.loadGoal(GOAL_TO_END));
-    expect(goal?.status).toBe("met");
-    expect(goal?.endedBy).toBe("goal_agent");
-    expect(goal?.endReason).toContain("objective is established");
-  });
-
-  test("ending again is refused as a conflict naming what ended it", async () => {
-    const outcome = await callGoal(
-      "end_goal",
-      {
-        operation_id: "op-end-2",
-        status: "abandoned",
-        reason: "Changed my mind.",
-      },
-      endableGoalToken,
-    );
-
-    expect(outcome.isError).toBe(true);
-    expect(outcome.text).toContain("conflict");
-    expect(outcome.text).toContain("goal_agent");
-  });
-
-  test("an exact retry replays and does not end it twice", async () => {
-    const outcome = await callGoal(
-      "end_goal",
-      {
-        operation_id: "op-end-1",
-        status: "met",
-        reason: "The operator agreed the objective is established.",
-      },
-      endableGoalToken,
-    );
-
-    expect(outcome.isError).toBe(false);
-    expect(outcome.data["replayed"]).toBe(true);
-  });
-
-  test("the goal id is the credential's, so there is no argument that reaches another", async () => {
-    // `end_goal`'s parameters carry no goal id at all. The assertion is on the schema the
-    // endpoint advertises, because that is what a model reads before it tries anything.
-    const response = await rpc(goalUrl, "tools/list", {}, goalToken);
-    const tools = (
-      response.body?.["result"] as
-        { tools?: Array<{ name: string; inputSchema?: unknown }> } | undefined
-    )?.tools;
-    const endGoal = tools?.find((tool) => tool.name === "end_goal");
-    expect(JSON.stringify(endGoal?.inputSchema)).not.toContain("goal_id");
+    expect(goal?.status).toBe("running");
+    expect(goal?.endedBy).toBeNull();
   });
 });
 

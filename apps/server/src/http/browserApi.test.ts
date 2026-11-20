@@ -36,6 +36,7 @@ import { join } from "node:path";
 
 import {
   IMPORTER_MESSAGE_MAX_CHARS,
+  builtInGoalSettings,
   LIVE_HEARTBEAT_SECONDS,
   LIVE_SILENCE_LIMIT_SECONDS,
   RunRefused,
@@ -1287,7 +1288,7 @@ describe("opening a target", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_seed", "acme-corp", "seeded for the counts test", 1],
       );
       database.run(
@@ -2423,17 +2424,15 @@ describe("a target's goals", () => {
 
     const created = await read(
       await create(first, {
-        name: "Auth bypass",
-        description: "  Can the login limiter be bypassed?  ",
+        title: "  Can the login limiter be bypassed?  ",
       }),
     );
     // A resource exists that did not, and the objective was trimmed on the way in.
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
       targetId: first,
-      name: "Auth bypass",
-      description: "Can the login limiter be bypassed?",
-      status: "active",
+      title: "Can the login limiter be bypassed?",
+      status: "running",
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -2454,18 +2453,21 @@ describe("a target's goals", () => {
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(opened.status).toBe(200);
-    expect(opened.body).toMatchObject({ goalId, status: "active" });
+    expect(opened.body).toMatchObject({ goalId, status: "running" });
 
     const ended = await read(
       await signedIn(`/targets/${first}/goals/${goalId}/end`, {
         method: "POST",
-        body: { status: "met", reason: "Shown with 40 rapid requests." },
+        body: {
+          status: "completed_met",
+          reason: "Shown with 40 rapid requests.",
+        },
       }),
     );
     expect(ended.status).toBe(200);
     expect(ended.body).toMatchObject({
       goalId,
-      status: "met",
+      status: "completed_met",
       // The route is the operator's, and the payload had no say in it.
       endedBy: "operator",
       endReason: "Shown with 40 rapid requests.",
@@ -2483,21 +2485,29 @@ describe("a target's goals", () => {
     ]);
   });
 
-  test("a name is optional", async () => {
+  test("a new goal is running, unpinned and needs nothing, and can start from the built-in defaults", async () => {
     const created = await read(
-      await create(first, { description: "Map the unauthenticated surface." }),
+      await create(first, {
+        title: "Map the unauthenticated surface.",
+        settingsFrom: "built_in",
+      }),
     );
     expect(created.status).toBe(201);
-    expect(created.body["name"]).toBe("");
+    expect(created.body).toMatchObject({
+      status: "running",
+      pinned: false,
+      attention: { needed: false, reasons: [] },
+    });
+    expect(created.body["name"]).toBeUndefined();
   });
 
   test("an empty or blank objective is refused before anything is written", async () => {
     const before = await read(await signedIn(`/targets/${second}/goals`));
-    for (const description of ["", "   \n\t "]) {
-      const refused = await create(second, { description });
+    for (const title of ["", "   \n\t "]) {
+      const refused = await create(second, { title });
       expect(refused.status).toBe(400);
     }
-    const missing = await create(second, { name: "no objective" });
+    const missing = await create(second, { description: "no title" });
     expect(missing.status).toBe(400);
 
     const after = await read(await signedIn(`/targets/${second}/goals`));
@@ -2518,7 +2528,7 @@ describe("a target's goals", () => {
 
   test("ending is refused by name the second time, and the first ending stands", async () => {
     const created = await read(
-      await create(first, { description: "Enumerate tenant ids." }),
+      await create(first, { title: "Enumerate tenant ids." }),
     );
     const goalId = String(created.body["goalId"]);
     const end = (status: string, reason: string) =>
@@ -2527,9 +2537,9 @@ describe("a target's goals", () => {
         body: { status, reason },
       });
 
-    expect((await end("abandoned", "out of scope")).status).toBe(200);
+    expect((await end("ended", "out of scope")).status).toBe(200);
     const closedAfterFirst = conversationsClosed.length;
-    const again = await read(await end("met", "never mind"));
+    const again = await read(await end("completed_met", "never mind"));
     expect(again.status).toBe(409);
     // A refused end closes nothing more: only a recorded end does.
     expect(conversationsClosed.length).toBe(closedAfterFirst);
@@ -2538,32 +2548,600 @@ describe("a target's goals", () => {
       reason: "already_ended",
       goalId,
     });
-    expect(String(again.body["detail"])).toContain("already abandoned");
+    expect(String(again.body["detail"])).toContain("already ended");
     expect(String(again.body["detail"])).toContain("operator");
 
     const after = await read(
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(after.body).toMatchObject({
-      status: "abandoned",
+      status: "ended",
       endReason: "out of scope",
     });
   });
 
   test("an end status other than met or abandoned is not accepted", async () => {
     const created = await read(
-      await create(first, { description: "A goal that stays open." }),
+      await create(first, { title: "A goal that stays open." }),
     );
-    const refused = await signedIn(
-      `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
-      { method: "POST", body: { status: "active", reason: "" } },
+    for (const status of ["running", "paused", "completed_not_met"]) {
+      // Open statuses are not endings, and "not met" is the planner's finding.
+      const refused = await signedIn(
+        `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
+        { method: "POST", body: { status, reason: "" } },
+      );
+      expect(refused.status).toBe(400);
+    }
+  });
+
+  test("pause and resume flip a goal between running and paused, and an ended goal refuses both", async () => {
+    const created = await read(
+      await create(first, { title: "Pause me, then carry on." }),
     );
-    expect(refused.status).toBe(400);
+    const goalId = String(created.body["goalId"]);
+    const pause = (paused: boolean) =>
+      signedIn(`/targets/${first}/goals/${goalId}/pause`, {
+        method: "POST",
+        body: { paused },
+      });
+
+    const paused = await read(await pause(true));
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({ goalId, status: "paused" });
+    // Pausing twice is no error: it answers the goal as it is.
+    expect((await read(await pause(true))).body).toMatchObject({
+      status: "paused",
+    });
+    const resumed = await read(await pause(false));
+    expect(resumed.body).toMatchObject({ goalId, status: "running" });
+
+    await signedIn(`/targets/${first}/goals/${goalId}/end`, {
+      method: "POST",
+      body: { status: "ended", reason: "" },
+    });
+    const refused = await read(await pause(true));
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "GoalRefused",
+      reason: "already_ended",
+    });
+    const missing = await signedIn(
+      `/targets/${first}/goals/goal_nobody/pause`,
+      { method: "POST", body: { paused: true } },
+    );
+    expect(missing.status).toBe(404);
+  });
+
+  test("every settings save route refuses a record that breaks the rules, with a typed 400 naming each problem", async () => {
+    const created = await read(
+      await create(first, { title: "Settings that must be checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const instance = STUB_INSTANCE.instanceId;
+    const pill = (
+      harness: string | null,
+      model: string | null,
+      thinking: string | null,
+    ) => ({ harness, model, thinking });
+    const base = builtInGoalSettings();
+    const withChain = (challenger: object, main = base.plannerChain[0]) => ({
+      ...base,
+      plannerChain: [challenger, main],
+    });
+    const challenger = {
+      definitionId: "challenger",
+      brief: "Race two checkouts.",
+      pill: pill(null, null, null),
+    };
+    const cases: ReadonlyArray<readonly [string, object, string]> = [
+      [
+        "an unknown challenger definition",
+        withChain({ ...challenger, definitionId: "challenger-doesnotexist" }),
+        "plannerChain.0.definitionId",
+      ],
+      [
+        "an unknown worker definition",
+        {
+          ...base,
+          defaultWorker: {
+            ...base.defaultWorker,
+            definitionId: "worker-ghost",
+          },
+        },
+        "defaultWorker.definitionId",
+      ],
+      [
+        "a harness and model this server does not have, on the main agent",
+        withChain(challenger, {
+          definitionId: "main-agent",
+          brief: "",
+          pill: pill("nope", "nomodel", null),
+        }),
+        "plannerChain.1.pill",
+      ],
+      [
+        "a thinking level on a model that offers none",
+        withChain({
+          ...challenger,
+          pill: pill(instance, "scripted/other", "ultra-mega"),
+        }),
+        "plannerChain.0.pill",
+      ],
+      [
+        "a thinking level the model does not offer",
+        { ...base, goalAgent: pill(instance, "scripted/model", "ultra-mega") },
+        "goalAgent",
+      ],
+      [
+        "a challenger with no brief",
+        withChain({ ...challenger, brief: "" }),
+        "plannerChain.0.brief",
+      ],
+    ];
+    for (const [what, settings, path] of cases) {
+      for (const route of [
+        `/targets/${first}/goal-defaults`,
+        // A goal's own save does not check the goal agent: its tab does not show it.
+        ...(path === "goalAgent"
+          ? []
+          : [`/targets/${first}/goals/${goalId}/settings`]),
+      ]) {
+        const refused = await read(
+          await signedIn(route, {
+            method: "PUT",
+            body: { settings, version: route.endsWith("defaults") ? 0 : 1 },
+          }),
+        );
+        expect([what, route, refused.status]).toEqual([what, route, 400]);
+        expect(refused.body["_tag"]).toBe("GoalSettingsInvalid");
+        const problems = refused.body["problems"] as ReadonlyArray<{
+          path: string;
+          message: string;
+        }>;
+        expect([what, problems.map((problem) => problem.path)]).toEqual([
+          what,
+          [path],
+        ]);
+        expect(String(refused.body["detail"])).toBe(problems[0]?.message ?? "");
+      }
+    }
+    // Nothing was written: the defaults are still the built-in ones, never saved.
+    const defaults = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(defaults.body["version"]).toBe(0);
+
+    // A valid record on a real harness, model and thinking level is saved.
+    const valid = withChain({
+      ...challenger,
+      pill: pill(instance, "scripted/model", "high"),
+    });
+    const saved = await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+      method: "PUT",
+      body: { settings: valid, version: 1 },
+    });
+    expect(saved.status).toBe(200);
+
+    // Save as defaults checks the goal's stored record, which a database edit broke.
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(
+          withChain({ ...challenger, definitionId: "challenger-gone" }),
+        ),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const asDefaults = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: { goalVersion: 2, defaultsVersion: 0 },
+        },
+      ),
+    );
+    expect(asDefaults.status).toBe(400);
+    expect(asDefaults.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(asDefaults.body["record"]).toBe("defaults");
+  });
+
+  test("a harness that is configured but down: its pill is kept with a warning; an unknown one is refused; a ready one is checked strictly", async () => {
+    const created = await read(
+      await create(first, { title: "Settings while a harness is down." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "challenger",
+          brief: "Race two checkouts.",
+          pill,
+        },
+        base.plannerChain[0],
+      ],
+    });
+    const put = async (settings: object) => {
+      const current = await read(await signedIn(route));
+      return read(
+        await signedIn(route, {
+          method: "PUT",
+          body: { settings, version: current.body["version"] },
+        }),
+      );
+    };
+    // Down: the model and level cannot be checked, so the choice is kept with a warning.
+    const down = withPill({
+      harness: "absent-harness",
+      model: "anthropic/claude-opus-5",
+      thinking: "high",
+    });
+    const saved = await put(down);
+    expect(saved.status).toBe(200);
+    expect(saved.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Absent harness is not available right now; this choice is kept and checked again when it is.",
+      },
+    ]);
+    // An unrelated edit with that pill still in the record saves too.
+    const unrelated = await put({ ...down, planAutomatically: true });
+    expect(unrelated.status).toBe(200);
+    // Not configured at all: refused.
+    const unknown = await put(
+      withPill({ harness: "never-configured", model: null, thinking: null }),
+    );
+    expect(unknown.status).toBe(400);
+    expect(String(unknown.body["detail"])).toContain(
+      "'never-configured', which this server does not configure",
+    );
+    // Ready, with a model it does not list: refused, as before.
+    const unlisted = await put(
+      withPill({
+        harness: STUB_INSTANCE.instanceId,
+        model: "nomodel",
+        thinking: null,
+      }),
+    );
+    expect(unlisted.status).toBe(400);
+    expect(String(unlisted.body["detail"])).toContain(
+      "'nomodel', which Scripted harness does not list",
+    );
+  });
+
+  test("a pill on an instance taken out of the configuration saves unchanged with a warning, and is refused once changed (goal port, D3)", async () => {
+    const created = await read(
+      await create(first, { title: "Settings naming a removed instance." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withMain = (harness: string) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "main-agent",
+          brief: "",
+          pill: { harness, model: "glm-5.3", thinking: null },
+        },
+      ],
+    });
+    // Saved while `cc-removed` was configured, as the instance file then said.
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(withMain("cc-removed")),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const shown = await read(await signedIn(route));
+    expect(shown.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "The main agent names the harness 'cc-removed', which this server no longer configures; this choice is kept, and a run on it is refused until it is configured again or the pill is changed.",
+      },
+    ]);
+    // An unrelated edit with that pill unchanged saves, and still says so.
+    const unrelated = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: { ...withMain("cc-removed"), intentsPerRound: 3 },
+          version: shown.body["version"],
+        },
+      }),
+    );
+    expect(unrelated.status).toBe(200);
+    expect(
+      (unrelated.body["warnings"] as ReadonlyArray<{ path: string }>).map(
+        (warning) => warning.path,
+      ),
+    ).toEqual(["plannerChain.0.pill"]);
+    // Changed to another instance that is not configured: refused.
+    const changed = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withMain("cc-also-removed"),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(changed.status).toBe(400);
+    expect(String(changed.body["detail"])).toContain(
+      "'cc-also-removed', which this server does not configure",
+    );
+  });
+
+  test("a thinking level saved as `default` is stored as null, the one spelling of the model's default (goal port, H4)", async () => {
+    const current = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: STUB_INSTANCE.instanceId,
+        model: null,
+        thinking: "default",
+      },
+    };
+    const saved = await read(
+      await signedIn(`/targets/${first}/goal-defaults`, {
+        method: "PUT",
+        body: { settings, version: current.body["version"] },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    const stored = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(
+      (stored.body["settings"] as { goalAgent: object }).goalAgent,
+    ).toEqual({
+      harness: STUB_INSTANCE.instanceId,
+      model: null,
+      thinking: null,
+    });
+  });
+
+  test("a goal's own save does not check the goal agent, which its tab does not show; the defaults do", async () => {
+    const created = await read(
+      await create(first, { title: "Goal agent picked elsewhere." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: STUB_INSTANCE.instanceId,
+        model: "unlisted/model",
+        thinking: null,
+      },
+    };
+    const goalSave = await signedIn(
+      `/targets/${first}/goals/${goalId}/settings`,
+      {
+        method: "PUT",
+        body: { settings, version: 1 },
+      },
+    );
+    expect(goalSave.status).toBe(200);
+    const current = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const defaultsSave = await read(
+      await signedIn(`/targets/${first}/goal-defaults`, {
+        method: "PUT",
+        body: { settings, version: current.body["version"] },
+      }),
+    );
+    expect(defaultsSave.status).toBe(400);
+    expect(
+      (defaultsSave.body["problems"] as ReadonlyArray<{ path: string }>).map(
+        (problem) => problem.path,
+      ),
+    ).toEqual(["goalAgent"]);
+  });
+
+  test("creating a goal and Reset copy the defaults unchanged, problem and all", async () => {
+    // Defaults that no longer pass the check: a definition this target does not have,
+    // written into the file the way an older build or a removed definition leaves them.
+    const broken = {
+      ...builtInGoalSettings(),
+      defaultWorker: {
+        definitionId: "worker-retired",
+        pill: { harness: null, model: null, thinking: null },
+      },
+    };
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      const version = Number(before.body["version"]) + 1;
+      database.run(
+        `INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+         VALUES (?, ?, ?, 1, 'operator')
+         ON CONFLICT(target_id) DO UPDATE SET settings = excluded.settings,
+           version = excluded.version`,
+        [first, JSON.stringify(broken), version],
+      );
+    } finally {
+      database.close();
+    }
+    const created = await read(
+      await create(first, { title: "Copies what the defaults hold." }),
+    );
+    expect(created.status).toBe(201);
+    const goalId = String(created.body["goalId"]);
+    const copied = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(copied.body["settings"]).toEqual(broken);
+    const reset = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings/reset`, {
+        method: "POST",
+        body: { version: copied.body["version"] },
+      }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body["settings"]).toEqual(broken);
+  });
+
+  test("a pill of the wrong shape is refused whether its harness is up or down, on both routes, in short messages", async () => {
+    const created = await read(
+      await create(first, { title: "Pill shapes are checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        { definitionId: "challenger", brief: "Race two checkouts.", pill },
+        base.plannerChain[0],
+      ],
+    });
+    const shapes: ReadonlyArray<
+      readonly [string, (harness: string) => object]
+    > = [
+      [
+        "a 50,000-character thinking level",
+        (harness) => ({ harness, model: null, thinking: "x".repeat(50_000) }),
+      ],
+      [
+        "control characters in the model",
+        (harness) => ({
+          harness,
+          model: "bad\u0000model\u001b[31m\r\nnext",
+          thinking: null,
+        }),
+      ],
+      [
+        "a 1 MB model id",
+        (harness) => ({
+          harness,
+          model: "m".repeat(1_000_000),
+          thinking: null,
+        }),
+      ],
+      ["an empty model", (harness) => ({ harness, model: "", thinking: null })],
+      [
+        "an empty thinking level",
+        (harness) => ({ harness, model: null, thinking: "  " }),
+      ],
+      [
+        "a thinking level that is not a token",
+        (harness) => ({ harness, model: null, thinking: "very high!" }),
+      ],
+      [
+        "a 65-character harness id",
+        () => ({ harness: "h".repeat(65), model: null, thinking: null }),
+      ],
+    ];
+    for (const harness of ["absent-harness", STUB_INSTANCE.instanceId]) {
+      for (const [what, pill] of shapes) {
+        for (const route of [
+          `/targets/${first}/goal-defaults`,
+          `/targets/${first}/goals/${goalId}/settings`,
+        ]) {
+          const current = await read(await signedIn(route));
+          const response = await signedIn(route, {
+            method: "PUT",
+            body: {
+              settings: withPill(pill(harness)),
+              version: current.body["version"],
+            },
+          });
+          const raw = await response.text();
+          expect([harness, what, route, response.status]).toEqual([
+            harness,
+            what,
+            route,
+            400,
+          ]);
+          const body = JSON.parse(raw) as {
+            _tag: string;
+            problems: ReadonlyArray<{ path: string; message: string }>;
+          };
+          expect(body._tag).toBe("GoalSettingsInvalid");
+          expect(body.problems.map((problem) => problem.path)).toEqual([
+            "plannerChain.0.pill",
+          ]);
+          // Never an echo of the value: every message stays short, the body small.
+          for (const problem of body.problems) {
+            expect(problem.message.length).toBeLessThan(220);
+          }
+          expect(raw.length).toBeLessThan(1_000);
+        }
+      }
+    }
+  });
+
+  test("Save as defaults from a goal with a broken goal agent succeeds and leaves the defaults' goal agent alone", async () => {
+    const created = await read(
+      await create(first, {
+        title: "Save as defaults ignores the goal agent.",
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    // A goal agent this server cannot run, and the goal's own save does not check it.
+    const broken = {
+      ...builtInGoalSettings(),
+      goalAgent: { harness: "never-configured", model: "x/y", thinking: null },
+    };
+    const goalSave = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+        method: "PUT",
+        body: { settings: broken, version: 1 },
+      }),
+    );
+    expect(goalSave.status).toBe(200);
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const beforeSettings = before.body["settings"] as { goalAgent: unknown };
+    const saved = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: {
+            goalVersion: goalSave.body["version"],
+            defaultsVersion: before.body["version"],
+          },
+        },
+      ),
+    );
+    expect(saved.status).toBe(200);
+    const after = await read(await signedIn(`/targets/${first}/goal-defaults`));
+    expect(after.body["version"]).toBe(Number(before.body["version"]) + 1);
+    expect(
+      (after.body["settings"] as { goalAgent: unknown }).goalAgent,
+    ).toEqual(beforeSettings.goalAgent);
+    // H6's strip never names the goal agent as a change.
+    const goal = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(goal.body["changedSince"]).not.toContain("goal_agent");
+  });
+
+  test("the briefing ceiling is readable, and is the server's configured one", async () => {
+    const ceiling = await read(await signedIn(`/briefing-ceiling`));
+    expect(ceiling.status).toBe(200);
+    expect(ceiling.body).toEqual({ maxChars: SUITE_BRIEFING_CEILING });
   });
 
   test("two targets keep their own goals", async () => {
     const mine = await read(
-      await create(second, { description: "Only the second target has this." }),
+      await create(second, { title: "Only the second target has this." }),
     );
     const secondGoals = await read(await signedIn(`/targets/${second}/goals`));
     const firstGoals = await read(await signedIn(`/targets/${first}/goals`));
@@ -2590,14 +3168,14 @@ describe("a target's goals", () => {
     const crossEnd = await read(
       await signedIn(
         `/targets/${first}/goals/${String(mine.body["goalId"])}/end`,
-        { method: "POST", body: { status: "met", reason: "" } },
+        { method: "POST", body: { status: "completed_met", reason: "" } },
       ),
     );
     expect(crossEnd.status).toBe(404);
     const untouched = await read(
       await signedIn(`/targets/${second}/goals/${String(mine.body["goalId"])}`),
     );
-    expect(untouched.body["status"]).toBe("active");
+    expect(untouched.body["status"]).toBe("running");
   });
 
   test("a goal nobody created is a 404 that names it", async () => {
@@ -2612,7 +3190,7 @@ describe("a target's goals", () => {
     const end = await read(
       await signedIn(`/targets/${first}/goals/goal_nowhere/end`, {
         method: "POST",
-        body: { status: "met", reason: "" },
+        body: { status: "completed_met", reason: "" },
       }),
     );
     expect(end.status).toBe(404);
@@ -2624,12 +3202,12 @@ describe("a target's goals", () => {
       readonly [method: string, path: string, body?: unknown]
     > = [
       ["GET", `/targets/${unknown}/goals`],
-      ["POST", `/targets/${unknown}/goals`, { description: "x" }],
+      ["POST", `/targets/${unknown}/goals`, { title: "x" }],
       ["GET", `/targets/${unknown}/goals/goal_1`],
       [
         "POST",
         `/targets/${unknown}/goals/goal_1/end`,
-        { status: "met", reason: "" },
+        { status: "completed_met", reason: "" },
       ],
     ];
     for (const [method, path, body] of paths) {
@@ -2655,7 +3233,7 @@ describe("a target's goals", () => {
       _tag: "TargetUnavailable",
       reason: "folder_missing",
     });
-    const refusedWrite = await create(gone, { description: "x" });
+    const refusedWrite = await create(gone, { title: "x" });
     expect(refusedWrite.status).toBe(409);
   });
 
@@ -2664,7 +3242,7 @@ describe("a target's goals", () => {
     expect(response.status).toBe(401);
     const write = await call(`/targets/${first}/goals`, {
       method: "POST",
-      body: { description: "x" },
+      body: { title: "x" },
     });
     expect(write.status).toBe(401);
   });
@@ -2683,6 +3261,8 @@ describe("a target's goals", () => {
         .map((row) => row.kind);
       expect(kinds).toContain("goal.added");
       expect(kinds).toContain("goal.ended");
+      expect(kinds).toContain("goal.paused");
+      expect(kinds).toContain("goal.resumed");
     } finally {
       database.close();
     }
@@ -2693,16 +3273,25 @@ describe("what a goal refusal is allowed to claim", () => {
   const stored = (status: StoredGoal["status"]): StoredGoal => ({
     goalId: "goal_x",
     targetId: "t",
-    name: "",
-    description: "d",
+    title: "d",
     status,
     createdAt: 1,
-    endedAt: status === "active" ? null : 2,
-    endedBy: status === "active" ? null : "operator",
-    endReason: status === "active" ? null : "",
+    endedAt: status === "running" ? null : 2,
+    endedBy: status === "running" ? null : "operator",
+    endReason: status === "running" ? null : "",
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
+    intentStatus: {
+      proposed: 0,
+      open: 0,
+      claimed: 0,
+      answered: 0,
+      abandoned: 0,
+    },
+    pinned: false,
+    attention: { needed: false, reasons: [] },
+    updatedAt: 1,
   });
   const storeHolding = (goal: StoredGoal | undefined) => ({
     loadGoal: () => Effect.succeed(goal),
@@ -2714,7 +3303,12 @@ describe("what a goal refusal is allowed to claim", () => {
 
   test("a conflict about a goal that is ended is already_ended", async () => {
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("met")), "t", "goal_x", conflict),
+      goalRefusal(
+        storeHolding(stored("completed_met")),
+        "t",
+        "goal_x",
+        conflict,
+      ),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(JSON.stringify(exit)).toContain("already_ended");
@@ -2724,7 +3318,7 @@ describe("what a goal refusal is allowed to claim", () => {
     // A reused operation id with different input: the store says `conflict`, and the goal
     // is open. Naming that `already_ended` would be a 409 that misdescribes what happened.
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("active")), "t", "goal_x", conflict),
+      goalRefusal(storeHolding(stored("running")), "t", "goal_x", conflict),
     );
     expect(Exit.hasDies(exit)).toBe(true);
     expect(JSON.stringify(exit)).not.toContain("already_ended");
@@ -2781,7 +3375,7 @@ describe("a goal's intents", () => {
     const created = await read(
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
-        body: { description: "Can the login limiter be bypassed?" },
+        body: { title: "Can the login limiter be bypassed?" },
       }),
     );
     return String(created.body["goalId"]);
@@ -3347,8 +3941,7 @@ describe("a goal's planner briefing", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3548,8 +4141,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3729,7 +4321,7 @@ describe("the goal attach route is retired (U13)", () => {
     const goal = await read(
       await signedIn("/targets/attach-gone/goals", {
         method: "POST",
-        body: { name: "Uploads", description: "Read what I send." },
+        body: { title: "Uploads: read what I send." },
       }),
     );
     const form = new FormData();
@@ -4804,7 +5396,7 @@ describe("a target's assets", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_assets", targetId, "seeded for the assets route", 1],
       );
       database.run(
@@ -5510,9 +6102,9 @@ describe("a target's agent sessions", () => {
             ],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Find auth bypasses in the billing API', ?, ?, 'active')`,
-        [`goal_${tag}`, targetId, base, `Billing auth ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}`, targetId, `Billing auth ${tag}`, base],
       );
       database.run(
         `INSERT INTO goal_sessions (
@@ -5564,9 +6156,9 @@ describe("a target's agent sessions", () => {
         [`round_${tag}`, `goal_${tag}`, targetId, `pses_${tag}`, base + 3],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Quiet', ?, ?, 'active')`,
-        [`goal_${tag}_quiet`, targetId, base, `Quiet ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}_quiet`, targetId, `Quiet ${tag}`, base],
       );
       database.run(
         `INSERT INTO planner_lineages (goal_id, harness_session_id, created_at)
@@ -6179,7 +6771,7 @@ describe("a message's files, on the wire (A6 F9)", () => {
     const created = await read(
       await signedIn(`/targets/${TARGET}/goals`, {
         method: "POST",
-        body: { name: "Files", description: "Read what I send." },
+        body: { title: "Files: read what I send." },
       }),
     );
     const goalId = String(created.body["goalId"]);

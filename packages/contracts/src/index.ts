@@ -19,6 +19,7 @@ export * from "./agentSessions";
 export * from "./agents";
 export * from "./intent";
 export * from "./goal";
+export * from "./goalSettings";
 export * from "./plan";
 export * from "./goalAgent";
 export * from "./messageUpload";

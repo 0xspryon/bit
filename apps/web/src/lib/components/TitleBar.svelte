@@ -15,12 +15,17 @@
    *   the crumb bar takes on exactly that job and gives it back when the rail returns. On a
    *   list page with the rail showing, a `Goals ▾` crumb would be the third statement of
    *   one word.
-   * - **The goal crumb appears inside a goal**, and lists that target's other goals — ended
-   *   ones kept but dimmed — with "New goal" at its foot.
+   * - **The goal crumb appears inside a goal** (A9 H1d): the goal's title cut short, and a
+   *   switcher of at most five goals, most recently active first, with a search and "All
+   *   goals" at its foot. Then the tab's crumb.
+   * - **Target settings** reads `target › Settings › Goal defaults` (A10 T1).
    */
+  import { goalIsOpen } from "@bit/contracts";
+
   import Badge from "./Badge.svelte";
   import CrumbContextMeter from "./CrumbContextMeter.svelte";
   import CrumbPicker from "./CrumbPicker.svelte";
+  import GoalStatusChip from "./GoalStatusChip.svelte";
   import TitleBarChipSlot from "./TitleBarChipSlot.svelte";
   import {
     IconAngleRight,
@@ -28,11 +33,12 @@
     IconGoal,
     IconGrid,
     IconPanel,
+    IconPause,
     IconPlus,
     IconTheme,
     IconWarning,
   } from "../icons";
-  import { countsLine, goalTitle, statusLabel, whenText } from "../goalFormat";
+  import { goalTitle, shortGoalTitle, statusLabel } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { modelNameIn, modelWithOptions } from "../modelNames";
@@ -111,9 +117,44 @@
   );
   /** Only this target's goals, as the Goals page reads them. */
   let goals = $derived(app.goalsTargetId === app.viewTargetId ? app.goals : []);
-  let goalRows = $derived(
-    goals.filter((goal) => matches(goalTitle(goal), goalQuery)),
+  /**
+   * The switcher's rows (H1d): at most five goals, most recently active first — pinning is
+   * ignored here — and typing filters across every goal on the target, still capped at five.
+   */
+  let goalRows = $derived.by(() => {
+    const matching = goals
+      .filter((goal) => matches(goalTitle(goal), goalQuery))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const top = matching.slice(0, 5);
+    // The current goal is always listed, checked, even when five others moved since it did:
+    // it leads, and the cap of five holds.
+    const current = matching.find((goal) => goal.goalId === app.openGoalId);
+    return current === undefined || top.includes(current)
+      ? top
+      : [current, ...top.slice(0, 4)];
+  });
+  /**
+   * A goal's page: the Goals crumb shows whatever the rail is doing (A9 H1: target › Goals ›
+   * …), as it does for the Auto-load page.
+   */
+  let goalPageShown = $derived(
+    app.screen === "target" && app.navItem === "goals" && app.openGoalId !== "",
   );
+  /** Target settings: `target › Settings › Goal defaults` (A10 T1). */
+  let settingsShown = $derived(
+    app.screen === "target" && app.navItem === "settings",
+  );
+  const SETTINGS_PAGE_LABELS: Record<string, string> = {
+    "goal-defaults": "Goal defaults",
+  };
+  const TAB_LABELS: Record<string, string> = {
+    overview: "Overview",
+    chat: "Chat",
+    planner: "Planner",
+    intents: "Intents",
+    briefing: "Briefing",
+    settings: "Settings",
+  };
   let section = $derived(navItems.find((item) => item.id === app.navItem));
   /** Sessions waiting on the operator, for the hidden rail's dot (A7 E6). */
   let railWaiting = $derived(
@@ -138,9 +179,10 @@
     sectionOpen = false;
     app.toSection(id);
   }
+  /** Switches goal and lands on the same tab of the one picked (H1d). */
   function pickGoal(goalId: string) {
     goalOpen = false;
-    if (goalId !== app.openGoalId) app.openGoal(goalId);
+    if (goalId !== app.openGoalId) app.openGoal(goalId, app.openGoalTab);
   }
 </script>
 
@@ -247,7 +289,7 @@
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
-    {#if app.drawerHidden || importerShown}
+    {#if app.drawerHidden || importerShown || goalPageShown || settingsShown}
       <IconAngleRight class="sep" width="12" height="12" />
       <CrumbPicker
         label="Switch section"
@@ -305,7 +347,7 @@
       <CrumbPicker
         label="Switch goal"
         placeholder="Find goal…"
-        width={340}
+        width={560}
         bind:open={goalOpen}
         bind:query={goalQuery}
         onenter={() => {
@@ -315,34 +357,41 @@
       >
         {#snippet trigger()}
           <IconGoal class="crumb-icon" width="13" height="13" />
-          <span class="crumb-text">{goalName}</span>
+          <span class="crumb-text" title={goalName}
+            >{shortGoalTitle(goalName)}</span
+          >
         {/snippet}
         {#snippet rows()}
           {#each goalRows as row (row.goalId)}
             {@const current = row.goalId === app.openGoalId}
-            {@const ended = row.status !== "active"}
+            {@const ended = !goalIsOpen(row.status)}
             <button
-              class="option"
+              class="option goal-option"
               aria-current={current}
               onclick={() => pickGoal(row.goalId)}
             >
-              <span class="option-main">
-                <span class={["option-name", ended && "dim"]}>
-                  {goalTitle(row)}
-                </span>
-                {#if ended}
-                  <span class="option-sub faint">
-                    {statusLabel(row.status).toLowerCase()}
-                    {whenText(row.endedAt ?? row.createdAt)}
-                  </span>
-                {:else if countsLine(row.counts) !== ""}
-                  <span class="option-sub">{countsLine(row.counts)}</span>
-                {/if}
+              <span class="option-mark" aria-hidden="true">
+                {#if current}<IconCheck width="12" height="12" />{/if}
               </span>
-              {#if current}
-                <IconCheck class="option-end" width="14" height="14" />
-              {:else if ended}
-                <span class="ended">Ended</span>
+              <span class={["option-name", "goal-name", ended && "dim"]}>
+                {goalTitle(row)}
+              </span>
+              {#if row.attention.needed}
+                <span class="goal-state attention">
+                  <IconWarning width="10" height="10" />
+                  Needs your attention
+                </span>
+              {:else}
+                <span class={["goal-state", ended && "dim"]}>
+                  {#if row.status === "running"}
+                    <span class="state-dot" aria-hidden="true"></span>
+                  {:else if row.status === "paused"}
+                    <IconPause width="9" height="9" />
+                  {:else if row.status === "completed_met"}
+                    <IconCheck width="10" height="10" />
+                  {/if}
+                  {statusLabel(row.status)}
+                </span>
               {/if}
             </button>
           {:else}
@@ -351,18 +400,27 @@
         {/snippet}
         {#snippet footer()}
           <button
-            class="foot-item"
+            class="foot-item all-goals"
             onclick={() => {
               goalOpen = false;
-              app.closeGoal();
-              app.openGoalDialog();
+              app.toSection("goals");
             }}
           >
-            <IconPlus width="14" height="14" />
-            New goal
+            All goals
+            <span class="all-count">{goals.length}</span>
           </button>
         {/snippet}
       </CrumbPicker>
+      <IconAngleRight class="sep" width="12" height="12" />
+      <span class="crumb-leaf">{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
+      >
+    {/if}
+
+    {#if settingsShown}
+      <IconAngleRight class="sep" width="12" height="12" />
+      <span class="crumb-leaf"
+        >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
+      >
     {/if}
 
     <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
@@ -393,6 +451,10 @@
   {/if}
 
   <div class="right">
+    {#if goal !== undefined && goal.status !== "running"}
+      <!-- Only a goal that is not running shows its status here (A9 H1). -->
+      <GoalStatusChip status={goal.status} />
+    {/if}
     {#if importerShown}
       <CrumbContextMeter
         {meter}
@@ -663,6 +725,48 @@
     background: var(--overlay-hover);
     border-color: var(--border-base);
   }
+  .goal-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .option-mark {
+    display: inline-flex;
+    flex: none;
+    width: 12px;
+    color: var(--icon-base);
+  }
+  .goal-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .goal-state {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-muted);
+    font: 400 11px/14px var(--font-sans);
+  }
+  .goal-state.attention {
+    color: var(--state-fg-warning);
+  }
+  .state-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-base);
+  }
+  .all-goals {
+    justify-content: space-between;
+  }
+  .all-count {
+    color: var(--text-faint);
+    font: 400 11px/1 var(--font-mono);
+  }
   .crumb-leaf {
     flex: none;
     padding: 0 2px;
@@ -681,17 +785,6 @@
   .section-count.attention {
     color: var(--text-base);
   }
-  .ended {
-    flex: none;
-    padding: 1px 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    color: var(--text-muted);
-    font: 500 10px/14px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
   /* A6 D3: a dot with a ring, while the importer is working. Not a state colour. */
   .working-dot {
     flex: none;

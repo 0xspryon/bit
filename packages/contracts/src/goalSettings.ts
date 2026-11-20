@@ -1,0 +1,943 @@
+/**
+ * A goal's settings, and the target's goal defaults they are copied from (A9 H6, A10 T1).
+ *
+ * **One schema, one validator, one form.** {@link GoalSettings} is what a goal holds
+ * (`goals.settings`), what a target's defaults hold (`goal_defaults.settings`) and what the
+ * settings form edits, and {@link goalSettingsProblems} is the one validator: every save
+ * route on the server runs it, so the server refuses what the form would refuse and the form
+ * says why in the same words, next to the field.
+ *
+ * ## Copied on create, never linked
+ *
+ * A new goal copies the target's defaults (or the built-in ones, {@link builtInGoalSettings})
+ * into its own row and stamps where they came from ({@link SettingsOrigin}). Editing the
+ * defaults later never changes a goal that already exists. A goal's own edits apply from its
+ * next planner round: a round that is running keeps the chain it started with.
+ *
+ * ## Agents are references, and where they run is a pill
+ *
+ * A chain entry names its agent definition by id ({@link ChainAgent.definitionId}) — the
+ * words it is given — and carries one {@link ModelPill}: the harness, the model and the
+ * thinking level it runs on, the `oc › openai/gpt-5.6-sol › high` chip. Each part is `null`
+ * for "the server's default": a target's defaults outlive any one harness configuration, so
+ * the built-in record names no harness at all rather than one this server happens to have.
+ *
+ * Browser-safe: Effect Schema only. No server, Bun, Node or persistence imports.
+ */
+import { Schema } from "effect";
+
+import { MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
+
+/** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
+const EpochMillis = Schema.Finite.annotate({
+  description: "Epoch milliseconds.",
+});
+
+/** The main agent's definition id: the planner's last stage, which promotes the round. */
+export const MAIN_AGENT_DEFINITION_ID = "main-agent";
+/** The built-in challenger definition. Custom ones (a later slice) are `challenger-…`. */
+export const CHALLENGER_DEFINITION_ID = "challenger";
+/** The built-in worker definition. Custom ones (a later slice) are `worker-…`. */
+export const WORKER_DEFINITION_ID = "worker";
+/** The goal agent's definition: the goal chat's agent. */
+export const GOAL_AGENT_DEFINITION_ID = "goal-agent";
+
+/** The most challengers one chain holds, before its main agent. */
+export const MAX_CHALLENGERS = 6;
+/** The longest one-line brief a challenger takes, in characters. */
+export const MAX_BRIEF_CHARS = 300;
+export const MIN_INTENTS_PER_ROUND = 1;
+export const MAX_INTENTS_PER_ROUND = 50;
+export const MIN_CONCURRENT = 1;
+export const MAX_CONCURRENT = 20;
+/** "End as not met after N rounds": at least one. */
+export const MIN_NOT_MET_ROUNDS = 1;
+export const MAX_NOT_MET_ROUNDS = 20;
+/** The built-in "End as not met after" value. */
+export const DEFAULT_NOT_MET_ROUNDS = 2;
+
+/**
+ * Where an agent runs: a harness instance, a model in it and a thinking level, each `null`
+ * for "the server's default". The `harness › model › thinking` pill (A6, A9, A10).
+ *
+ * `harness` is an instance id from this server's configuration (`HARNESS_INSTANCES`, or a
+ * stock driver's own id), never a driver: two Claude Code instances are two harnesses here.
+ * `null` is **the first configured instance** ({@link defaultPillInstance}, decision D4 of
+ * the goal port), not "the first ready one": a pill on the server's default never moves to
+ * another provider because the first is down; a run on it is refused instead.
+ *
+ * `thinking` is the value of the model's one reasoning option (`effort` on Claude Code,
+ * `thinkingLevel` on Pi, `variant` on OpenCode): `low`, `high`, `max`, or whatever levels
+ * that model offers. Stored as the harness's own id, never a display label, and never the
+ * `default` choice: "the model's default" is `null`, one spelling ({@link normalizedPill}).
+ */
+export const ModelPill = Schema.Struct({
+  harness: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  thinking: Schema.NullOr(Schema.String),
+});
+export type ModelPill = typeof ModelPill.Type;
+
+/** The server's default harness, model and thinking level. */
+export const defaultModelPill = (): ModelPill => ({
+  harness: null,
+  model: null,
+  thinking: null,
+});
+
+/**
+ * A pill with "the model's default" spelt one way: the `default` choice id
+ * (`MODEL_OPTION_DEFAULT_CHOICE`, which every harness's thinking descriptor offers) becomes
+ * `null`. Neither Claude Code nor Pi is ever sent `default` as a level, and Pi decides its
+ * own level only when told nothing (the resume-at-default probe), so a stored `default`
+ * would be a second spelling of `null` for every reader to remember.
+ */
+export const normalizedPill = (pill: ModelPill): ModelPill =>
+  pill.thinking === MODEL_OPTION_DEFAULT_CHOICE
+    ? { ...pill, thinking: null }
+    : pill;
+
+/**
+ * The instance a pill whose harness is `null` runs on: the **first configured** one, ready
+ * or not (D4). Shared by the settings check, the pill's words and the planner, so all three
+ * name the same instance.
+ */
+export const defaultPillInstance = <I>(
+  instances: readonly I[],
+): I | undefined => instances[0];
+
+/** One agent in a planner chain: a challenger, or the main agent last. */
+export const ChainAgent = Schema.Struct({
+  /** The agent definition, by id. The main agent's is {@link MAIN_AGENT_DEFINITION_ID}. */
+  definitionId: Schema.String,
+  /** A challenger's one-line brief, on top of its definition. The main agent's is empty. */
+  brief: Schema.String,
+  pill: ModelPill,
+});
+export type ChainAgent = typeof ChainAgent.Type;
+
+/** The worker an intent runs when the main agent chose none for it. */
+export const WorkerChoice = Schema.Struct({
+  definitionId: Schema.String,
+  pill: ModelPill,
+});
+export type WorkerChoice = typeof WorkerChoice.Type;
+
+/** What every stage of each planner round is given. */
+export const BriefingSettings = Schema.Struct({
+  /** Observations recorded under the goal. */
+  observations: Schema.Boolean,
+  /** Completed and rejected intents, with their conditions. */
+  closedIntents: Schema.Boolean,
+  /** Summaries of every worker attempt. */
+  attemptSummaries: Schema.Boolean,
+});
+export type BriefingSettings = typeof BriefingSettings.Type;
+
+const GoalSettingsFields = Schema.Struct({
+  /** Preselected in a new goal's chat; each goal changes it there (T1, not on H6). */
+  goalAgent: ModelPill,
+  /** Challengers in order, then the main agent, always last. */
+  plannerChain: Schema.Array(ChainAgent),
+  /** How many intents the main agent may promote from one round. */
+  intentsPerRound: Schema.Finite,
+  /** On: every promoted intent arrives as Proposed and waits for Approve. */
+  requireApproval: Schema.Boolean,
+  /**
+   * End as not met after this many rounds in a row where the whole chain finds nothing new.
+   * Stored now; the planner chain that counts those rounds is a later slice.
+   */
+  endAsNotMetAfter: Schema.Finite,
+  defaultWorker: WorkerChoice,
+  briefing: BriefingSettings,
+  /** Start the next planner round when running intents settle. */
+  planAutomatically: Schema.Boolean,
+  /** Run at most this many intents at once. */
+  maxConcurrent: Schema.Finite,
+});
+type GoalSettingsShape = typeof GoalSettingsFields.Type;
+
+/** Whether a definition id names a challenger: the built-in, or a custom `challenger-…`. */
+export const isChallengerDefinition = (id: string): boolean =>
+  id === CHALLENGER_DEFINITION_ID ||
+  id.startsWith(`${CHALLENGER_DEFINITION_ID}-`);
+
+/** Whether a definition id names a worker: the built-in, or a custom `worker-…`. */
+export const isWorkerDefinition = (id: string): boolean =>
+  id === WORKER_DEFINITION_ID || id.startsWith(`${WORKER_DEFINITION_ID}-`);
+
+/**
+ * One thing wrong with a settings record: where, and why, in the form's words.
+ *
+ * `path` names the field the way the form lays it out, so the form can put the sentence
+ * next to it: `plannerChain.0.brief`, `plannerChain.1.pill`, `defaultWorker.definitionId`,
+ * `goalAgent`, `intentsPerRound`, or `plannerChain` for the chain as a whole.
+ */
+export const SettingsProblem = Schema.Struct({
+  path: Schema.String,
+  message: Schema.String,
+});
+export type SettingsProblem = typeof SettingsProblem.Type;
+
+/**
+ * What a settings record is checked against beyond its own shape: the agent definitions the
+ * target can name, and the harness instances this server configures with their model
+ * catalogues. Structural, so `HarnessInstanceView` satisfies it without this module
+ * importing the API contract.
+ */
+export interface SettingsCatalogue {
+  readonly definitions: readonly AgentDefinitionView[];
+  /** In configuration order: the first is what a `null` harness runs on (D4). */
+  readonly instances: readonly {
+    readonly instanceId: string;
+    /** For the warning's words: "OpenCode is not available right now…". */
+    readonly displayName?: string | undefined;
+    readonly isDefault: boolean;
+    /** Not ready: its listing is a placeholder, so its models are not known right now. */
+    readonly ready?: boolean | undefined;
+    /** Its catalogue was not read (see `HarnessInstanceView.catalogueKnown`). */
+    readonly catalogueKnown?: boolean | undefined;
+    readonly defaultModel: string;
+    readonly models: readonly {
+      readonly id: string;
+      readonly optionDescriptors?:
+        | readonly { readonly options: readonly { readonly id: string }[] }[]
+        | undefined;
+    }[];
+  }[];
+}
+
+/** A problem, or a warning that does not block a save. */
+type Finding = SettingsProblem & { readonly warning?: true };
+
+/** The longest a pill's harness instance id may be. */
+export const MAX_PILL_HARNESS_CHARS = 64;
+/** The longest a pill's model id may be. */
+export const MAX_PILL_MODEL_CHARS = 200;
+/** The longest a pill's thinking level may be. */
+export const MAX_PILL_THINKING_CHARS = 32;
+/** How much of a value a problem message quotes before cutting it short with "…". */
+export const QUOTED_VALUE_CHARS = 60;
+
+/** C0 controls, DEL and C1 controls: never part of an id an operator typed or picked. */
+const isControl = (code: number): boolean =>
+  code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+
+/**
+ * Invisible format characters (bidi overrides, zero-width marks, the byte-order mark) and
+ * the Unicode line and paragraph separators. Never part of an id, and a bidi override
+ * echoed back in a refusal can visually reorder the message around it (review 4).
+ */
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** Whether a character is a control or an invisible format character. */
+const isHidden = (char: string): boolean =>
+  isControl(char.charCodeAt(0)) || INVISIBLE.test(char);
+
+/** Whether a value holds a control or invisible format character. */
+const hasControl = (value: string): boolean => {
+  for (let at = 0; at < value.length; at += 1) {
+    if (isControl(value.charCodeAt(at))) return true;
+  }
+  return INVISIBLE.test(value);
+};
+/** A thinking level is a short token: `low`, `xhigh`, `max`, `default`. Never `.` or `..`. */
+const THINKING_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * A value as a problem message quotes it: control characters shown as `?`, and cut to
+ * {@link QUOTED_VALUE_CHARS} with "…", so a refusal never echoes a megabyte back.
+ */
+export const quoted = (value: string): string => {
+  // By code point, so a cut never splits a surrogate pair (half an emoji before the "…").
+  const visible = Array.from(value, (char) => (isHidden(char) ? "?" : char));
+  return visible.length <= QUOTED_VALUE_CHARS
+    ? `'${visible.join("")}'`
+    : `'${visible.slice(0, QUOTED_VALUE_CHARS).join("")}…'`;
+};
+
+/**
+ * What is wrong with a pill's shape, whatever the harness's state: each part that is set
+ * must be non-empty once trimmed, hold no control characters, and fit its length cap; a
+ * thinking level must also be a simple token. Runs before the catalogue check — and before
+ * its lenient branch for a harness that is down — so no value of any shape is stored just
+ * because there was nothing to check it against.
+ */
+const pillShapeProblems = (
+  pill: ModelPill,
+  path: string,
+  name: string,
+): Finding[] => {
+  const found: Finding[] = [];
+  const part = (
+    value: string | null,
+    what: string,
+    max: number,
+    token: boolean,
+  ) => {
+    if (value === null) return;
+    if (value.trim() === "") {
+      found.push({ path, message: `${name}'s ${what} is empty.` });
+    } else if (hasControl(value)) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} holds control or invisible characters.`,
+      });
+    } else if (value !== value.trim()) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} starts or ends with a space.`,
+      });
+    } else if (value.length > max) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} is over ${String(max)} characters.`,
+      });
+    } else if (token && !THINKING_TOKEN.test(value)) {
+      found.push({
+        path,
+        message: `${name}'s ${what} ${quoted(value)} is not a thinking level: use letters, digits, '-', '_' or '.'.`,
+      });
+    }
+  };
+  part(pill.harness, "harness", MAX_PILL_HARNESS_CHARS, false);
+  part(pill.model, "model", MAX_PILL_MODEL_CHARS, false);
+  part(pill.thinking, "thinking level", MAX_PILL_THINKING_CHARS, true);
+  return found;
+};
+
+/**
+ * Everything wrong with a pill against the catalogue. A `null` part is the server's default
+ * and always valid; a named harness must be configured here, a named model must be in that
+ * harness's catalogue, and a thinking level must be one the model offers — none at all when
+ * it offers none.
+ *
+ * **Strict when the harness is up, lenient when it is down** (fix round 2). A harness this
+ * server does not configure at all is refused. One that is configured but not ready, or
+ * whose catalogue could not be read, has no model list to check against: the choice is
+ * kept, and a warning says it is checked again when the harness is back. Refusing it would
+ * make every settings record that names that harness unsaveable while it is down, for an
+ * edit that has nothing to do with it.
+ */
+const pillProblems = (
+  given: ModelPill,
+  path: string,
+  name: string,
+  instances: SettingsCatalogue["instances"],
+  previous: ModelPill | undefined,
+): Finding[] => {
+  const shape = pillShapeProblems(given, path, name);
+  if (shape.length > 0) return shape;
+  const pill = normalizedPill(given);
+  const instance =
+    pill.harness === null
+      ? defaultPillInstance(instances)
+      : instances.find((each) => each.instanceId === pill.harness);
+  if (instance === undefined) {
+    if (
+      pill.harness === null &&
+      pill.model === null &&
+      pill.thinking === null
+    ) {
+      return [];
+    }
+    if (pill.harness === null) {
+      return [
+        {
+          path,
+          message: `${name} names a model, but this server configures no harness to run it on.`,
+        },
+      ];
+    }
+    // D3: an instance taken out of the configuration is a down instance for a record that
+    // already named it. Unchanged, the pill is kept with a warning, so the rest of the
+    // record stays saveable; a run on it is refused naming it, never moved. A pill changed
+    // in this save must name an instance this server configures.
+    const unchanged =
+      previous !== undefined && samePill(normalizedPill(previous), pill);
+    return [
+      unchanged
+        ? {
+            path,
+            message: `${name} names the harness ${quoted(pill.harness)}, which this server no longer configures; this choice is kept, and a run on it is refused until it is configured again or the pill is changed.`,
+            warning: true,
+          }
+        : {
+            path,
+            message: `${name} names the harness ${quoted(pill.harness)}, which this server does not configure.`,
+          },
+    ];
+  }
+  if (instance.ready === false || instance.catalogueKnown === false) {
+    const chose =
+      pill.harness !== null || pill.model !== null || pill.thinking !== null;
+    return chose
+      ? [
+          {
+            path,
+            message: `${instance.displayName ?? instance.instanceId} is not available right now; this choice is kept and checked again when it is.`,
+            warning: true,
+          },
+        ]
+      : [];
+  }
+  const modelId = pill.model ?? instance.defaultModel;
+  const model = instance.models.find((each) => each.id === modelId);
+  if (pill.model !== null && model === undefined) {
+    return [
+      {
+        path,
+        message: `${name} names the model ${quoted(pill.model)}, which ${instance.displayName ?? instance.instanceId} does not list.`,
+      },
+    ];
+  }
+  if (pill.thinking === null) return [];
+  const levels = model?.optionDescriptors?.[0]?.options.map((each) => each.id);
+  if (levels === undefined || levels.length === 0) {
+    return [
+      {
+        path,
+        message: `${name} sets the thinking level ${quoted(pill.thinking)}, but ${quoted(modelId)} offers no thinking levels.`,
+      },
+    ];
+  }
+  return levels.includes(pill.thinking)
+    ? []
+    : [
+        {
+          path,
+          message: `${name} sets the thinking level ${quoted(pill.thinking)}, which ${quoted(modelId)} does not offer (it offers ${levels.slice(0, 8).join(", ")}${levels.length > 8 ? ", …" : ""}).`,
+        },
+      ];
+};
+
+/**
+ * Everything wrong with a settings record. Empty means valid.
+ *
+ * **The one validator.** Every save route on the server runs it — goal defaults, a goal's
+ * settings, Save as defaults — and refuses with its problems (`GoalSettingsInvalid`, a typed
+ * 400); the form runs the same function to mark each field before anything is sent.
+ *
+ * Without `catalogue` it checks the record's own rules. With it, it also checks that every
+ * definition id is one the target can name and every pill names a harness, model and
+ * thinking level this server has. The server always passes one; it is optional only so a
+ * reader of a stored record can ask the structural question alone.
+ */
+export const goalSettingsProblems = (
+  settings: GoalSettingsShape,
+  catalogue?: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
+): readonly SettingsProblem[] =>
+  goalSettingsCheck(settings, catalogue, scope).problems;
+
+/**
+ * Which parts of a record a check covers. A goal's own Settings tab (H6) does not show the
+ * goal agent — it is picked in the Chat tab's composer and checked there — so a save of a
+ * goal's settings passes `goalAgent: false`; goal defaults (T1) show it and check it.
+ */
+export interface SettingsCheckScope {
+  readonly goalAgent?: boolean;
+  /**
+   * The record as it is stored now, when a save replaces one: a pill naming an instance no
+   * longer configured is a warning while it is unchanged from this, and refused once it is
+   * changed (D3). Absent: every such pill is refused.
+   */
+  readonly previous?: GoalSettingsShape | undefined;
+}
+
+/** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
+export interface SettingsCheck {
+  readonly problems: readonly SettingsProblem[];
+  readonly warnings: readonly SettingsProblem[];
+}
+
+/** {@link goalSettingsProblems}, with the warnings a lenient pill check leaves as well. */
+export const goalSettingsCheck = (
+  settings: GoalSettingsShape,
+  catalogue?: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
+): SettingsCheck => {
+  const problems: Finding[] = [];
+  const add = (path: string, message: string) =>
+    problems.push({ path, message });
+  const chain = settings.plannerChain;
+  const last = chain.at(-1);
+  if (last === undefined) {
+    add("plannerChain", "The planner chain needs its main agent.");
+  } else if (last.definitionId !== MAIN_AGENT_DEFINITION_ID) {
+    add(
+      "plannerChain",
+      "The main agent must be the last agent in the planner chain.",
+    );
+  }
+  if (
+    chain.filter((agent) => agent.definitionId === MAIN_AGENT_DEFINITION_ID)
+      .length > 1
+  ) {
+    add("plannerChain", "A planner chain has exactly one main agent.");
+  }
+  if (chain.length - 1 > MAX_CHALLENGERS) {
+    add(
+      "plannerChain",
+      `A planner chain holds at most ${String(MAX_CHALLENGERS)} challengers.`,
+    );
+  }
+  const known = (id: string, role: AgentDefinitionView["role"]) =>
+    catalogue === undefined ||
+    catalogue.definitions.some(
+      (definition) => definition.id === id && definition.role === role,
+    );
+  chain.slice(0, -1).forEach((agent, index) => {
+    const name = `Challenger ${String(index + 1)}`;
+    const at = `plannerChain.${String(index)}`;
+    if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
+    if (!isChallengerDefinition(agent.definitionId)) {
+      add(`${at}.definitionId`, `${name} names no challenger definition.`);
+    } else if (!known(agent.definitionId, "challenger")) {
+      add(
+        `${at}.definitionId`,
+        `${name} names the challenger definition ${quoted(agent.definitionId)}, which this target does not have.`,
+      );
+    }
+    if (agent.brief.trim() === "") {
+      add(`${at}.brief`, `${name} needs a one-line brief.`);
+    } else if (/[\r\n]/.test(agent.brief)) {
+      add(`${at}.brief`, `${name}'s brief is one line.`);
+    }
+    if (agent.brief.length > MAX_BRIEF_CHARS) {
+      add(
+        `${at}.brief`,
+        `${name}'s brief is over ${String(MAX_BRIEF_CHARS)} characters.`,
+      );
+    }
+    if (catalogue !== undefined) {
+      problems.push(
+        ...pillProblems(
+          agent.pill,
+          `${at}.pill`,
+          name,
+          catalogue.instances,
+          scope.previous?.plannerChain[index]?.pill,
+        ),
+      );
+    }
+  });
+  if (last?.definitionId === MAIN_AGENT_DEFINITION_ID) {
+    const at = `plannerChain.${String(chain.length - 1)}`;
+    if (last.brief !== "") {
+      add(
+        `${at}.brief`,
+        "The main agent takes no brief: its brief is the round's.",
+      );
+    }
+    if (catalogue !== undefined) {
+      problems.push(
+        ...pillProblems(
+          last.pill,
+          `${at}.pill`,
+          "The main agent",
+          catalogue.instances,
+          scope.previous?.plannerChain.at(-1)?.pill,
+        ),
+      );
+    }
+  }
+  if (!isWorkerDefinition(settings.defaultWorker.definitionId)) {
+    add(
+      "defaultWorker.definitionId",
+      "The default worker names no worker definition.",
+    );
+  } else if (!known(settings.defaultWorker.definitionId, "worker")) {
+    add(
+      "defaultWorker.definitionId",
+      `The default worker names the worker definition ${quoted(settings.defaultWorker.definitionId)}, which this target does not have.`,
+    );
+  }
+  if (catalogue !== undefined) {
+    problems.push(
+      ...pillProblems(
+        settings.defaultWorker.pill,
+        "defaultWorker.pill",
+        "The default worker",
+        catalogue.instances,
+        scope.previous?.defaultWorker.pill,
+      ),
+      // A goal's own save leaves the goal agent out of the catalogue check (H6 does not
+      // show it), but never out of the shape check: nothing of any shape is stored
+      // (review 4).
+      ...(scope.goalAgent === false
+        ? pillShapeProblems(settings.goalAgent, "goalAgent", "The goal agent")
+        : pillProblems(
+            settings.goalAgent,
+            "goalAgent",
+            "The goal agent",
+            catalogue.instances,
+            scope.previous?.goalAgent,
+          )),
+    );
+  }
+  const whole = (value: number, min: number, max: number) =>
+    Number.isInteger(value) && value >= min && value <= max;
+  if (
+    !whole(
+      settings.intentsPerRound,
+      MIN_INTENTS_PER_ROUND,
+      MAX_INTENTS_PER_ROUND,
+    )
+  ) {
+    add(
+      "intentsPerRound",
+      `Intents per round is a whole number from ${String(MIN_INTENTS_PER_ROUND)} to ${String(MAX_INTENTS_PER_ROUND)}.`,
+    );
+  }
+  if (
+    !whole(settings.endAsNotMetAfter, MIN_NOT_MET_ROUNDS, MAX_NOT_MET_ROUNDS)
+  ) {
+    add(
+      "endAsNotMetAfter",
+      `End as not met after is a whole number of rounds from ${String(MIN_NOT_MET_ROUNDS)} to ${String(MAX_NOT_MET_ROUNDS)}.`,
+    );
+  }
+  if (!whole(settings.maxConcurrent, MIN_CONCURRENT, MAX_CONCURRENT)) {
+    add(
+      "maxConcurrent",
+      `Intents at once is a whole number from ${String(MIN_CONCURRENT)} to ${String(MAX_CONCURRENT)}.`,
+    );
+  }
+  const strip = ({ path, message }: Finding): SettingsProblem => ({
+    path,
+    message,
+  });
+  return {
+    problems: problems.filter((each) => each.warning !== true).map(strip),
+    warnings: problems.filter((each) => each.warning === true).map(strip),
+  };
+};
+
+/** The problems whose field is `path` or lies under it: a form row's own sentences. */
+export const problemsAt = (
+  problems: readonly SettingsProblem[],
+  path: string,
+): readonly string[] =>
+  problems
+    .filter((each) => each.path === path || each.path.startsWith(`${path}.`))
+    .map((each) => each.message);
+
+/**
+ * A goal's settings, or a target's goal defaults: the same record.
+ *
+ * **Shape only.** The rules ({@link goalSettingsProblems}) are not a schema check, so a save
+ * that breaks them reaches the route and is refused with every problem named
+ * (`GoalSettingsInvalid`) instead of failing the payload's decode with an empty 400, and a
+ * stored record written under older rules still reads.
+ */
+export const GoalSettings = GoalSettingsFields;
+export type GoalSettings = typeof GoalSettings.Type;
+
+/** Whether two pills name the same harness, model and thinking level. */
+const samePill = (left: ModelPill, right: ModelPill): boolean =>
+  left.harness === right.harness &&
+  left.model === right.model &&
+  left.thinking === right.thinking;
+
+/**
+ * A record with every pill {@link normalizedPill normalised}: what a save stores, so a
+ * `default` sent by any client reads back as `null`.
+ */
+export const normalizedGoalSettings = <S extends GoalSettingsShape>(
+  settings: S,
+): S => ({
+  ...settings,
+  goalAgent: normalizedPill(settings.goalAgent),
+  plannerChain: settings.plannerChain.map((agent) => ({
+    ...agent,
+    pill: normalizedPill(agent.pill),
+  })),
+  defaultWorker: {
+    ...settings.defaultWorker,
+    pill: normalizedPill(settings.defaultWorker.pill),
+  },
+});
+
+/** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
+export const mainAgentOf = (settings: GoalSettings): ChainAgent | undefined =>
+  settings.plannerChain.at(-1);
+
+/** The challengers of a chain: everything before the main agent. */
+export const challengersOf = (settings: GoalSettings): readonly ChainAgent[] =>
+  settings.plannerChain.slice(0, -1);
+
+/** The main agent's chain entry on the server's defaults. */
+export const builtInMainAgent = (): ChainAgent => ({
+  definitionId: MAIN_AGENT_DEFINITION_ID,
+  brief: "",
+  pill: defaultModelPill(),
+});
+
+/** A challenger as "Add challenger" makes it: the built-in definition, no brief yet. */
+export const newChallenger = (
+  pill: ModelPill = defaultModelPill(),
+): ChainAgent => ({
+  definitionId: CHALLENGER_DEFINITION_ID,
+  brief: "",
+  pill,
+});
+
+/**
+ * The built-in defaults: the main agent alone on the server's default harness and model.
+ *
+ * Every value describes what this build does when nothing is configured: intents arrive
+ * `open` (no approval step), nothing plans on its own, and one run goes at a time. Five
+ * intents per round is the planner's own default budget (`DEFAULT_ROUND_BUDGET`); two
+ * empty rounds in a row is the operator's default for "End as not met".
+ *
+ * What a target with no defaults of its own copies, what "Start from built-in defaults"
+ * copies, and what "Reset to built-in defaults" puts back. Migration `0004` writes a literal
+ * snapshot of this record into every goal that existed before settings did; it is a copy
+ * frozen there, so changing this function changes new goals only.
+ */
+export const builtInGoalSettings = (): GoalSettings => ({
+  goalAgent: defaultModelPill(),
+  plannerChain: [builtInMainAgent()],
+  intentsPerRound: 5,
+  requireApproval: false,
+  endAsNotMetAfter: DEFAULT_NOT_MET_ROUNDS,
+  defaultWorker: {
+    definitionId: WORKER_DEFINITION_ID,
+    pill: defaultModelPill(),
+  },
+  briefing: {
+    observations: true,
+    closedIntents: true,
+    attemptSummaries: false,
+  },
+  planAutomatically: false,
+  maxConcurrent: 1,
+});
+
+/**
+ * The chain entries that share a model with another entry, by index. "Same model as the
+ * main agent — a second look from the same model adds little" (H6): both rows are marked.
+ *
+ * `resolve` turns a pill into the model it will actually run on, so a pill on the server's
+ * default compares as that default. Without it, an unset model compares by its harness.
+ */
+export const sameModelIndices = (
+  chain: readonly ChainAgent[],
+  resolve: (pill: ModelPill) => string = (pill) =>
+    pill.model ?? `default:${pill.harness ?? ""}`,
+): ReadonlyMap<number, readonly number[]> => {
+  const keys = chain.map((agent) => resolve(agent.pill));
+  const shared = new Map<number, readonly number[]>();
+  keys.forEach((key, index) => {
+    const others = keys.flatMap((other, at) =>
+      at !== index && other === key ? [at] : [],
+    );
+    if (others.length > 0) shared.set(index, others);
+  });
+  return shared;
+};
+
+/** Where a goal's settings came from. Stamped at creation, and again by a reset. */
+export const SettingsOrigin = Schema.Union([
+  Schema.Literal("built_in"),
+  Schema.Struct({
+    /** The defaults version that was copied. */
+    defaultsVersion: Schema.Int,
+    /** When it was copied. */
+    copiedAt: EpochMillis,
+  }),
+]);
+export type SettingsOrigin = typeof SettingsOrigin.Type;
+
+/**
+ * The parts of a settings record, as the form groups them and the defaults strip names what
+ * changed ("changed since: planner chain").
+ */
+export const GoalSettingsSection = Schema.Literals([
+  "goal_agent",
+  "planner_chain",
+  "planner",
+  "workers",
+  "briefing",
+  "running",
+]);
+export type GoalSettingsSection = typeof GoalSettingsSection.Type;
+
+const sectionValue = (
+  settings: GoalSettings,
+  section: GoalSettingsSection,
+): unknown => {
+  switch (section) {
+    case "goal_agent":
+      return settings.goalAgent;
+    case "planner_chain":
+      return settings.plannerChain;
+    case "planner":
+      return [
+        settings.intentsPerRound,
+        settings.requireApproval,
+        settings.endAsNotMetAfter,
+      ];
+    case "workers":
+      return settings.defaultWorker;
+    case "briefing":
+      return settings.briefing;
+    case "running":
+      return [settings.planAutomatically, settings.maxConcurrent];
+  }
+};
+
+/** The sections in which two settings records differ, in the form's order. */
+export const changedSections = (
+  from: GoalSettings,
+  to: GoalSettings,
+): readonly GoalSettingsSection[] =>
+  GoalSettingsSection.literals.filter(
+    (section) =>
+      JSON.stringify(sectionValue(from, section)) !==
+      JSON.stringify(sectionValue(to, section)),
+  );
+
+/** "planner chain", "goal agent": a section as the strip says it. */
+export const sectionLabel = (section: GoalSettingsSection): string => {
+  switch (section) {
+    case "goal_agent":
+      return "goal agent";
+    case "planner_chain":
+      return "planner chain";
+    case "planner":
+      return "planner";
+    case "workers":
+      return "workers";
+    case "briefing":
+      return "briefing";
+    case "running":
+      return "while running";
+  }
+};
+
+/** What kind of agent a definition is for. */
+export const AgentDefinitionRole = Schema.Literals([
+  "challenger",
+  "main",
+  "worker",
+  "goal",
+]);
+export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
+
+/** An agent definition a settings record may name, as the browser sees it. */
+export const AgentDefinitionView = Schema.Struct({
+  id: Schema.String,
+  role: AgentDefinitionRole,
+  /** What the definition does, for the challenger menu: the only place it shows. */
+  description: Schema.String,
+  /** Built into bit, as opposed to a target's own (a later slice). */
+  builtIn: Schema.Boolean,
+});
+export type AgentDefinitionView = typeof AgentDefinitionView.Type;
+
+/**
+ * The definition ids a settings record names that the server does not define, once each, in
+ * chain order and then the worker. Empty when every reference resolves.
+ */
+export const missingAgentDefinitions = (
+  settings: GoalSettings,
+  definitions: readonly AgentDefinitionView[],
+): readonly string[] => {
+  const known = new Set(definitions.map((definition) => definition.id));
+  const named = [
+    ...settings.plannerChain.map((agent) => agent.definitionId),
+    settings.defaultWorker.definitionId,
+  ];
+  return named.filter(
+    (id, index) => !known.has(id) && named.indexOf(id) === index,
+  );
+};
+
+/** A target's goal defaults, as Target settings › Goal defaults reads them. */
+export const GoalDefaultsView = Schema.Struct({
+  targetId: Schema.String,
+  /** What a new goal copies: the target's saved defaults, or the built-in ones. */
+  settings: GoalSettings,
+  /** `0` while the target has never saved defaults; each save adds one. */
+  version: Schema.Int,
+  /** When the last save was. Null while `version` is `0`. */
+  updatedAt: Schema.NullOr(EpochMillis),
+  /** Who saved last: `"operator"`. Null while `version` is `0`. */
+  updatedBy: Schema.NullOr(Schema.String),
+  /** The built-in record, for "Reset to built-in defaults". */
+  builtIn: GoalSettings,
+  /** The definitions a record can name. */
+  definitions: Schema.Array(AgentDefinitionView),
+  /**
+   * What the check leaves as warnings: a choice naming a harness that is not available right
+   * now, kept and checked again when it is. Shown beside the field; never blocks a save.
+   */
+  warnings: Schema.Array(SettingsProblem),
+});
+export type GoalDefaultsView = typeof GoalDefaultsView.Type;
+
+/** One goal's settings, as its Settings tab reads them. */
+export const GoalSettingsView = Schema.Struct({
+  goalId: Schema.String,
+  settings: GoalSettings,
+  /** Bumped by every save, reset and save-as-defaults of this goal's settings. */
+  version: Schema.Int,
+  origin: SettingsOrigin,
+  /** The sections that differ from what the goal was given at its origin. */
+  changedSince: Schema.Array(GoalSettingsSection),
+  /** The target's defaults version now, so the strip can say the goal is behind them. */
+  defaultsVersion: Schema.Int,
+  definitions: Schema.Array(AgentDefinitionView),
+  /** See {@link GoalDefaultsView.warnings}. The goal agent is not checked here (H6). */
+  warnings: Schema.Array(SettingsProblem),
+});
+export type GoalSettingsView = typeof GoalSettingsView.Type;
+
+/** A save of a settings record, guarded by the version the editor started from. */
+export const GoalSettingsDraft = Schema.Struct({
+  settings: GoalSettings,
+  /** The version the edit started from. A save over a later one is refused. */
+  version: Schema.Int,
+});
+export type GoalSettingsDraft = typeof GoalSettingsDraft.Type;
+
+/** A reset of a goal's settings to the target's defaults, guarded like a save. */
+export const GoalSettingsResetDraft = Schema.Struct({
+  version: Schema.Int,
+});
+export type GoalSettingsResetDraft = typeof GoalSettingsResetDraft.Type;
+
+/** "Save as defaults": the goal's saved settings become the target's defaults. */
+export const SaveAsDefaultsDraft = Schema.Struct({
+  /** The goal's settings version the operator is looking at. */
+  goalVersion: Schema.Int,
+  /** The defaults version the operator last saw. A save over a later one is refused. */
+  defaultsVersion: Schema.Int,
+});
+export type SaveAsDefaultsDraft = typeof SaveAsDefaultsDraft.Type;
+
+/** What "Save as defaults" answers: both records, as they now stand. */
+export const SaveAsDefaultsResult = Schema.Struct({
+  goal: GoalSettingsView,
+  defaults: GoalDefaultsView,
+});
+export type SaveAsDefaultsResult = typeof SaveAsDefaultsResult.Type;
+
+/** Where a new goal's settings come from. */
+export const GoalSettingsSource = Schema.Literals(["defaults", "built_in"]);
+export type GoalSettingsSource = typeof GoalSettingsSource.Type;
+
+/** Pins a goal to the top of the list, or unpins it. */
+export const GoalPinDraft = Schema.Struct({ pinned: Schema.Boolean });
+export type GoalPinDraft = typeof GoalPinDraft.Type;
+
+/**
+ * The server's ceiling on a rendered goal briefing, in characters (`GOAL_BRIEFING_MAX_CHARS`
+ * in `@bit/env`). Shown read-only by H6 and T1: a briefing over it is refused, never cut.
+ */
+export const BriefingCeilingView = Schema.Struct({
+  maxChars: Schema.Int,
+});
+export type BriefingCeilingView = typeof BriefingCeilingView.Type;

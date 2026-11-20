@@ -1454,9 +1454,7 @@ describe("an intent claim a dead process left behind", () => {
       yield* store.openGoal(HOST, {
         operationId: "open-goal",
         goalId: "goal-1",
-        name: "",
-        description:
-          "Determine whether authentication rate limits can be bypassed.",
+        title: "Determine whether authentication rate limits can be bypassed.",
       });
       yield* store.addIntent(HOST, {
         operationId: "add-intent",

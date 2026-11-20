@@ -203,9 +203,8 @@ const seed = Effect.gen(function* () {
       yield* store.openGoal(host, {
         operationId: `op_${GOAL_ID}`,
         goalId: GOAL_ID,
-        name: "Map the estate",
-        description:
-          "Work out what Acme exposes on the authorized ranges, and what belongs to somebody else.",
+        title:
+          "Map the estate: work out what Acme exposes on the authorized ranges, and what belongs to somebody else.",
       });
       yield* store.addIntent(host, {
         operationId: `op_${INTENT_ID}`,

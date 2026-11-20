@@ -114,10 +114,21 @@ export const placeOfSession = (
   switch (session.kind) {
     case "importer":
       return { kind: "chat", targetId, sessionId: session.sessionId };
-    // The planner lives on its goal's page, beside the conversation (A7 U8b).
+    // Both live on their goal's page, each on its own tab (A9).
     case "goal":
+      return {
+        kind: "goal",
+        targetId,
+        goalId: session.subjectId,
+        tab: "chat",
+      };
     case "planner":
-      return { kind: "goal", targetId, goalId: session.subjectId };
+      return {
+        kind: "goal",
+        targetId,
+        goalId: session.subjectId,
+        tab: "planner",
+      };
     case "worker":
       return null;
   }

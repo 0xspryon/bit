@@ -33,7 +33,9 @@ import {
   type AssetView,
   type AttemptTranscript,
   LIVE_SILENCE_LIMIT_SECONDS,
-  type GoalEndStatus,
+  type GoalOperatorEndStatus,
+  goalIsOpen,
+  type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
   type GoalNarrationView,
@@ -90,6 +92,13 @@ import {
   type SentTurn,
 } from "./chat";
 import { server, type ServerClient } from "./client";
+import { GoalSettingsState } from "./goalSettings.svelte";
+import {
+  DEFAULT_GOAL_TAB,
+  pathOf,
+  type GoalTab,
+  type TargetSettingsPage,
+} from "./place";
 import type { LoadedFile } from "./attachmentFiles";
 import { ComposerFiles, FILES_WITHOUT_WORDS } from "./composerFiles.svelte";
 import { importerTurnAccepted, indexedSession } from "./importerChat";
@@ -668,6 +677,41 @@ export class App {
   goalsDetail = $state("");
   /** The goal being looked at, or `""` for the list. */
   openGoalId = $state("");
+  /** Which tab of the open goal's page is showing (A9): each is its own URL. */
+  openGoalTab = $state<GoalTab>(DEFAULT_GOAL_TAB);
+  /** Which page of Target settings is showing while `navItem` is `settings` (A10). */
+  targetSettingsPage = $state<TargetSettingsPage>("goal-defaults");
+  /** One goal's settings and the target's goal defaults, as the server last said. */
+  readonly goalSettings = new GoalSettingsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** Where the New goal dialog's goal copies its settings from: the split button's choice. */
+  goalSettingsFrom = $state<GoalSettingsSource>("defaults");
+  /** A pin or unpin is with the server for this goal id. */
+  /** The goals whose pin or unpin is with the server: per row, so other rows stay usable. */
+  goalPinning = $state<readonly string[]>([]);
+  /** A pause or resume is with the server for this goal id. */
+  goalPausing = $state<readonly string[]>([]);
+  /** The last pause or resume refusal, in the server's words. */
+  goalPauseDetail = $state("");
+  /**
+   * The Goals list's line for a row action that failed (Pause, Resume, Pin): which goal, and
+   * the server's words. Cleared by the next row action that succeeds.
+   */
+  goalRowActionDetail = $state("");
 
   /* ── The Agent sessions list (importer conversation design, S8) ───────────── */
 
@@ -824,8 +868,8 @@ export class App {
 
   /* The New goal dialog */
   goalDialogOpen = $state(false);
-  goalName = $state("");
-  goalObjective = $state("");
+  /** The new goal's title: two or three sentences, which is the goal. */
+  goalTitle = $state("");
   goalCreating = $state(false);
   /** A refusal of the create, in the server's words. Shown inside the dialog. */
   goalCreateDetail = $state("");
@@ -833,7 +877,7 @@ export class App {
   /* Ending the open goal */
   /** Whether the end form is showing. Ending is deliberate, so it is never one click. */
   goalEndOpen = $state(false);
-  goalEndStatus = $state<GoalEndStatus>("met");
+  goalEndStatus = $state<GoalOperatorEndStatus>("completed_met");
   goalEndReason = $state("");
   goalEnding = $state(false);
   /** A refusal of the end, in the server's words. Shown beside the control. */
@@ -1621,7 +1665,7 @@ export class App {
        * own status and not anything the conversation knows. `true` while the row has not
        * loaded: see `chat.ts` on why an unknown reads as `pending` rather than `unresolved`.
        */
-      conversationLive: (this.openGoalView?.status ?? "active") === "active",
+      conversationLive: goalIsOpen(this.openGoalView?.status ?? "running"),
     }),
   );
 
@@ -2423,9 +2467,9 @@ export class App {
     return path;
   }
 
+  /** The sidenav footer's Settings button: Target settings, on Goal defaults (A10). */
   toSettings() {
-    this.#retireArrivalNote();
-    this.navItem = "settings";
+    this.openTargetSettings();
   }
 
   /**
@@ -2536,13 +2580,20 @@ export class App {
     this.goalsState = "idle";
     this.goalsDetail = "";
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.targetSettingsPage = "goal-defaults";
+    this.goalSettings.clear();
+    this.goalSettingsFrom = "defaults";
+    this.goalPinning = [];
+    this.goalPausing = [];
+    this.goalPauseDetail = "";
+    this.goalRowActionDetail = "";
     this.goalDialogOpen = false;
-    this.goalName = "";
-    this.goalObjective = "";
+    this.goalTitle = "";
     this.goalCreating = false;
     this.goalCreateDetail = "";
     this.goalEndOpen = false;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEnding = false;
     this.goalEndDetail = "";
@@ -3160,11 +3211,12 @@ export class App {
    * same goal a moment ago; the read then replaces it, because a run that finished since
    * the list was loaded has changed the numbers under it.
    */
-  openGoal(goalId: string) {
+  openGoal(goalId: string, tab: GoalTab = DEFAULT_GOAL_TAB) {
     this.#retireArrivalNote();
     this.openGoalId = goalId;
+    this.openGoalTab = tab;
     this.goalEndOpen = false;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEndDetail = "";
     // The previous goal's intents must not be on screen under this one's heading, and the
@@ -3174,6 +3226,11 @@ export class App {
     this.#clearPlanRounds();
     this.#clearGoalConversation();
     void this.refreshGoal(goalId);
+    // The Settings tab's record, and the strip's defaults version with it. Asked for before
+    // the harness-backed replays below: those can hold a connection for seconds, and a
+    // browser allows six per origin, so a read sent after them waits behind them.
+    void this.goalSettings.loadGoal(this.viewTargetId, goalId);
+    void this.goalSettings.loadBriefingCeiling();
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
@@ -3493,6 +3550,8 @@ export class App {
 
   closeGoal() {
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.goalSettings.clearGoal();
     this.goalEndOpen = false;
     this.goalEndDetail = "";
     this.#clearIntents();
@@ -3525,10 +3584,15 @@ export class App {
       : [goal, ...this.goals];
   }
 
-  openGoalDialog() {
+  openGoalDialog(from: GoalSettingsSource = "defaults") {
+    this.goalSettingsFrom = from;
+    // Read again on every opening: the dialog says which defaults version the goal copies,
+    // and another tab (or Save as defaults) may have saved a newer one since.
+    if (this.viewTargetId !== "") {
+      void this.goalSettings.loadDefaults(this.viewTargetId);
+    }
     this.goalDialogOpen = true;
-    this.goalName = "";
-    this.goalObjective = "";
+    this.goalTitle = "";
     this.goalCreateDetail = "";
   }
 
@@ -3546,19 +3610,19 @@ export class App {
    */
   async createGoal() {
     const targetId = this.viewTargetId;
-    const description = this.goalObjective.trim();
+    const title = this.goalTitle.trim();
     if (targetId === "" || this.goalCreating) return;
-    if (description === "") {
+    if (title === "") {
       this.goalCreateDetail =
-        "A goal needs an objective: say what it is trying to establish.";
+        "A goal needs its title: two or three sentences saying what to establish.";
       return;
     }
     this.goalCreating = true;
     this.goalCreateDetail = "";
     try {
       const call = await this.client.createGoal(this.serverUrl, targetId, {
-        name: this.goalName.trim(),
-        description,
+        title,
+        settingsFrom: this.goalSettingsFrom,
       });
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
@@ -3593,9 +3657,131 @@ export class App {
     }
   }
 
+  /** Shows another tab of the open goal. The URL follows, one history entry per tab. */
+  showGoalTab(tab: GoalTab) {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = tab;
+  }
+
+  /**
+   * Opens Target settings on one of its pages (A10): the sidenav footer's Settings button,
+   * the Goals list's Defaults button and a goal Settings tab's "goal defaults" link. Only
+   * Goal defaults exists this slice; Agents, Briefs and Quotas arrive with their features.
+   */
+  openTargetSettings(page: TargetSettingsPage = "goal-defaults") {
+    this.toSection("settings");
+    this.targetSettingsPage = page;
+    void this.goalSettings.loadDefaults(this.viewTargetId);
+    void this.goalSettings.loadBriefingCeiling();
+  }
+
+  /** Target settings' path on the open target, for links that also have an `href`. */
+  targetSettingsHref(page: TargetSettingsPage = "goal-defaults"): string {
+    return pathOf({
+      kind: "targetSettings",
+      targetId: this.viewTargetId,
+      page,
+    });
+  }
+
+  /**
+   * Pauses or resumes a goal from its row or its page. Paused: no new planner rounds and no
+   * new attempts start; Resume clears that. The server's answer replaces the row.
+   */
+  async pauseGoal(goalId: string, paused: boolean) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.goalPausing.includes(goalId)) return;
+    this.goalPausing = [...this.goalPausing, goalId];
+    this.goalPauseDetail = "";
+    const verb = paused ? "pause" : "resume";
+    try {
+      const call = await this.client.pauseGoal(
+        this.serverUrl,
+        targetId,
+        goalId,
+        { paused },
+      );
+      if (this.viewTargetId !== targetId) return;
+      if (call._tag === "Unreachable") {
+        this.goalPauseDetail = "No server answered at this address.";
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
+        return;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.goalPauseDetail = this.#refusalText(
+          call.error,
+          paused
+            ? "That goal could not be paused."
+            : "That goal could not be resumed.",
+        );
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
+        await this.refreshGoal(goalId);
+        return;
+      }
+      this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
+      void this.refreshTarget(targetId);
+    } finally {
+      this.goalPausing = this.goalPausing.filter((each) => each !== goalId);
+    }
+  }
+
+  /**
+   * Pins a goal to the top of the list, or unpins it. The server's answer replaces the row,
+   * so the list re-sorts on the tick it lands; a refusal leaves the row as it was.
+   */
+  async pinGoal(goalId: string, pinned: boolean) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.goalPinning.includes(goalId)) return;
+    this.goalPinning = [...this.goalPinning, goalId];
+    const verb = pinned ? "pin" : "unpin";
+    try {
+      const call = await this.client.pinGoal(this.serverUrl, targetId, goalId, {
+        pinned,
+      });
+      if (this.viewTargetId !== targetId) return;
+      if (call._tag === "Unreachable") {
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          "No server answered at this address.",
+        );
+        return;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          this.#refusalText(call.error, `That goal could not be ${verb}ned.`),
+        );
+        return;
+      }
+      this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
+    } finally {
+      this.goalPinning = this.goalPinning.filter((each) => each !== goalId);
+    }
+  }
+
+  /** Says which goal a row action failed on, and why, on the Goals list's status line. */
+  #rowActionFailed(goalId: string, verb: string, why: string) {
+    const title =
+      this.goals.find((goal) => goal.goalId === goalId)?.title ?? goalId;
+    const short = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    this.goalRowActionDetail = `Could not ${verb} “${short}”: ${why}`;
+  }
+
   openGoalEnd() {
     this.goalEndOpen = true;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEndDetail = "";
   }

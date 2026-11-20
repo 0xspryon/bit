@@ -1,0 +1,357 @@
+<script lang="ts">
+  /**
+   * A goal's Overview tab (A9 H1, H1b), minimal this slice: the goal's full title with Copy,
+   * then **Goal actions** — Pause or Resume, Mark as complete, End goal…, and Archive and
+   * Delete drawn disabled — or, once the goal is over, the record of how it finished. The
+   * rest of H1 (planner questions, notes, at a glance, recent changes) is a later slice's.
+   *
+   * **Pause, this slice:** no new planner rounds and no new attempts; nothing running is
+   * stopped. The 5-minute wind-down is slice 6's.
+   *
+   * **Ending is one-way and says what it does before it is confirmed (H1b).** It records that
+   * the goal is over, closes the goal agent's session and stops new planner rounds; it does
+   * not stop a run already going, which the dialog says rather than promising more.
+   */
+  import { goalIsOpen, type GoalOperatorEndStatus } from "@bit/contracts";
+
+  import Button from "./Button.svelte";
+  import CopyButton from "./CopyButton.svelte";
+  import Modal from "./Modal.svelte";
+  import {
+    IconArchive,
+    IconCheck,
+    IconFlag,
+    IconPause,
+    IconPlay,
+    IconTrash,
+  } from "../icons";
+  import { goalTitle, statusLabel, whenText } from "../goalFormat";
+  import type { App } from "../app.svelte";
+
+  let { app }: { app: App } = $props();
+
+  let goal = $derived(app.openGoalView);
+
+  /** Who recorded the ending, as the record's subject. */
+  let endedBy = $derived(
+    goal?.endedBy === "planner"
+      ? "the planner"
+      : goal?.endedBy === "goal_agent"
+        ? "the goal agent"
+        : "you",
+  );
+
+  function openEnd(status: GoalOperatorEndStatus): void {
+    app.openGoalEnd();
+    app.goalEndStatus = status;
+  }
+
+  async function end(status: GoalOperatorEndStatus): Promise<void> {
+    app.goalEndStatus = status;
+    await app.endGoal();
+  }
+</script>
+
+{#if goal !== undefined}
+  {@const title = goalTitle(goal)}
+  {@const open = goalIsOpen(goal.status)}
+  <div class="overview">
+    <div class="title-row">
+      <h1 class="title">{title}</h1>
+      <CopyButton text={title} label="Copy the goal's title" />
+    </div>
+
+    <section aria-labelledby="goal-actions">
+      <h2 id="goal-actions">Goal actions</h2>
+      {#if open}
+        <div class="actions">
+          {#if goal.status === "paused"}
+            <Button
+              variant="outline"
+              size="sm"
+              loading={app.goalPausing.includes(goal.goalId)}
+              title="Resume: new planner rounds and attempts may start again"
+              onclick={() => void app.pauseGoal(goal.goalId, false)}
+            >
+              <IconPlay width="11" height="11" />
+              Resume
+            </Button>
+          {:else}
+            <Button
+              variant="outline"
+              size="sm"
+              loading={app.goalPausing.includes(goal.goalId)}
+              title="Pause: no new planner rounds or attempts start until you resume"
+              onclick={() => void app.pauseGoal(goal.goalId, true)}
+            >
+              <IconPause width="11" height="11" />
+              Pause
+            </Button>
+          {/if}
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => openEnd("completed_met")}
+          >
+            <IconCheck width="12" height="12" />
+            Mark as complete
+          </Button>
+          <Button variant="outline" size="sm" onclick={() => openEnd("ended")}>
+            <IconFlag width="12" height="12" />
+            End goal…
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            unavailable="Not available yet"
+            title="Archive goal · not available yet"
+          >
+            <IconArchive width="12" height="12" />
+            Archive
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            unavailable="Not available yet"
+            title="Delete goal · not available yet"
+          >
+            <IconTrash width="12" height="12" />
+            Delete
+          </Button>
+        </div>
+        {#if goal.status === "paused"}
+          <p class="hint">
+            Paused: no new planner rounds or attempts start. Work that was
+            already running is not stopped.
+          </p>
+        {/if}
+        {#if app.goalPauseDetail !== ""}
+          <p class="hint" role="status">{app.goalPauseDetail}</p>
+        {/if}
+      {:else}
+        <div class="record">
+          {#if goal.status === "completed_met"}
+            <IconCheck width="13" height="13" />
+          {:else}
+            <IconFlag width="13" height="13" />
+          {/if}
+          <div class="record-text">
+            <p class="record-head">
+              {statusLabel(goal.status)} · recorded by {endedBy}
+              {#if goal.endedAt !== null}· {whenText(goal.endedAt)}{/if}
+            </p>
+            <p class={["reason", (goal.endReason ?? "") === "" && "none"]}>
+              {(goal.endReason ?? "") === ""
+                ? "No reason was given."
+                : `“${goal.endReason ?? ""}”`}
+            </p>
+          </div>
+        </div>
+        {#if app.goalEndDetail !== ""}
+          <p class="hint" role="status">{app.goalEndDetail}</p>
+        {/if}
+      {/if}
+    </section>
+  </div>
+
+  {#if app.goalEndOpen && open}
+    {@const ending = app.goalEndStatus === "ended"}
+    <Modal
+      title={ending ? "End this goal?" : "Mark this goal complete?"}
+      onclose={() => app.cancelGoalEnd()}
+    >
+      {#snippet body()}
+        <div class="dialog">
+          <p class="quoted">{title}</p>
+          {#if ending}
+            <p>
+              Ending is one-way. The goal agent's session closes and no new
+              planner rounds start; a run already going keeps going until you
+              stop it. The goal moves to <strong>Ended by operator</strong> and keeps
+              everything recorded so far. If it was achieved, mark it complete instead.
+            </p>
+          {:else}
+            <p>
+              Completing is one-way. The goal agent's session closes and no new
+              planner rounds start; a run already going keeps going until you
+              stop it. The goal moves to <strong>Completed · Met</strong> and keeps
+              everything recorded so far.
+            </p>
+          {/if}
+          <label for="goal-end-reason">
+            {ending ? "Why are you ending it?" : "What was established?"}
+            <span class="optional">Optional</span>
+          </label>
+          <textarea
+            id="goal-end-reason"
+            rows="3"
+            bind:value={app.goalEndReason}
+            disabled={app.goalEnding}></textarea>
+          <p class="hint">
+            Shown with the date wherever the goal is listed as {ending
+              ? "Ended by operator"
+              : "Completed · Met"}.
+          </p>
+          {#if app.goalEndDetail !== ""}
+            <p class="error" role="alert">{app.goalEndDetail}</p>
+          {/if}
+        </div>
+      {/snippet}
+      {#snippet footer()}
+        <Button
+          variant="quiet"
+          disabled={app.goalEnding}
+          onclick={() => app.cancelGoalEnd()}
+        >
+          Cancel
+        </Button>
+        {#if ending}
+          <Button
+            variant="outline"
+            disabled={app.goalEnding}
+            onclick={() => void end("completed_met")}
+          >
+            <IconCheck width="12" height="12" />
+            Mark as complete instead
+          </Button>
+          <Button
+            variant="danger"
+            loading={app.goalEnding}
+            onclick={() => void end("ended")}
+          >
+            <IconFlag width="12" height="12" />
+            {app.goalEnding ? "Ending…" : "End goal"}
+          </Button>
+        {:else}
+          <Button
+            variant="primary"
+            loading={app.goalEnding}
+            onclick={() => void end("completed_met")}
+          >
+            <IconCheck width="12" height="12" />
+            {app.goalEnding ? "Completing…" : "Mark as complete"}
+          </Button>
+        {/if}
+      {/snippet}
+    </Modal>
+  {/if}
+{/if}
+
+<style>
+  .overview {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    max-width: 960px;
+  }
+  .title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  .title {
+    margin: 0;
+    max-width: 860px;
+    color: var(--text-base);
+    font: 600 18px/27px var(--font-sans);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  h2 {
+    margin: 0;
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .record {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--border-base);
+    border-radius: 10px;
+    background: var(--bg-deep);
+    color: var(--icon-base);
+  }
+  .record-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .record-head {
+    margin: 0;
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
+  }
+  .reason {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 13px/19px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .reason.none {
+    color: var(--text-faint);
+  }
+  .hint {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .dialog p {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .dialog strong {
+    color: var(--text-base);
+  }
+  .quoted {
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: var(--bg-layer-01);
+    color: var(--text-base) !important;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .dialog label {
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
+  }
+  .optional {
+    color: var(--text-faint);
+    font-weight: 400;
+  }
+  textarea {
+    width: 100%;
+    padding: 10px 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+    resize: vertical;
+  }
+  .error {
+    color: var(--state-fg-danger) !important;
+  }
+</style>

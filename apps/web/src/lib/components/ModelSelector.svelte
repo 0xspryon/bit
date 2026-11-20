@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * The Harness · Model · Reasoning selector: the model chip and the dialog it opens, with the
-   * harness rail, the model list and the options column (A6 D6). Extracted from the
+   * The Harness · Model · Thinking selector: the model pill and the dialog it opens, with the
+   * harness rail, the model list and the thinking column (A6 D6). Extracted from the
    * importer's picker (A6 chat generalisation, slice 2) so it mounts outside a chat — A9
    * H4f's Suggest-a-worker dialog, H6's planner chain rows — and the chat's own pickers are
    * built on it.
@@ -20,12 +20,13 @@
   } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
-  import { modelWithOptions } from "../modelNames";
+  import { instanceOf, modelDescriptorsIn, modelNameIn } from "../modelNames";
 
   import HarnessChoice from "./HarnessChoice.svelte";
   import HarnessDialog from "./HarnessDialog.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
+  import { isFullAccess, thinkingSegment } from "../modelPill";
 
   let {
     instances,
@@ -38,6 +39,9 @@
     harness,
     chipModel,
     chipSelections,
+    chipThinking,
+    chipModelName,
+    chipWarning = false,
     open = $bindable(false),
     query = $bindable(""),
     onOpen,
@@ -47,12 +51,11 @@
     chipLabel,
     chipTitle,
     switching = false,
-    dialogTitle = "Harness, model and reasoning",
+    dialogTitle = "Harness, model and thinking",
     subject = "A session",
     note,
     footer,
     onLeave,
-    namesHarness = false,
     trigger = $bindable(null),
   }: {
     /** Every configured instance, ready or not. */
@@ -73,10 +76,21 @@
      */
     chipModel?: string;
     /**
-     * What {@link chipModel} is set to, said beside it on the chip ("GLM-5.3 Flash · High").
-     * {@link selections} when absent, which are {@link model}'s.
+     * What {@link chipModel} is set to: its thinking segment is read from these against
+     * {@link chipModel}'s own descriptors. {@link selections} when absent, which are
+     * {@link model}'s.
      */
     chipSelections?: readonly ModelOptionSelection[] | undefined;
+    /** The pill's thinking segment as words, when the caller has them already. */
+    chipThinking?: string | undefined;
+    /**
+     * The pill's model as words, when the caller has them already: a settings pill on an
+     * instance this server no longer configures names its model as stored, not by whatever
+     * another instance happens to call the same id.
+     */
+    chipModelName?: string | undefined;
+    /** Marks the pill in warning (H6's same-model rows). */
+    chipWarning?: boolean;
     open?: boolean;
     query?: string;
     /** The chip was pressed. Absent: it toggles {@link open}. */
@@ -97,30 +111,31 @@
     footer?: Snippet;
     /** The selector left the page (its branch changed): the caller closes what it holds. */
     onLeave?: () => void;
-    /**
-     * Whether the chip names the instance and the model's configured label (harness
-     * instances, slice 1), so two instances of one driver never read the same. The
-     * importer's chip does; other surfaces keep the glyph alone.
-     */
-    namesHarness?: boolean;
     /** The chip, which the dialog hands focus back to when it closes. */
     trigger?: HTMLButtonElement | null;
   } = $props();
 
   /**
-   * The chip's model, and what it says for it: its label (else the provider's name, never
-   * an alias) and what was chosen of it (follow-ups A).
+   * The chip's instance, model and thinking: the instance by its name, the model by its
+   * label (else the provider's name, never an alias; follow-ups A), and the thinking level
+   * by its choice's label, read against the chip's own model (goal port, H2/H3).
    */
+  let chipInstance = $derived(instanceOf(instances, { harness }) ?? active);
   let chipModelId = $derived(chipModel ?? model);
   let chipModelLabel = $derived(
-    chipModelId === ""
-      ? undefined
-      : modelWithOptions(
-          instances,
-          { harness },
-          chipModelId,
-          chipModel === undefined ? selections : chipSelections,
-        ),
+    chipModelName ??
+      (chipModelId === ""
+        ? undefined
+        : modelNameIn(instances, { harness }, chipModelId)),
+  );
+  let chipThinkingLabel = $derived(
+    chipThinking ??
+      (chipModel === undefined
+        ? thinkingSegment(descriptors, selections)
+        : thinkingSegment(
+            modelDescriptorsIn(instances, { harness }, chipModelId),
+            chipSelections ?? [],
+          )),
   );
 
   const leaves = () => () => {
@@ -132,8 +147,10 @@
   <ModelChip
     {harness}
     model={chipModelId}
-    instance={namesHarness ? harness : undefined}
     modelLabel={chipModelLabel}
+    thinking={chipThinkingLabel}
+    fullAccess={isFullAccess(chipInstance)}
+    warning={chipWarning}
     expanded={open}
     {switching}
     label={chipLabel}

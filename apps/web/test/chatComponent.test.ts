@@ -1093,7 +1093,7 @@ describe("the goal agent's own half of the chat", () => {
       goalView({
         targetId,
         goalId: "goal_1",
-        status: "abandoned",
+        status: "ended",
         endedAt: AT + 1,
         endedBy: "goal_agent",
         endReason: "The operator asked me to stop.",
@@ -1404,7 +1404,7 @@ describe("the goal agent's own half of the chat", () => {
       goalView({
         targetId,
         goalId: "goal_1",
-        status: "met",
+        status: "completed_met",
         endedAt: AT,
         endedBy: "operator",
         endReason: "established",

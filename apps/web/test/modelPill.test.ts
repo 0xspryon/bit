@@ -1,0 +1,195 @@
+/**
+ * The model pill's words (`Claude Code · z.ai › GLM-5.3 Flash › High`): one function set for
+ * the importer's composer and every settings row, so they say the same thing the same way.
+ *
+ * Over the instances the goal port runs on (H1–H3): the stock Claude Code instance, a z.ai
+ * Claude Code instance whose models are aliases with labels, and Pi with its own levels.
+ */
+import { describe, expect, test } from "bun:test";
+
+import type {
+  HarnessInstanceView,
+  ModelOptionDescriptor,
+} from "@bit/contracts";
+
+import {
+  defaultInstance,
+  isFullAccess,
+  pillText,
+  resolvePill,
+  thinkingSegment,
+} from "../src/lib/modelPill";
+
+const EFFORT: ModelOptionDescriptor = {
+  id: "effort",
+  label: "Thinking",
+  type: "select",
+  options: [
+    { id: "default", label: "Default", isDefault: true },
+    { id: "low", label: "Low" },
+    { id: "high", label: "High" },
+    { id: "max", label: "Max" },
+  ],
+};
+
+/** As `piThinking.ts` builds it for zai/glm-5.3-flash (low/high/max). */
+const PI_LEVELS: ModelOptionDescriptor = {
+  id: "thinkingLevel",
+  label: "Thinking",
+  type: "select",
+  options: [
+    { id: "default", label: "Pi's default", isDefault: true },
+    { id: "low", label: "Low" },
+    { id: "high", label: "High" },
+    { id: "max", label: "Maximum" },
+  ],
+};
+
+const base = {
+  version: "1",
+  ready: true,
+  auth: "unknown",
+  isDefault: false,
+} as const;
+
+const STOCK: HarnessInstanceView = {
+  ...base,
+  instanceId: "claude-code",
+  driver: "claude-code",
+  displayName: "Claude Code",
+  defaultModel: "claude-haiku-4-5",
+  models: [
+    { id: "claude-haiku-4-5", optionDescriptors: [EFFORT] },
+    { id: "claude-sonnet-5", optionDescriptors: [EFFORT] },
+  ],
+};
+
+const ZAI: HarnessInstanceView = {
+  ...base,
+  instanceId: "cc-zai",
+  driver: "claude-code",
+  displayName: "Claude Code · z.ai",
+  defaultModel: "sonnet",
+  models: [
+    {
+      id: "opus",
+      label: "GLM-5.3",
+      reportedAs: "glm-5.3",
+      optionDescriptors: [EFFORT],
+    },
+    // No label: named by the provider's own name, never by the alias.
+    { id: "sonnet", reportedAs: "glm-5.3-flash", optionDescriptors: [EFFORT] },
+  ],
+};
+
+const PI: HarnessInstanceView = {
+  ...base,
+  instanceId: "pi-zai",
+  driver: "pi",
+  displayName: "Pi · z.ai",
+  defaultModel: "zai/glm-5.3-flash",
+  models: [
+    {
+      id: "zai/glm-5.3-flash",
+      label: "GLM-5.3 Flash",
+      optionDescriptors: [PI_LEVELS],
+    },
+    // Declared, and not listed by Pi: no descriptor, so no levels.
+    { id: "zai/glm-unlisted", label: "Unlisted" },
+  ],
+};
+
+/** The resolver's default (first ready) is cc-zai here; the first configured is the stock one. */
+const INSTANCES = [{ ...STOCK, ready: false }, { ...ZAI, isDefault: true }, PI];
+
+describe("a settings pill read through this server's instances", () => {
+  test("two Claude Code instances read as two harnesses, by their names", () => {
+    const stock = resolvePill(
+      { harness: "claude-code", model: null, thinking: "high" },
+      INSTANCES,
+    );
+    const zai = resolvePill(
+      { harness: "cc-zai", model: "opus", thinking: "high" },
+      INSTANCES,
+    );
+    expect(pillText(stock)).toBe("Claude Code › claude-haiku-4-5 › High");
+    expect(pillText(zai)).toBe("Claude Code · z.ai › GLM-5.3 › High");
+  });
+
+  test("a model is its label, else the provider's name: never the alias", () => {
+    const resolved = resolvePill(
+      { harness: "cc-zai", model: "sonnet", thinking: null },
+      INSTANCES,
+    );
+    expect(resolved.model).toBe("sonnet");
+    expect(resolved.modelName).toBe("glm-5.3-flash");
+    expect(pillText(resolved)).toBe(
+      "Claude Code · z.ai › glm-5.3-flash › Default",
+    );
+  });
+
+  test("Pi's levels by their labels, its default as Pi's default, and the full-access mark", () => {
+    expect(
+      pillText(
+        resolvePill(
+          { harness: "pi-zai", model: null, thinking: "max" },
+          INSTANCES,
+        ),
+      ),
+    ).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum (full access)");
+    const atDefault = resolvePill(
+      { harness: "pi-zai", model: "zai/glm-5.3-flash", thinking: null },
+      INSTANCES,
+    );
+    expect(atDefault.thinkingLabel).toBe("Pi's default");
+    expect(atDefault.fullAccess).toBe(true);
+    // A model Pi does not list offers no level: two segments.
+    expect(
+      pillText(
+        resolvePill(
+          { harness: "pi-zai", model: "zai/glm-unlisted", thinking: null },
+          INSTANCES,
+        ),
+      ),
+    ).toBe("Pi · z.ai › Unlisted (full access)");
+  });
+
+  test("the server's default is the first configured instance, even when it is not ready (D4)", () => {
+    expect(defaultInstance(INSTANCES)?.instanceId).toBe("claude-code");
+    const resolved = resolvePill(
+      { harness: null, model: null, thinking: null },
+      INSTANCES,
+    );
+    expect(resolved.instance?.instanceId).toBe("claude-code");
+    expect(pillText(resolved)).toBe("Claude Code › claude-haiku-4-5 › Default");
+  });
+
+  test("a harness this server does not configure is named by its id, with what it stored", () => {
+    const resolved = resolvePill(
+      { harness: "gone", model: "x/y", thinking: "high" },
+      INSTANCES,
+    );
+    expect(resolved.instance).toBeUndefined();
+    expect(resolved.fullAccess).toBe(false);
+    expect(pillText(resolved)).toBe("gone › x/y › high");
+  });
+});
+
+describe("a chat composer's thinking segment", () => {
+  test("the level picked, else the default, by its label; nothing when none is offered", () => {
+    expect(thinkingSegment([EFFORT], [{ id: "effort", value: "high" }])).toBe(
+      "High",
+    );
+    expect(thinkingSegment([PI_LEVELS], [])).toBe("Pi's default");
+    expect(thinkingSegment([], [])).toBeUndefined();
+  });
+});
+
+describe("full access (D5)", () => {
+  test("Pi is marked; Claude Code and OpenCode are not", () => {
+    expect(isFullAccess(PI)).toBe(true);
+    expect(isFullAccess(ZAI)).toBe(false);
+    expect(isFullAccess({ driver: "opencode" })).toBe(false);
+    expect(isFullAccess(undefined)).toBe(false);
+  });
+});

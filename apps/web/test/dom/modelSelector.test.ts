@@ -104,7 +104,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
     { id: "opus", label: "GLM-5.3" },
   ]);
 
-  const mountOn = (active: typeof stock, namesHarness: boolean) =>
+  const mountOn = (active: typeof stock) =>
     mounted.push(
       mountInto(ModelSelector, {
         instances: [stock, zai],
@@ -115,31 +115,32 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
         selections: [],
         dropped: [],
         harness: active.displayName,
-        namesHarness,
         onPickInstance: () => undefined,
         onPickModel: () => undefined,
         onPickOption: () => undefined,
       }),
     );
 
-  test("the chip names the instance and the model's configured label, so the two never look the same", () => {
-    mountOn(zai, true);
-    mountOn(stock, true);
+  test("the pill names the instance and the model's configured label, so the two never look the same (goal port, H1/H2)", () => {
+    mountOn(zai);
+    mountOn(stock);
     const chips = [...document.querySelectorAll<HTMLElement>("button.chip")];
     expect(
       chips.map((chip) => chip.textContent?.replace(/\s+/g, " ").trim()),
     ).toEqual([
-      "c Claude Code · z.ai GLM-5.3 Flash",
-      "c Claude Code claude-haiku-4-5",
+      "Claude Code · z.ai › GLM-5.3 Flash",
+      "Claude Code › claude-haiku-4-5",
     ]);
   });
 
-  test("a surface that does not name its harness still names the model by its label, never the alias (follow-ups A)", () => {
-    mountOn(zai, false);
+  test("the model is named by its label, never the alias, and a Claude Code pill carries no full-access mark (follow-ups A; D5)", () => {
+    mountOn(zai);
     const chip = document.querySelector<HTMLElement>("button.chip");
-    expect(chip?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "c GLM-5.3 Flash",
+    expect(chip?.querySelector(".model")?.textContent?.trim()).toBe(
+      "GLM-5.3 Flash",
     );
+    expect(chip?.textContent).not.toContain("sonnet");
+    expect(chip?.querySelector(".access")).toBeNull();
   });
 
   test("a row says the provider's name beside the label, and alone where there is no label (follow-ups A)", async () => {
@@ -147,7 +148,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
       { id: "sonnet", label: "GLM-5.3 Flash", reportedAs: "glm-5.3-flash" },
       { id: "opus", reportedAs: "glm-5.3" },
     ]);
-    mountOn(named, true);
+    mountOn(named);
     const chip = document.querySelector<HTMLButtonElement>("button.chip");
     if (chip === null) throw new Error("no chip");
     click(chip);
@@ -159,7 +160,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
   });
 
   test("the picker lists the instance's models by label, with the id a run names", async () => {
-    mountOn(zai, true);
+    mountOn(zai);
     const chip = document.querySelector<HTMLButtonElement>("button.chip");
     if (chip === null) throw new Error("no chip");
     click(chip);
@@ -175,7 +176,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
   });
 
   test("a model with nothing to choose is named by its label in the options column (follow-ups A review, L1)", async () => {
-    mountOn(zai, true);
+    mountOn(zai);
     const chip = document.querySelector<HTMLButtonElement>("button.chip");
     if (chip === null) throw new Error("no chip");
     click(chip);
@@ -244,7 +245,7 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
     );
     expect(rows).toEqual([
       "C Claude Code default 2.1.310",
-      "P Pi · z.ai 1.5.2 See its notice",
+      "P Pi · z.ai 1.5.2 full access See its notice",
     ]);
     expect(
       document

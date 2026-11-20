@@ -686,25 +686,83 @@ describe("projecting the record", () => {
     expect(item.attemptId).toBeNull();
   });
 
-  test("a goal being ended says how, by whom and why", () => {
+  test("a goal paused, resumed, or its target's defaults saved, reads in words", () => {
+    const paused = projectEvent(
+      event({ kind: "goal.paused", subjectId: "goal-7", payload: {} }),
+    );
+    expect(paused.headline).toBe("Goal paused");
+    expect(paused.body).toContain("no new planner rounds or attempts start");
+    const saved = projectEvent(
+      event({
+        kind: "goal.defaults.saved",
+        subjectId: "acme",
+        payload: { version: 3 },
+      }),
+    );
+    expect(saved.headline).toBe("Goal defaults saved");
+    expect(saved.body).toContain("v3");
+  });
+
+  test("a goal being ended says how, by whom and why, in the status's words", () => {
     const withReason = projectEvent(
       event({
         kind: "goal.ended",
-        payload: { status: "met", endedBy: "operator", reason: "Confirmed." },
+        payload: {
+          status: "completed_met",
+          endedBy: "planner",
+          reason: "Shown twice.",
+        },
       }),
     );
     expect(withReason.kind).toBe("goal.ended");
-    expect(withReason.outcome).toBe("met");
+    expect(withReason.outcome).toBe("Completed · Met");
     expect(withReason.body).toBe(
-      "The goal ended as met, ended by operator. Confirmed.",
+      "The goal was recorded as Completed · Met, by the planner. Shown twice.",
     );
-    const bare = projectEvent(
+    const ended = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "ended", endedBy: "operator", reason: "" },
+      }),
+    );
+    // "Ended by operator" says who already, so the sentence does not say it twice.
+    expect(ended.body).toBe("The goal was recorded as Ended by operator.");
+    const notMet = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: {
+          status: "completed_not_met",
+          endedBy: "planner",
+          reason: "",
+        },
+      }),
+    );
+    expect(notMet.body).toBe(
+      "The goal was recorded as Completed · Not met, by the planner.",
+    );
+    // An event written before 0004 still reads in today's words.
+    const legacy = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "met", endedBy: "operator", reason: "" },
+      }),
+    );
+    expect(legacy.body).toBe(
+      "The goal was recorded as Completed · Met, by the operator.",
+    );
+    // An older `abandoned` ending reads as Ended by operator, without naming who twice.
+    const abandoned = projectEvent(
       event({
         kind: "goal.ended",
         payload: { status: "abandoned", endedBy: "operator", reason: "" },
       }),
     );
-    expect(bare.body).toBe("The goal ended as abandoned, ended by operator.");
+    expect(abandoned.body).toBe("The goal was recorded as Ended by operator.");
+    for (const item of [withReason, ended, notMet, legacy, abandoned]) {
+      expect(item.body).not.toMatch(
+        /completed_met|completed_not_met|ended as ended/,
+      );
+    }
   });
 
   test("an intent being abandoned says so, with the reason and no attempt borrowed from its subject", () => {

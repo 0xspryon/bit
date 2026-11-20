@@ -22,7 +22,6 @@ const opening = () =>
   assembleGoalOpeningPrompt({
     goalId: "goal_1",
     targetName: "acme",
-    name: "Rate limits",
     objective: "Determine whether the login limiter can be bypassed.",
     message: TYPED,
   });

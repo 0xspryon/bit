@@ -46,7 +46,7 @@ afterEach(() => {
 const SOL = "openai/gpt-5.6-sol";
 const FIVE = "openai/gpt-5.5";
 const FOOTER =
-  "This session stays on OpenCode — picking another harness opens a new one. Models and reasoning inside it can change at any time, including mid-run.";
+  "This session stays on OpenCode — picking another harness opens a new one. The model and thinking level inside it can change at any time, including mid-run.";
 
 const said = (element: Element | null | undefined): string =>
   (element?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -67,7 +67,7 @@ const typeInto = (box: HTMLTextAreaElement, value: string): void => {
 /** A started session's model chip. */
 const sessionChip = (): HTMLButtonElement => {
   const found = document.querySelector<HTMLButtonElement>(
-    'button[aria-label^="Model: "]',
+    `button[aria-label^="This session's harness, model and thinking"]`,
   );
   if (found === null) throw new Error("no session model chip");
   return found;
@@ -170,7 +170,7 @@ describe("D6: the modal's footer", () => {
   test("over a new session the modal is as it was: picks apply at once, no footer", async () => {
     await openOn([], undefined);
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);
@@ -207,7 +207,8 @@ describe("U3: switching a started session's model", () => {
     await settle();
     // Staged, not sent: the chip behind still says the session's model.
     expect(fake.countOf("switchImporterModel")).toBe(0);
-    expect(said(sessionChip())).toBe(`o OpenCode ${SOL}`);
+    // The pill: instance › model › thinking, the session's own, each by its name.
+    expect(said(sessionChip())).toBe(`OpenCode › ${SOL} › Default`);
 
     // The chip follows the switch's answer, not a later reading of the list.
     const releaseList = fake.hold("importerSessions");
@@ -224,7 +225,7 @@ describe("U3: switching a started session's model", () => {
     ]);
     expect(picker()).toBeNull();
     expect(app.importer.current?.model).toBe(FIVE);
-    expect(said(sessionChip())).toBe(`o OpenCode ${FIVE}`);
+    expect(said(sessionChip())).toBe(`OpenCode › ${FIVE}`);
     // Between turns: the next message runs on it.
     expect(page()).toContain(`Now on ${FIVE}. Your next message runs on it.`);
     releaseList();
@@ -246,7 +247,7 @@ describe("U3: switching a started session's model", () => {
       model: SOL,
       modelOptions: [{ id: "variant", value: "high" }],
     });
-    expect(page()).toContain(`Now on ${SOL} (Reasoning: High).`);
+    expect(page()).toContain(`Now on ${SOL} (Thinking: High).`);
   });
 
   test("mid-turn the confirmation says it applies from the next model call, and the step running finishes on the old model", async () => {
@@ -539,9 +540,9 @@ describe("U3: another harness is a new session", () => {
     expect(app.pickedImportInstanceId).toBe("claude-code");
     expect(app.pickedImportModel).toBe("claude-opus-5");
     const chip = document.querySelector(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
-    expect(said(chip)).toBe("c Claude Code claude-opus-5");
+    expect(said(chip)).toBe("Claude Code › claude-opus-5");
     // The session it came from is untouched, still listed.
     expect(
       app.importer.sessions.find((each) => each.id === "ses_old")?.model,
@@ -553,7 +554,7 @@ describe("U3: another harness is a new session", () => {
     fake.onOpenImporterConversation = (_baseUrl, targetId) =>
       ok(importerTurnAccepted({ targetId, conversation: "opened" }));
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);
@@ -647,7 +648,11 @@ describe("D3: the caption beside the model chip", () => {
       }),
     ]);
     expect(page()).not.toContain("for this session · any of its models");
-    expect(document.querySelector('button[aria-label^="Model: "]')).toBeNull();
+    expect(
+      document.querySelector(
+        `button[aria-label^="This session's harness, model and thinking"]`,
+      ),
+    ).toBeNull();
     expect(document.querySelector(".chip.held")?.tagName).toBe("SPAN");
   });
 
@@ -1151,7 +1156,7 @@ describe("U3 review: D6's frame and D3's caption", () => {
     await openOn();
     await openPicker();
     expect(said(picker()?.querySelector(".header h2"))).toBe(
-      "Harness, model and reasoning",
+      "Harness, model and thinking",
     );
     const close = picker()?.querySelector<HTMLButtonElement>(
       '.header button[aria-label="Close"]',
@@ -1167,13 +1172,13 @@ describe("U3 review: D6's frame and D3's caption", () => {
   test("a new session's modal has the same header", async () => {
     await openOn([], undefined);
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Harness and model"]',
+      'button[aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no new-session chip");
     click(chip);
     await settle();
     expect(said(picker()?.querySelector(".header h2"))).toBe(
-      "Harness, model and reasoning",
+      "Harness, model and thinking",
     );
   });
 

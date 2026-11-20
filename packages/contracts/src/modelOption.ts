@@ -101,7 +101,7 @@ export type ModelOptionChoice = typeof ModelOptionChoice.Type;
  */
 export const ModelOptionDescriptor = Schema.Struct({
   id: Schema.NonEmptyString,
-  /** For the operator's screen: "Reasoning". */
+  /** For the operator's screen: "Thinking" (A6 D6). */
   label: Schema.NonEmptyString,
   /** See this module's header on why a single-member union is still a union. */
   type: Schema.Literal("select"),

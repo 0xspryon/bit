@@ -1,9 +1,18 @@
 <script lang="ts">
   /**
-   * A6's model chip: a letter for the harness and the model in mono, with a caret when it
-   * opens something. Extracted from the importer's picker (A6 chat generalisation, slice 2)
-   * so the same chip heads every Harness · Model · Reasoning selector, in a chat's strip or
-   * outside one (A9 H4f's Suggest-a-worker dialog, H6's chain rows).
+   * The model pill: `Claude Code · z.ai › GLM-5.3 Flash › High` — instance, model and
+   * thinking level in one chip (A6, A7, A9, A10). Every Harness · Model · Thinking selector
+   * is headed by it, in a chat's strip or outside one (H6's chain rows, T1's defaults).
+   *
+   * - **Harness** is the instance's display name (goal port, H1): two Claude Code instances
+   *   are two harnesses, and a driver's short code would make them read the same.
+   * - **Model** is the model's display name — its configured label, else the provider's own
+   *   name, never an alias (`modelDisplayName`, follow-ups A); the id when the caller has no
+   *   name for it. `""` reads "No model".
+   * - **Thinking** is the chosen level's label ("High", "Pi's default"), when the model
+   *   offers one. A model with no such option shows two segments.
+   * - **Full access** marks an instance whose agents have no permission gate (Pi: bash, edit
+   *   and write always run; decision D5 of the goal port).
    *
    * Two kinds: a **button** that opens a picker (`expanded`, `onclick`), and a **held** chip
    * for a model that cannot be changed from here.
@@ -13,34 +22,41 @@
   let {
     harness,
     model,
-    instance,
     modelLabel,
+    thinking,
+    fullAccess = false,
     kind = "button",
     expanded = false,
     switching = false,
+    warning = false,
     label,
     title,
     onclick,
     trigger = $bindable(null),
   }: {
-    /** The harness's display name: its first letter is the glyph. */
+    /** The instance's display name; `""` leaves the segment out. */
     harness: string;
-    /** The model id, as `provider/model`; `""` reads "No model". */
+    /** The model id; `""` reads "No model". */
     model: string;
-    /**
-     * The instance's name, said before the model (harness instances, slice 1): where two
-     * instances share a driver — two Claude Code configurations — the glyph alone would make
-     * them look the same. Absent: the glyph alone, as before.
-     */
-    instance?: string | undefined;
-    /** What the instance's configuration calls {@link model}. Absent: the id. */
+    /** What a screen calls {@link model}. Absent: the id. */
     modelLabel?: string | undefined;
+    /** The thinking level's label, when the model offers one: the third segment. */
+    thinking?: string | undefined;
+    /** The instance runs its agents with no permission gate (D5). */
+    fullAccess?: boolean;
     kind?: "button" | "held";
     /** Whether the picker this chip opens is open. */
     expanded?: boolean;
     /** A switch is with the server: the chip shows the model it is still on, quietly. */
     switching?: boolean;
-    /** The button's accessible name. */
+    /** Marked in warning: H6's "same model as …". The words go beside the chip. */
+    warning?: boolean;
+    /**
+     * What the pill is for: "Harness, model and thinking", "Main agent harness, model and
+     * thinking". The button's accessible name is this, a colon, then the pill's visible
+     * words, so the name a screen reader says includes what a sighted user sees (WCAG
+     * 2.5.3).
+     */
     label?: string | undefined;
     title?: string | undefined;
     onclick?: (() => void) | undefined;
@@ -48,41 +64,58 @@
     trigger?: HTMLButtonElement | null;
   } = $props();
 
-  let letter = $derived((harness.slice(0, 1) || "?").toLowerCase());
+  let modelWords = $derived(model === "" ? "No model" : (modelLabel ?? model));
+  /** The pill's words as a sighted user reads them, separators included. */
+  let visible = $derived(
+    [
+      ...(harness === "" ? [] : [harness]),
+      modelWords,
+      ...(thinking === undefined || thinking === "" ? [] : [thinking]),
+    ].join(" › ") + (fullAccess ? " (full access)" : ""),
+  );
 </script>
+
+{#snippet segments()}
+  {#if harness !== ""}
+    <span class="harness">{harness}</span>
+    <span class="sep" aria-hidden="true">›</span>
+  {/if}
+  <span class="model">{modelWords}</span>
+  {#if thinking !== undefined && thinking !== ""}
+    <span class="sep" aria-hidden="true">›</span>
+    <span class="thinking">{thinking}</span>
+  {/if}
+  {#if fullAccess}
+    <span
+      class="access"
+      title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
+      >full access</span
+    >
+  {/if}
+{/snippet}
 
 {#if kind === "button"}
   <button
-    class={["chip", switching && "switching"]}
+    class={["chip", switching && "switching", warning && "warning"]}
     type="button"
     aria-haspopup="dialog"
     aria-expanded={expanded}
-    aria-label={label}
+    aria-label={label === undefined ? undefined : `${label}: ${visible}`}
     {title}
     bind:this={trigger}
     {onclick}
   >
-    <span class="glyph" aria-hidden="true">{letter}</span>
-    {#if instance !== undefined}
-      <span class="instance">{instance}</span>
-    {/if}
-    <span class="model"
-      >{model === "" ? "No model" : (modelLabel ?? model)}</span
-    >
+    {@render segments()}
     <IconAngleDown class="caret" width="11" height="11" />
   </button>
 {:else}
-  <span class={["chip", "held"]} {title}>
-    <span class="glyph" aria-hidden="true">{letter}</span>
-    {#if instance !== undefined}
-      <span class="instance">{instance}</span>
-    {/if}
-    <span class="model">{modelLabel ?? model}</span>
+  <span class={["chip", "held", warning && "warning"]} {title}>
+    {@render segments()}
   </span>
 {/if}
 
 <style>
-  /* A6's chip: 28px, a hairline border, a letter for the harness and the model in mono. */
+  /* A6's pill: 28px, a hairline border, harness › model › thinking. */
   .chip {
     display: inline-flex;
     /*
@@ -92,8 +125,8 @@
     flex: 0 1 auto;
     min-width: 0;
     align-items: center;
-    gap: 8px;
-    max-width: 280px;
+    gap: 6px;
+    max-width: 360px;
     height: 28px;
     padding: 0 9px;
     box-sizing: border-box;
@@ -122,33 +155,46 @@
     color: var(--text-muted);
     cursor: progress;
   }
-  .glyph {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    width: 15px;
-    height: 15px;
-    border-radius: 4px;
-    background: var(--bg-layer-03);
-    color: var(--text-base);
-    font: 500 9px/15px var(--font-mono);
+  /* H6: two chain agents on one model are both marked. */
+  .chip.warning {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
   }
-  /* The instance's name, in the sans face, before the model; at most half the chip. */
-  .instance {
-    flex: none;
-    max-width: 50%;
+  /* The instance's name, in the sans face; at most ~half the chip. */
+  .harness {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
     overflow: hidden;
     color: var(--text-muted);
     font-family: var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .sep {
+    flex: none;
+    color: var(--icon-muted);
+  }
   .model {
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .thinking {
+    flex: none;
+    color: var(--text-muted);
+  }
+  /* D5: Pi has no permission gate. Small, and in warning colours, never hidden. */
+  .access {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: var(--radius-sm);
+    background: var(--state-bg-warning);
+    color: var(--text-base);
+    font: 500 10px/16px var(--font-sans);
+    white-space: nowrap;
   }
   .chip :global(.caret) {
     flex: none;

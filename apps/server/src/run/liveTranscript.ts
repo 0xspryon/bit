@@ -256,6 +256,25 @@ const intentPhrase = (event: RecordedEvent): string => {
  * because the record channel's sequence is a contiguous claim and a silently dropped item
  * would leave a gap a client would be right to read as a loss.
  */
+/**
+ * A goal ending's status as an operator reads it (A8), and the two older spellings rows
+ * written before migration `0004` still carry in their event payloads.
+ */
+const GOAL_ENDING_WORDS: Readonly<Record<string, string>> = {
+  completed_met: "Completed · Met",
+  completed_not_met: "Completed · Not met",
+  ended: "Ended by operator",
+  met: "Completed · Met",
+  abandoned: "Ended by operator",
+};
+
+/** Who recorded an ending, in words. */
+const ENDER_WORDS: Readonly<Record<string, string>> = {
+  operator: "the operator",
+  planner: "the planner",
+  goal_agent: "the goal agent",
+};
+
 export const projectEvent = (event: RecordedEvent): LiveItem => {
   const base = {
     _tag: "item" as const,
@@ -451,10 +470,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         ...base,
         kind: "goal.added",
         headline: "Goal added",
-        // The objective rather than the label: the label is a handle for a list row, and
-        // a transcript is read for what was being attempted. An unnamed goal is the
-        // ordinary case, so the name is not worth a sentence of its own here.
-        body: text(event.payload, "description"),
+        // The goal's title, which is the goal. Events written before `0004` carry the
+        // objective as `description`, so that is read when there is no title.
+        body:
+          text(event.payload, "title") || text(event.payload, "description"),
         outcome: null,
       };
     case "goal.ended": {
@@ -465,16 +484,21 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       // person ending a goal and the planner concluding it are different facts. The
       // reason follows when there is one, and an ending with none says nothing rather
       // than a placeholder.
+      const words = GOAL_ENDING_WORDS[status] ?? status;
+      const by = ENDER_WORDS[endedBy] ?? endedBy;
+      // "Ended by operator" already says who; anything else names who recorded it.
       const sentence =
-        endedBy === ""
-          ? `The goal ended as ${status}.`
-          : `The goal ended as ${status}, ended by ${endedBy}.`;
+        endedBy === "" ||
+        (words === GOAL_ENDING_WORDS["ended"] && endedBy === "operator")
+          ? `The goal was recorded as ${words}.`
+          : `The goal was recorded as ${words}, by ${by}.`;
       return {
         ...base,
         kind: "goal.ended",
         headline: "Goal ended",
         body: reason === "" ? sentence : `${sentence} ${reason}`,
-        outcome: status === "" ? null : status,
+        // The chip beside it shows this, so it is the status's words, not its id.
+        outcome: status === "" ? null : words,
       };
     }
     case "intent.abandoned": {
@@ -570,6 +594,29 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    // A goal paused or resumed, and a save of the target's goal defaults (goal-loop slice
+    // 2): records an operator reads, with no item kind of their own, so `record.other`
+    // with words rather than the raw kind.
+    case "goal.paused":
+    case "goal.resumed":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: event.kind === "goal.paused" ? "Goal paused" : "Goal resumed",
+        body:
+          event.kind === "goal.paused"
+            ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
+            : "The goal was resumed: planner rounds and attempts may start again.",
+        outcome: null,
+      };
+    case "goal.defaults.saved":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "Goal defaults saved",
+        body: `The target's goal defaults were saved as v${String(count(event.payload, "version"))}. Goals that already exist keep their own settings.`,
+        outcome: null,
+      };
     default:
       return {
         ...base,

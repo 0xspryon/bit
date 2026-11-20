@@ -24,8 +24,14 @@
  * implementation of them here would be a thing to keep in sync that nobody runs.
  */
 import {
+  CHALLENGER_DEFINITION_ID,
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+  type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
+  builtInGoalSettings,
   claudeCodeToolName,
   openCodeToolName,
 } from "@bit/contracts";
@@ -36,6 +42,8 @@ import type {
   AttemptTranscript,
   FolderListing,
   GoalBriefingView,
+  GoalDefaultsView,
+  GoalSettingsView,
   GoalView,
   IntentView,
   HarnessInstanceView,
@@ -428,14 +436,76 @@ export const targetView = (
 export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   goalId: "goal_1",
   targetId: "acme-corp",
-  name: "",
-  description: "Find out whether the login limiter can be bypassed.",
-  status: "active",
+  title: "Find out whether the login limiter can be bypassed.",
+  status: "running",
   createdAt: AT,
   endedAt: null,
   endedBy: null,
   endReason: null,
   counts: { intents: 0, attempts: 0, observations: 0 },
+  intentStatus: { proposed: 0, open: 0, claimed: 0, answered: 0, abandoned: 0 },
+  pinned: false,
+  attention: { needed: false, reasons: [] },
+  updatedAt: AT,
+  ...over,
+});
+
+/** The agent definitions the server lists: its four built-ins. */
+export const chainDefinitions = (): AgentDefinitionView[] => [
+  {
+    id: CHALLENGER_DEFINITION_ID,
+    role: "challenger",
+    description:
+      "Reads every earlier stage's drafts and drafts what they missed.",
+    builtIn: true,
+  },
+  {
+    id: MAIN_AGENT_DEFINITION_ID,
+    role: "main",
+    description: "Closes the round and promotes its intents.",
+    builtIn: true,
+  },
+  {
+    id: WORKER_DEFINITION_ID,
+    role: "worker",
+    description: "Runs one intent against the target.",
+    builtIn: true,
+  },
+  {
+    id: GOAL_AGENT_DEFINITION_ID,
+    role: "goal",
+    description: "Talks with you about the goal.",
+    builtIn: true,
+  },
+];
+
+/** A target's goal defaults as the server answers them; built-in, never saved, by default. */
+export const goalDefaultsView = (
+  over: Partial<GoalDefaultsView> = {},
+): GoalDefaultsView => ({
+  targetId: "acme-corp",
+  settings: builtInGoalSettings(),
+  version: 0,
+  updatedAt: null,
+  updatedBy: null,
+  builtIn: builtInGoalSettings(),
+  definitions: chainDefinitions(),
+  warnings: [],
+  ...over,
+});
+
+/** One goal's settings as the server answers them; copied from the built-in record by default. */
+export const goalSettingsView = (
+  over: Partial<GoalSettingsView> = {},
+): GoalSettingsView => ({
+  goalId: "goal_1",
+  settings: builtInGoalSettings(),
+  version: 1,
+  origin: "built_in",
+  changedSince: [],
+  defaultsVersion: 0,
+  definitions: chainDefinitions(),
+  warnings: [],
   ...over,
 });
 
@@ -676,7 +746,7 @@ export const harnessInstance = (
       optionDescriptors: [
         {
           id: "effort",
-          label: "Reasoning",
+          label: "Thinking",
           type: "select" as const,
           options: [
             { id: "default", label: "Default", isDefault: true },
@@ -1114,8 +1184,7 @@ export class FakeServer implements ServerClient {
     ok(
       goalView({
         targetId,
-        name: draft.name ?? "",
-        description: draft.description,
+        title: draft.title,
       }),
     );
 
@@ -1240,6 +1309,89 @@ export class FakeServer implements ServerClient {
         endReason: draft.reason,
       }),
     );
+
+  onGoalDefaults: (
+    ...args: Parameters<ServerClient["goalDefaults"]>
+  ) => Answer<"goalDefaults"> = (_baseUrl, targetId) =>
+    ok(goalDefaultsView({ targetId }));
+
+  onSaveGoalDefaults: (
+    ...args: Parameters<ServerClient["saveGoalDefaults"]>
+  ) => Answer<"saveGoalDefaults"> = (_baseUrl, targetId, draft) =>
+    ok(
+      goalDefaultsView({
+        targetId,
+        settings: draft.settings,
+        version: draft.version + 1,
+        updatedAt: AT + 1,
+        updatedBy: "operator",
+      }),
+    );
+
+  onGoalSettings: (
+    ...args: Parameters<ServerClient["goalSettings"]>
+  ) => Answer<"goalSettings"> = (_baseUrl, _targetId, goalId) =>
+    ok(goalSettingsView({ goalId }));
+
+  onSaveGoalSettings: (
+    ...args: Parameters<ServerClient["saveGoalSettings"]>
+  ) => Answer<"saveGoalSettings"> = (_baseUrl, _targetId, goalId, draft) =>
+    ok(
+      goalSettingsView({
+        goalId,
+        settings: draft.settings,
+        version: draft.version + 1,
+        changedSince: ["planner_chain"],
+      }),
+    );
+
+  onResetGoalSettings: (
+    ...args: Parameters<ServerClient["resetGoalSettings"]>
+  ) => Answer<"resetGoalSettings"> = (_baseUrl, _targetId, goalId, draft) =>
+    ok(goalSettingsView({ goalId, version: draft.version + 1 }));
+
+  onSaveGoalSettingsAsDefaults: (
+    ...args: Parameters<ServerClient["saveGoalSettingsAsDefaults"]>
+  ) => Answer<"saveGoalSettingsAsDefaults"> = (
+    _baseUrl,
+    targetId,
+    goalId,
+    draft,
+  ) =>
+    ok({
+      goal: goalSettingsView({
+        goalId,
+        version: draft.goalVersion + 1,
+        origin: { defaultsVersion: draft.defaultsVersion + 1, copiedAt: AT },
+        defaultsVersion: draft.defaultsVersion + 1,
+      }),
+      defaults: goalDefaultsView({
+        targetId,
+        version: draft.defaultsVersion + 1,
+        updatedAt: AT,
+        updatedBy: "operator",
+      }),
+    });
+
+  onPinGoal: (
+    ...args: Parameters<ServerClient["pinGoal"]>
+  ) => Answer<"pinGoal"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(goalView({ targetId, goalId, pinned: draft.pinned }));
+
+  onPauseGoal: (
+    ...args: Parameters<ServerClient["pauseGoal"]>
+  ) => Answer<"pauseGoal"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(
+      goalView({
+        targetId,
+        goalId,
+        status: draft.paused ? "paused" : "running",
+      }),
+    );
+
+  /** The server's briefing ceiling: the env catalogue's default. */
+  onBriefingCeiling: (baseUrl: string) => Answer<"briefingCeiling"> = () =>
+    ok({ maxChars: 320_000 });
 
   onHarnesses: (baseUrl: string) => Answer<"harnesses"> = () => ok([]);
 
@@ -1537,6 +1689,47 @@ export class FakeServer implements ServerClient {
 
   endGoal = (...args: Parameters<ServerClient["endGoal"]>) =>
     this.record("endGoal", args, () => this.onEndGoal(...args));
+
+  goalDefaults = (...args: Parameters<ServerClient["goalDefaults"]>) =>
+    this.record("goalDefaults", args, () => this.onGoalDefaults(...args));
+
+  saveGoalDefaults = (...args: Parameters<ServerClient["saveGoalDefaults"]>) =>
+    this.record("saveGoalDefaults", args, () =>
+      this.onSaveGoalDefaults(...args),
+    );
+
+  goalSettings = (...args: Parameters<ServerClient["goalSettings"]>) =>
+    this.record("goalSettings", args, () => this.onGoalSettings(...args));
+
+  saveGoalSettings = (...args: Parameters<ServerClient["saveGoalSettings"]>) =>
+    this.record("saveGoalSettings", args, () =>
+      this.onSaveGoalSettings(...args),
+    );
+
+  resetGoalSettings = (
+    ...args: Parameters<ServerClient["resetGoalSettings"]>
+  ) =>
+    this.record("resetGoalSettings", args, () =>
+      this.onResetGoalSettings(...args),
+    );
+
+  saveGoalSettingsAsDefaults = (
+    ...args: Parameters<ServerClient["saveGoalSettingsAsDefaults"]>
+  ) =>
+    this.record("saveGoalSettingsAsDefaults", args, () =>
+      this.onSaveGoalSettingsAsDefaults(...args),
+    );
+
+  pinGoal = (...args: Parameters<ServerClient["pinGoal"]>) =>
+    this.record("pinGoal", args, () => this.onPinGoal(...args));
+
+  pauseGoal = (...args: Parameters<ServerClient["pauseGoal"]>) =>
+    this.record("pauseGoal", args, () => this.onPauseGoal(...args));
+
+  briefingCeiling = (baseUrl: string) =>
+    this.record("briefingCeiling", [baseUrl], () =>
+      this.onBriefingCeiling(baseUrl),
+    );
 
   intents = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("intents", [baseUrl, targetId, goalId], () =>

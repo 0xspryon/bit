@@ -397,7 +397,9 @@ describe("D3: streaming", () => {
     expect(text()).not.toContain("pinned while the session is running");
     expect(text()).toContain("OpenCode for this session · any of its models");
     expect(
-      document.querySelector('button[aria-label^="Model: "]'),
+      document.querySelector(
+        `button[aria-label^="This session's harness, model and thinking"]`,
+      ),
     ).not.toBeNull();
   });
 
@@ -564,7 +566,7 @@ describe("the page layout", () => {
 describe("D6: the model chip is the picker the operator already has", () => {
   const chip = (): HTMLButtonElement => {
     const found = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (found === null) throw new Error("no model chip");
     return found;
@@ -616,7 +618,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
     const dialog = document.querySelector('[role="dialog"]');
     // D6's third column: the descriptor's label and its harness id, every choice, the
     // default marked, and the sentence about what is sent.
-    expect(dialog?.textContent).toContain("Reasoning");
+    expect(dialog?.textContent).toContain("Thinking");
     expect(dialog?.textContent).toContain("variant");
     const rows = [
       ...(dialog?.querySelectorAll<HTMLButtonElement>(".option-row") ?? []),
@@ -654,12 +656,17 @@ describe("D6: the model chip is the picker the operator already has", () => {
 
     // Not the new session's picker: that one chooses a harness too.
     expect(
-      document.querySelector('button[aria-label^="Harness and model"]'),
+      document.querySelector(
+        'button[aria-label^="Harness, model and thinking"]',
+      ),
     ).toBeNull();
-    const chip = document.querySelector('button[aria-label^="Model: "]');
+    const chip = document.querySelector(
+      `button[aria-label^="This session's harness, model and thinking"]`,
+    );
     expect(chip?.textContent).toContain("openai/gpt-5.6-sol");
+    // The name holds the pill's visible words (WCAG 2.5.3: label in name).
     expect(chip?.getAttribute("aria-label")).toBe(
-      "Model: OpenCode, openai/gpt-5.6-sol. Change this session's model",
+      "This session's harness, model and thinking: OpenCode › openai/gpt-5.6-sol › Default",
     );
     // D3's caption beside it.
     expect(text()).toContain("OpenCode for this session · any of its models");
@@ -669,7 +676,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
 describe("S5: the model picker is a modal", () => {
   const chip = (): HTMLButtonElement => {
     const found = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (found === null) throw new Error("no model chip");
     return found;
@@ -780,7 +787,7 @@ describe("S5: the model picker is a modal", () => {
 describe("S5: the picker is not part of the composer it opens from", () => {
   const chip = (): HTMLButtonElement => {
     const found = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (found === null) throw new Error("no model chip");
     return found;
@@ -834,7 +841,9 @@ describe("S5: the picker is not part of the composer it opens from", () => {
     await settle();
     expect(headings()).toHaveLength(1);
     expect(
-      document.querySelector('button[aria-label^="Model: "]'),
+      document.querySelector(
+        `button[aria-label^="This session's harness, model and thinking"]`,
+      ),
     ).not.toBeNull();
     expect(dialog()).toBeNull();
     expect(app.importPickerOpen).toBe(false);

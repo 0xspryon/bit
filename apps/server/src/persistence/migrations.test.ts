@@ -43,7 +43,10 @@ import { SqlClient } from "effect/sql";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
+import { builtInGoalSettings } from "@bit/contracts";
+
 import {
+  BUILT_IN_GOAL_SETTINGS_0005,
   MIGRATIONS,
   migrate,
   migrationLoader,
@@ -324,6 +327,7 @@ describe("a fresh database", () => {
       "command_receipts",
       "effect_sql_migrations",
       "events",
+      "goal_defaults",
       "goal_sessions",
       "goals",
       "host_scope_labels",
@@ -363,6 +367,207 @@ describe("a fresh database", () => {
   });
 });
 
+describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () => {
+  /**
+   * The chain as it stood before `0005`: a main database, its `0004_import_session_process_gone`
+   * included, which is what an operator's existing main data folder holds.
+   */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0005"),
+    ),
+  );
+
+  test("the chain before it ends at main's 0004, and it is the next entry", () => {
+    const ids = Object.keys(MIGRATIONS);
+    expect(ids.indexOf("0005_goal_loop_goals")).toBe(
+      ids.indexOf("0004_import_session_process_gone") + 1,
+    );
+  });
+
+  test("its snapshot of the built-in settings is today's built-in record", () => {
+    // The migration carries its own copy on purpose (it must write the same bytes forever);
+    // the two have to agree on the day it is written, which is the only day they must.
+    expect(JSON.parse(BUILT_IN_GOAL_SETTINGS_0005)).toEqual(
+      builtInGoalSettings(),
+    );
+  });
+
+  /** A database on the chain before `0005`, holding goals in each of the old statuses. */
+  const seededBefore = async () => {
+    const path = newDatabasePath();
+    const seeded = await runChain(path, before);
+    expect(seeded._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+          VALUES ('g-old', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, name, description, created_at,
+            status, ended_at, ended_by, end_reason)
+          VALUES ('g-met', 't', 'Coupons', 'Check that coupons are single use.', 2,
+            'met', 5, 'planner', 'Shown twice.')`;
+        yield* sql`INSERT INTO goals (id, target_id, name, description, created_at,
+            status, ended_at, ended_by, end_reason)
+          VALUES ('g-gone', 't', 'Webhooks', 'Deliveries reach registered URLs only.', 3,
+            'abandoned', 6, 'goal_agent', '')`;
+        // Rows in tables that reference `goals`, so the column swap is shown to keep them.
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-met', 't', 'Does a second checkout reuse it?', 4)`;
+        yield* sql`INSERT INTO goal_sessions (goal_id, target_id, harness_session_id, opened_at)
+          VALUES ('g-gone', 't', 'ses_1', 4)`;
+      }),
+    );
+    return path;
+  };
+
+  test("old statuses map onto the new ones, who ended a goal and why are kept, and the name joins the title", async () => {
+    const path = await seededBefore();
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const applied = yield* migrate;
+        const goals = yield* sql<{
+          id: string;
+          title: string;
+          status: string;
+          ended_by: string | null;
+          end_reason: string | null;
+        }>`SELECT id, title, status, ended_by, end_reason FROM goals ORDER BY id`;
+        const orphans = yield* sql.unsafe<Record<string, unknown>>(
+          "PRAGMA foreign_key_check",
+        );
+        const columns = yield* sql.unsafe<{ name: string }>(
+          "PRAGMA table_info(goals)",
+        );
+        return {
+          applied,
+          goals,
+          orphans,
+          columns: columns.map((column) => column.name),
+        };
+      }),
+    );
+    // Only this entry: main's own 0004 was already applied, and is not re-run.
+    expect(read.applied).toEqual([[5, "goal_loop_goals"]]);
+    expect(read.goals).toEqual([
+      {
+        id: "g-gone",
+        title: "Webhooks — Deliveries reach registered URLs only.",
+        status: "ended",
+        ended_by: "goal_agent",
+        end_reason: "",
+      },
+      {
+        // The name is already in the description, so it is not repeated.
+        id: "g-met",
+        title: "Check that coupons are single use.",
+        status: "completed_met",
+        ended_by: "planner",
+        end_reason: "Shown twice.",
+      },
+      {
+        id: "g-old",
+        title: "A coupon applies twice to one order",
+        status: "running",
+        ended_by: null,
+        end_reason: null,
+      },
+    ]);
+    expect(read.orphans).toEqual([]);
+    expect(read.columns).not.toContain("name");
+    expect(read.columns).not.toContain("description");
+  });
+
+  test("a goal that predates it reads as the built-in settings, built_in, version 1, unpinned", async () => {
+    const path = await seededBefore();
+    const row = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const rows = yield* sql<{
+          settings: string;
+          settings_origin: string;
+          settings_baseline: string;
+          settings_version: number;
+          pinned: number;
+          status_changed_at: number | null;
+        }>`SELECT settings, settings_origin, settings_baseline, settings_version, pinned,
+                  status_changed_at
+             FROM goals WHERE id = 'g-old'`;
+        const defaults = yield* sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_defaults`;
+        return { goal: rows[0], defaults: defaults[0]?.n };
+      }),
+    );
+
+    expect(JSON.parse(row.goal?.settings ?? "")).toEqual(builtInGoalSettings());
+    expect(JSON.parse(row.goal?.settings_baseline ?? "")).toEqual(
+      builtInGoalSettings(),
+    );
+    expect(row.goal?.settings_origin).toBe('"built_in"');
+    expect(row.goal?.settings_version).toBe(1);
+    expect(row.goal?.pinned).toBe(0);
+    expect(row.goal?.status_changed_at).toBeNull();
+    // No target saved defaults before there were any: the table starts empty.
+    expect(row.defaults).toBe(0);
+  });
+
+  test("an old status it does not know fails the migration and leaves the file as it was", async () => {
+    const path = await seededBefore();
+    await withSql(
+      path,
+      (sql) => sql`UPDATE goals SET status = 'finished' WHERE id = 'g-old'`,
+    );
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const result = yield* Effect.result(migrate);
+        const status = yield* sql<{
+          status: string;
+        }>`SELECT status FROM goals WHERE id = 'g-met'`;
+        return { result: result._tag, status: status[0]?.status };
+      }),
+    );
+    expect(outcome).toEqual({ result: "Failure", status: "met" });
+  });
+
+  test("the new status column has a check and defaults to running", async () => {
+    const path = newDatabasePath();
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'A goal', 1)`;
+        const status = yield* sql<{
+          status: string;
+        }>`SELECT status FROM goals WHERE id = 'g'`;
+        const refused = yield* Effect.result(
+          sql`UPDATE goals SET status = 'active' WHERE id = 'g'`,
+        );
+        return { status: status[0]?.status, refused: refused._tag };
+      }),
+    );
+    expect(outcome).toEqual({ status: "running", refused: "Failure" });
+  });
+
+  test("goal_defaults refuses a version below 1 and a blank editor", async () => {
+    const path = newDatabasePath();
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const zero = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 0, 1, 'operator')`,
+        );
+        const blank = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 1, 1, '')`,
+        );
+        return { zero: zero._tag, blank: blank._tag };
+      }),
+    );
+    expect(outcome).toEqual({ zero: "Failure", blank: "Failure" });
+  });
+});
+
 describe("a database that is already current", () => {
   test("re-running either chain applies nothing", async () => {
     const hunt = newDatabasePath();
@@ -392,18 +597,18 @@ describe("a database that is already current", () => {
     await withSql(path, (sql) =>
       Effect.gen(function* () {
         yield* migrate;
-        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
           VALUES ('g', 't', 'the goal', 1)`;
       }),
     );
     const goals = await withSql(path, (sql) =>
       Effect.flatMap(
         migrate,
-        () => sql<{ description: string }>`SELECT description FROM goals`,
+        () => sql<{ title: string }>`SELECT title FROM goals`,
       ),
     );
 
-    expect(goals.map((row) => row.description)).toEqual(["the goal"]);
+    expect(goals.map((row) => row.title)).toEqual(["the goal"]);
   });
 });
 
@@ -418,7 +623,7 @@ describe("what the schema refuses", () => {
   /** A goal, an intent and a running attempt, which most inserts below hang off. */
   const seedGraph = (sql: SqlClient.SqlClient) =>
     Effect.gen(function* () {
-      yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+      yield* sql`INSERT INTO goals (id, target_id, title, created_at)
         VALUES ('g', 't', 'g', 1)`;
       yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
         VALUES ('i', 'g', 't', 'q', 1)`;
@@ -830,7 +1035,8 @@ describe("what the schema refuses", () => {
         };
       }),
     );
-    expect(outcome.applied).toEqual([[4, "import_session_process_gone"]]);
+    // Every entry above 0003 ran; the one under test is the first of them.
+    expect(outcome.applied[0]).toEqual([4, "import_session_process_gone"]);
     expect(outcome.now).toEqual(outcome.was);
     expect(outcome.was.length).toBe(2);
     expect(outcome.left).not.toContain("import_sessions_0003");
@@ -904,7 +1110,7 @@ describe("a failing migration", () => {
   /** A goal and one observation, so a rollback has rows it could have destroyed. */
   const seedRows = (sql: SqlClient.SqlClient) =>
     Effect.gen(function* () {
-      yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+      yield* sql`INSERT INTO goals (id, target_id, title, created_at)
         VALUES ('g', 't', 'the goal', 1)`;
       yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
         VALUES ('i', 'g', 't', 'q', 1)`;
