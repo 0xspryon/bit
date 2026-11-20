@@ -3116,6 +3116,31 @@ describe('several goal-agent sessions and a critical answer\'s "told", on the re
         expect(userTexts?.some((text) => text.includes("first session"))).toBe(
           false,
         );
+        // Replayed from Pi's own session file, the answer is bit's line, never "You".
+        const view = await first.runtime.runPromise(
+          Effect.flatMap(GoalConversations, (conversations) =>
+            conversations.replay({
+              targetId: TARGET,
+              goalId: GOAL,
+              goalSessionId: two.goalSessionId,
+            }),
+          ),
+        );
+        const rows = view.items.map(
+          (item) => `${item.kind}|${item.headline}|${item.body}`,
+        );
+        expect(rows.filter((row) => row.startsWith("turn.operator"))).toEqual([
+          "turn.operator|You|second session",
+        ]);
+        expect(
+          rows.some(
+            (row) =>
+              row.startsWith("turn.other|bit|bit told the goal agent") &&
+              row.includes("They approved it once"),
+          ),
+        ).toBe(true);
+        for (const item of view.items)
+          expect(item.body).not.toContain("bit_message");
         await first.runtime.dispose();
       } finally {
         await Effect.runPromise(Scope.close(harnessScope, Exit.void));
