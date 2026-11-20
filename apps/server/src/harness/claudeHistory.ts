@@ -43,6 +43,7 @@ import { Effect, Schema } from "effect";
 
 import { agentEnvironment } from "./agentEnvironment";
 import type { ClaudeCodeSdk } from "./claudeCodeClient";
+import { transcriptDirectory } from "./claudeTranscriptFile";
 
 /** What one read asks. */
 export type HistoryRequest =
@@ -328,6 +329,10 @@ export const workerHistorySdk = (
     decodeValue(request, decode, await runWorker(request, options, signal));
   return {
     query: base.query,
+    // A file read, in this process: the instance's folder is known here, so no child is
+    // needed to find its transcript (`claudeTranscriptFile.ts`).
+    sessionDirectory: (sessionId) =>
+      Promise.resolve(transcriptDirectory(options.configDir, sessionId)),
     sessionInfo: (sessionId, { dir, signal }) =>
       read(
         { op: "sessionInfo", sessionId, ...(dir === undefined ? {} : { dir }) },

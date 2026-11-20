@@ -209,6 +209,8 @@ const KEPT_READS: Readonly<Record<string, string>> = {
     "harness/piBitTools.extension.ts only: runs inside Pi, and reads the MCP endpoint piClient.ts handed that Pi",
   BIT_MCP_TOKEN_FD:
     "harness/piBitTools.extension.ts only: runs inside Pi, and reads which fd piClient.ts put the session's bearer on",
+  CLAUDE_CONFIG_DIR:
+    "harness/claudeTranscriptFile.ts only: where the stock Claude Code instance's CLI and the SDK's in-process readers keep transcripts, read by the SDK's own rule (the server's own value, else ~/.claude)",
   BIT_QUESTION_KEY:
     "harness/piBitTools.extension.ts only: runs inside Pi, and reads the question dialog key piClient.ts handed that Pi",
 };

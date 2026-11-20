@@ -206,6 +206,10 @@ import {
 } from "./ownedProcesses";
 import { workerHistorySdk } from "./claudeHistory";
 import {
+  defaultClaudeConfigDir,
+  transcriptDirectory,
+} from "./claudeTranscriptFile";
+import {
   CLAUDE_CODE_DRIVER,
   defaultInstanceIdForDriver,
   type HarnessInstance,
@@ -515,6 +519,13 @@ export interface ClaudeCodeSdk {
     sessionId: string,
     options: HistoryReadOptions,
   ) => Promise<readonly string[]>;
+  /**
+   * The directory a session ran in, from its transcript file, for one the SDK reports no
+   * info for (`claudeTranscriptFile.ts`). Absent (a test's own SDK): never asked.
+   */
+  readonly sessionDirectory?: (
+    sessionId: string,
+  ) => Promise<string | undefined>;
 }
 
 /** The real SDK. The default, and the only thing the server passes. */
@@ -532,6 +543,8 @@ export const liveClaudeCodeSdk: ClaudeCodeSdk = {
     ),
   listSubagents: (sessionId, { dir }) =>
     sdkListSubagents(sessionId, dir === undefined ? {} : { dir }),
+  sessionDirectory: (sessionId) =>
+    Promise.resolve(transcriptDirectory(defaultClaudeConfigDir(), sessionId)),
 };
 
 /** The main thread's block being streamed. See {@link SessionRecord.streamed}. */
@@ -5268,6 +5281,43 @@ export const claudeCodeHarness = (
                 ),
             });
             if (info === undefined) {
+              /*
+               * No info is not always no transcript (goal port P2, measured live): the SDK
+               * reports nothing for a session with no title and no prompt it would show,
+               * and bit's tagged prompts are not shown (`claudeTranscriptFile.ts`). A
+               * transcript that is there, names the directory it ran in and holds a user
+               * entry is a conversation to carry on.
+               */
+              const directory =
+                sdk.sessionDirectory === undefined
+                  ? undefined
+                  : yield* Effect.tryPromise({
+                      try: () =>
+                        sdk.sessionDirectory?.(sessionId) ??
+                        Promise.resolve(undefined),
+                      catch: (cause) =>
+                        transport(
+                          "session.get",
+                          `could not read session ${sessionId}'s transcript file: ${String(cause)}`,
+                        ),
+                    });
+              const stored =
+                directory !== undefined &&
+                (yield* Effect.tryPromise({
+                  try: () => sdk.sessionMessages(sessionId, {}),
+                  catch: (cause) =>
+                    transport(
+                      "message.list",
+                      `could not read session ${sessionId}'s transcript: ${String(cause)}`,
+                    ),
+                })).some((entry) => entry.type === "user");
+              if (stored) {
+                return {
+                  _tag: "resumable",
+                  directory,
+                  detail: `Claude Code still holds session ${sessionId}'s transcript on disk, so the conversation can be carried on`,
+                };
+              }
               return {
                 _tag: "unresumable",
                 detail: `the Claude Code session store holds no transcript for session ${sessionId}; the CLI deletes them on its own retention schedule, so this is the ordinary answer for a conversation left for a while`,

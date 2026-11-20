@@ -741,32 +741,43 @@ describe("an instance's session whose prompts are all bit's tagged messages (goa
         "user",
         '<bit_message kind="importer.resume">\nthe server restarted\n</bit_message>',
       ),
-      // The CLI's own tail entry, as it writes one after each prompt: what makes the SDK
-      // report the session at all (`summary` falls back to it) while `firstPrompt` stays
-      // absent.
+      // The CLI's own tail entry, as CLI 2.1.310 writes it after a tagged prompt: with no
+      // `lastPrompt` text (measured live, goal port P2). With no title either, the SDK has
+      // nothing to call the session and reports no info at all.
       JSON.stringify({
         type: "last-prompt",
-        lastPrompt: '<bit_message kind="importer.resume">',
         leafUuid: "00000000-0000-4000-9000-0000000000b3",
         sessionId: SESSION,
       }),
     ].join("\n") + "\n",
   );
 
-  test("the SDK itself reads no first prompt in it, through the instance's worker", async () => {
-    const info = await workerHistorySdk(liveClaudeCodeSdk, {
-      configDir,
-    }).sessionInfo(SESSION, {});
-    expect(info).toBeDefined();
-    expect(info?.firstPrompt).toBeUndefined();
+  test("the SDK itself reports no info for it, through the instance's worker", async () => {
+    const sdk = workerHistorySdk(liveClaudeCodeSdk, { configDir });
+    expect(await sdk.sessionInfo(SESSION, {})).toBeUndefined();
+    // The transcript is there, and its user entries with it.
+    expect(
+      (await sdk.sessionMessages(SESSION, {})).filter(
+        (entry) => entry.type === "user",
+      ),
+    ).toHaveLength(2);
   });
 
   test("and the instance still calls it resumable, in the folder it ran in", async () => {
-    try {
+    {
       const answer = await withHarness({ ...ZAI, configDir }, (harness) =>
         harness.sessionContinuation(SESSION),
       );
       expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+    }
+  });
+
+  test("a session the folder holds no transcript for is still unresumable", async () => {
+    try {
+      const answer = await withHarness({ ...ZAI, configDir }, (harness) =>
+        harness.sessionContinuation("00000000-0000-4000-8000-0000000000b4"),
+      );
+      expect(answer._tag).toBe("unresumable");
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
