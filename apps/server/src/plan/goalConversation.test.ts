@@ -23,17 +23,28 @@
  * because what a model says is not what this file is about and a real one needs a login.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
+  Context,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Layer,
   ManagedRuntime,
   Redacted,
+  Scope,
   Stream,
 } from "effect";
 
@@ -45,7 +56,15 @@ import {
   type McpRegistration,
   type SessionContinuation,
 } from "../harness/agentHarness";
+import {
+  claudeCodeHarness,
+  liveClaudeCodeSdk,
+  type ClaudeCodeSdk,
+  type HarnessQuery,
+} from "../harness/claudeCodeClient";
 import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
 import { continuationMessage } from "../recovery/continuation";
@@ -346,6 +365,13 @@ const world = (options?: {
    * ready `cc-other` with the scripted one taken out of the configuration.
    */
   readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
+  /**
+   * A real driver in place of the scripted one (goal port P4 fix 1): Claude Code over a
+   * recording SDK, or Pi over the fake model. Configured alone, as the default instance.
+   */
+  readonly harness?: AgentHarness["Service"] | undefined;
+  /** Where the goal endpoint is, for a real driver that calls it at start (Pi's extension). */
+  readonly goalMcp?: string | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -379,7 +405,7 @@ const world = (options?: {
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
-    const scripted = fakeHarness(recorder, mint, settings);
+    const scripted = settings.harness ?? fakeHarness(recorder, mint, settings);
     const instances = settings.instances ?? "scripted";
     const credentials = McpCredentials.layer;
     const layer = Layer.mergeAll(
@@ -422,7 +448,15 @@ const world = (options?: {
                         },
                       },
                     ]
-                  : [{ instance: STUB_INSTANCE, harness: scripted }],
+                  : [
+                      {
+                        instance:
+                          settings.harness === undefined
+                            ? STUB_INSTANCE
+                            : settings.harness.instance,
+                        harness: scripted,
+                      },
+                    ],
             ),
           ),
         ),
@@ -438,7 +472,8 @@ const world = (options?: {
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
-                goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
+                goalMcp:
+                  settings.goalMcp ?? "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
             }),
@@ -1183,6 +1218,91 @@ describe("a restart with a goal conversation live", () => {
     await third.runtime.dispose();
   });
 
+  /*
+   * Answer on a goal nobody has talked to (goal port P4 review, M1): the route's send, with
+   * `bitMessage`, opens a session whose first message is the opening and the brief, joined
+   * by a blank line. The replay draws one line of bit's and nothing of the operator's.
+   */
+  test("Answer's brief that opens a new session replays as bit's line, never as the operator's (goal port P4 review, M1)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    const asked = await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.openRound(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                goalId: GOAL,
+                roundId: "rnd_fresh",
+                budget: 1,
+                harnessInstanceId: null,
+                providerId: null,
+                modelId: null,
+                harnessSessionId: null,
+              },
+            );
+            return yield* store.askOperator(
+              {
+                callerScope: `${TARGET}/round/rnd_fresh`,
+                targetId: TARGET,
+                goalId: GOAL,
+                roundId: "rnd_fresh",
+                roundFence: 0,
+              },
+              {
+                operationId: "op-fresh-q",
+                question: "Is acct_7731 a test account?",
+                suggestedAnswers: ["Yes", "No"],
+                why: "It decides the drafts.",
+                intentIds: [],
+              },
+            );
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    const brief = answerQuestionMessage(
+      builtInBrief("answer-question")?.builtIn ?? [],
+      {
+        questionId: asked.questionId,
+        question: "Is acct_7731 a test account?",
+        suggestedAnswers: ["Yes", "No"],
+        why: "It decides the drafts.",
+      },
+    );
+    const accepted = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: brief,
+          bitMessage: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    expect(accepted.conversation).toBe("opened");
+    const prompt = first.recorder.prompts[0]?.text ?? "";
+    expect(prompt.endsWith(`\n\n${brief}`)).toBe(true);
+    expect(splitBitMessage(prompt)?.kind).toBe("goal-agent.opening");
+    await first.runtime.dispose();
+
+    const second = make({
+      messages: [
+        { type: "user", text: prompt },
+        { type: "assistant", text: "Let us work it out." },
+      ],
+    });
+    const view = await replaying(second.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`,
+      "turn.reply|Reply|Let us work it out.",
+    ]);
+    await second.runtime.dispose();
+  });
+
   test("the replay is told the goal's own uploads folder, held or not, and reads files nowhere else", async () => {
     const { root, first, make, ready } = world();
     await ready;
@@ -1913,4 +2033,301 @@ describe("a message's files (A6 F9)", () => {
     );
     await first.runtime.dispose();
   });
+});
+
+/* ── Answer into a new session, on the real drivers (goal port P4 fix 1, M1) ───── */
+
+/** One planner question on the world's goal, asked by a round of its own. */
+const askQuestion = (runtime: ChatRuntime, roundId: string) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          yield* store.openRound(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              goalId: GOAL,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          );
+          return yield* store.askOperator(
+            {
+              callerScope: `${TARGET}/round/${roundId}`,
+              targetId: TARGET,
+              goalId: GOAL,
+              roundId,
+              roundFence: 0,
+            },
+            {
+              operationId: `op-${roundId}`,
+              question: "Is acct_7731 a test account?",
+              suggestedAnswers: ["Yes", "No"],
+              why: "It decides the drafts.",
+              intentIds: [],
+            },
+          );
+        }),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
+/** Answer's brief for that question, from bit's built-in text, as the route builds it. */
+const briefFor = (questionId: string) =>
+  answerQuestionMessage(builtInBrief("answer-question")?.builtIn ?? [], {
+    questionId,
+    question: "Is acct_7731 a test account?",
+    suggestedAnswers: ["Yes", "No"],
+    why: "It decides the drafts.",
+  });
+
+/** The goal chat's send, as `answerPlannerQuestion` calls it. */
+const answering = (runtime: ChatRuntime, brief: string) =>
+  runtime.runPromise(
+    Effect.flatMap(GoalConversations, (conversations) =>
+      conversations.send({
+        targetId: TARGET,
+        goalId: GOAL,
+        text: brief,
+        bitMessage: true,
+      }),
+    ).pipe(Effect.orDie),
+  );
+
+const briefLine = (number: number) =>
+  `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(number)}: “Is acct_7731 a test account?”`;
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+
+describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1, M1)", () => {
+  /**
+   * Claude Code: the real driver over an SDK that records what the CLI was sent and answers
+   * each message with a reply and a result. The replay reads the transcript through the
+   * **real** `getSessionMessages`, written in the CLI's on-disk form from exactly what the
+   * driver sent: so the first entry is what Claude Code would store for the opening.
+   */
+  test("on Claude Code, the brief that opened the session replays as bit's line", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-answer-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
+    const sdk: ClaudeCodeSdk = {
+      ...liveClaudeCodeSdk,
+      query: ({ prompt, options }) => {
+        let wake: (() => void) | undefined;
+        const queue: unknown[] = [];
+        let closed = false;
+        void (async () => {
+          for await (const message of prompt) {
+            sent.push({
+              sessionId: String(options.sessionId ?? options.resume ?? ""),
+              cwd: String(options.cwd ?? ""),
+              content: message.message.content,
+            });
+            queue.push(message);
+            wake?.();
+          }
+        })();
+        const query: HarnessQuery = {
+          setMcpServers: async () => ({}),
+          interrupt: async () => undefined,
+          stopTask: async () => undefined,
+          getContextUsage: async () => ({ maxTokens: 200_000 }),
+          setModel: async () => undefined,
+          applyFlagSettings: async () => undefined,
+          close: () => {
+            closed = true;
+            wake?.();
+          },
+          [Symbol.asyncIterator]: async function* () {
+            const sessionId = String(options.sessionId ?? options.resume ?? "");
+            for (;;) {
+              while (queue.length === 0 && !closed) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve;
+                });
+              }
+              if (closed) return;
+              queue.shift();
+              yield {
+                type: "assistant",
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Let us work it out." }],
+                },
+                parent_tool_use_id: null,
+                session_id: sessionId,
+                uuid: "00000000-0000-4000-8000-00000000fffe",
+              } as unknown as SDKMessage;
+              yield {
+                type: "result",
+                subtype: "success",
+                is_error: false,
+                duration_ms: 1,
+                duration_api_ms: 1,
+                num_turns: 1,
+                result: "done",
+                total_cost_usd: 0,
+                usage: { input_tokens: 1, output_tokens: 1 },
+                modelUsage: {},
+                permission_denials: [],
+                session_id: sessionId,
+                uuid: "00000000-0000-4000-8000-00000000ffff",
+              } as unknown as SDKMessage;
+            }
+          },
+        };
+        return query;
+      },
+    };
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { first, ready } = world({ harness });
+      await ready;
+      const asked = await askQuestion(first.runtime, "rnd_cc");
+      const brief = briefFor(asked.questionId);
+      const accepted = await answering(first.runtime, brief);
+      expect(accepted.conversation).toBe("opened");
+      await Effect.runPromise(harness.waitForIdle(accepted.harnessSessionId));
+
+      // The CLI's transcript of that session: the message it was sent, then its reply.
+      const opening = sent[0];
+      expect(opening?.sessionId).toBe(accepted.harnessSessionId);
+      const project = join(
+        configDir,
+        "projects",
+        (opening?.cwd ?? "").replace(/[^a-zA-Z0-9]/g, "-"),
+      );
+      mkdirSync(project, { recursive: true });
+      const at = Date.parse("2026-11-20T12:00:00.000Z");
+      writeFileSync(
+        join(project, `${accepted.harnessSessionId}.jsonl`),
+        `${[
+          {
+            parentUuid: null,
+            isSidechain: false,
+            type: "user",
+            message: { role: "user", content: opening?.content },
+            uuid: "00000000-0000-4000-8000-000000000001",
+            timestamp: new Date(at).toISOString(),
+            sessionId: accepted.harnessSessionId,
+            version: "2.1.310",
+            promptSource: "sdk",
+            cwd: opening?.cwd,
+          },
+          {
+            parentUuid: "00000000-0000-4000-8000-000000000001",
+            isSidechain: false,
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Let us work it out." }],
+              model: "claude-haiku-4-5",
+            },
+            uuid: "00000000-0000-4000-8000-000000000002",
+            timestamp: new Date(at + 1000).toISOString(),
+            sessionId: accepted.harnessSessionId,
+            version: "2.1.310",
+            cwd: opening?.cwd,
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n")}\n`,
+      );
+      const view = await replaying(first.runtime);
+      expect(
+        view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+      ).toEqual([
+        briefLine(asked.number),
+        "turn.reply|Reply|Let us work it out.",
+      ]);
+      await first.runtime.dispose();
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  /** Pi: the real `pi --mode rpc` over the scripted fake model, its own session file. */
+  test.skipIf(!hasPi)(
+    "on Pi, the brief that opened the session replays as bit's line from Pi's own transcript",
+    async () => {
+      const model = startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-answer-pi-"));
+      const agentDir = join(piRoot, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      // A goal endpoint that offers no tools: the extension lists them once at start.
+      const endpoint = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () =>
+          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+      });
+      const harnessScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              defaultModel: "fake/fake-1",
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const { first, ready } = world({
+          harness,
+          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        });
+        await ready;
+        const asked = await askQuestion(first.runtime, "rnd_pi");
+        const accepted = await answering(
+          first.runtime,
+          briefFor(asked.questionId),
+        );
+        expect(accepted.conversation).toBe("opened");
+        await Effect.runPromise(harness.waitForIdle(accepted.harnessSessionId));
+        // What the model was sent: the opening and the brief, one user message.
+        const user = model.requests[0]?.messages.find(
+          (message) => message.role === "user",
+        );
+        expect(user?.text).toContain('<bit_message kind="answer-question">');
+        const view = await replaying(first.runtime);
+        const rows = view.items.map(
+          (item) => `${item.kind}|${item.headline}|${item.body}`,
+        );
+        expect(rows[0]).toBe(briefLine(asked.number));
+        expect(rows.filter((row) => row.startsWith("turn.operator"))).toEqual(
+          [],
+        );
+        for (const item of view.items)
+          expect(item.body).not.toContain("bit_message");
+        await first.runtime.dispose();
+      } finally {
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        await endpoint.stop(true);
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
