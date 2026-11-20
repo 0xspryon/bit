@@ -3148,6 +3148,98 @@ describe("the goal conversation", () => {
     return [app, fake];
   };
 
+  /*
+   * Goal port P7: one dock, two kinds of question in one goal-agent session — a critical
+   * action of bit's and the harness's own question tool. Neither covers the other: one
+   * that arrives behind the docked one waits, and comes up once the docked one is gone.
+   */
+  test("a question arriving while another is docked waits its turn, and comes up once the docked one settles (goal port P7)", async () => {
+    const asked = (
+      questionId: string,
+      tag?: "critical",
+    ): import("@bit/contracts").PendingQuestion => ({
+      questionId,
+      harnessSessionId: "ses_goal",
+      fields: [
+        {
+          key: questionId,
+          header: "Q",
+          question: `Question ${questionId}?`,
+          kind: "one",
+          options: [
+            { label: "Yes", description: null },
+            { label: "No", description: null },
+          ],
+          custom: true,
+          required: false,
+        },
+      ],
+      askedAt: 1,
+      answerability: "live",
+      ...(tag === undefined ? {} : { tag }),
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      goalSessionId: "goal_1",
+      importId: null,
+    });
+    const frame = (
+      questionId: string,
+      question: import("@bit/contracts").PendingQuestion | null,
+    ) => ({
+      _tag: "question" as const,
+      questionId,
+      question,
+      settled: question === null ? ("withdrawn" as const) : null,
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      goalSessionId: "goal_1",
+      importId: null,
+      at: Date.now(),
+    });
+    // What the session still waits on, as the server serves it: whatever is left.
+    let waiting: import("@bit/contracts").PendingQuestion | null = null;
+    const [app, fake] = await onGoal((fake) => {
+      fake.onGoalConversation = (_baseUrl, targetId, goalId) =>
+        ok(
+          goalConversationView({
+            targetId,
+            goalId,
+            goalSessionId: "goal_1",
+            question: waiting,
+          }),
+        );
+    });
+
+    // The harness's question docks; a critical action asked behind it does not cover it.
+    app.applyLiveFrame("acme-corp", frame("toolu_1", asked("toolu_1")));
+    app.applyLiveFrame("acme-corp", frame("cra_1", asked("cra_1", "critical")));
+    expect(app.goalQuestion?.questionId).toBe("toolu_1");
+
+    // Answered: the critical action comes up, read from the session.
+    waiting = asked("cra_1", "critical");
+    await app.answerGoalQuestion({ toolu_1: ["Yes"] });
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("cra_1");
+    expect(app.goalQuestion?.tag).toBe("critical");
+
+    // The other way round: a harness question behind the critical one waits, and comes
+    // up when the critical one is withdrawn.
+    app.applyLiveFrame("acme-corp", frame("toolu_2", asked("toolu_2")));
+    expect(app.goalQuestion?.questionId).toBe("cra_1");
+    waiting = asked("toolu_2");
+    app.applyLiveFrame("acme-corp", frame("cra_1", null));
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("toolu_2");
+    // A settled frame for a question not docked leaves the dock alone.
+    const reads = fake.countOf("goalConversation");
+    app.applyLiveFrame("acme-corp", frame("cra_9", null));
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("toolu_2");
+    expect(fake.countOf("goalConversation")).toBe(reads);
+  });
+
   test("opening a goal reads its conversation, and a fresh goal has none", async () => {
     const [app, fake] = await onGoal();
 

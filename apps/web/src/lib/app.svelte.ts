@@ -4411,6 +4411,35 @@ export class App {
     this.goalQuestion = call.value.question ?? undefined;
   }
 
+  /**
+   * Asks the open goal-agent session what still waits on the operator, once the docked
+   * question is gone (goal port P7): the dock holds one question, and another — a critical
+   * action, or the harness's own question — may have arrived behind it. Only the question is
+   * taken from the answer; the transcript on screen is left as it is. Nothing is docked over
+   * a question that arrived meanwhile.
+   */
+  async #rereadGoalQuestion(goalId: string) {
+    const targetId = this.viewTargetId;
+    const session = this.goalChatSession;
+    if (targetId === "" || this.openGoalId !== goalId || this.goalNewSession)
+      return;
+    const call = await this.client.goalConversation(
+      this.serverUrl,
+      targetId,
+      goalId,
+      this.goalSessionId,
+    );
+    if (
+      call._tag !== "Ok" ||
+      this.viewTargetId !== targetId ||
+      this.openGoalId !== goalId ||
+      this.goalChatSession !== session ||
+      this.goalQuestion !== undefined
+    )
+      return;
+    this.goalQuestion = call.value.question ?? undefined;
+  }
+
   /** Reads the open goal's planner questions and notes into {@link plannerChannels}. */
   async loadPlannerChannels(goalId: string) {
     const targetId = this.viewTargetId;
@@ -4684,8 +4713,11 @@ export class App {
     this.#agentSessionsMoved(targetId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     if (call._tag === "Ok") {
-      if (this.goalQuestion?.questionId === question.questionId)
+      if (this.goalQuestion?.questionId === question.questionId) {
         this.goalQuestion = undefined;
+        // Another question may wait behind this one (goal port P7).
+        void this.#rereadGoalQuestion(goalId);
+      }
       // An outcome the operator must see (slice 6a fix 4, F1): an approval whose delivery
       // bit could not confirm. The dock is gone, so the line under the box says it, until
       // the next message.
@@ -6957,10 +6989,24 @@ export class App {
       this.importer.noteQuestion(frame);
       // The goal chat's dock (slice 4b): a question its agent asked, or one it stopped
       // waiting on.
+      //
+      // One dock, and two kinds of question can wait in one goal-agent session at once
+      // (goal port P7): a critical action of bit's, and a question the agent's own tool
+      // asked (Claude Code's AskUserQuestion, Pi's ask_user_question). A question that
+      // arrives while another is docked waits its turn rather than covering it; when the
+      // docked one is answered or withdrawn, the session is asked what still waits — the
+      // server serves a critical action first, then the harness's question.
       if (frame.goalId !== null && this.isOpenGoalChat(frame)) {
-        if (frame.question !== null) this.goalQuestion = frame.question;
-        else if (this.goalQuestion?.questionId === frame.questionId)
+        if (frame.question !== null) {
+          if (
+            this.goalQuestion === undefined ||
+            this.goalQuestion.questionId === frame.question.questionId
+          )
+            this.goalQuestion = frame.question;
+        } else if (this.goalQuestion?.questionId === frame.questionId) {
           this.goalQuestion = undefined;
+          void this.#rereadGoalQuestion(frame.goalId);
+        }
       }
       // A session's dock moved (a critical action asked or answered, slice 6a): the
       // picker's dot and the goal's Needs your attention follow.
