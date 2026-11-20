@@ -99,7 +99,7 @@ const open = async (
 };
 
 describe("Target settings › Agents (A10 T2)", () => {
-  test("lists bit's definitions with role, state, used by and edited; hides the challenger, New and Archive", async () => {
+  test("lists bit's definitions with role, state, used by and edited; hides the challenger, the worker, New and Archive", async () => {
     const { app } = await open("agents", "", (fake) => {
       fake.onPrompts = (_b, targetId) =>
         ok(
@@ -121,7 +121,8 @@ describe("Target settings › Agents (A10 T2)", () => {
     const rows = [...document.querySelectorAll("li[data-definition]")].map(
       (row) => row.getAttribute("data-definition"),
     );
-    expect(rows).toEqual(["importer", "goal-agent", "main-agent", "worker"]);
+    // The worker has nothing to edit until its Opening arrives (goal port P2): hidden.
+    expect(rows).toEqual(["importer", "goal-agent", "main-agent"]);
     const page = text();
     expect(page).toContain("These apply to acme-corp only.");
     expect(page).toContain("Planner main agent");
@@ -254,7 +255,6 @@ describe("Target settings › Agents (A10 T2)", () => {
       ["planner main", "main-agent"],
       ["passes ideas", "goal-agent"],
       ["record_imported_asset", "importer"],
-      ["intent against the target", "worker"],
     ] as const) {
       search.value = query;
       search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -579,14 +579,11 @@ describe("the definition editor (A10 T3)", () => {
     ).toBe(true);
   });
 
-  test("the worker has no opening of its own: the editor says so and points to its brief", async () => {
+  test("the worker is not offered until its opening arrives: its link says when (goal port P2)", async () => {
     await open("agents", "worker");
-    expect(text()).toContain("bit sends a worker no opening of its own yet");
-    expect(text()).toContain("record_observation");
-    click(button("Open the Worker attempt brief"));
-    await settle();
-    expect(text()).toContain("Worker attempt brief");
-    expect(text()).toContain("Sent when");
+    expect(text()).toContain(
+      "bit doesn't run the worker yet, so there is nothing to edit: it arrives with goal-loop slice 5b.",
+    );
   });
 });
 

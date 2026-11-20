@@ -213,6 +213,10 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a worker no opening of its own yet: what it is told is the Worker attempt brief. A worker's own text arrives with goal-loop slice 5.",
+    // A row with nothing to edit configures nothing (goal port P2, settings-port plan §1.3):
+    // the worker is listed once its Opening arrives, with goal-loop slice 5b. What a worker
+    // is told today is the Worker attempt brief, on Briefs.
+    hiddenUntil: "goal-loop slice 5b",
   },
 ];
 

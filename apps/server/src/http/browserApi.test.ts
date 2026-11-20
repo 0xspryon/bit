@@ -1651,12 +1651,12 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       id: string;
       state: string;
     }>;
-    // The challenger is hidden until slice 4: not listed (fix 1, M3).
+    // The challenger is hidden until slice 4, and the worker until its Opening arrives
+    // (goal port P2): not listed (fix 1, M3).
     expect(definitions.map((row) => [row.id, row.state])).toEqual([
       ["importer", "built_in"],
       ["goal-agent", "built_in"],
       ["main-agent", "built_in"],
-      ["worker", "built_in"],
     ]);
     const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
     expect(briefs.map((row) => row.id)).toEqual([
