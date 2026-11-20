@@ -122,7 +122,11 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       model: "zai/glm-5.3-flash",
       thinking: "max",
     });
-    expect(said(chip)).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum full access");
+    // The mark is beside the chip, not in it (P1 review, M1), and still in its name.
+    expect(said(chip)).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum");
+    expect(
+      said(chip.closest(".pill-picker")?.querySelector(":scope > .access")),
+    ).toBe("full access");
     expect(chip.getAttribute("aria-label")).toBe(
       "Goal agent harness, model and thinking: Pi · z.ai › GLM-5.3 Flash › Maximum (full access)",
     );
@@ -171,7 +175,7 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     ).toBe("cc-removed (not configured) › opus › high");
   });
 
-  test("squeezed, the model keeps its first ten characters, all of a shorter name (M1)", () => {
+  test("squeezed, the model keeps its first 16 characters, all of a shorter name (M1)", () => {
     const pi = mount({
       harness: "pi-zai",
       model: "zai/glm-5.3-flash",
@@ -179,7 +183,8 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     });
     const minWidth = (chip: Element) =>
       chip.querySelector<HTMLElement>(".model")?.style.minWidth;
-    expect(minWidth(pi)).toBe("10ch");
+    // "GLM-5.3 Flash": all thirteen.
+    expect(minWidth(pi)).toBe("13ch");
     const short = mount({ harness: "cc-zai", model: "opus", thinking: null });
     expect(said(short.querySelector(".model"))).toBe("GLM-5.3");
     expect(minWidth(short)).toBe("7ch");

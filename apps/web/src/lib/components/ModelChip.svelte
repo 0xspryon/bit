@@ -20,7 +20,7 @@
   import { IconAngleDown } from "../icons";
 
   /** How much of a long model name stays readable when the pill is squeezed. */
-  const MODEL_MIN_CHARACTERS = 10;
+  const MODEL_MIN_CHARACTERS = 16;
 
   let {
     harness,
@@ -28,6 +28,7 @@
     modelLabel,
     thinking,
     fullAccess = false,
+    accessMark = "inside",
     kind = "button",
     expanded = false,
     switching = false,
@@ -47,6 +48,12 @@
     thinking?: string | undefined;
     /** The instance runs its agents with no permission gate (D5). */
     fullAccess?: boolean;
+    /**
+     * Where the full-access mark is drawn: in the chip, or by the caller beside it (a
+     * settings row at 1024, whose column leaves the chip no room for the mark and a
+     * readable model name; P1 review, M1). Either way the chip's accessible name says it.
+     */
+    accessMark?: "inside" | "outside";
     kind?: "button" | "held";
     /** Whether the picker this chip opens is open. */
     expanded?: boolean;
@@ -97,7 +104,7 @@
     <span class="sep" aria-hidden="true">›</span>
     <span class="thinking">{thinking}</span>
   {/if}
-  {#if fullAccess}
+  {#if fullAccess && accessMark === "inside"}
     <span
       class="access"
       title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
@@ -173,8 +180,8 @@
     background: var(--state-bg-warning);
   }
   /*
-   * Who gives way when the row is short of room (M1): the model's name keeps its first ten
-   * characters (its inline `min-width`), and the instance's name, the level and the
+   * Who gives way when the row is short of room (M1): the model's name keeps its first 16
+   * characters, all of a shorter one (its inline `min-width`), and the instance's name, the level and the
    * full-access mark ellipse down to a few characters each, in that order of width. The
    * whole pill is in the button's accessible name and in the picker it opens.
    */
@@ -200,7 +207,7 @@
   }
   .thinking {
     flex: 0 1 auto;
-    min-width: 4ch;
+    min-width: 3ch;
     overflow: hidden;
     color: var(--text-muted);
     text-overflow: ellipsis;

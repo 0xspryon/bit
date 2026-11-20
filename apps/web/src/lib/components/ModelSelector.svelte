@@ -42,6 +42,7 @@
     chipThinking,
     chipModelName,
     chipWarning = false,
+    chipAccessMark = "inside",
     open = $bindable(false),
     query = $bindable(""),
     onOpen,
@@ -91,6 +92,8 @@
     chipModelName?: string | undefined;
     /** Marks the pill in warning (H6's same-model rows). */
     chipWarning?: boolean;
+    /** Where the chip's full-access mark goes: see `ModelChip`'s `accessMark`. */
+    chipAccessMark?: "inside" | "outside";
     open?: boolean;
     query?: string;
     /** The chip was pressed. Absent: it toggles {@link open}. */
@@ -150,6 +153,7 @@
     modelLabel={chipModelLabel}
     thinking={chipThinkingLabel}
     fullAccess={isFullAccess(chipInstance)}
+    accessMark={chipAccessMark}
     warning={chipWarning}
     expanded={open}
     {switching}
