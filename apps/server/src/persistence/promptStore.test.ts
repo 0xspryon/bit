@@ -378,7 +378,7 @@ describe("a row this build cannot read (L2, L3)", () => {
 });
 
 describe("where a text comes from (A10 T2)", () => {
-  test("the index lists what can be edited, not the hidden challenger (M3)", async () => {
+  test("the index lists what can be edited, not the hidden challenger or worker (M3, goal port P2)", async () => {
     await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const index = yield* promptsIndex(store, TARGET, "");
@@ -386,7 +386,6 @@ describe("where a text comes from (A10 T2)", () => {
           ["importer", "built_in"],
           [GOAL_AGENT_DEFINITION_ID, "built_in"],
           [MAIN_AGENT_DEFINITION_ID, "built_in"],
-          [WORKER_DEFINITION_ID, "built_in"],
         ]);
         expect(index.briefs.map((row) => row.id)).toEqual([
           "planner-round",
@@ -413,7 +412,16 @@ describe("where a text comes from (A10 T2)", () => {
         expect(yield* usedBy(MAIN_AGENT_DEFINITION_ID)).toBe(
           "Built-in defaults",
         );
-        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBe("Built-in defaults");
+        // The worker is not listed until its Opening arrives (goal port P2), but who uses
+        // it is still counted.
+        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBeUndefined();
+        expect(
+          yield* store.definitionUse(TARGET, WORKER_DEFINITION_ID),
+        ).toEqual({
+          defaults: false,
+          defaultsSaved: false,
+          goals: 0,
+        });
         yield* store.openGoal(
           { callerScope: "host/shop", targetId: TARGET },
           {
@@ -422,9 +430,9 @@ describe("where a text comes from (A10 T2)", () => {
             title: "A coupon is single use.",
           },
         );
-        expect(yield* usedBy(WORKER_DEFINITION_ID)).toBe(
-          "Built-in defaults · 1 goal",
-        );
+        expect(
+          (yield* store.definitionUse(TARGET, WORKER_DEFINITION_ID)).goals,
+        ).toBe(1);
         yield* store.saveGoalDefaults(TARGET, builtInGoalSettings(), 0);
         expect(yield* usedBy(MAIN_AGENT_DEFINITION_ID)).toBe(
           "Goal defaults · 1 goal",
