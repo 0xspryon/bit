@@ -1187,6 +1187,62 @@ describe("the session index", () => {
     await runtime.dispose();
   });
 
+  /*
+   * Goal port P5 (P4 review 2, L1 A): the importer wires the durable mark at all. Its
+   * opening prompt is parked, so its turn is in flight, and the target's store must say so
+   * — a restart then owes the importer the note. Once the turn is idle the mark goes.
+   */
+  test("an import's turn in flight is marked in the target's store, and the mark goes once it is idle (L1 A)", async () => {
+    const built = world([PAGE_GOOD]);
+    const held = {
+      entered: Effect.runSync(Deferred.make<void>()),
+      gate: Effect.runSync(Deferred.make<void>()),
+    };
+    built.script.holdPrompt = held;
+    const runtime = ManagedRuntime.make(built.layer);
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const fleet = yield* FleetStore;
+        yield* fleet.register({
+          targetId: TARGET,
+          name: "Acme Corp",
+          scopeNote: "",
+          workspacePath: workspace,
+        });
+        yield* fleet.migrateTarget(TARGET);
+        return yield* (yield* ScopeImporter).start({
+          targetId: TARGET,
+          targetName: "Acme Corp",
+          workspacePath: workspace,
+          links: [PAGE_GOOD],
+        });
+      }),
+    );
+    if (started._tag !== "started") throw new Error("the import did not start");
+    await Effect.runPromise(Deferred.await(held.entered));
+    const marksNow = () =>
+      runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.map(store.openConversationTurns(), (open) => [...open]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+    expect(await marksNow()).toEqual(["ses_import"]);
+
+    built.script.holdPrompt = undefined;
+    await Effect.runPromise(Deferred.succeed(held.gate, undefined));
+    await built.script.done;
+    let marks: string[] = ["unread"];
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      marks = await marksNow();
+      if (marks.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(marks).toEqual([]);
+    await runtime.dispose();
+  });
+
   test("a session that never opened is recorded but not listed", async () => {
     const { built, runtime, view } = await importWith([PAGE_GOOD], {
       failCreate: true,

@@ -517,6 +517,13 @@ interface TurnState {
   followUps: number;
   epoch: number;
   watching: boolean;
+  /**
+   * How many turn marks this process has written for the session (`LiveSessionRole.turns`).
+   * Bumped before the mark is written, so a watcher whose wait began before a message's
+   * mark went in can tell, even while that message's prompt is still being accepted and
+   * {@link epoch} has not moved (goal port P5, P4 review 2 L2).
+   */
+  marks: number;
 }
 
 /**
@@ -900,6 +907,7 @@ export const makeLiveAgentSessions = <Meta>(
         followUps: 0,
         epoch: 0,
         watching: false,
+        marks: 0,
       };
       turns.set(scope, made);
       return made;
@@ -926,6 +934,7 @@ export const makeLiveAgentSessions = <Meta>(
           Effect.gen(function* () {
             for (;;) {
               const epoch = state.epoch;
+              const marks = state.marks;
               const idle = yield* Effect.result(
                 entry.harness.waitForIdle(entry.sessionId),
               );
@@ -937,10 +946,18 @@ export const makeLiveAgentSessions = <Meta>(
                  * The durable mark goes only on an idle the harness reported for a session
                  * this process still holds and is not stopping: a wait that ends because
                  * the session is being ended, or the server is going down, is not the turn
-                 * finishing (goal port P4 fix 1, M2).
+                 * finishing (goal port P4 fix 1, M2). A failed wait — the CLI or Pi dying
+                 * mid-turn, a cgroup-wide SIGTERM reaching it before this server's
+                 * finalizer — keeps the mark too: that turn really was cut off.
+                 *
+                 * Nor when a message was marked since this wait began (P4 review 2, L2):
+                 * that mark is the next turn's, written before its prompt is accepted and so
+                 * before `epoch` moves. Its own acceptance starts a watcher of its own, which
+                 * settles it; a prompt the harness refuses closes the session, which does.
                  */
                 if (
                   idle._tag === "Success" &&
+                  state.marks === marks &&
                   !stopping &&
                   !ended.has(entry.scope) &&
                   role.turns !== undefined
@@ -1198,7 +1215,10 @@ export const makeLiveAgentSessions = <Meta>(
                   if (plan.beforePrompt !== undefined)
                     yield* plan.beforePrompt(entry);
 
-                  if (role.turns !== undefined) yield* role.turns.open(entry);
+                  if (role.turns !== undefined) {
+                    turnsOf(entry.scope).marks += 1;
+                    yield* role.turns.open(entry);
+                  }
                   const prompted = yield* Effect.result(
                     harness.prompt(
                       entry.sessionId,
@@ -1283,7 +1303,10 @@ export const makeLiveAgentSessions = <Meta>(
             ? []
             : yield* storeUploads(entry.directory, uploads);
         const messageId = crypto.randomUUID().replaceAll("-", "");
-        if (role.turns !== undefined) yield* role.turns.open(entry);
+        if (role.turns !== undefined) {
+          turnsOf(entry.scope).marks += 1;
+          yield* role.turns.open(entry);
+        }
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,
