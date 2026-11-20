@@ -81,6 +81,12 @@ export interface AnswerQuestionInput {
   readonly question: string;
   readonly suggestedAnswers: readonly string[];
   readonly why: string;
+  /**
+   * The answers recorded before the operator reopened the question, oldest first; absent or
+   * empty for a question answered for the first time. The brief says it was reopened and
+   * quotes the latest, so the goal agent does not call it settled (goal port P4 review).
+   */
+  readonly earlierAnswers?: readonly string[] | undefined;
 }
 
 export const ANSWER_QUESTION_BRIEF_SPEC: TemplateSpec = {
@@ -135,7 +141,27 @@ export const questionText = (input: AnswerQuestionInput): string =>
     ...(input.why.trim() === ""
       ? []
       : ["", `Why the planner asks: ${input.why}`]),
+    ...reopenedLines(input.earlierAnswers ?? []),
   ].join("\n");
+
+/**
+ * What the brief adds for a reopened question: that the operator reopened it to answer it
+ * again, and the answer recorded before — which no longer counts as settled.
+ */
+const reopenedLines = (earlier: readonly string[]): readonly string[] => {
+  const latest = earlier.at(-1);
+  if (latest === undefined) return [];
+  return [
+    "",
+    `The operator reopened this question to answer it again. The answer recorded before, which is no longer settled: “${latest}”`,
+    ...(earlier.length > 1
+      ? [
+          `(It has been answered ${String(earlier.length)} times before; that is the latest.)`,
+        ]
+      : []),
+    "Ask what has changed, and record the new answer they confirm.",
+  ];
+};
 
 /** The answer brief's values for one question. */
 export const answerQuestionValues = (input: AnswerQuestionInput) => ({

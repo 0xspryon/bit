@@ -1563,6 +1563,18 @@ const fleetHandlers = HttpApiBuilder.group(
     // second instance built inside the router's memo map would be a second set of sessions
     // whose grants the first one could not close.
     const conversations = yield* GoalConversations;
+    /**
+     * Answer's briefs already sent, by target, goal and question (goal port P4 review, low):
+     * the goal-chat session each went into (`undefined` while the send is in flight) and how
+     * many earlier answers the question had then. A second Answer is refused while the
+     * question is still open, nothing was reopened since, and that same session is still the
+     * goal's live conversation — so a double click or a second tab does not deliver the brief
+     * twice. After a restart, a new session or a Reopen, Answer sends it again.
+     */
+    const answerBriefs = new Map<
+      string,
+      { sessionId: string | undefined; readonly reopens: number }
+    >();
     // The scope importer, in the same place and for the same reason as the supervisors
     // above: it holds every live import's fiber, scope and credential, and a second
     // instance built inside the router's own memo map would mint importer credentials into
@@ -4156,17 +4168,54 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `planner question #${String(question.number)} is ${question.state}; Reopen it first to answer it again`,
           });
         }
-        return yield* conversations.send({
-          targetId: row.targetId,
-          goalId: params.goalId,
-          bitMessage: true,
-          text: answerQuestionMessage(read.template, {
-            questionId: question.questionId,
-            question: question.question,
-            suggestedAnswers: question.suggestedAnswers,
-            why: question.why,
-          }),
-        });
+        const key = `${row.targetId}/${params.goalId}/${params.questionId}`;
+        const reopens = question.earlierAnswers.length;
+        // Checked and claimed with no yield between, so two requests cannot both pass.
+        const sent = answerBriefs.get(key);
+        if (
+          sent !== undefined &&
+          sent.reopens === reopens &&
+          (sent.sessionId === undefined ||
+            conversations.live(params.goalId)?.sessionId === sent.sessionId)
+        ) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "already_sent",
+            detail: `Answer for planner question #${String(question.number)} was already sent to the goal chat's current conversation, and no answer is recorded yet, so it was not sent again. Carry on in the goal chat.`,
+          });
+        }
+        const claim: { sessionId: string | undefined; readonly reopens: number } =
+          { sessionId: undefined, reopens };
+        answerBriefs.set(key, claim);
+        const accepted = yield* conversations
+          .send({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            bitMessage: true,
+            text: answerQuestionMessage(read.template, {
+              questionId: question.questionId,
+              question: question.question,
+              suggestedAnswers: question.suggestedAnswers,
+              why: question.why,
+              // A reopened question: the brief says so and quotes the answer before.
+              earlierAnswers: question.earlierAnswers.map(
+                (earlier) => earlier.answer,
+              ),
+            }),
+          })
+          .pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (answerBriefs.get(key) !== claim) return;
+                if (exit._tag === "Success") {
+                  claim.sessionId = exit.value.harnessSessionId;
+                } else {
+                  answerBriefs.delete(key);
+                }
+              }),
+            ),
+          );
+        return accepted;
       }),
 
       /** Reopen on an answered planner question (H1e): open again, its answer kept. */

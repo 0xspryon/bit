@@ -182,7 +182,9 @@ export type RoundNoteView = typeof RoundNoteView.Type;
  * - `unknown_question` — this goal has no such question;
  * - `not_open` — Answer on a question that is not open (answered or withdrawn);
  * - `not_answered` — Reopen on a question that has no answer to reopen;
- * - `goal_ended` — the goal is over, so nothing is asked or answered under it any more.
+ * - `goal_ended` — the goal is over, so nothing is asked or answered under it any more;
+ * - `already_sent` — Answer's brief for this question is already in the goal chat's current
+ *   conversation and no answer is recorded yet: a second Answer would deliver it twice.
  */
 export class PlannerQuestionRefused extends Schema.TaggedError<PlannerQuestionRefused>()(
   "PlannerQuestionRefused",
@@ -193,6 +195,7 @@ export class PlannerQuestionRefused extends Schema.TaggedError<PlannerQuestionRe
       "not_open",
       "not_answered",
       "goal_ended",
+      "already_sent",
     ]),
     detail: Schema.String,
   },

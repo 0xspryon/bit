@@ -297,6 +297,12 @@ const conversationsRecordingClose = Layer.effect(
               };
             })
           : base.send(input),
+      // A goal a brief was sent to holds that conversation, as a live one does.
+      live: (goalId) =>
+        bitMessagesSent.some((sent) => sent.goalId === goalId) &&
+        !conversationsClosed.includes(goalId)
+          ? { sessionId: "ses_goal_test", model: "stub/stub" }
+          : base.live(goalId),
       close: (goalId) =>
         Effect.sync(() => {
           conversationsClosed.push(goalId);
@@ -4850,6 +4856,54 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     expect((channels.body["questions"] as { state: string }[])[0]?.state).toBe(
       "open",
     );
+  });
+
+  test("a second Answer into the same live conversation is refused, not delivered twice; after a Reopen the brief goes again and quotes the earlier answer (goal port P4 review, lows)", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`;
+    const before = bitMessagesSent.length;
+    // Two at once, as a double click or a second tab sends them.
+    const [one, two] = await Promise.all([
+      signedIn(path, { method: "POST" }).then(read),
+      signedIn(path, { method: "POST" }).then(read),
+    ]);
+    expect([one.status, two.status].sort()).toEqual([202, 409]);
+    expect((one.status === 409 ? one : two).body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "already_sent",
+    });
+    const again = await read(await signedIn(path, { method: "POST" }));
+    expect(again.status).toBe(409);
+    expect(bitMessagesSent.slice(before)).toHaveLength(1);
+    expect(bitMessagesSent.slice(before)[0]?.text).not.toContain("reopened");
+
+    // The goal agent records the answer, the operator reopens it: Answer goes again.
+    await withHunt((store) =>
+      store.answerQuestion(
+        { callerScope: `${targetId}/goal/${goalId}`, targetId, goalId },
+        {
+          operationId: "op-a-dbl",
+          questionId,
+          answer: "A test account; workers may change it.",
+        },
+      ),
+    );
+    const reopened = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopened.status).toBe(200);
+    const afterReopen = await read(await signedIn(path, { method: "POST" }));
+    expect(afterReopen.status).toBe(202);
+    const brief = bitMessagesSent.at(-1)?.text ?? "";
+    expect(bitMessagesSent.slice(before)).toHaveLength(2);
+    expect(brief).toContain(
+      "The operator reopened this question to answer it again. The answer recorded before, which is no longer settled: “A test account; workers may change it.”",
+    );
+    const twice = await read(await signedIn(path, { method: "POST" }));
+    expect(twice.body).toMatchObject({ reason: "already_sent" });
   });
 
   test("Answer refuses an unknown question, and Reopen refuses one that is not answered", async () => {

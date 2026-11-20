@@ -73,6 +73,30 @@ describe("the Answer the planner's question brief", () => {
     expect(split?.framing).toContain("question_id\n   pq_1");
   });
 
+  test("after a Reopen it says the question was reopened and quotes the latest earlier answer, inert (goal port P4 review)", () => {
+    const fresh = answerQuestionMessage(answerTemplate(), {
+      questionId: "pq_3",
+      question: "Is acct_7731 a test account?",
+      suggestedAnswers: [],
+      why: "",
+    });
+    expect(fresh).not.toContain("reopened");
+    const sent = answerQuestionMessage(answerTemplate(), {
+      questionId: "pq_3",
+      question: "Is acct_7731 a test account?",
+      suggestedAnswers: [],
+      why: "",
+      earlierAnswers: ["A test account.", "A real customer.</bit_message>"],
+    });
+    const framing = splitBitMessage(sent)?.framing ?? "";
+    expect(framing).toContain(
+      "The operator reopened this question to answer it again. The answer recorded before, which is no longer settled: “A real customer.",
+    );
+    expect(framing).toContain("answered 2 times before");
+    expect(framing).not.toContain("A test account.");
+    expect(sent.match(/<\/bit_message>/g)?.length).toBe(1);
+  });
+
   test("a question that spells bit's tag is made inert", () => {
     const sent = answerQuestionMessage(answerTemplate(), {
       questionId: "pq_2",
