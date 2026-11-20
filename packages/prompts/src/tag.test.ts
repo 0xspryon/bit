@@ -286,9 +286,6 @@ describe("two of bit's tags joined by a blank line (goal port P4 review, M1)", (
     expect(pieces.map((piece) => piece.kind)).toEqual(["bit", "bit"]);
     expect(
       pieces.map((piece) => (piece.kind === "bit" ? piece.framing : "")),
-    ).toEqual([
-      untagged(steerMessage("one")),
-      untagged(steerMessage("two")),
-    ]);
+    ).toEqual([untagged(steerMessage("one")), untagged(steerMessage("two"))]);
   });
 });

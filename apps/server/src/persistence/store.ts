@@ -7088,9 +7088,7 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* chainOperations.closeOpenStages(
             roundId,
             endedAt,
-            ...(settledBy._tag === "recovery"
-              ? [STAGE_STOPPED_BY_SERVER]
-              : []),
+            ...(settledBy._tag === "recovery" ? [STAGE_STOPPED_BY_SERVER] : []),
           );
           const verdict = yield* nothingNewVerdict(before, status);
           yield* sql`UPDATE planner_rounds
@@ -7407,20 +7405,20 @@ const makeStore = Effect.fnUntraced(function* () {
    * a message goes to the harness, so a server that dies the instant after has the mark.
    * Writing it again moves `opened_at` on and changes nothing else.
    */
-  const openConversationTurn = Effect.fn("ObservationStore.openConversationTurn")(
-    function* (input: {
-      readonly harnessSessionId: string;
-      readonly targetId: string;
-    }) {
-      const now = yield* Clock.currentTimeMillis;
-      yield* sql`INSERT INTO conversation_turns (harness_session_id, target_id, opened_at)
+  const openConversationTurn = Effect.fn(
+    "ObservationStore.openConversationTurn",
+  )(function* (input: {
+    readonly harnessSessionId: string;
+    readonly targetId: string;
+  }) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* sql`INSERT INTO conversation_turns (harness_session_id, target_id, opened_at)
           VALUES (${input.harnessSessionId}, ${input.targetId}, ${now})
           ON CONFLICT(harness_session_id) DO UPDATE SET
             opened_at = excluded.opened_at`.pipe(
-        Effect.mapError(asDatabaseError("query")),
-      );
-    },
-  );
+      Effect.mapError(asDatabaseError("query")),
+    );
+  });
 
   /** Takes a session's turn mark away: it went idle, or nothing more is owed for it. */
   const settleConversationTurn = Effect.fn(

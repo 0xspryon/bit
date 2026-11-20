@@ -4184,8 +4184,10 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `Answer for planner question #${String(question.number)} was already sent to the goal chat's current conversation, and no answer is recorded yet, so it was not sent again. Carry on in the goal chat.`,
           });
         }
-        const claim: { sessionId: string | undefined; readonly reopens: number } =
-          { sessionId: undefined, reopens };
+        const claim: {
+          sessionId: string | undefined;
+          readonly reopens: number;
+        } = { sessionId: undefined, reopens };
         answerBriefs.set(key, claim);
         const accepted = yield* conversations
           .send({

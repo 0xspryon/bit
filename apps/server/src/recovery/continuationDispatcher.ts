@@ -273,7 +273,10 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       );
       const trigger = continuationTrigger(report.observed, report.detail);
       if (trigger._tag === "none") {
-        if (report.observed !== "unreachable" && report.observed !== "running") {
+        if (
+          report.observed !== "unreachable" &&
+          report.observed !== "running"
+        ) {
           yield* consumeMark(session.harnessSessionId);
         }
         decided.push({
@@ -327,7 +330,10 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       );
       const trigger = continuationTrigger(report.observed, report.detail);
       if (trigger._tag === "none") {
-        if (report.observed !== "unreachable" && report.observed !== "running") {
+        if (
+          report.observed !== "unreachable" &&
+          report.observed !== "running"
+        ) {
           yield* consumeMark(session.harnessSessionId);
         }
         decided.push({

@@ -656,7 +656,9 @@ describe("the conversations a restart interrupted", () => {
         Effect.gen(function* () {
           return {
             dispatched,
-            marks: [...(yield* store.openConversationTurns().pipe(Effect.orDie))],
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
           };
         }),
     });
@@ -677,7 +679,9 @@ describe("the conversations a restart interrupted", () => {
         Effect.gen(function* () {
           return {
             dispatched,
-            marks: [...(yield* store.openConversationTurns().pipe(Effect.orDie))],
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
           };
         }),
     });
