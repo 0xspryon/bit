@@ -5,9 +5,14 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import type { Observation, ObservationAssetLink } from "@bit/contracts";
+import type {
+  Observation,
+  ObservationAssetLink,
+  OpenQuestion,
+} from "@bit/contracts";
 
 import {
+  briefedObservations,
   flowOf,
   isIdSegment,
   normalisedClaim,
@@ -186,5 +191,55 @@ describe("path ids, for display only", () => {
       "POST shop.test:80/login",
       "POST sso.test:443/token",
     ]);
+  });
+});
+
+describe("open questions and the selection (operator, 2026-11-21)", () => {
+  const question = (
+    raiser: Observation,
+    addressers: readonly Observation[] = [],
+  ): OpenQuestion =>
+    ({
+      address: `${raiser.observationId}#0`,
+      dimension: "the coupon path under a second account",
+      raisedBy: {
+        observationId: raiser.observationId,
+        sequence: raiser.sequence,
+        outcome: raiser.outcome,
+        includedInBriefing: true,
+      },
+      status: "uninvestigated",
+      addressedBy: addressers.map((a) => ({
+        observationId: a.observationId,
+        sequence: a.sequence,
+        outcome: a.outcome,
+        includedInBriefing: true,
+      })),
+      scheduledBy: [],
+    }) as OpenQuestion;
+
+  test("an open question pins its raiser's body only while the raiser is not superseded; a superseded raiser or addresser is condensed", () => {
+    const raiser = observation("Coupon reuse is refused", "inconclusive", [
+      COUPON,
+    ]);
+    const addresser = observation("Coupon reuse is refused", "inconclusive", [
+      COUPON,
+    ]);
+    const latest = observation("Coupon reuse is refused", "negative", [COUPON]);
+    const live = observation("Totals are server-side", "positive", [CART]);
+    const briefed = briefedObservations({
+      observations: [raiser, addresser, latest, live],
+      intents: [],
+      openQuestions: [question(raiser, [addresser]), question(live)],
+      sinceLastRound: new Set(),
+    });
+    const reasons = new Map(
+      briefed.map((b) => [b.observationId, b.recordBecause]),
+    );
+    // Superseded by `latest`: the question still lists them, but their bodies are condensed.
+    expect(reasons.get(raiser.observationId)).toEqual([]);
+    expect(reasons.get(addresser.observationId)).toEqual([]);
+    // Not superseded: an open question still pins its raiser's body.
+    expect(reasons.get(live.observationId)).toContain("open_work");
   });
 });

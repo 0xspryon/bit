@@ -221,11 +221,19 @@ export const briefedObservations = (input: {
   for (const intent of input.intents)
     if (LIVE_INTENT.has(intent.status))
       for (const anchor of intent.anchoredTo) openWork.add(anchor);
+  /*
+   * An open question pins its raiser's and addressers' bodies only while they are not
+   * superseded (operator, 2026-11-21). Real workers record an untested dimension on nearly
+   * every observation, so pinning every raiser condensed nothing; the question itself stays
+   * listed in full, and a superseded raiser is one `read_observation` away.
+   */
   for (const question of input.openQuestions) {
     if (question.status === "addressedWithEvidence") continue;
-    openWork.add(question.raisedBy.observationId);
+    if (!superseded.has(question.raisedBy.observationId))
+      openWork.add(question.raisedBy.observationId);
     for (const addresser of question.addressedBy)
-      openWork.add(addresser.observationId);
+      if (!superseded.has(addresser.observationId))
+        openWork.add(addresser.observationId);
   }
   return [...input.observations]
     .sort((a, b) => a.sequence - b.sequence)
