@@ -803,7 +803,7 @@ describe("the dimensions an observation raised, for read_observation (goal port 
         "- untested dimensions it raised (2), each as it stands now:",
         "  - [obs_000001_a#0] The per-account limit. — Addressed, still undecided",
         "    addressed by obs_000004_b (sequence 4, outcome inconclusive)",
-        "    was taken on under intent int-2 (1 attempt, all settled with no answer recorded): Does the per-account limit hold?",
+        "    was taken on under intent int-2 (1 attempt, settled): Does the per-account limit hold?",
         "  - [obs_000001_a#1] The same as an admin. — Uninvestigated",
       ].join("\n"),
     );

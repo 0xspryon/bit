@@ -639,10 +639,13 @@ export const renderOpenQuestions = (
 };
 
 /** One intent that declared it addresses a question, as Open questions words it. */
-const scheduleLine = (schedule: OpenQuestion["scheduledBy"][number]): string =>
+const scheduleLine = (
+  schedule: OpenQuestion["scheduledBy"][number],
+  answered = false,
+): string =>
   `${schedule.attemptsOpen ? "work is out" : "was taken on"} under intent ${schedule.intentId}` +
   ` (${String(schedule.attemptsTotal)} attempt${schedule.attemptsTotal === 1 ? "" : "s"}` +
-  `${schedule.attemptsOpen ? ", not settled" : ", all settled with no answer recorded"}): ${schedule.question}`;
+  `${schedule.attemptsOpen ? ", not settled" : answered ? ", settled" : ", all settled with no answer recorded"}): ${schedule.question}`;
 
 /**
  * The untested dimensions one observation raised, each with its address and where it stands
@@ -677,8 +680,13 @@ export const raisedDimensionLines = (
       lines.push(
         `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})`,
       );
+    // An addressed question has its answer above; "no answer recorded" would contradict it
+    // (G2 review 3 L1).
+    const answered =
+      question.status === "addressedWithEvidence" ||
+      question.status === "addressedInconclusive";
     for (const schedule of question.scheduledBy)
-      lines.push(`    ${scheduleLine(schedule)}`);
+      lines.push(`    ${scheduleLine(schedule, answered)}`);
   }
   return lines;
 };
