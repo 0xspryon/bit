@@ -1160,7 +1160,7 @@ export interface OpenRoundInput {
    * The planner notes this round's briefing listed (goal-loop slice 4b): those still
    * waiting become the round's set, in this transaction. Absent takes every note waiting.
    */
-  readonly notes?: readonly string[] | undefined;  /**
+  readonly notes?: readonly string[] | undefined; /**
    * What started it (goal-loop slice 6c), and the intents whose outcome did. Absent records
    * nothing, as a round from before.
    */
@@ -7349,6 +7349,10 @@ const makeStore = Effect.fnUntraced(function* () {
              AND observations.sequence > ${prior.ended_at_sequence ?? 0}`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
             ))[0]?.count ?? 0);
+      // An observation since the last round that counted is something new: it resets,
+      // in flight or not (decision 2 keeps the 4a rule; goal port B1).
+      if (arrived > 0)
+        return { nothingNew: false, streak: 0, inFlight: false, sequence };
       // Nothing new, but an attempt runs, writes its handoff, or an open intent waits to
       // run (decision 2): the round neither counts nor resets. It carries the streak it
       // found, for the Planner tab to show.
@@ -7357,7 +7361,7 @@ const makeStore = Effect.fnUntraced(function* () {
         return {
           nothingNew: true,
           streak:
-            prior !== undefined && prior.nothing_new === 1 && arrived === 0
+            prior !== undefined && prior.nothing_new === 1
               ? prior.nothing_new_streak
               : 0,
           inFlight: true,
@@ -7365,8 +7369,6 @@ const makeStore = Effect.fnUntraced(function* () {
         };
       if (prior === undefined || prior.nothing_new !== 1)
         return { nothingNew: true, streak: 1, inFlight: false, sequence };
-      if (arrived > 0)
-        return { nothingNew: false, streak: 0, inFlight: false, sequence };
       return {
         nothingNew: true,
         streak: prior.nothing_new_streak + 1,

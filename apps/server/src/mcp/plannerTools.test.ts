@@ -60,6 +60,8 @@ import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
 import { McpCallCounter } from "./server";
+import { SessionTasks } from "../agent/sessionTasks";
+import { WorkerStopping, type AttemptStopInput } from "../run/steering";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { AgentHarness } from "../harness/agentHarness";
 import { InstanceId } from "../harness/identity";
@@ -283,6 +285,40 @@ class Seeded extends Context.Service<
         message: "Stay on /api/v2.",
       });
 
+      // An attempt of this goal the round already stopped (slice 6c): a retry of that stop
+      // finds it by its operation, a new stop in the same round is refused.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL,
+        goal: "Determine whether the login limiter can be bypassed.",
+        intentId: "intent-stopped",
+        question: "Is the CSV export paginated?",
+        attemptId: "attempt-stopped",
+        workerId: "worker-stopped",
+        harnessInstanceId: "opencode",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_stopped",
+      });
+      yield* store.recordPlannerStop({
+        attemptId: "attempt-stopped",
+        intentId: "intent-stopped",
+        goalId: GOAL,
+        targetId: TARGET,
+        roundId: ROUND,
+        callerScope: `${TARGET}/round/${ROUND}`,
+        operationId: "op-stop-retry",
+        messageId: derivedMessageId(
+          `${TARGET}/round/${ROUND}`,
+          "stop_attempt:op-stop-retry",
+        ),
+        reason: "Out of scope",
+        message:
+          "STOP-SECRET: you are testing the admin API, which is out of scope.",
+        messageDelivered: true,
+      });
+
       // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
       // two drafts a stage and approval on. Stage 1 is running, with its own credential.
       yield* store.openGoal(HOST, {
@@ -363,20 +399,53 @@ class Seeded extends Context.Service<
   );
 }
 
+/** Every stop the round's `stop_attempt` handed the supervisor (slice 6c). */
+const stopsMade: AttemptStopInput[] = [];
+
+/** The task registry the endpoint gates through; only the gate's own test registers into it. */
+const taskRegistry = ManagedRuntime.make(SessionTasks.layer).runSync(
+  Effect.gen(function* () {
+    return yield* SessionTasks;
+  }),
+);
+
+/**
+ * One store layer value, so the build memoises one connection (goal port B1): three calls of
+ * `ObservationStore.layer` made three connections, and one migrating while the seed's
+ * transactions ran met SQLite's write lock.
+ */
+const storeLayer = ObservationStore.layer(databaseFile);
+
 const testLayer = Layer.mergeAll(
-  ControlPlaneEndpoint.layer({ harnesses: HARNESSES }),
+  ControlPlaneEndpoint.layer({
+    harnesses: HARNESSES,
+    tasks: Layer.succeed(SessionTasks, taskRegistry),
+    // A supervisor that stops whatever it is asked to: what the handler hands it is the test.
+    workers: Layer.succeed(WorkerStopping, {
+      stop: (input) =>
+        Effect.sync(() => {
+          stopsMade.push(input);
+          return {
+            attemptId: input.attemptId,
+            intentId: "intent-1",
+            messageId: input.messageId,
+            stoppedAt: 1_000,
+            messageDelivered: true,
+            status: "interrupted",
+          };
+        }),
+    }),
+  }),
   Seeded.layer,
   McpCredentials.layer,
   McpCallCounter.layer,
-  ObservationStore.layer(databaseFile),
+  storeLayer,
 ).pipe(
   Layer.provideMerge(McpCredentials.layer),
   Layer.provideMerge(McpCallCounter.layer),
-  Layer.provideMerge(ObservationStore.layer(databaseFile)),
+  Layer.provideMerge(storeLayer),
   Layer.provideMerge(
-    TargetStores.ofStore(TARGET).pipe(
-      Layer.provide(ObservationStore.layer(databaseFile)),
-    ),
+    TargetStores.ofStore(TARGET).pipe(Layer.provide(storeLayer)),
   ),
 );
 
@@ -543,6 +612,7 @@ describe("the tool surface matches the authority", () => {
       "record_round_disposition",
       "resolve_planner_note",
       "steer_attempt",
+      "stop_attempt",
     ]);
     // The goal agent's channel writes are not the main agent's (slice 4b).
     expect(names).not.toContain("send_planner_note");
@@ -858,8 +928,9 @@ describe("add_intent", () => {
     const intents = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.intentsForGoal(GOAL)),
     );
-    // The two seeded intents plus the three the round added.
-    expect(intents).toHaveLength(5);
+    // The three seeded intents (the third, slice 6c's stopped attempt's) plus the three the
+    // round added.
+    expect(intents).toHaveLength(6);
   });
 });
 
@@ -2127,6 +2198,171 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
       challengerToken,
     );
     expect(atPlanner.status).toBe(401);
+  });
+});
+
+describe("stop_attempt is the main agent's, for its own goal's running workers (slice 6c)", () => {
+  test("another goal's attempt is refused, and nothing is stopped", async () => {
+    const before = stopsMade.length;
+    const stopped = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-other",
+      attempt_id: "attempt-other",
+      reason: "Out of scope",
+      message: "Stop.",
+    });
+    expect(stopped.isError).toBe(true);
+    expect(stopped.data).toMatchObject({ reason: "other_goal" });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("an attempt nobody recorded is refused", async () => {
+    const unknown = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-unknown",
+      attempt_id: "attempt-nonesuch",
+      reason: "Looping",
+      message: "Stop.",
+    });
+    expect(unknown.data).toMatchObject({ reason: "unknown_attempt" });
+  });
+
+  test("a second stop in the round is refused; a retry of the first replays it", async () => {
+    const before = stopsMade.length;
+    const again = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-again",
+      attempt_id: "attempt-stopped",
+      reason: "Looping",
+      message: "Stop again.",
+    });
+    expect(again.isError).toBe(true);
+    expect(again.data).toMatchObject({ reason: "already_stopped" });
+    const retried = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-retry",
+      attempt_id: "attempt-stopped",
+      reason: "Out of scope",
+      message:
+        "STOP-SECRET: you are testing the admin API, which is out of scope.",
+    });
+    expect(retried.isError).toBe(false);
+    expect(retried.data).toMatchObject({
+      attempt_id: "attempt-stopped",
+      intent_id: "intent-stopped",
+      replayed: true,
+    });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("a reason of more than two words is refused, and nothing is stopped", async () => {
+    const before = stopsMade.length;
+    const wordy = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-wordy",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "it is clearly out of scope",
+      message: "Stop.",
+    });
+    expect(wordy.data).toMatchObject({ reason: "invalid_reason" });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("a running attempt of its own goal is handed to the supervisor with the round, the reason on one line, the message whole and a derived message id", async () => {
+    const stopped = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-own",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "Premise\n disproven",
+      message: "Line one.\nLine two.",
+    });
+    expect(stopped.isError).toBe(false);
+    expect(stopped.data).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      message_delivered: true,
+      status: "interrupted",
+    });
+    const made = stopsMade.at(-1);
+    expect(made).toMatchObject({
+      targetId: TARGET,
+      goalId: GOAL,
+      roundId: ROUND,
+      attemptId: ATTEMPT.attemptId,
+      reason: "Premise disproven",
+      message: "Line one.\nLine two.",
+      operationId: "op-stop-own",
+      messageId: derivedMessageId(
+        `${TARGET}/round/${ROUND}`,
+        "stop_attempt:op-stop-own",
+      ),
+    });
+  });
+
+  test("it waits for the main agent to read its task, like every bit write tool (goal port B1)", async () => {
+    const before = stopsMade.length;
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `round:${ROUND}`,
+        role: "main",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "r1" }),
+      }),
+    );
+    try {
+      const unread = await callPlanner("stop_attempt", {
+        operation_id: "op-stop-gated",
+        attempt_id: ATTEMPT.attemptId,
+        reason: "Looping",
+        message: "Stop.",
+      });
+      expect(unread.isError).toBe(true);
+      expect(unread.data).toMatchObject({ reason: "task_unread" });
+      expect(stopsMade).toHaveLength(before);
+      await Effect.runPromise(
+        Effect.ignore(taskRegistry.read(`round:${ROUND}`)),
+      );
+      const read = await callPlanner("stop_attempt", {
+        operation_id: "op-stop-gated-2",
+        attempt_id: ATTEMPT.attemptId,
+        reason: "Looping",
+        message: "Stop.",
+      });
+      expect(read.isError).toBe(false);
+      expect(stopsMade).toHaveLength(before + 1);
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+  });
+
+  test("a challenger has no stop_attempt: not on its endpoint, and refused at the planner's", async () => {
+    const own = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-cs",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    const result = own.body?.["result"] as { isError?: boolean } | undefined;
+    expect(own.body?.["error"] !== undefined || result?.isError === true).toBe(
+      true,
+    );
+    const atPlanner = await rpc(
+      plannerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-cs2",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(atPlanner.status).toBe(401);
+    const offered = await toolNames(challengerUrl, challengerToken);
+    expect(offered).not.toContain("stop_attempt");
   });
 });
 

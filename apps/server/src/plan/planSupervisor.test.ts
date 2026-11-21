@@ -85,7 +85,11 @@ import {
   roundMessageOverhead as roundPromptOverhead,
   untagged,
 } from "@bit/prompts";
-import { renderScopeBlock, taskReadyMessage } from "@bit/prompts";
+import {
+  renderScopeBlock,
+  roundOpeningSection,
+  taskReadyMessage,
+} from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -835,6 +839,20 @@ const stagePromptOf = (
 
 /* ── The prompt, and the ceiling that refuses a round before it starts ───────── */
 
+/**
+ * What a Plan next round's opening is on a goal's first round (slice 6c): the "what changed"
+ * block alone, with nothing in it. Part of bit's framing, so part of the overhead.
+ */
+const FIRST_ROUND_OPENING = roundOpeningSection(undefined, {
+  whatChanged: {
+    sinceRound: null,
+    intentsCompleted: [],
+    attemptsEnded: [],
+    observations: [],
+  },
+  runningCount: 0,
+});
+
 describe("the prompt a round is opened with", () => {
   test("carries the goal briefing verbatim, and reports both lengths", async () => {
     const recorder = emptyRecorder();
@@ -880,7 +898,11 @@ describe("the prompt a round is opened with", () => {
     expect(started.promptChars).toBe(prompt.length);
     expect(started.promptChars).toBeGreaterThan(started.briefingChars);
     expect((started.promptChars ?? 0) - started.briefingChars).toBe(
-      roundPromptOverhead({ goalId: "goal_prompt", budget: 4 }),
+      roundPromptOverhead({
+        goalId: "goal_prompt",
+        budget: 4,
+        roundOpening: FIRST_ROUND_OPENING,
+      }),
     );
 
     // The budget the round was opened under is in the text, because it is the one fact
@@ -1008,6 +1030,7 @@ describe("the prompt a round is opened with", () => {
         goalId: "goal_scope",
         budget: 4,
         scopeBlock,
+        roundOpening: FIRST_ROUND_OPENING,
       }),
     );
     // And the figure genuinely moved: an overhead computed without the block would now be

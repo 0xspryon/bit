@@ -274,6 +274,12 @@ const expectSchemaMatches = async (
   expect(actual).toBe(readFileSync(expectationPath(name), "utf8"));
 };
 
+/**
+ * The built-in goal settings on the day `0005` was written: today's, with "Plan
+ * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
+ */
+const BUILT_IN_AT_0005 = { ...builtInGoalSettings(), planAutomatically: false };
+
 describe("the schema a fresh replay produces", () => {
   test("the hunt chain matches the committed expectation exactly", async () => {
     await expectSchemaMatches("hunt", migrate);
@@ -903,12 +909,11 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
     );
   });
 
-  test("its snapshot of the built-in settings is today's built-in record", () => {
+  test("its snapshot of the built-in settings is today's built-in record, but for Plan automatically", () => {
     // The migration carries its own copy on purpose (it must write the same bytes forever);
-    // the two have to agree on the day it is written, which is the only day they must.
-    expect(JSON.parse(BUILT_IN_GOAL_SETTINGS_0005)).toEqual(
-      builtInGoalSettings(),
-    );
+    // the two agreed on the day it was written. Since slice 6c (goal port B1) the built-in
+    // record plans automatically, and a goal that existed keeps the value it was given.
+    expect(JSON.parse(BUILT_IN_GOAL_SETTINGS_0005)).toEqual(BUILT_IN_AT_0005);
   });
 
   /** A database on the chain before `0005`, holding goals in each of the old statuses. */
@@ -979,6 +984,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [14, "critical_action_claims"],
       [15, "critical_action_told"],
       [16, "agent_files"],
+      [17, "auto_loop"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -1031,9 +1037,9 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       }),
     );
 
-    expect(JSON.parse(row.goal?.settings ?? "")).toEqual(builtInGoalSettings());
+    expect(JSON.parse(row.goal?.settings ?? "")).toEqual(BUILT_IN_AT_0005);
     expect(JSON.parse(row.goal?.settings_baseline ?? "")).toEqual(
-      builtInGoalSettings(),
+      BUILT_IN_AT_0005,
     );
     expect(row.goal?.settings_origin).toBe('"built_in"');
     expect(row.goal?.settings_version).toBe(1);

@@ -295,7 +295,17 @@ describe("nothing new, and Completed · Not met", () => {
         yield* openGoal(store, "waiting");
         yield* concludedRound(store, "waiting", "w1", chain(), "waiting");
 
-        // An observation between two nothing-new rounds resets the streak.
+        // An observation between two nothing-new rounds resets the streak. The first round
+        // finds nothing in flight (6c decision 2), so it counts; the worker that observes
+        // starts after it.
+        yield* openGoal(store, "observed");
+        yield* concludedRound(
+          store,
+          "observed",
+          "o1",
+          chain(),
+          "no_useful_next_action",
+        );
         const seeded = yield* store.seedAttempt({
           targetId: TARGET,
           goalId: "observed",
@@ -310,13 +320,6 @@ describe("nothing new, and Completed · Not met", () => {
           modelOptions: null,
           harnessSessionId: "ses_o",
         });
-        yield* concludedRound(
-          store,
-          "observed",
-          "o1",
-          chain(),
-          "no_useful_next_action",
-        );
         yield* store.recordObservation(
           {
             _tag: "attempt",
@@ -330,6 +333,7 @@ describe("nothing new, and Completed · Not met", () => {
           },
           multiCaseInput({ operationId: "op-observe" }),
         );
+        // Still running: the observation resets the streak all the same.
         yield* concludedRound(
           store,
           "observed",
@@ -384,6 +388,121 @@ describe("nothing new, and Completed · Not met", () => {
     expect(read.s2).toEqual([false, 0]);
     expect(read.s3).toEqual([true, 1]);
     expect(read.goals).toEqual(["running", "running", "running", "running"]);
+  });
+});
+
+describe("nothing new while work is in flight (6c decision 2)", () => {
+  const seedRunning = (store: Store, goalId: string, n: string) =>
+    store.seedAttempt({
+      targetId: TARGET,
+      goalId,
+      goal: "Coupons are single use.",
+      intentId: `int-${n}`,
+      question: "Does a second checkout reuse it?",
+      attemptId: `att-${n}`,
+      workerId: "w",
+      harnessInstanceId: "pi",
+      providerId: "openai",
+      modelId: "gpt",
+      modelOptions: null,
+      harnessSessionId: `ses_${n}`,
+    });
+
+  test("a nothing-new round while an attempt runs neither counts nor resets; idle ones count, and the goal ends on the streak", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        // Idle: counts (1).
+        yield* concludedRound(
+          store,
+          "g",
+          "r1",
+          chain(),
+          "no_useful_next_action",
+        );
+        // An attempt runs: neither counts nor resets (carries 1), the goal keeps running.
+        yield* seedRunning(store, "g", "a");
+        const inFlight = yield* concludedRound(
+          store,
+          "g",
+          "r2",
+          chain(),
+          "no_useful_next_action",
+        );
+        const goalWhileRunning = yield* store.loadGoal("g");
+        // It ends without an observation and nothing waits: the next counts (2) and ends it.
+        yield* store.settleAttempt("att-a", "succeeded");
+        yield* store
+          .endChain({
+            intentId: "int-a",
+            heldBy: null,
+            status: "open",
+            kind: "intent.chain.no_result",
+            payload: {},
+          })
+          .pipe(Effect.ignore);
+        const last = yield* concludedRound(
+          store,
+          "g",
+          "r3",
+          chain(),
+          "no_useful_next_action",
+        );
+        const rounds = yield* store.roundsForGoal("g");
+        return {
+          inFlight,
+          goalWhileRunning,
+          last,
+          rounds,
+          goal: yield* store.loadGoal("g"),
+        };
+      }),
+    );
+    expect(read.inFlight.finishedGoal).toBeUndefined();
+    expect(read.goalWhileRunning?.status).toBe("running");
+    expect(
+      read.rounds.map((round) => [
+        round.roundId,
+        round.nothingNew,
+        round.nothingNewStreak,
+        round.nothingNewInFlight,
+      ]),
+    ).toEqual([
+      ["r3", true, 2, false],
+      ["r2", true, 1, true],
+      ["r1", true, 1, false],
+    ]);
+    expect(read.last.finishedGoal).toBe("completed_not_met");
+    expect(read.goal?.status).toBe("completed_not_met");
+  });
+
+  test("an open intent waiting to run is work in flight; one its chain left open for the operator is not", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        yield* store.addIntent(HOST, {
+          operationId: "op-int-w",
+          goalId: "g",
+          intentId: "int-w",
+          question: "Is the coupon bound to one cart?",
+          anchorObservationIds: [],
+          addressesDimension: null,
+        });
+        const waiting = yield* store.workInFlight("g");
+        yield* concludedRound(
+          store,
+          "g",
+          "r1",
+          chain({ endAsNotMetAfter: 1 }),
+          "no_useful_next_action",
+        );
+        const whileWaiting = yield* store.loadGoal("g");
+        return { waiting, whileWaiting, r1: yield* store.loadRound("r1") };
+      }),
+    );
+    expect(read.waiting).toEqual({ claimed: 0, running: 0, waiting: 1 });
+    expect(read.r1?.nothingNewInFlight).toBe(true);
+    expect(read.whileWaiting?.status).toBe("running");
   });
 });
 

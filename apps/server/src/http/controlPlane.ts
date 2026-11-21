@@ -68,8 +68,6 @@ import type { ScopeImportProgress } from "../import/progress";
 import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
-import type { HarnessResolver } from "../harness/resolver";
-import type { WorkerSteering } from "../run/steering";
 
 /** The one path the health route answers on, under the shared API prefix. */
 export const HEALTH_PATH = apiPath("health");
@@ -242,9 +240,11 @@ export class ControlPlaneEndpoint extends Context.Service<
      * would be blank.
      */
     readonly scopeImports?: Layer.Layer<ScopeImportProgress> | undefined;
-    /** The run supervisor and the resolver, for the worker chain's tools (slice 5a). */
-    readonly workers?:
-      Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
+    /**
+     * The run supervisor's steer and stop, the goal loop's signals and the resolver, for the
+     * worker chain's tools (slices 5a, 6c): any subset, each read optionally.
+     */
+    readonly workers?: Layer.Layer<never> | undefined;
     /**
      * Every live session's task and write gate (goal port slice F), as the one instance the
      * supervisors register into: `bit_read_task` and the gated tools read it.

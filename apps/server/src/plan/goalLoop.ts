@@ -61,7 +61,6 @@ import {
   FiberMap,
   Layer,
   PubSub,
-  Scope,
   Semaphore,
 } from "effect";
 
@@ -339,6 +338,9 @@ export class GoalLoop extends Context.Service<
             const failure = opened.failure;
             const reason =
               failure._tag === "PlanRefused" ? failure.reason : failure._tag;
+            // bit's sentence, which names a down or removed instance.
+            const detail =
+              failure._tag === "PlanRefused" ? failure.detail : failure.message;
             if (failure._tag === "PlanRefused" && reason === "goal_busy") {
               // A round began between the check and the open (an operator's Plan next):
               // its end starts the one round these triggers ask for.
@@ -353,14 +355,14 @@ export class GoalLoop extends Context.Service<
             }
             yield* Effect.logWarning(
               "the goal loop could not start a planner round; it tries again on its next check",
-              { targetId, goalId, startedBy, reason, detail: failure.message },
+              { targetId, goalId, startedBy, reason, detail },
             );
             yield* recordRefusal({
               targetId,
               goalId,
               trigger: startedBy,
               reason,
-              detail: failure.message,
+              detail,
             });
             // The next check: the heartbeat from now, or the next trigger.
             yield* arm(targetId, goalId);
