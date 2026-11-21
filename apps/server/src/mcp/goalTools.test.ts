@@ -65,14 +65,15 @@ const GOAL_TOO_BIG = "goal-too-big";
 /**
  * The briefing ceiling this suite configures, which is deliberately **not** the default.
  *
- * 6 000, against `DEFAULT_GOAL_BRIEFING_MAX_CHARS`'s 320 000, and both numbers matter: it
- * is above {@link GOAL}'s own briefing (4 872 characters, so every other read here still
- * succeeds) and far below {@link GOAL_TOO_BIG}'s. `get_goal_briefing` built its briefing
+ * 8 000, against `DEFAULT_GOAL_BRIEFING_MAX_CHARS`'s 320 000, and both numbers matter: it
+ * is above {@link GOAL}'s own briefing (6 225 characters since goal port G2 fix 1 put the
+ * actor roles on every line, so every other read here still succeeds) and below
+ * {@link GOAL_TOO_BIG}'s, whose objective alone is over 9 000. `get_goal_briefing` built its briefing
  * with the default regardless of configuration until a review found it, so a suite that
  * configured nothing could not tell the two apart — the agent's own read and
  * `wake_planner` disagreed about the same goal in both directions.
  */
-const SUITE_BRIEFING_CEILING = 6_000;
+const SUITE_BRIEFING_CEILING = 8_000;
 
 /**
  * An objective long enough to carry a briefing past the ceiling on its own.
