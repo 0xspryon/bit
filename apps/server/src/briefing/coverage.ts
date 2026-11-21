@@ -305,8 +305,29 @@ export const briefedObservations = (input: {
    * every observation, so pinning every raiser condensed nothing; the question itself stays
    * listed in full, and a superseded raiser is one `read_observation` away.
    */
+  /*
+   * A settled intent's older, non-positive raiser is pinned only while a live intent
+   * addresses its question (operator, 2026-11-21, "variant c"): otherwise an untested
+   * dimension on nearly every real observation kept every settled raiser in full. The
+   * question itself stays listed; its raiser is one `read_observation` away.
+   */
+  const intentOf = new Map(
+    input.observations.map((o) => [o.observationId, o.provenance.intentId]),
+  );
+  const liveAddressed = new Set(
+    input.intents
+      .filter((intent) => LIVE_INTENT.has(intent.status))
+      .map((intent) => intent.addressesDimension),
+  );
   for (const question of input.openQuestions) {
     if (question.status === "addressedWithEvidence") continue;
+    if (
+      settledIntents.has(intentOf.get(question.raisedBy.observationId) ?? "") &&
+      !input.sinceLastRound.has(question.raisedBy.observationId) &&
+      question.raisedBy.outcome !== "positive" &&
+      !liveAddressed.has(question.address)
+    )
+      continue;
     if (!superseded.has(question.raisedBy.observationId))
       openWork.add(question.raisedBy.observationId);
     for (const addresser of question.addressedBy)

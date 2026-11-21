@@ -485,24 +485,65 @@ describe("a settled intent's older observations condense (G2 fix 1, the operator
     ]);
   });
 
-  test("open work still pins it: a live intent's anchor, or an open question's unsuperseded raiser", () => {
+  test("open work still pins it: a live intent's anchor, or an open question a live intent addresses", () => {
     const anchored = observation("Claim one", "negative", [CART], {
       intentId: "done",
     });
     const raiser = observation("Claim two", "inconclusive", [COUPON], {
       intentId: "done",
     });
+    const asked = question(raiser);
     const reasons = reasonsOf({
       observations: [anchored, raiser],
       intents: [
         intent("done", "completed_negative"),
         intent("next", "open", [anchored.observationId]),
+        { ...intent("then", "open"), addressesDimension: asked.address },
       ],
-      openQuestions: [question(raiser)],
+      openQuestions: [asked],
       sinceLastRound: new Set(),
     });
     expect(reasons.get(anchored.observationId)).toEqual(["open_work"]);
     expect(reasons.get(raiser.observationId)).toEqual(["open_work"]);
+  });
+
+  test("an open question pins a settled intent's older non-positive raiser only while a live intent addresses it (variant c, the operator, 2026-11-21)", () => {
+    const raiser = observation("Claim one", "negative", [CART], {
+      intentId: "done",
+    });
+    const positiveRaiser = observation("Claim two", "positive", [COUPON], {
+      intentId: "done",
+    });
+    const asked = question(raiser);
+    const base = {
+      observations: [raiser, positiveRaiser],
+      openQuestions: [asked, question(positiveRaiser)],
+      sinceLastRound: new Set<string>(),
+    };
+    // No live intent addresses the question: the raiser condenses; the question stays listed.
+    const idle = reasonsOf({
+      ...base,
+      intents: [intent("done", "completed_negative")],
+    });
+    expect(idle.get(raiser.observationId)).toEqual([]);
+    // A positive raiser always keeps its body.
+    expect(idle.get(positiveRaiser.observationId)?.length).toBeGreaterThan(0);
+    // A live intent addresses it: the raiser is pinned as open work again.
+    const addressed = reasonsOf({
+      ...base,
+      intents: [
+        intent("done", "completed_negative"),
+        { ...intent("next", "open"), addressesDimension: asked.address },
+      ],
+    });
+    expect(addressed.get(raiser.observationId)).toContain("open_work");
+    // Recorded since the previous round: still in full.
+    const fresh = reasonsOf({
+      ...base,
+      sinceLastRound: new Set([raiser.observationId]),
+      intents: [intent("done", "completed_negative")],
+    });
+    expect(fresh.get(raiser.observationId)?.length).toBeGreaterThan(0);
   });
 
   test("a settled intent's anchors are not open work (R07)", () => {
