@@ -1,12 +1,12 @@
 /**
  * Inspecting, signalling and *outliving* the OS processes this server owns.
  *
- * `harness/openCodeServer.ts` owns one `opencode serve` for the lifetime of a scope, and
- * does it correctly: it spawns `detached` so the child leads its own process group,
- * terminates that group after verifying against the kernel that it is the child's own,
- * waits, escalates, waits again. Every exit that closes the scope cleans up — `SIGINT`
- * and `SIGTERM` included, because `runMain` turns those into an interrupt of the main
- * fiber.
+ * A harness child this server spawns (a Pi process, `harness/piClient.ts`) is owned for the
+ * lifetime of a scope, and correctly: spawned `detached` so the child leads its own process
+ * group, that group terminated after verifying against the kernel that it is the child's
+ * own, a wait, an escalation, a wait again. Every exit that closes the scope cleans up —
+ * `SIGINT` and `SIGTERM` included, because `runMain` turns those into an interrupt of the
+ * main fiber.
  *
  * This file exists because **`bun --watch` does not close the scope.** That was measured,
  * not assumed, and the measurement is the reason everything below has the shape it has:
@@ -47,8 +47,8 @@
  *    record is reported and dropped, a process that will not die is reported and its
  *    record kept for the next boot. This is housekeeping, not a safety property.
  *
- * The process-inspection primitives live here rather than in `openCodeServer.ts` because
- * both callers need exactly the same kernel checks and a safety check that exists twice
+ * The process-inspection primitives live here rather than in a driver because every caller
+ * needs exactly the same kernel checks and a safety check that exists twice
  * is a safety check that can drift. `processGroupOf` and `signalGroup` are as they were,
  * including their debt to T3Code's `packages/provider-core/src/server/processGroup.ts`
  * (MIT) for the `kill(-pid)` guard.

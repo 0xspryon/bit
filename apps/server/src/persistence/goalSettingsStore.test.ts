@@ -98,7 +98,7 @@ const withChallenger = (brief: string): GoalSettingsType => {
         definitionId: CHALLENGER_DEFINITION_ID,
         brief,
         pill: {
-          harness: "opencode",
+          harness: "pi",
           model: "openai/gpt-5.6-sol",
           thinking: "high",
         },
@@ -407,7 +407,7 @@ describe("the one validator", () => {
     ],
     instances: [
       {
-        instanceId: "opencode",
+        instanceId: "pi",
         isDefault: true,
         defaultModel: "openai/gpt-5.6-sol",
         models: [{ id: "openai/gpt-5.6-sol" }],
@@ -494,7 +494,7 @@ describe("the one validator", () => {
       definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
       instances: [
         {
-          instanceId: "opencode",
+          instanceId: "pi",
           isDefault: true,
           defaultModel: "openai/gpt-5.6-sol",
           models: [
@@ -523,7 +523,7 @@ describe("the one validator", () => {
         {
           definitionId: "challenger-doesnotexist",
           brief: "Look elsewhere.",
-          pill: pill("opencode", "plain/model", "ultra-mega"),
+          pill: pill("pi", "plain/model", "ultra-mega"),
         },
         {
           definitionId: "main-agent",
@@ -533,7 +533,7 @@ describe("the one validator", () => {
       ],
       defaultWorker: {
         definitionId: "worker-ghost",
-        pill: pill("opencode", "openai/gpt-5.6-sol", "max"),
+        pill: pill("pi", "openai/gpt-5.6-sol", "max"),
       },
     };
     const found = problemsOf(bad, catalogue);
@@ -562,7 +562,7 @@ describe("the one validator", () => {
     // A model the harness does not list is named too.
     expect(
       problemsOf(
-        { ...base, goalAgent: pill("opencode", "nomodel", null) },
+        { ...base, goalAgent: pill("pi", "nomodel", null) },
         catalogue,
       ).map((problem) => problem.path),
     ).toEqual(["goalAgent"]);
@@ -580,8 +580,8 @@ describe("the check while a harness is down", () => {
     models: [{ id: "claude-sonnet-5" }],
   };
   const down = {
-    instanceId: "opencode",
-    displayName: "OpenCode",
+    instanceId: "pi",
+    displayName: "Pi",
     isDefault: false,
     ready: false,
     catalogueKnown: false,
@@ -612,7 +612,7 @@ describe("the check while a harness is down", () => {
     const found = goalSettingsCheck(
       {
         ...withChallengerPill({
-          harness: "opencode",
+          harness: "pi",
           model: "anthropic/claude-opus-5",
           thinking: "high",
         }),
@@ -625,7 +625,7 @@ describe("the check while a harness is down", () => {
       {
         path: "plannerChain.0.pill",
         message:
-          "OpenCode is not available right now; this choice is kept and checked again when it is.",
+          "Pi is not available right now; this choice is kept and checked again when it is.",
       },
     ]);
   });
@@ -862,8 +862,8 @@ describe("a pill's shape", () => {
     definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
     instances: [
       {
-        instanceId: "opencode",
-        displayName: "OpenCode",
+        instanceId: "pi",
+        displayName: "Pi",
         isDefault: true,
         ready: false,
         catalogueKnown: false,
@@ -884,14 +884,14 @@ describe("a pill's shape", () => {
 
   test("is checked before the lenient branch: a harness that is down does not let any shape through", () => {
     const refused = [
-      pill("opencode", null, "x".repeat(50_000)),
-      pill("opencode", "bad\u0000model\u001b\r\n", null),
-      pill("opencode", "m".repeat(1_000_000), null),
-      pill("opencode", "", null),
-      pill("opencode", null, " "),
-      pill("opencode", null, "very high!"),
+      pill("pi", null, "x".repeat(50_000)),
+      pill("pi", "bad\u0000model\u001b\r\n", null),
+      pill("pi", "m".repeat(1_000_000), null),
+      pill("pi", "", null),
+      pill("pi", null, " "),
+      pill("pi", null, "very high!"),
       pill("h".repeat(65), null, null),
-      pill("opencode", "x/\u0085", null),
+      pill("pi", "x/\u0085", null),
     ];
     for (const each of refused) {
       const found = goalSettingsCheck(
@@ -915,7 +915,7 @@ describe("a pill's shape", () => {
     // A sound shape on a harness that is down is still only a warning.
     const fine = goalSettingsCheck(
       withWorkerPill(
-        pill("opencode", "anthropic/claude-opus-5", "xhigh"),
+        pill("pi", "anthropic/claude-opus-5", "xhigh"),
       ) as GoalSettingsType,
       catalogue,
     );
@@ -925,14 +925,14 @@ describe("a pill's shape", () => {
 
   test("invisible characters, untrimmed values and dot-only levels are refused too (review 4)", () => {
     const refused = [
-      pill("opencode", "claude\u202eevil", null),
-      pill("opencode", "claude\u200bopus", null),
-      pill("opencode", "\ufeffclaude", null),
-      pill("opencode", "claude\u2028opus", null),
-      pill("opencode", " anthropic/claude-opus-5", null),
-      pill("opencode", null, "high "),
-      pill("opencode", null, ".."),
-      pill("opencode", null, "."),
+      pill("pi", "claude\u202eevil", null),
+      pill("pi", "claude\u200bopus", null),
+      pill("pi", "\ufeffclaude", null),
+      pill("pi", "claude\u2028opus", null),
+      pill("pi", " anthropic/claude-opus-5", null),
+      pill("pi", null, "high "),
+      pill("pi", null, ".."),
+      pill("pi", null, "."),
     ];
     for (const each of refused) {
       const found = goalSettingsCheck(

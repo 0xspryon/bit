@@ -364,8 +364,8 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     round.harnessSessionId !== null
   ) {
     /*
-     * A **chain** round whose stage session the harness still reports live (in practice
-     * OpenCode, which outlives bit's process). No fiber in this process can carry the chain
+     * A **chain** round whose stage session the harness still reports live (a harness
+     * whose sessions outlive bit's process). No fiber in this process can carry the chain
      * on — the next stage, the main agent's opening, its steers — so leaving it `running`
      * would block the goal until the next restart: Plan next refused, Stop round answering
      * `unknown_round` (slice 4a review 3). So the sweep ends the live stage's session

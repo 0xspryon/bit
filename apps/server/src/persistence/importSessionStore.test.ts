@@ -101,7 +101,7 @@ const open = (
       importId,
       targetId: over.targetId ?? TARGET,
       harnessSessionId: over.session ?? `ses_${importId}`,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       model: "openai/gpt-5.6-sol",
       agentId: "importer",
     });
@@ -170,7 +170,7 @@ describe("an import session's tally", () => {
       entriesOut: 1,
       assets: 2,
       model: "openai/gpt-5.6-sol",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       importIds: ["imp_a"],
     });
     expect(second).toMatchObject({ entriesIn: 1, entriesOut: 0, assets: 0 });
@@ -564,7 +564,7 @@ describe("what an import's session was opened with, and may cite (0028, 0029)", 
           importId: "imp_pages",
           targetId: TARGET,
           harnessSessionId: "ses_pages",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           model: "openai/gpt-5.6-sol",
           agentId: "importer",
           pages: [PAGE],
@@ -673,7 +673,7 @@ describe("what an import's session was opened with, and may cite (0028, 0029)", 
           importId: "imp_unconfirmed",
           targetId: TARGET,
           harnessSessionId: "ses_chain",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           model: "anthropic/claude-opus-5-5",
           agentId: "importer",
         });
@@ -704,7 +704,7 @@ describe("what an import's session was opened with, and may cite (0028, 0029)", 
             importId,
             targetId: TARGET,
             harnessSessionId: `ses_${importId}`,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             model: "openai/gpt-5.6-sol",
             agentId: "importer",
           });
@@ -738,7 +738,7 @@ describe("the agent a session runs as (0002)", () => {
           importId: "imp_pinned",
           targetId: TARGET,
           harnessSessionId: "ses_pinned",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           model: "openai/gpt-5.6-sol",
           agentId: "retired_agent",
         });
@@ -771,7 +771,7 @@ describe("the agent a session runs as (0002)", () => {
               import_id, target_id, harness_session_id, harness_instance_id, model,
               caller_scope, opened_at, session_created_at
             ) VALUES (
-              'imp_old', ${TARGET}, 'ses_old', 'opencode', 'openai/gpt-5.6-sol',
+              'imp_old', ${TARGET}, 'ses_old', 'pi', 'openai/gpt-5.6-sol',
               ${callerScopeOf({ _tag: "importer", targetId: TARGET, importId: "imp_old" })},
               1, 2
             )`;

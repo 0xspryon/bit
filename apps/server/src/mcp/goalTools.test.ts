@@ -279,7 +279,7 @@ const planning = Layer.succeed(
               startedAtSequence: 7,
               briefingChars: 1_200,
               harnessSessionId: "ses_opened",
-              instanceId: "opencode",
+              instanceId: "claude-code",
               providerId: "openai",
               modelId: "gpt-5.6-sol",
               promptChars: 3_400,
@@ -321,7 +321,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-client limiter.",
         attemptId: ATTEMPT.attemptId,
         workerId: ATTEMPT.workerId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -340,7 +340,7 @@ class Seeded extends Context.Service<
         question: "Another goal's question.",
         attemptId: ATTEMPT_ELSEWHERE,
         workerId: "worker-elsewhere",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -371,7 +371,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: OPENED_ROUND,
         budget: 3,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_opened",
@@ -384,7 +384,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: ROUND,
         budget: 3,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_planner",
@@ -790,7 +790,7 @@ describe("steering the planner", () => {
      * answer `delivered: false`. That was true and it was not enough: the receipt is now
      * read before either branch is chosen, so the second call is answered from the record
      * and nothing is offered to a session. The seam's dedupe is still there and is still
-     * asserted where it belongs (`claudeCodeClient.test.ts`, `openCodeClient.test.ts`);
+     * asserted where it belongs (`claudeCodeClient.test.ts`);
      * what this file asserts is that the *tool* stops before it.
      */
     expect(asked.steers).toHaveLength(1);
@@ -983,7 +983,8 @@ describe("steering the planner", () => {
   test("a steer with no live round opens one carrying the directive", async () => {
     /*
      * Decision 12's second clause, and the branch DECISIONS.md §24.1 consequence 5 makes
-     * mandatory: on OpenCode a late steer does not fail, it starts unsupervised work — so
+     * mandatory: on a harness that never refuses a prompt a late steer does not fail, it
+     * starts unsupervised work — so
      * the supervisor answers `noLiveRound` rather than delivering, and the directive has to
      * reach the model some other way. It reaches it in the opening prompt of a new round.
      */

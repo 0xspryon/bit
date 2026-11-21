@@ -22,7 +22,7 @@
  *
  * The supervisor's job is everything *around* the agent: what is forked where, what the
  * attempt row says afterwards, which credential still resolves, what reaches the
- * narration bus. A real `opencode` would make each of those assertions wait on a model
+ * narration bus. A real harness would make each of those assertions wait on a model
  * and a provider login, and — worse — would make "the stream died" and "the harness cannot
  * answer" states a test could not produce on demand. So the client is a fake whose every
  * answer a test chooses, and the real harness is exercised separately against a live
@@ -581,8 +581,8 @@ describe("what one ending settles to", () => {
   });
 
   test("a narrated terminal event is used when the session state has none", () => {
-    // Not a fallback for completeness: `opencode` 2.1.2's `session.get` carries no
-    // `outcome` on a session that has not finished, so this is the common path.
+    // Not a fallback for completeness: a harness's session state carries no `outcome` on a
+    // session that has not finished, so this is the common path.
     for (const end of ends) {
       expect(
         settlementFor({ end, narrated: "failed", harness: undefined }),
@@ -836,8 +836,8 @@ describe("starting a run", () => {
   });
 
   test("takes the registration back when the credential is revoked", async () => {
-    // DECISIONS.md §24.2, caveat 3: nothing used to call OpenCode's `mcp.remove`, so a
-    // revoked credential left an entry still reported `connected`. The registration is
+    // DECISIONS.md §24.2, caveat 3: nothing used to remove a registration, so a revoked
+    // credential left an entry still reported `connected`. The registration is
     // now scope-owned beside the credential, so settling a run takes both away.
     const recorder = emptyRecorder();
     const { scriptFor, release } = scripts({
@@ -973,7 +973,7 @@ describe("starting a run", () => {
   });
 
   test("rebinds and says so when the harness ignores the id it was handed", async () => {
-    // Defence against a future harness, not against this one: `opencode` 2.1.2 honours a
+    // Defence against a future harness, not against these: Claude Code and Pi honour a
     // supplied id, and the pre-assignment that closes the orphan-session window depends on
     // that. If a later build stops honouring it, the row must name the session that
     // actually exists rather than the one we asked for.
@@ -2210,8 +2210,7 @@ const fakeHarnessShape = (
  * requirement is one service, so a branch on driver would have had nothing to branch on.
  *
  * Each run is asserted end to end: the session id is minted by each harness in its own
- * format, so the row shows which one ran (`ses_…` for OpenCode, a UUID for Claude Code),
- * the run settles and the attempt row names the instance it ran on, and **nothing is
+ * format (a UUID on both today), the run settles and the attempt row names the instance it ran on, and **nothing is
  * written into the workspace**. Until 2026-11-06 each harness's real policy gate was
  * installed there and invoked against a real policy route; the gate was removed at the
  * operator's request, so the absence is what is asserted now.
@@ -2529,8 +2528,8 @@ describe("one supervisor, two harnesses", () => {
   test("a second concurrent run in the same folder is refused, not queued", async () => {
     // Nothing else enforces one run at a time: slice A detached runs so they outlive the
     // request, and neither the route nor `start` had a guard. Two workers in one folder can
-    // misattribute each other's writes — OpenCode registers its MCP endpoint per folder, so
-    // each worker would see the other's. Provenance is the thing
+    // share every file the other writes, and on a harness that registers its MCP endpoint
+    // per folder each worker would see the other's. Provenance is the thing
     // this system exists to get right, so this refuses.
     const targetId = "target-busy";
     const recorder = emptyRecorder();

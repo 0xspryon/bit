@@ -3774,7 +3774,7 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
       const starting = startsIn(world, intentId);
       await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
       const rows = await attemptsOf(world, intentId);
-      // The session end parks, as a slow OpenCode's would (up to its timeouts).
+      // The session end parks, as a slow harness's would (up to its timeouts).
       const endPark = Deferred.makeUnsafe<void>();
       world.fake.knobs.endParked = Deferred.makeUnsafe<void>();
       world.fake.knobs.parkEnd = endPark;

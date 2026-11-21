@@ -352,8 +352,8 @@ describe("identity", () => {
 
   test("no model in the picker claims a context window", async () => {
     /*
-     * The other half of `HarnessModelView.contextLimit`: OpenCode fills it from its
-     * catalogue, and this driver has no catalogue to fill it from. `ModelInfo` carries no
+     * The other half of `HarnessModelView.contextLimit`: Pi fills it from its catalogue,
+     * and this driver has no catalogue to fill it from. `ModelInfo` carries no
      * context-window field, so the only figure available is a *session's*
      * `getContextUsage().maxTokens` — this account's answer for the model as that session
      * resolved it. Writing it into the model list would turn one observation into a
@@ -370,7 +370,7 @@ describe("identity", () => {
   });
 
   test("a minted session id is a UUID, because the SDK requires one", () => {
-    // Not `ses_…`: OpenCode's format would be rejected outright, which is the whole reason
+    // Another harness's format would be rejected outright, which is the whole reason
     // minting is on the harness interface rather than in a shared helper.
     expect(newClaudeCodeSessionId()).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
@@ -879,8 +879,8 @@ describe("the MCP credential", () => {
     );
     expect(Object.keys(seen[0]?.registered[0] ?? {})).toEqual(["bit-a"]);
     // The second session was launched with no registration at all, rather than inheriting
-    // the first's. This is the guarantee OpenCode's directory-scoped registration cannot
-    // make; see `AgentHarness.registerMcpServer`.
+    // the first's. This is the guarantee a directory-scoped registration could not make;
+    // see `AgentHarness.registerMcpServer`.
     expect(seen[1]?.registered).toEqual([]);
   });
 });
@@ -976,8 +976,8 @@ describe("outcomes", () => {
     expect(outcome.status.cost).toBe(0.25);
     const entries = [...outcome.narrated];
     // The SDK's own message types, verbatim and unmapped: the vocabulary belongs to the
-    // harness, and it is coarser than OpenCode's. That is a difference the seam absorbs by
-    // not promising a vocabulary at all.
+    // harness, and it is coarse. That is a difference the seam absorbs by not promising a
+    // vocabulary at all.
     expect(entries.map((entry) => entry.type)).toEqual(["assistant", "result"]);
     // Only the terminal entry states an outcome. Never inferred.
     expect(entries.map((entry) => entry.outcome)).toEqual([
@@ -2146,7 +2146,7 @@ describe("a session this process does not hold", () => {
   });
 
   test("an id nobody has is reported with the taxonomy's not-found tag", async () => {
-    // Reusing the generated OpenCode client's own tag deliberately, so
+    // Reusing the seam's own not-found tag deliberately, so
     // `recovery/harnessStatus.ts` maps this to `missing` with no branch on driver.
     const failure = await withHarness({ stored: [] }, (harness) =>
       Effect.result(
@@ -4104,9 +4104,8 @@ describe("a second accepted message, and what settlement means after one", () =>
    * not happened yet. A supervisor settling on it would have closed the round and revoked
    * the credential while the directive's own turn was mid-flight.
    *
-   * The counterpart defect on the other driver is OpenCode's `Execution.Started`, which
-   * sets `time_busy` and never clears `idle_outcome`. Both are answered the same way: the
-   * outcome is only reported while no turn is in flight.
+   * It is answered the way every driver answers it: the outcome is only reported while no
+   * turn is in flight.
    */
   test("mid-second-turn, the status reports a live turn and not the first turn's outcome", async () => {
     const answer = await withTurnDriven((harness, driver) =>
@@ -4248,9 +4247,9 @@ describe("a second accepted message, and what settlement means after one", () =>
      * the only safe answer: a message pushed into a closing generator would be reported as
      * delivered and read by nobody.
      *
-     * On OpenCode the same call cannot be refused at all (§24.1: prompting an idle session
-     * starts a new execution), which is why `PlanSupervisor.steer` holds a claim rather
-     * than relying on this.
+     * A harness that cannot refuse the same call (§24.1: prompting an idle session starts a
+     * new execution) is why `PlanSupervisor.steer` holds a claim rather than relying on
+     * this.
      */
     const failure = await withTurnDriven((harness, driver) =>
       Effect.gen(function* () {
@@ -4311,10 +4310,8 @@ describe("a second accepted message, and what settlement means after one", () =>
 
   test("a multi-turn session survives going idle and takes another message", async () => {
     /*
-     * The goal conversation's whole requirement, and the one thing that genuinely differs
-     * between the two drivers: an OpenCode session lives in the harness's own server and
-     * outlives every turn, while a Claude Code session **is** an open `query()` this
-     * process holds. Closed when it idles — which is right for a round — the operator's
+     * The goal conversation's whole requirement: a Claude Code session **is** an open
+     * `query()` this process holds. Closed when it idles — which is right for a round — the operator's
      * second message would have nothing to arrive at.
      */
     const answer = await withTurnDriven((harness, driver) =>

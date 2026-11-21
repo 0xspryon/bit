@@ -38,9 +38,8 @@
  * The tool answers at once that the operator was asked and nothing was done yet; the
  * operator's choice reaches the session afterwards as a bit-only message
  * (`critical-action-answer`, whose shape keeps the agent's own text from passing for bit's
- * or the operator's). A tool call cannot wait on a person: bit registers OpenCode's MCP
- * servers with a 60 s execution limit, and its own listener closes a connection idle for
- * 60 s. The pending row is durable, so the dock and Needs your attention survive a reload;
+ * or the operator's). A tool call cannot wait on a person: bit's own listener closes a
+ * connection idle for 60 s. The pending row is durable, so the dock and Needs your attention survive a reload;
  * a restart withdraws it (its session is dormant and its tool call long answered), and the
  * session's resume note names it.
  *

@@ -74,20 +74,19 @@
  *
  * **What is *not* covered, said plainly.** While the process lives, a goal credential that
  * has leaked is good until its scope closes or something revokes it. There is no
- * rotation: DECISIONS.md §24.2 measured that OpenCode can swap a token in place by
- * re-registering the same server name, and that **Claude Code cannot do it at all on a
+ * rotation: DECISIONS.md §24.2 measured that **Claude Code cannot swap a token at all on a
  * live session** — a replacement there means a new session. The no-expiry design never
  * needs a swap, which is why none is built, and any future rotation work has to start
  * from that measurement.
  *
  * ## Why the per-role directory layout is part of this credential's containment
  *
- * Under OpenCode the **directory is the authority boundary**, and DECISIONS.md §24.2
- * (Spike B) demonstrated it rather than inferring it: two sessions in one directory, and
- * the second called the first's `bit-<id>` server successfully with the first's
- * credential — the store recorded the write under the *first* session's identity. There
- * is no per-session filter in OpenCode's MCP registry to find; tools belong to the
- * location.
+ * On a harness that registers MCP servers per directory the **directory is the authority
+ * boundary**, and DECISIONS.md §24.2 (Spike B) demonstrated it rather than inferring it:
+ * two sessions in one directory, and the second called the first's `bit-<id>` server
+ * successfully with the first's credential. Neither harness bit drives today registers
+ * that way — Claude Code registers per session, Pi's bit tools live in its own process —
+ * but the layout keeps a role's machinery out of a worker's reach either way.
  *
  * So the per-role layout from slice 3 is **load-bearing, not tidy**. What
  * `persistence/fleet.ts` lays out is `targets/<id>/planning/<roundId>/` and
@@ -97,25 +96,20 @@
  * roles, three places, and no role's directory nested inside another's, which is the
  * shape the spike actually tested (siblings, never nesting).
  *
- * **What the layout does not reach, now measured one step further.** §24.2's caveat 4
- * recorded that the operator's *global* OpenCode config is visible in every directory.
- * DECISIONS.md §24.3 measured the rest: OpenCode collects `opencode.json` from **every
- * ancestor directory up to `/`**, so a role directory nested inside a git repository
- * inherits that repository's configuration and, per OpenCode's own source, its `AGENTS.md`
- * as agent instructions. Under the default `HUNT_ROOT` (`<cwd>/.runtime/hunt`) that is
- * this repository. It does not touch the authority boundary — a session's tools come from
- * the bearer it was registered with and the endpoint that bearer is accepted at, never
- * from configuration — but it is the reason "the directory is the boundary" is a statement
- * about *MCP registrations* and about nothing else.
+ * **What the layout does not reach.** A harness may read configuration and instructions
+ * from a session directory's ancestors (DECISIONS.md §24.3), so a role directory nested
+ * inside a git repository can inherit that repository's. It does not touch the authority
+ * boundary — a session's tools come from the bearer it was registered with and the
+ * endpoint that bearer is accepted at, never from configuration.
  *
  * A goal credential with no clock expiry is containable only because the session holding
  * it is the only session in its directory: a worker cannot reach the goal agent's tools,
  * and the cross-directory control in §24.2 is what says so (the harness refused the name
  * outright, with zero requests reaching the endpoint). The same spike also recorded what
  * the layout does *not* do: concurrent attempts share the one workspace, so worker is not
- * isolated from worker, and the operator's global OpenCode config is visible in every
- * directory. Under Claude Code registration is per session (§24.2 question 3), which is a
- * stronger boundary that we do not rely on, because the weaker one has to hold anyway.
+ * isolated from worker. Under Claude Code registration is per session (§24.2 question 3),
+ * which is a stronger boundary that we do not rely on, because the weaker one has to hold
+ * anyway.
  */
 import {
   Clock,

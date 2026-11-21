@@ -644,9 +644,9 @@ describe("the first message on a goal", () => {
 
     const goalDirectory = join(root, "targets", TARGET, "goal", GOAL);
     // Its own directory, which is a sibling of `planning/` and of `evidence/` and is never
-    // the workspace. Under OpenCode the directory is the authority boundary (§24.2), so a
-    // goal session in the workers' folder would see every `bit-<attemptId>` registered
-    // there — which is the whole reason the layout exists.
+    // the workspace. On a harness that registers per directory (§24.2) a goal session in
+    // the workers' folder would see every `bit-<attemptId>` registered there — which is the
+    // whole reason the layout exists.
     expect(first.recorder.created[0]?.directory).toBe(goalDirectory);
     expect(
       first.recorder.created.some((entry) =>
@@ -811,8 +811,7 @@ test("two concurrent first messages open one session, and leak no credential", a
    * `conversation: "opened"` with two different session ids. `live.set` keeps one, so the
    * loser's `Scope` was in no map — and neither `close` nor this layer's finalizer could
    * ever reach it, leaving a **no-expiry** goal credential and a live MCP registration in
-   * the goal's own directory, which §24.2 establishes *is* the authority boundary under
-   * OpenCode. Only process death would have ended it.
+   * the goal's own directory. Only process death would have ended it.
    *
    * The interleave is **forced** rather than hoped for: the first message parks inside
    * `createSession` until this test releases it, so the second is guaranteed to arrive
@@ -1379,7 +1378,7 @@ describe("a restart with a goal conversation live", () => {
    * The restart case above is the same world with the harness answering that it no longer
    * resolves the session anywhere we made — which is still the honest default. This is the
    * case the drivers actually produce after a restart: the conversation is on disk (Claude
-   * Code) or a row in the harness's own store (OpenCode), and it resolves in the goal's own
+   * Code) or a session file (Pi), and it resolves in the goal's own
    * directory, which this server made when it opened it.
    *
    * What the assertions are about, in order: the session id does not change, so the words on

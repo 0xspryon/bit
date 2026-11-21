@@ -1169,8 +1169,7 @@ export class ScopeImporter extends Context.Service<
          * **A model the operator named is one its harness's catalogue lists** (U8 review 5),
          * the check a switch makes (`harness/modelSwitch.ts`, `model_unavailable`) and before
          * anything is minted or spawned. Without it an unknown model was accepted and opened
-         * a real session — Claude Code does not check the name it is given, and OpenCode
-         * answered 202 and then wrote "Model unavailable" into the transcript — so a refusal
+         * a real session — Claude Code does not check the name it is given — so a refusal
          * the server could have given at once became a live session with nothing to run on.
          *
          * **Only a fresh pick.** A reopen (`predecessor`) opens on the model its row recorded,
@@ -1292,9 +1291,8 @@ export class ScopeImporter extends Context.Service<
               : { options: dispatchedOptions }),
             sessionId,
             // `importerTitle.ts` recognises this name when a harness hands it back.
-            // V2(chat): V1 opens every session under this name, and OpenCode titles only a
-            // session created without one, so an OpenCode importer session is never named
-            // in D5's list — it is labelled by its date alone. The operator decided (U8,
+            // V2(chat): V1 opens every session under this name, and Pi titles nothing on its
+            // own, so a Pi importer session is never named in D5's list — it is labelled by its date alone. The operator decided (U8,
             // 2026-11-05) to keep the harnesses' names for V1. V2 should author the title in
             // bit from the operator's first message and keep it on the import's row.
             title: importerSessionTitle(request.targetName),

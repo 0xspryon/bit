@@ -207,7 +207,7 @@ describe("a turn that failed (A7 U8b review)", () => {
     entry(at, { _tag: "error", message }, outcome);
 
   test("keeps the harness's sentence after the turn ends, even when the error is the turn's only entry", () => {
-    // OpenCode's out-of-quota turn: the failure is the turn's first and last entry.
+    // An out-of-quota turn: the failure is the turn's first and last entry.
     const idle = fold([
       reply(1, "Done."),
       entry(2, { _tag: "opaque" }, "succeeded"),

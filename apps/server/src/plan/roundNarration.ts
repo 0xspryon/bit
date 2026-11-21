@@ -11,8 +11,8 @@
  * for it.
  *
  * So the retention policy here is somebody else's. Claude Code deletes its local
- * transcripts after `cleanupPeriodDays` — 30 by default — and an OpenCode session lives
- * inside a server process that restarts. For an older round, *gone* is the normal answer.
+ * transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session files
+ * until they are deleted. For an older round, *gone* is the normal answer.
  * That is the cost decision 14 accepted in exchange for not writing one row per token into
  * the same SQLite file a worker is recording observations into, and the reason the planner
  * view's structure comes from records (`plan.round.started` / `.settled`) while only its
@@ -231,13 +231,13 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * bytes are already on the page in the briefing panel.
    *
    * **It is found by its tag, not by position and not by kind.** Claude Code
-   * replays it first; OpenCode's `message.list` answers in whatever order it answers in,
-   * and a round replayed from it read `idle`, `assistant`, `user(the prompt)` — the prompt
-   * **last**. So position is out, and the rule was "the first non-blank `user` entry
+   * replays it first, but a harness's list may answer in whatever order it answers in — one
+   * once replayed a round as `idle`, `assistant`, `user(the prompt)`, the prompt **last**. So
+   * position is out, and the rule was "the first non-blank `user` entry
    * wherever it sits", which was right for exactly as long as a round had one user message.
    *
    * It no longer does. A **steer** is a second non-blank `user` entry in the same session
-   * (DECISIONS.md §24.1), and on OpenCode's ordering it can sort *before* the prompt — in
+   * (DECISIONS.md §24.1), and on such an ordering it can sort *before* the prompt — in
    * which case that rule dropped the directive and replayed the whole briefing into the
    * chat, which is both halves of the failure at once. So the prompt is recognised by what
    * it is: bit's own `planner-round` message, by its `<bit_message>` tag (goal-loop slice 3)

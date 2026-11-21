@@ -5,9 +5,8 @@
  * seam's promise is that the same message id is delivered at most once per session
  * (`claudeCodeClient.test.ts` asserts the dedupe itself); what is asserted here is that a
  * *retry* presents the same id at all, that two different operations do not, and that the
- * two per-driver mappings produce values the drivers will actually accept — a UUID for the
- * Claude Agent SDK, and a `msg_`-prefixed string for OpenCode's branded
- * `SessionMessage.ID`. A mapping that produced an invalid id would fail at the one moment
+ * per-driver mapping produces values the driver will actually accept — a UUID for the
+ * Claude Agent SDK. A mapping that produced an invalid id would fail at the one moment
  * nobody is watching: a steer into a live round.
  */
 import { describe, expect, test } from "bun:test";

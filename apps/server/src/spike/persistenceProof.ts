@@ -10,7 +10,7 @@
  * A **sibling** of `milestoneProof.ts` (removed with the policy gate, 2026-11-06) rather
  * than a fifth phase on it, which the brief
  * allows and which is the right choice for one reason: `milestoneProof.ts` needs a real
- * subscription-authenticated OpenCode worker and spends model tokens, so it can be run
+ * subscription-authenticated worker and spends model tokens, so it can be run
  * only where that is available. Everything this sprint claims is about files, transactions
  * and process death, none of which needs a model — so this proof can actually be executed
  * on every machine, and its output is evidence rather than a description of evidence.
@@ -285,9 +285,9 @@ const phaseTwo = async () => {
           "Probe the per-client request limiter on POST /login; leave any per-account limit untested.",
         attemptId: "attempt-phase-two",
         workerId: "worker-proof",
-        harnessInstanceId: "opencode",
-        providerId: "openai",
-        modelId: "gpt-5.6-sol",
+        harnessInstanceId: "claude-code",
+        providerId: "anthropic",
+        modelId: "claude-haiku-4-5",
         // The spikes dispatch no model options, so there is nothing to record.
         modelOptions: null,
         harnessSessionId: "ses_phase_two",

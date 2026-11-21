@@ -4,16 +4,15 @@
  * The SDK, deliberately, and not the `claude` CLI as a subprocess: this is a Bun
  * TypeScript server, the SDK gives a caller-supplied `sessionId`, `getSessionMessages` and
  * an MCP registration channel as supported surface, and spawning and parsing a CLI would
- * be re-implementing what the SDK already owns — including the process cleanup
- * `harness/openCodeServer.ts` needed 300 lines for.
+ * be re-implementing what the SDK already owns — including the process cleanup.
  *
- * It is the second implementation of a seam the first one defined, so this file is mostly
- * a record of where the two harnesses genuinely disagree. Five disagreements, each of
- * which forced something.
+ * It was the second implementation of a seam the first one defined (that first harness is
+ * gone), so this file is mostly a record of where Claude Code departs from what the seam
+ * first assumed. Five departures, each of which forced something.
  *
  * ## 1. There is no session, then a prompt. There is one `query()` call.
  *
- * OpenCode's API is six independent HTTP routes. The SDK's is one function that creates
+ * The seam has create and prompt apart. The SDK's is one function that creates
  * the session, sends the prompt, streams the narration and reports the outcome. The
  * supervisor needs those apart, because a credential is minted between create and prompt
  * and the narration subscription is opened before the prompt.
@@ -25,8 +24,8 @@
  * happens.
  *
  * The consequence worth stating: a session that is created and never prompted costs
- * nothing and leaves nothing behind, where OpenCode's leaves a real session on a real
- * server. Both are honest answers to "the run broke before it started".
+ * nothing and leaves nothing behind — an honest answer to "the run broke before it
+ * started".
  *
  * ## 2. The MCP credential must not go in the `mcpServers` option
  *
@@ -37,7 +36,7 @@
  * ("credentials off argv") forbids. The option is therefore never used.
  *
  * `Query.setMcpServers()` is a `mcp_set_servers` **control request** over the already-open
- * stream, so the credential travels in a message body, like OpenCode's registration does.
+ * stream, so the credential travels in a message body.
  * That is why {@link launch} holds the prompt back behind a gate: the query starts with no
  * servers, the registration is pushed over the control channel, and only then is the
  * prompt released. A prompt that reached the model before the registration would be a
@@ -45,15 +44,13 @@
  *
  * ## 3. The session id is a UUID, not `ses_…`
  *
- * The SDK documents `sessionId` as "must be a valid UUID". OpenCode's is its own
- * `ses_`-prefixed descending id. Neither is ours, which is why minting one is on the
- * interface ({@link AgentHarness.newSessionId}) rather than a shared helper.
+ * The SDK documents `sessionId` as "must be a valid UUID". It is not ours to choose a
+ * format for, which is why minting one is on the interface ({@link AgentHarness.newSessionId}) rather than a shared helper.
  *
  * ## 4. Nothing to ask about a session, so we remember
  *
- * OpenCode has a server with a session store, so `session.get` and `session.wait` are real
- * questions with live answers. Claude Code has a transcript on disk and a subprocess that
- * exits. So `sessionStatus` answers from {@link SessionRecord} while this process holds
+ * A harness with a server and a session store answers "how is this session" live. Claude
+ * Code has a transcript on disk and a subprocess that exits. So `sessionStatus` answers from {@link SessionRecord} while this process holds
  * the session, and falls back to `getSessionInfo` — the on-disk transcript — for a session
  * it does not. The fallback is what makes the two harnesses give recovery the *same three
  * answers*: an id the store knows but we do not is "exists, nothing definite"; an id
@@ -62,8 +59,8 @@
  *
  * ## 5. The narration stream has no startup race, and the interface still promises one
  *
- * OpenCode's `event.subscribe()` is live-only: an event published between prompting and
- * the subscription being established is gone. This implementation buffers into a sliding
+ * A live-only event stream loses an event published between prompting and the
+ * subscription being established. This implementation buffers into a sliding
  * queue created with the session, so narration published before anybody subscribes is
  * still delivered. That is strictly better and it is *not* promised by the interface, on
  * purpose — a consumer that relied on it would break on the next harness. The supervisor
@@ -346,8 +343,8 @@ export const CLAUDE_CODE_MODELS: readonly HarnessModelView[] = [
  * The provider every Claude Code model runs on.
  *
  * One constant rather than a split, which is the whole of difference (3) in the file
- * header reduced to a line: OpenCode routes models through named providers of its own and
- * Claude Code has exactly one, so `modelProvenance` is a different function per harness
+ * header reduced to a line: Pi routes models through named providers of its own and a
+ * Claude Code instance has exactly one, so `modelProvenance` is a different function per harness
  * and not a shared parser.
  */
 const CLAUDE_CODE_PROVIDER = "anthropic";
@@ -699,9 +696,9 @@ interface SessionRecord {
    *
    * Typed with `Cause.Done` in its error channel so the pump can *end* it when the session
    * stops: `Stream.fromQueue` then completes, and a subscriber learns the session is over
-   * without having to be interrupted. OpenCode's stream has no such signal — it stays open
-   * until the consuming fiber is cancelled — so the supervisor is written for the weaker
-   * case and simply finishes earlier here.
+   * without having to be interrupted. A stream with no such signal stays open until the
+   * consuming fiber is cancelled, so the supervisor is written for that weaker case and
+   * simply finishes earlier here.
    */
   readonly narration: Queue.Queue<HarnessNarration, Cause.Done>;
   /**
@@ -1405,22 +1402,21 @@ const resultText = (value: unknown): string => {
  * **`toolResult.tool` is `undefined` here, and it is not an oversight.** A `tool_result`
  * block names the call it answers (`tool_use_id`) and not the tool, and the id is enough
  * for a reader to pair it with the `toolCall` entry that *does* carry the name. Keeping a
- * map from id to name across the stream, as the OpenCode client must, would buy nothing:
- * there the arguments and the name arrive on different events, and here they arrive
- * together.
+ * map from id to name across the stream would buy nothing: the arguments and the name
+ * arrive together.
  *
  * `type` is the SDK's own message type, verbatim and unmapped, for the reason the
- * interface gives: the vocabulary belongs to the harness. It is coarser than OpenCode's —
- * `assistant`, `user`, `result`, `system` against twenty-odd `session.*` names — and that
- * is a real difference the seam absorbs by not promising a vocabulary at all. Every entry
+ * interface gives: the vocabulary belongs to the harness. It is coarse — `assistant`,
+ * `user`, `result`, `system` — and another harness's is not, a real difference the seam
+ * absorbs by not promising a vocabulary at all. Every entry
  * derived from one message carries that one `type`.
  *
  * `sequence` is `undefined` because there is no cursor to carry: the SDK's stream is not
  * resumable from a position, which is exactly why that field is optional on the interface.
  *
  * `at` is receipt time. The SDK messages carry no timestamp of their own, so this is when
- * *we* saw it — stated rather than implied, because a consumer comparing it against
- * OpenCode's `created` is comparing two different clocks.
+ * *we* saw it — stated rather than implied, because a consumer comparing it against a
+ * harness's own stored time is comparing two different clocks.
  *
  * The `outcome` is carried on the **last** entry of the list, and only `result` messages
  * have one, so the question of which of several entries states it does not arise.
@@ -1551,7 +1547,7 @@ const usageOfResult = (
     callId: lastCallId,
     promptTokens: promptTokensOf(record),
     // Thinking is already inside this figure — `output_tokens_details.thinking_tokens` is
-    // a breakdown of it, not an addition to it, which is the opposite of OpenCode's shape.
+    // a breakdown of it, not an addition to it.
     outputTokens: count(record["output_tokens"]),
     contextLimit,
     // The call {@link lastCallId} names: the turn's last, whose model was remembered with it.
@@ -2427,8 +2423,8 @@ const narrate = (
   /**
    * The session's own usage state: its window, and the last call seen on this stream.
    *
-   * Passed in and mutated here for the reason `openCodeNarration` takes a name map: the
-   * two facts a usage entry needs are not on the frame that needs them. It is one object
+   * Passed in and mutated here because the two facts a usage entry needs are not on the
+   * frame that needs them. It is one object
    * per session, so one session's call ids can never be read for another's.
    */
   session: Pick<
@@ -3425,7 +3421,7 @@ const imageBlocks = (
  *
  * V2(chat): non-image files reach Claude Code as a path only; the agent reads them with its
  * own tools if it decides to. Proper V2: inline text/plain and PDF as document blocks where
- * the SDK accepts them, matching OpenCode.
+ * the SDK accepts them.
  */
 const userContent = (
   words: string,
@@ -3974,8 +3970,7 @@ export const claudeCodeHarness = (
        * that a custom one does not: reading stderr. It is drained here, because an unread
        * pipe fills and stalls the CLI, and logged as before.
        *
-       * Known limit of detaching, as for `opencode serve` (`openCodeServer.ts`): the CLI no
-       * longer gets the terminal's `SIGINT` with the server, so it is stopped by this layer's
+       * Known limit of detaching, as for Pi (`piClient.ts`): the CLI no longer gets the terminal's `SIGINT` with the server, so it is stopped by this layer's
        * finalizer, and if the server is killed outright it sees its stdin close, and its
        * MCP calls into bit fail with the server gone. (It used to find its policy gate
        * unreachable as well, which refused every tool call; the gate was removed on
@@ -4509,8 +4504,8 @@ export const claudeCodeHarness = (
                    * a chosen point, which is a rewind and is nobody's intent here.
                    *
                    * V2(chat): rewinding a conversation to an earlier message is not offered.
-                   * Both harnesses could: `resumeSessionAt` here (same session id, a new
-                   * branch in the transcript) and OpenCode's `session.revert.stage`/`commit`.
+                   * Claude Code could: `resumeSessionAt` (same session id, a new branch in
+                   * the transcript).
                    * What neither undoes is what the agent wrote into bit through MCP after
                    * that message, so a rewind would leave the agent believing it had not
                    * written entries the Scope tab still shows. Proper V2: tie each MCP write
@@ -5167,9 +5162,7 @@ export const claudeCodeHarness = (
            *
            * **`record.outcome` is the *last completed* turn's**, set by the pump on every
            * `result`, so a steered session in its second turn holds the first turn's
-           * answer while the second one runs. Suppressed here for that reason — the same
-           * defect `Execution.Started` leaves on the OpenCode driver, reached from this
-           * side by a mutable field rather than a column nobody clears. Nothing read this
+           * answer while the second one runs. Suppressed here for that reason. Nothing read this
            * across turns before worker attempts could be steered, which is why it had not
            * bitten.
            *
@@ -5235,12 +5228,7 @@ export const claudeCodeHarness = (
          *
          * A read that *throws* is still a failure — `unreachable`. "We could not look" is
          * not "it is not running".
-         *
-         * OpenCode reaches the same `abandoned` answer by a different route: its sessions
-         * are rows in one SQLite file (`$XDG_DATA_HOME/opencode/opencode.db`), so a fresh
-         * server finds an old session by primary key and reports it idle out of
-         * `GET /api/session/active`. The two drivers now agree on what a restart looks
-         * like, which they did not before.
+
          */
         const info = yield* Effect.tryPromise({
           try: (signal) => sdk.sessionInfo(sessionId, { signal }),
@@ -5427,8 +5415,8 @@ export const claudeCodeHarness = (
       // harness gave it, and the D5 row's date is what tells such sessions apart: the
       // operator decided (U8, 2026-11-05) to keep the harnesses' names for V1. V2 should
       // author the title in bit, from the operator's first message rather than the framing,
-      // so names are distinct and read the same on both harnesses (`scopeImporter.ts`'s
-      // session `title:` note has OpenCode's half), and stop reading this one for the list.
+      // so names are distinct and read the same on every harness, and stop reading this one
+      // for the list.
       const sessionTitle: AgentHarness["Service"]["sessionTitle"] = Effect.fn(
         "claudeCodeHarness.sessionTitle",
       )(function* (sessionId) {

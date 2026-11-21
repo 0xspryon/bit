@@ -9,16 +9,15 @@
  * session printed `HUNT_ROOT`, `WORKSPACE_ROOT`, `PORT` and `HARNESS` (final review,
  * 2026-11-06). `PORT` in particular is a name other programs read as their own.
  *
- * **A denylist here, where OpenCode's is an allowlist** (`openCodeServer.ts`,
- * `HARNESS_ENVIRONMENT_ALLOWLIST`), and the difference is deliberate. `opencode serve` is
- * bit's own long-lived server, authenticated from its credential store under `HOME`, so
- * naming what it needs is affordable. The Claude Code CLI is the operator's agent, run "as
+ * **A denylist, not an allowlist**, and deliberately. The Claude Code CLI is the operator's
+ * agent, run "as
  * if I launched it" (the plan's "Policy gate removed" entry): it authenticates from
  * whatever the operator exports (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, a Bedrock
  * or Vertex set, `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`), and the operator's MCP servers
  * it starts read their own tokens the same way. An allowlist would break both silently, so
- * this takes out bit's names and leaves the rest as the operator's shell had it. The two
- * lists are kept disjoint by a test, so neither hands an agent a bit setting.
+ * this takes out bit's names and leaves the rest as the operator's shell had it. Pi's
+ * environment is built from this one (`piEnvironment`), and a test keeps both free of every
+ * bit setting.
  *
  * `BIT_PASSWORD` is also deleted from this process's own environment at startup (`@bit/env`
  * deletes every `secret` entry as it reads it); it is on this list as well, so the scrub

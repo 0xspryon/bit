@@ -117,7 +117,7 @@ const seed = (store: Store) =>
     question: "Probe the per-client limiter on POST /login.",
     attemptId: "attempt-1",
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -2009,7 +2009,7 @@ describe("the record and live activity, together", () => {
   });
 
   test("A7 U8b review: a turn's end is a frame of its own, after whatever its entry drew, even when that is nothing", async () => {
-    // OpenCode ends a turn on an `opaque` entry and Claude Code on a `usage` one: a client
+    // A harness may end a turn on an `opaque` entry, Claude Code ends one on a `usage` one: a client
     // watching items alone never learned the turn was over.
     const ended = (detail: NarrationDetail, id: number): RunNarration => {
       const base = narration(detail, {
@@ -2473,7 +2473,7 @@ describe("projecting a replay", () => {
     const lines = projectReplay({
       entries: [
         entry({ text: "go", at: 10 }),
-        // Stop all, two seconds before the end: OpenCode's aborted step, stored at once.
+        // Stop all, two seconds before the end: an aborted step, stored at once.
         entry({
           type: "assistant",
           error: "Step interrupted",

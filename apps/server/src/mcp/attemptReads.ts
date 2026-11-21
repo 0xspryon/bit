@@ -18,8 +18,8 @@
  * server does not run any more) is said plainly rather than left out.
  *
  * V2: bit keeps no copy of a transcript. Persisting each attempt's transcript to disk when
- * it settles would let `read_attempt` answer after the harness has dropped it (an
- * OpenCode database reset, a Claude Code project folder cleaned up).
+ * it settles would let `read_attempt` answer after the harness has dropped it (a Pi
+ * session file deleted, a Claude Code project folder cleaned up).
  */
 import type { Observation } from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";

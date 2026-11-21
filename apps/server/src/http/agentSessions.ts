@@ -127,8 +127,8 @@ export interface AgentSessionSources {
    */
   readonly instanceRun?: ((instanceId: string) => boolean) | undefined;
   /**
-   * Which driver a harness instance this server configures is (`claude-code`, `pi`,
-   * `opencode`), for the full-access mark (slice 6b, goal port P8). Absent, or `undefined`
+   * Which driver a harness instance this server configures is (`claude-code`, `pi`), for
+   * the full-access mark (slice 6b, goal port P8). Absent, or `undefined`
    * for an instance it does not configure: Claude Code's row of the map stands
    * (`runsWithFullAccess`).
    */

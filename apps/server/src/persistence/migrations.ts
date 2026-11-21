@@ -164,10 +164,9 @@ const statements = (
  *   never resumed under an abandoned attempt's identity, so the link has to live
  *   somewhere; this is it.
  * - **`harness_instance_id`** is which configured harness ran it. `provider_id` and
- *   `model_id` describe the *model* — `openai` and `gpt-5.6-sol`, as OpenCode names them —
- *   and never said whether the thing driving it was `opencode serve` or the Claude Agent
- *   SDK, which a row holding `anthropic` / `claude-sonnet-5` cannot distinguish because
- *   OpenCode can route Anthropic models too. The instance is the identity everything
+ *   `model_id` describe the *model* — `openai` and `gpt-5.6-luna`, as Pi names them — and
+ *   never said which harness drove it, which a row holding `anthropic` / `claude-sonnet-5`
+ *   cannot distinguish because more than one harness can route Anthropic models. The instance is the identity everything
  *   routes by (`harness/identity.ts`). An attempt is pinned to it the moment it starts;
  *   changing harness is a new attempt, not a retarget, which is why nothing updates it.
  *
@@ -188,8 +187,8 @@ const statements = (
  *   what a run does, so "the same prompt at a different effort" is a plausible explanation
  *   for two attempts disagreeing, and this is what lets anyone check it.
  *
- *   Not a side table: the ids are the *harness's* (`variant` on OpenCode, `effort` on
- *   Claude Code, and whatever a third brings), so a schema that named them would have to
+ *   Not a side table: the ids are the *harness's* (`effort` on Claude Code,
+ *   `thinkingLevel` on Pi, and whatever a third brings), so a schema that named them would have to
  *   change with every harness release, and nothing here queries by one. **What was
  *   dispatched, never what the picker displayed** — a descriptor's default is shown to an
  *   operator and deliberately not sent (`@bit/contracts`'s `modelOption.ts`, rule 3), so a
@@ -652,19 +651,19 @@ const eventsAndOutbox = [
  * ### `planner_lineages` — one lineage per goal
  *
  * This table holds no knowledge. It records which harness session later planner rounds on a
- * goal should be opened under, and it exists because OpenCode derives a provider cache key
- * per session lineage (`parentID ?? fork.sessionID ?? id`): rounds that name the same parent
- * reuse the prefix they have already sent, and separately created top-level sessions never
+ * goal should be opened under, and it exists because a harness can derive a provider cache
+ * key per session lineage (the first harness bit drove did): rounds that name the same
+ * parent reuse the prefix they have already sent, and separately created top-level sessions never
  * do, however identical their briefings. Without a row to come back to, that only works
  * within one process, and a hunt is not one process.
  *
  * **Keyed by goal**, because a planner works a goal (decision 7, one round per goal at a
  * time). `goal_id` is a real foreign key where a target id would have been a bare column,
  * because a goal is ours and a target folder is not. The *session* id is deliberately not a
- * foreign key to anything, because it names a row in OpenCode's storage rather than ours,
+ * foreign key to anything, because it names a row in the harness's storage rather than ours,
  * and that storage can be cleared without our knowing. A caller is therefore expected to
  * treat a recorded lineage as a hint it must confirm, and to record a new one when it
- * cannot — see `runPlannerPhase`.
+ * cannot.
  *
  * If this table were dropped, every briefing and every observation would be unchanged and
  * the next planner round would simply pay for its own prefix.

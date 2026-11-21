@@ -222,9 +222,9 @@ const seed = Effect.gen(function* () {
         question: "Which hosts and endpoints answer on the authorized ranges?",
         attemptId: ATTEMPT_ID,
         workerId: "worker_scope_demo",
-        harnessInstanceId: "opencode",
-        providerId: "openai",
-        modelId: "gpt-5.6-sol",
+        harnessInstanceId: "claude-code",
+        providerId: "anthropic",
+        modelId: "claude-haiku-4-5",
         modelOptions: null,
         harnessSessionId: "ses_scope_demo",
       });

@@ -3,8 +3,8 @@
  *
  * Third sibling of `mcp/tools.ts` (a worker attempt's) and `mcp/plannerTools.ts` (a planner
  * round's), on a third endpoint, under a third kind of credential. The separation is not
- * tidiness: under OpenCode the directory is the authority boundary (DECISIONS.md §24.2), so
- * each role's tools live in that role's own directory under that role's own bearer, and
+ * tidiness: each role's tools live in that role's own directory under that role's own
+ * bearer (DECISIONS.md §24.2), and
  * `mcp/server.ts` additionally refuses a credential whose tag is not the role an endpoint
  * serves.
  *

@@ -76,7 +76,7 @@ export const modelOptionsFor = (
 
 /**
  * The thinking level a model pill names (`harness › model › thinking`), as the model's first
- * option descriptor — Claude Code's `effort`, OpenCode's `variant` — or nothing when the pill
+ * option descriptor — Claude Code's `effort`, Pi's `thinkingLevel` — or nothing when the pill
  * names none. A level the model does not offer is dropped and named in `dropped`, for the
  * caller to log (goal-loop slice 4a).
  */

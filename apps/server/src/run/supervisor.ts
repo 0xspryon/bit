@@ -1,7 +1,7 @@
 /**
  * A run outlives the request that starts it.
  *
- * `spike/phases.ts`'s `runWorkerPhase` does the whole thing in one effect: seed, create,
+ * The first worker demo (a spike, since removed) did the whole thing in one effect: seed, create,
  * mint, register, prompt, wait, reconcile, settle, revoke. That is the right shape for a
  * demo, where the program *is* the run. It is the wrong shape for a server, where the
  * thing that asked for the run is an HTTP request that must answer in milliseconds while
@@ -331,8 +331,8 @@ export interface RunInput {
    * The directory the harness session runs in.
    *
    * The engagement's own folder, which the operator picked when the target was
-   * registered. Per session rather than per harness process, which is what lets one
-   * `opencode serve` drive two targets in two folders.
+   * registered. Per session rather than per harness instance, which is what lets one
+   * instance drive two targets in two folders.
    */
   readonly workspace: string;
   /**
@@ -1133,9 +1133,8 @@ const make = Effect.fnUntraced(function* (options?: {
    *
    * ## Why a directory can hold only one run at a time
    *
-   * **On OpenCode the MCP registration is per directory.** `api.mcp.add` takes a
-   * `location: { directory }`, so two attempts in one folder each register
-   * `bit-<attemptId>` into it and **both workers see both servers**. A tool call through
+   * **On a harness whose MCP registration is per directory**, two attempts in one folder
+   * each register `bit-<attemptId>` into it and **both workers see both servers**. A tool call through
    * the wrong one writes under the wrong attempt's credential: an observation attributed
    * to an attempt that never made it. Provenance is the thing this system exists to get
    * right, so a path that can silently misattribute a write is worse than one that
@@ -1143,8 +1142,8 @@ const make = Effect.fnUntraced(function* (options?: {
    *
    * **One rule, both harnesses, deliberately.** Claude Code's MCP registration *is* per
    * session — `claudeCodeClient.ts` has a test proving one session's registration is not
-   * reachable from another's — so the hazard is OpenCode's alone and the refusal could be
-   * scoped to it. It is not: two workers in one folder also share every file the other
+   * reachable from another's — and Pi's bit tools are per process, so neither driver has
+   * the hazard today and the refusal could be dropped. It is not: two workers in one folder also share every file the other
    * writes, and one rule is less to reason about. (Until 2026-11-06 the policy gate's
    * per-workspace audit path was a second reason on both harnesses.)
    *
@@ -1212,7 +1211,7 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         return new RunRefused({
           reason: "workspace_busy",
-          detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: OpenCode registers its MCP endpoint per folder, so a second worker there could record an observation under the wrong attempt. Stop that run, or wait for it to settle, and start this one after.`,
+          detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: a second worker there would share every file the first writes. Stop that run, or wait for it to settle, and start this one after.`,
         });
       }
       claimedWorkspaces.set(workspace, claim);
@@ -1285,9 +1284,8 @@ const make = Effect.fnUntraced(function* (options?: {
    * `openWorkerSession` seeds the attempt with `harnessSessionId: null`, creates the
    * session, then binds the real id. A process that died between the second and third
    * steps left a live harness session that no attempt row pointed at: recovery sweeps
-   * attempt rows, so nothing would ever look at it again. `SessionCreateInput` in
-   * `@opencode/client@2.1.0` accepts an `id`, and `opencode` 2.1.2 was checked to return
-   * the id it is handed, so the window closes: the row names the session first, and the
+   * attempt rows, so nothing would ever look at it again. Every driver takes the id it is
+   * handed (`newSessionId`), so the window closes: the row names the session first, and the
    * worst case becomes an attempt pointing at a session that was never created — which
    * recovery already handles by asking the harness, being told `missing`, and recording
    * `uncertain`.
@@ -1325,13 +1323,13 @@ const make = Effect.fnUntraced(function* (options?: {
      * last commit that had it.
      */
 
-    // Minted by the harness, in the harness's own format: OpenCode brands a `ses_`-prefixed
-    // id and the Claude Agent SDK requires a UUID. Neither is ours to invent, and the
+    // Minted by the harness, in the harness's own format: the Claude Agent SDK requires a
+    // UUID. It is not ours to invent, and the
     // decision to mint one *before* the row is written is what closes the window below.
     const harnessSessionId = harness.newSessionId();
     const model = input.model ?? harness.instance.defaultModel;
-    // Which provider and model the evidence records. Harness-specific — OpenCode routes a
-    // model through a named provider of its own, Claude Code has one — and asked here
+    // Which provider and model the evidence records. Harness-specific — Pi routes a model
+    // through a named provider of its own, a Claude Code instance has one — and asked here
     // rather than taken from `createSession`'s answer because the row is written first.
     const provenance = harness.modelProvenance(model);
     // Resolved against *this* model's descriptors; see `resolveSessionModelOptions`.
@@ -1648,8 +1646,8 @@ const make = Effect.fnUntraced(function* (options?: {
   /**
    * Ends one attempt's session, so that nothing of it runs on: the opening this process
    * holds is ended through its own `SessionRef`; a session this process does not hold (a
-   * restart) is interrupted and ended by id, which OpenCode honours and Claude Code answers
-   * with nothing to do (no CLI of it runs here). Never fails: what it managed is logged.
+   * restart) is interrupted and ended by id, which Claude Code and Pi answer with nothing to
+   * do (no process of it runs here). Never fails: what it managed is logged.
    */
   const endAttemptSession = Effect.fnUntraced(function* (row: {
     readonly id: string;

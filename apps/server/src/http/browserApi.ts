@@ -1292,8 +1292,7 @@ const fleetHandlers = HttpApiBuilder.group(
     // Same reason, same place: the supervisor holds the fiber map for the whole process,
     // so resolving it per request would be asking for a second one.
     const supervisor = yield* RunSupervisor;
-    // And the resolver holds the built harnesses — for OpenCode, a child process. One per
-    // process, resolved here, for exactly the reason the two above are.
+    // And the resolver holds the built harnesses. One per process, resolved here, for exactly the reason the two above are.
     const harnesses = yield* HarnessResolver;
     /**
      * A goal's planner channels, with each chat named by its harness title where it has one
@@ -1695,8 +1694,8 @@ const fleetHandlers = HttpApiBuilder.group(
          * non-worker role directory — a planner round's, a goal agent's, a scope
          * import's — is made under it. `roleDirectory` (`harness/roleDirectory.ts`) refuses
          * a role directory inside the workspace, for the reason recorded there: a worker
-         * that can reach a planner's directory can read and tamper with its machinery, and
-         * OpenCode keeps one MCP set per directory. So a folder that contains this target's fleet directory
+         * that can reach a planner's directory can read and tamper with its machinery. So a
+         * folder that contains this target's fleet directory
          * produces a target that cannot plan, cannot converse and cannot import — the
          * operator finds out one session at a time, starting with whichever they open
          * first, and nothing they do on the target changes the answer.

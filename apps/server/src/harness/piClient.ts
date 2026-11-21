@@ -83,7 +83,7 @@
  *
  * - `preemptive` (Send now) → `streamingBehavior: "steer"`: delivered **after the current
  *   assistant message and its tool calls finish**, before the next model call. Nothing in
- *   flight is cut short — a long reply is finished first, as on OpenCode.
+ *   flight is cut short — a long reply is finished first.
  * - `queued` → `streamingBehavior: "followUp"`: delivered when the agent would otherwise
  *   stop, one at a time.
  *
@@ -97,8 +97,8 @@
  * `abort` stops the run and answers once Pi is idle (measured: a running `bash` is killed,
  * "Command aborted", in ~10 ms). **A queued message is held, not run** — `queuedOnInterrupt:
  * "held"`: Pi keeps it in its queue and runs it after the next prompt. Pi would run the new
- * message *first*; this driver re-sequences so the held one goes first, as on OpenCode and
- * as the Stop notice tells the operator ({@link sendHeldFirst}).
+ * message *first*; this driver re-sequences so the held one goes first, as the Stop notice
+ * tells the operator ({@link sendHeldFirst}).
  *
  * ## Questions for the operator (slice 3)
  *
@@ -2206,7 +2206,7 @@ export const piHarness = (
       /**
        * The session's `session_info` name. Pi titles nothing on its own, so it is the name
        * bit gave it at creation (`--name`), which the importer reads as no title
-       * (`importerTitle.ts`), as on OpenCode.
+       * (`importerTitle.ts`).
        */
       const sessionTitle: AgentHarness["Service"]["sessionTitle"] = Effect.fn(
         "piHarness.sessionTitle",

@@ -11,18 +11,16 @@
  * different conversation when it arrives twice — so the retry has to be recognisable.
  *
  * DECISIONS.md §24.1 records that T3 Code does this at the same seam and for the same
- * reason: its OpenCode adapter derives the inbox id from the session and message id "so a
+ * reason: one of its adapters derives the inbox id from the session and message id "so a
  * retry cannot double-deliver". {@link derivedMessageId} is that derivation, and
  * `AgentHarness.prompt` is where the dedupe is kept.
  *
  * ## Why the value is hex and not either driver's format
  *
- * The two drivers want incompatible ids: OpenCode's `SessionMessage.ID` is checked for a
- * `msg_` prefix (`@opencode/schema`'s `Schema.isStartingWith("msg_")`) and the Claude Agent
- * SDK's `uuid` is a UUID — the spike sent `crypto.randomUUID()`. A single string cannot be
- * both, so the application's own id is **128 bits of lowercase hex and nothing else**, and
- * each client maps it into its own id space with a total, stable function:
- * {@link openCodeMessageId} and {@link claudeCodeMessageId}.
+ * Drivers want their own ids: the Claude Agent SDK's `uuid` is a UUID — the spike sent
+ * `crypto.randomUUID()` — and another harness may want another shape. So the application's
+ * own id is **128 bits of lowercase hex and nothing else**, and each client maps it into its
+ * own id space with a total, stable function where it needs one: {@link claudeCodeMessageId}.
  *
  * The seam's promise is therefore ours rather than either driver's — the same application
  * message id is delivered at most once per session, enforced in the client — and the

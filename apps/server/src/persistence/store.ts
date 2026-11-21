@@ -7012,7 +7012,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * The harness session later planner rounds on this **goal** should be opened under.
    *
    * Keyed by goal since migration `0019`: one planner works one goal, so one lineage per
-   * goal is what the table means. A hint, not a fact — the id names a row in OpenCode's
+   * goal is what the table means. A hint, not a fact — the id names a row in the harness's
    * storage, which can be cleared without ours changing. A caller confirms it and records
    * a replacement when it cannot; nothing in the investigation depends on the answer
    * either way.

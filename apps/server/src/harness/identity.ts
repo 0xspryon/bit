@@ -96,9 +96,9 @@ export const defaultInstanceIdForDriver = (driver: DriverKind): InstanceId =>
  * Whether the instance can actually talk to its provider.
  *
  * `unknown` is a real answer and the common one, which is why it is a third case rather
- * than a `false`. Neither harness offers a cheap, non-destructive "am I logged in" probe:
- * `opencode serve` starts happily without provider credentials and only fails at prompt
- * time, and the Claude Agent SDK's `accountInfo()` needs a live session. Reporting
+ * than a `false`. Neither harness offers a cheap, non-destructive "am I logged in" probe: Pi
+ * lists only the providers it holds credentials for and fails at prompt time on a stale
+ * one, and the Claude Agent SDK's `accountInfo()` needs a live session. Reporting
  * `unauthenticated` on that basis would be a guess, and reporting `authenticated` would be
  * worse.
  */
@@ -108,7 +108,7 @@ export type HarnessAuthStatus = "authenticated" | "unauthenticated" | "unknown";
  * One configured harness, as this process found it.
  *
  * **Capability flags live here, not on the driver**, because what varies is the
- * configuration: two OpenCode instances can disagree about whether they are logged in,
+ * configuration: two Claude Code instances can disagree about whether they are logged in,
  * and nothing about the driver can say which.
  *
  * The set is deliberately small. Every field below is either identity, or a value this
@@ -126,8 +126,8 @@ export interface HarnessInstance {
   /**
    * The harness's own version string, as it reported it.
    *
-   * Observed, not configured: `opencode serve`'s `/api/info` answers one, and the Claude
-   * Agent SDK package declares the Claude Code build it carries. It is here because
+   * Observed, not configured: `pi --version` answers one, and the Claude Agent SDK package
+   * declares the Claude Code build it carries. It is here because
    * "which build ran this" is the first question asked of a run that behaved oddly.
    */
   readonly version: string;
@@ -160,9 +160,9 @@ export interface HarnessInstance {
    * harness's own configuration does.
    *
    * What that costs, stated rather than hidden: a model added to the harness's catalogue
-   * while this process is running is not in this list until a restart. For OpenCode that
-   * means logging into a new provider needs a restart before its models can be picked; for
-   * Claude Code the list is the SDK's own and does not move at all.
+   * while this process is running is not in this list until a restart. For Pi that means
+   * logging into a new provider needs a restart before its models can be picked; for
+   * Claude Code the list is the SDK's own (or the instance file's) and does not move at all.
    *
    * Never empty: an instance that could not be asked reports `[defaultModel]`, because
    * "we could not read the catalogue" must not become "this instance can run nothing".
@@ -184,8 +184,7 @@ export interface HarnessInstance {
   readonly notice?: string | undefined;
   /**
    * Whether {@link models} is the harness's catalogue as read, or a stand-in because it
-   * could not be read (OpenCode's `GET /api/model` failed: the list is the default model
-   * alone). Absent means read. A settings check uses it to tell "this model is not listed"
+   * could not be read (Pi's model list failed: the list is the default model alone). Absent means read. A settings check uses it to tell "this model is not listed"
    * from "nothing is known about this harness's models right now".
    */
   readonly catalogueRead?: boolean;
@@ -195,8 +194,8 @@ export interface HarnessInstance {
  * Which provider and which model actually ran, for an attempt row.
  *
  * Kept as two fields because that is what the evidence already records, and because the
- * two harnesses genuinely disagree about where the split lives: OpenCode routes a model
- * through a named provider of its own (`openai/gpt-5.6-sol`), while Claude Code has one.
+ * two harnesses genuinely disagree about where the split lives: Pi routes a model through
+ * a named provider of its own (`openai/gpt-5.6-luna`), while a Claude Code instance has one.
  * Deriving it is therefore the harness's job and not the supervisor's — see
  * {@link AgentHarness.modelProvenance}.
  */

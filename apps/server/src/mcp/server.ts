@@ -15,7 +15,7 @@
  * and no default caller. The resolved grant is provided as {@link McpInvocation} for the
  * duration of that request only.
  *
- * Streamable HTTP is what OpenCode's remote MCP client speaks. The revision served is
+ * Streamable HTTP is what a harness's remote MCP client speaks. The revision served is
  * **`McpProtocol.v2026_07_28`, and only that one** — the single stateless adapter in
  * `effect/ai` (`effect/src/ai/McpProtocol.ts:211`; every other revision is
  * `StatefulRuntimeDescriptor`). It carries request-scoped metadata instead of an
@@ -23,12 +23,10 @@
  * keep, expire or reconcile, and a request either carries everything it needs or is
  * refused.
  *
- * **The client has to be pinned to match.** OpenCode's remote MCP config has a
- * `protocol` field with three accepted values, and its default is the handshake-based
- * one, which opens with `initialize` and speaks revisions only up to 2025-11-25
- * (`@opencode/schema`'s `Mcp.Protocol`). A default-configured client against this
- * endpoint fails, by design: `openCodeClient.ts` sends `protocol: "2026-07-28"` on the
- * remote server config, and the two have to move together. Nothing is served for
+ * **The client has to speak it too.** A handshake-based client that opens with
+ * `initialize` and speaks revisions only up to 2025-11-25 fails against this endpoint, by
+ * design (Pi's built-in MCP is one: `pi-mcp-isolation-spike`). Claude Code's speaks it, and
+ * Pi reaches bit through bit's own extension tools rather than MCP. Nothing is served for
  * earlier revisions — there is no fallback path to drift.
  *
  * **This module no longer serves.** It builds {@link mcpApplicationLayer} — tools,
@@ -76,7 +74,7 @@
  * That gives three independent layers over the same property, which is deliberate, because
  * DECISIONS.md §24.2 question 1 measured that the weakest of them is weaker than it looks:
  *
- * 1. **The directory.** Under OpenCode an MCP registration belongs to a *directory*, so a
+ * 1. **The directory.** On a harness whose MCP registration belongs to a *directory*, a
  *    worker in `targets/<id>/workspace/` sees only the `bit-<attemptId>` servers registered
  *    there, all of which point at the worker URL. A round's registration lives in
  *    `targets/<id>/planning/<roundId>/`, which is a sibling. §24.2 also showed what this
@@ -167,7 +165,7 @@ export const IMPORTER_MCP_PATH = apiPath("importer/mcp");
  * The total is what it always was: enough to assert a worker really reached us.
  *
  * **The per-scope tally is new, and it is there to make one invisible failure visible.**
- * DECISIONS.md §24.2 caveat 1 measured that an OpenCode registration can be connected and
+ * DECISIONS.md §24.2 caveat 1 measured that a registration can be connected and
  * *not yet callable*: the tool registry reloads behind a lock and a debounce, and in 3 of
  * 8 first prompts after a registration the model reported the tool was not exposed and
  * the endpoint saw no call. There is no API to read that registry, so a readiness check is
@@ -411,8 +409,7 @@ const roleEndpoint = <RIn>(options: {
  * harness catalogue, and that has to be **passed in as a value**. The reason is on
  * `main.ts`'s `endpoint`: this layer is built inside `HttpRouter.toWebHandler`'s own memo
  * map, so anything *provided to* it is built a second time — for `HarnessResolver` that
- * would mean a second set of built harnesses, which for OpenCode means a second child
- * process. {@link PlannerHarnesses} is the small, credential-free reduction that crosses
+ * would mean a second set of built harnesses. {@link PlannerHarnesses} is the small, credential-free reduction that crosses
  * the boundary instead, and {@link PlannerHarnesses.none} is the honest default for a
  * server that configures no harness.
  */

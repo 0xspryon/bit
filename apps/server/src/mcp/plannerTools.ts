@@ -228,7 +228,7 @@ const refused = (
  */
 export const PlannerHarnessWire = Schema.Struct({
   instance_id: Schema.String,
-  /** `opencode`, `claude-code`. Shown, never routed by. */
+  /** `claude-code`, `pi`. Shown, never routed by. */
   driver: Schema.String,
   display_name: Schema.String,
   /** Whether a run may be sent here right now. */
@@ -248,16 +248,15 @@ export type PlannerHarnessWire = typeof PlannerHarnessWire.Type;
  * The harness catalogue, as the planner toolkit sees it.
  *
  * **A service of its own rather than `HarnessResolver`, and the indirection is the
- * boundary.** The resolver holds built harnesses — for OpenCode, a child process and its
- * API client — and handing that to a tool layer would put a live harness in reach of a
+ * boundary.** The resolver holds built harnesses, and handing that to a tool layer would put a live harness in reach of a
  * handler that has no business driving one. This service answers exactly one question,
  * with exactly the fields on {@link PlannerHarnessWire}, so "no credential material
  * reaches the planner" is checkable by reading one mapping function.
  *
  * It also keeps `HarnessResolver` out of the MCP application layer's requirements, which
  * matters because that layer is built inside `HttpRouter.toWebHandler`'s own memo map: a
- * requirement there would be satisfied by a *second* resolver, which for OpenCode means a
- * second child process. `ControlPlaneEndpoint` passes an instance across that boundary
+ * requirement there would be satisfied by a *second* resolver, a second set of built
+ * harnesses. `ControlPlaneEndpoint` passes an instance across that boundary
  * instead, exactly as it does for `TargetStores`.
  */
 export class PlannerHarnesses extends Context.Service<

@@ -3,8 +3,8 @@
  *
  * Reconciliation needs one question answered — *what became of this session?* — and it
  * needs the answer to include the cases where there is no answer. That is why this is a
- * service with its own small vocabulary rather than a direct call into
- * {@link OpenCodeClient}: the useful distinctions are between "still going", "finished
+ * service with its own small vocabulary rather than a direct call into a harness client:
+ * the useful distinctions are between "still going", "finished
  * like this" and "we cannot tell", and the client's error channel mixes the last of
  * those with everything else.
  *
@@ -119,16 +119,15 @@ export class HarnessSessionStatus extends Context.Service<
    *
    * **The order of the branches is part of that.** `activity` is checked first, so an
    * outcome reported beside `running` is ignored rather than believed: on both drivers
-   * that outcome belongs to an earlier turn (OpenCode's `Execution.Started` never clears
-   * `idle_outcome`; Claude Code's pump overwrites `record.outcome` per `result`), and both
-   * drivers already drop it. Checking here as well means a third harness that forgets
+   * that outcome belongs to an earlier turn (Claude Code's pump overwrites `record.outcome`
+   * per `result`), and the drivers already drop it. Checking here as well means a third harness that forgets
    * cannot report turn one's answer about turn two through this seam.
    *
    * A session the harness has never heard of is `missing`. The two drivers reach a restart
    * from opposite sides and both end at `uncertain`: Claude Code *fails* for any session it
    * does not hold, because the SDK's live query dies with the process that spawned it, so a
-   * restart there is `missing` or `unreachable`; OpenCode finds the row by primary key in
-   * the user's own SQLite file, so a restart there is `abandoned`. An attempt whose instance
+   * restart there is `missing` or `unreachable`; a harness that still finds the session
+   * with nothing running it answers `abandoned`. An attempt whose instance
    * this process cannot give a harness for is `unreachable` without anything being asked.
    * Anything else is `unreachable` too, including a decode failure: being unable to
    * understand the answer is not the same as being told nothing happened.
@@ -170,8 +169,8 @@ export class HarnessSessionStatus extends Context.Service<
             .interruptSession(harnessSessionId)
             .pipe(Effect.timeout("10 seconds")),
         );
-        // A ref this process never handed out: OpenCode empties and interrupts the session
-        // anyway; Claude Code holds no CLI for it, so there is nothing of it running here.
+        // A ref this process never handed out: Claude Code and Pi hold no process for it, so
+        // there is nothing of it running here.
         const ended = yield* Effect.result(
           harness
             .endSession({ id: harnessSessionId })

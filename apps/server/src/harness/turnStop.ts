@@ -77,9 +77,9 @@ export const turnStopped = <Meta>(input: {
  *
  * `working` alone only says the session was not idle within `INTERRUPT_SETTLE`; whether that
  * is because of a message the operator sent is `followUp`, and what the harness did with that
- * message is `queuedOnInterrupt` — Claude Code runs it at once, OpenCode holds it for the
- * next message (`V2(chat):` at `LiveAgentSessions.deliver`: no app-owned queue to hold it on
- * both alike). The operator is told which, because on OpenCode nothing on screen would.
+ * message is `queuedOnInterrupt` — Claude Code runs it at once, Pi holds it for the next
+ * message (`V2(chat):` at `LiveAgentSessions.deliver`: no app-owned queue to hold it on both
+ * alike). The operator is told which, because on Pi nothing on screen would.
  */
 const interruptedDetail = <Meta>(
   found: Extract<LiveInterrupt<Meta>, { readonly _tag: "interrupted" }>,

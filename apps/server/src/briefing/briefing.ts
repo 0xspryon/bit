@@ -17,9 +17,7 @@
  *
  * That is a property worth having for two independent reasons. A reader diffing two
  * briefings sees only what was added, and a harness whose provider does prefix caching
- * can reuse everything it has already sent — which for OpenCode means rounds that share
- * a session lineage, since the lineage is what its cache key is derived from
- * (`SessionAffinity.get` → `promptCacheKey`).
+ * can reuse everything it has already sent.
  *
  * Two honest limits. The property holds only while the truncation window has room: once
  * more than `limit` observations exist, the oldest included one drops out and the stable

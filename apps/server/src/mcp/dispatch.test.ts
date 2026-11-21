@@ -239,7 +239,7 @@ beforeAll(async () => {
             goalId: `goal-${targetId}`,
             goal: "Determine whether authentication rate limits can be bypassed.",
             question: "Probe the per-client limiter on POST /login.",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -506,7 +506,7 @@ describe("one endpoint, two targets", () => {
     );
 
     expect(minted.token).toMatch(/^[0-9a-f]{64}$/);
-    // Presented exactly as the harness presents it, verified against a live `opencode`:
+    // Presented exactly as the harness presents it, verified against a live harness:
     // `Authorization: Bearer <token>` on a POST to the MCP path.
     const accepted = await callTool(
       minted.token ?? "",

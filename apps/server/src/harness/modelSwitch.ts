@@ -36,8 +36,8 @@ export interface CheckedModelSwitch {
  * Checks a requested model against the conversation's **pinned** harness instance, and
  * resolves its options against that model's descriptors.
  *
- * The order is the brief's, and the first check is load-bearing beyond politeness: OpenCode's
- * `switchModel` decodes the model id with a decoder that **throws** on a malformed one, so a
+ * The order is the brief's, and the first check is load-bearing beyond politeness: a
+ * harness may decode the model id with a decoder that **throws** on a malformed one, so a
  * model is only ever handed to a harness once it is a name that harness's own catalogue
  * listed. A model of another harness is refused by the same check: there is no way to name
  * a harness here, and the instance is the row's.
@@ -69,7 +69,7 @@ export const checkModelSwitch = (input: {
       return yield* new ConversationModelRefused({
         reason: "model_unavailable",
         // The refused model and the catalogue it is not in, never the catalogue itself: an
-        // OpenCode catalogue is dozens of ids, and the picker that sent this lists them.
+        // Pi catalogue is dozens of ids, and the picker that sent this lists them.
         detail: `'${input.model}' is not in the catalogue of ${harness.instance.displayName} (harness instance '${input.instanceId}'), the harness ${input.what} is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.`,
       });
     }

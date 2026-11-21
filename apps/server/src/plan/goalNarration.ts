@@ -4,8 +4,8 @@
  * Sibling of `plan/roundNarration.ts` and built on the same accepted cost: nothing in this
  * build stores a word of a conversation (`docs/design/goal-and-planner-flow.md` decisions
  * 14 and 15), so the only other copy belongs to the **harness**, and this module asks for
- * it. Claude Code deletes its transcripts after about thirty days; an OpenCode session dies
- * with the server process that held it. For an older conversation, *gone* is the normal
+ * it. Claude Code deletes its transcripts after about thirty days; Pi keeps its session
+ * files until they are deleted. For an older conversation, *gone* is the normal
  * answer and must read as one rather than as a fault.
  *
  * ## Five answers, and why the extra one exists
@@ -268,7 +268,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       live,
       source: "forgotten",
       note: deleted
-        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days, and an OpenCode session dies with its server — so this is the normal answer for a conversation that has been left for a while.${restart}`
+        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`
         : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${restart}`,
     });
   }

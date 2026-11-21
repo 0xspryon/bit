@@ -322,8 +322,8 @@ export interface OpenPlan<Meta> {
    *
    * **{@link ensureDirectory} must make the directory the harness itself resolves that
    * session in** (`AgentHarness.sessionContinuation`), not a new one. Both drivers need it:
-   * OpenCode resolves a prompt through the session's stored directory and refuses a missing
-   * one, and Claude Code finds a transcript under the project its `cwd` belongs to. And it
+   * Claude Code finds a transcript under the project its `cwd` belongs to, and Pi keeps its
+   * sessions per working directory. And it
    * is the directory the containment check is asked about, so a resume into a directory the
    * surface did not make would be an unchecked agent — and the surface, not this module, is
    * what can tell whether the harness's path is one of ours.
@@ -391,7 +391,7 @@ export interface ModelSwitchPlan<Meta, E, R> {
    * live entry on any other instance is not switched: see {@link ModelSwitchStale}.
    */
   readonly instanceId: string;
-  /** A name in that instance's catalogue: a malformed id throws in OpenCode's decoder. */
+  /** A name in that instance's catalogue, checked before a harness is handed it. */
   readonly model: string;
   /** Already resolved against {@link model}'s descriptors; absent for nothing chosen. */
   readonly options: readonly ModelOptionSelection[] | undefined;
@@ -447,8 +447,8 @@ export type ModelSwitchApplied = "live" | "recorded";
  * means "that session is not running here".
  *
  * Claude Code and Pi say so with {@link SESSION_NOT_FOUND_TAG} (and 404) for a session that
- * is gone or going; OpenCode's `session.switchModel` 404 carries no tag, so the status is
- * the test, as every other not-found reader on the seam already does.
+ * is gone or going; the status is tested as well, as every other not-found reader on the
+ * seam already does.
  */
 export const foundNoSession = (failure: HarnessFailure): boolean =>
   failure._tag === "HarnessTransportError" &&
@@ -571,8 +571,8 @@ interface TurnState {
 /**
  * How long an interrupted turn is given to go idle before a Stop is answered.
  *
- * Measured at ~10 ms (Claude Code, the `result` after the acknowledgement) and ~50 ms
- * (OpenCode, `idle` after `session.interrupt`) on the interrupt probe, so two seconds is
+ * Measured at ~10 ms (Claude Code, the `result` after the acknowledgement) on the
+ * interrupt probe and ~10 ms on Pi (`abort` answered once idle), so two seconds is
  * generous for the turn that was stopped and short of any turn that runs after it — which
  * is the case `working: true` reports.
  */
@@ -732,10 +732,9 @@ export interface LiveAgentSessions<Meta> {
    * of the model in step (A6 F4).
    *
    * **One switch at a time per id, refused rather than queued.** A second switch while one
-   * is in flight fails with {@link ModelSwitchInFlight} at once. Two concurrent OpenCode
-   * switches are two HTTP calls that can reach the server in one order and complete in the
-   * other, so a row written on each completion could disagree with the server; and a
-   * Claude Code switch waits on a control response with no bound of its own beyond the
+   * is in flight fails with {@link ModelSwitchInFlight} at once. Two concurrent switches
+   * can reach the harness in one order and complete in the other, so a row written on each
+   * completion could disagree with the harness; and a Claude Code switch waits on a control response with no bound of its own beyond the
    * control timeout, so a queue behind a hung CLI would time out one entry after another.
    *
    * **Under the id's opening permit**, so a switch never interleaves with an open: an open
@@ -1087,8 +1086,8 @@ export const makeLiveAgentSessions = <Meta>(
      * The acquire order, inside the session's own scope, and nothing published yet.
      *
      * **1. The directory, through `roleDirectory` and no other way**, which refuses one inside
-     * the workspace. Under OpenCode the directory is also the authority boundary (DECISIONS.md §24.2) — the only session in it is this one,
-     * which is what makes a credential with no expiry containable.
+     * the workspace. The only session in it is this one, which is what makes a credential
+     * with no expiry containable.
      *
      * **2. The session, `multiTurn`** — or, with {@link OpenPlan.resume}, the session the
      * harness already has, named rather than created. `multiTurn` is set here rather than by
@@ -1373,15 +1372,14 @@ export const makeLiveAgentSessions = <Meta>(
 
     /*
      * V2(chat): follow-ups are queued *in the harness*, not here. Each one goes straight to
-     * the session as a `queued` steer (OpenCode `delivery: "queue"`, Claude Code
-     * `priority: "later"`), so once sent it cannot be edited, cancelled or reordered; a
+     * the session as a `queued` steer (Claude Code `priority: "later"`, Pi `followUp`), so
+     * once sent it cannot be edited, cancelled or reordered; a
      * Claude Code message queued but not yet run lives in the CLI's input stream and is lost
-     * if bit restarts (OpenCode keeps its queue in its own database). And a Stop treats it
+     * if bit restarts (Pi's, in its process, likewise). And a Stop treats it
      * differently on each harness (measured 2026-11-04, `AgentHarness.interruptSession`):
      * Claude Code runs a message queued behind the interrupted turn at once, as a turn of its
-     * own, so the conversation answers it straight after the Stop; OpenCode holds it in the
-     * session's inbox, out of the transcript, and runs it ahead of the operator's next
-     * message in the same execution. Proper V2: an app-owned queue (T3's model) that the
+     * own, so the conversation answers it straight after the Stop; Pi holds it in its
+     * queue, and this driver sends it ahead of the operator's next message. Proper V2: an app-owned queue (T3's model) that the
      * operator can edit, cancel and reorder, that survives a restart, that a Stop holds back
      * on both harnesses alike, and from which a message can be promoted to an immediate steer.
      */
@@ -1476,8 +1474,8 @@ export const makeLiveAgentSessions = <Meta>(
         );
         /*
          * On a harness that holds a queued message, whether one is held is the harness's to
-         * say, not this registry's to infer: OpenCode starts a queued message the moment the
-         * turn ahead of it finishes, with no idle between, so `followUp` is still counted
+         * say, not this registry's to infer: a harness can start a queued message the moment
+         * the turn ahead of it finishes, with no idle between, so `followUp` is still counted
          * for the message that became the turn just stopped (A6 F5 review). Asked after the
          * settle, when the interrupt has done what it does to the inbox. A harness that
          * cannot be asked leaves the inference standing, which is all there is.

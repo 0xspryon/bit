@@ -5,7 +5,7 @@
  * Sibling of `plan/goalNarration.ts` and built on the same accepted cost: nothing in this
  * build stores a word of a conversation (DECISIONS.md §8), so the only other copy belongs
  * to the **harness**, and this module asks for it. Claude Code sweeps its transcripts on
- * `cleanupPeriodDays`; OpenCode's retention is its own. For an import opened a while ago,
+ * `cleanupPeriodDays`; Pi keeps its session files until they are deleted. For an import opened a while ago,
  * *gone* is the normal answer and must read as one rather than as a fault — which is why
  * this has no error channel at all past the row it is given.
  *
@@ -636,7 +636,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
             } What it wrote is not affected: its entries are on the Scope tab and its assets in the Estate.`
           : // A7-Q review 1: nor can it be asked what its agent waits on, and a question
             // offered from what this process last heard would be answered into a harness
-            // that is not there (an OpenCode killed for good is not restarted). So none is
+            // that is not there (a harness process killed for good is not restarted). So none is
             // offered, and the note says why rather than leaving the dock silently gone.
             `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation. Nor could it be asked whether the importer is waiting on a question, so none is offered here; one still waiting is offered again once the harness answers.`) +
         (piGoneDetail !== undefined &&

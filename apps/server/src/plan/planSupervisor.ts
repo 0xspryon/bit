@@ -290,7 +290,7 @@ export interface PlanRoundStopped {
    *
    * **`null` is the whole reason this is nullable, and it was reported as `0`.** That
    * single figure is the entire mitigation for DECISIONS.md §24.2 caveat 1 — the measured
-   * case where an OpenCode registration is connected and not yet callable — so it exists
+   * case where a registration is connected and not yet callable — so it exists
    * only to separate "this round never had its tools" from "it had them and said nothing".
    * A stop whose settlement was not recorded knows neither, and answering `0` there made
    * "we do not know" indistinguishable from "it never called", which is a false negative on
@@ -358,8 +358,8 @@ export const roundStopReport = (input: {
  * `noLiveRound` covers three states that are one state to a caller: this goal has never
  * had a round, its last round settled, or **a round was live and settled while the steer
  * was being decided**. That last one is DECISIONS.md §24.1's consequence 5, and it is the
- * reason this answer exists at all: on OpenCode a late steer does not fail, it silently
- * starts a new unsupervised execution, so the supervisor has to refuse to deliver rather
+ * reason this answer exists at all: on a harness that never refuses a prompt, a late
+ * steer does not fail, it silently starts a new unsupervised execution, so the supervisor has to refuse to deliver rather
  * than let the harness decide.
  */
 export type SteerAttempt =
@@ -488,7 +488,7 @@ export class PlanSupervisor extends Context.Service<
      * Delivers a directive into the round this process is driving on one goal.
      *
      * **It claims the round as live before it prompts, and that claim is the whole of this
-     * method's reason for existing.** DECISIONS.md §24.1 measured that OpenCode never
+     * method's reason for existing.** DECISIONS.md §24.1 measured a harness that never
      * refuses a prompt — not for being busy and not for being finished — so prompting a
      * session whose round has just settled starts a **new execution** with no supervisor
      * watching it, no round record and no disposition. A `steer_planner` tool that simply
@@ -1470,7 +1470,7 @@ const make = Effect.fnUntraced(function* (options?: {
           status,
           end: renderEnd(end),
           cause: unreached
-            ? "DECISIONS.md §24.2 caveat 1: an OpenCode registration can be connected and not yet callable. Open another round on this goal."
+            ? "DECISIONS.md §24.2 caveat 1: an MCP registration can be connected and not yet callable. Open another round on this goal."
             : "the round did not run to its own finish, so nothing here says its tools were unreachable",
         },
       );

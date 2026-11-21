@@ -84,7 +84,7 @@ const seedAttempt = (
     question: "Probe the per-client limiter on POST /login.",
     attemptId,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -383,7 +383,7 @@ describe("what a restart owes a continuation", () => {
             question: "Probe the per-client limiter on POST /login.",
             attemptId: "ats_chain",
             workerId: "worker-1",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -462,7 +462,7 @@ describe("what a restart owes a continuation", () => {
             intentId: INTENT,
             attemptId: "ats_2",
             workerId: "worker-2",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -505,7 +505,7 @@ describe("the conversations a restart interrupted", () => {
         importId: "imp_1",
         targetId: TARGET,
         harnessSessionId: SESSION,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         model: "zai/glm",
         agentId: "importer",
       });
@@ -583,7 +583,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* inFlight(store);
@@ -611,7 +611,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* store.endGoal(
@@ -652,7 +652,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal_idle",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* withImportSession(store, { idle: true });
@@ -698,7 +698,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: "goal_busy",
             targetId: TARGET,
             harnessSessionId: "ses_busy",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* store.recordGoalSession({
@@ -706,7 +706,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: "goal_idle",
             targetId: TARGET,
             harnessSessionId: "ses_idle",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* inFlight(store, "ses_busy");
@@ -760,7 +760,7 @@ describe("the conversations a restart interrupted", () => {
               goalSessionId,
               targetId: TARGET,
               harnessSessionId,
-              harnessInstanceId: "opencode",
+              harnessInstanceId: "pi",
               model: "anthropic/claude-sonnet-5",
             });
           }
@@ -831,7 +831,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: "goal_swap",
             targetId: TARGET,
             harnessSessionId: "ses_old",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* inFlight(store, "ses_old");
@@ -841,7 +841,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: "goal_swap",
             targetId: TARGET,
             harnessSessionId: "ses_new",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* inFlight(store, "ses_new");
@@ -914,7 +914,7 @@ describe("the conversations a restart interrupted", () => {
             goalSessionId: "goal_bound",
             targetId: TARGET,
             harnessSessionId: "ses_new",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* inFlight(store, "ses_new");
@@ -979,7 +979,7 @@ describe("the conversations a restart interrupted", () => {
               goalSessionId: goalId,
               targetId: TARGET,
               harnessSessionId: `ses_goal_${String(at)}`,
-              harnessInstanceId: "opencode",
+              harnessInstanceId: "pi",
               model: "anthropic/claude-sonnet-5",
             });
             yield* inFlight(store, `ses_goal_${String(at)}`);
@@ -1238,7 +1238,7 @@ describe("what a continued worker is handed", () => {
             goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* store

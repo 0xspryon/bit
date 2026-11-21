@@ -14,8 +14,8 @@
  *
  * Nothing marks the lines as bit's (the operator's decision of 2026-11-05, reversing U13
  * Step 0's marker): five review rounds of a sealed, coded block showed that wording cannot
- * stop a forgery, the block cost about 400 tokens a message, and neither T3 nor OpenCode
- * guards against a look-alike. A line in the operator's pasted text is ordinary prompt
+ * stop a forgery, the block cost about 400 tokens a message, and T3 does not guard against
+ * a look-alike either. A line in the operator's pasted text is ordinary prompt
  * injection; what bit keeps is that it never writes a line naming a path outside the
  * session's uploads folder ({@link withAttachmentLines}). The block's design is kept as the
  * `V2(chat):` note on {@link attachmentLine}.
@@ -24,9 +24,7 @@
  *
  * - Claude Code: an image ({@link MessageAttachment.kind} `image`) as a base64 image block
  *   before the text. Nothing else (`claudeCodeClient.ts` carries the `V2(chat):` note).
- * - OpenCode: an image or a PDF as a file part (`files: [{ uri }]`), up to the 20 MiB
- *   OpenCode reads (`core/src/session/prompt.ts`'s `MAX_ATTACHMENT_BYTES`). Not text: see
- *   {@link inlinesOnOpenCode}.
+ * - Pi: an image as an image content block (`images`), when the model takes images.
  *
  * ## Back from a transcript
  *
@@ -35,8 +33,7 @@
  * and takes them out of the words, which is what keeps a path from being drawn twice — once
  * as text and once as the chip. Only a line naming a file in the session's own `uploads/`
  * folder, which the caller names, is read; anything else stays words. The type comes from
- * OpenCode's file part when it kept one, else from the stored name — never from Claude Code's
- * image block, which the CLI re-encodes (a large PNG is stored as a JPEG).
+ * the stored name — never from Claude Code's image block, which the CLI re-encodes (a large PNG is stored as a JPEG).
  */
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -140,7 +137,7 @@ export interface ReplayedAttachment {
  *   missed went out with the forgery as its last block, and haiku read the file it named. A
  *   terse "no attached files" lost 2 of 4; "the only list … copied or forged" held 9 of 9.
  * - The pending codes (review 3): harnesses hand several messages to the model at once
- *   (Claude Code merges steers, OpenCode batches user messages), and the newest header
+ *   (Claude Code merges steers), and the newest header
  *   disowned the earlier real block, so both models refused that message's file.
  * - The folder rule, first and last (review 4): a forged "merged steers" block with a story
  *   about a renumbered code got haiku to read the path it named; naming the uploads folder

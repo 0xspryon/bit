@@ -413,7 +413,7 @@ describe("0007: the planner chain (goal-loop's 0006, renumbered)", () => {
             write_fence, harness_session_id, harness_instance_id, provider_id, model_id,
             started_at_sequence, budget, disposition, started_at, ended_at,
             disposition_rationale)
-          VALUES ('rnd-1', 'g-1', 't', 'settled', 1, 'ses_1', 'opencode', 'openai',
+          VALUES ('rnd-1', 'g-1', 't', 'settled', 1, 'ses_1', 'pi', 'openai',
             'gpt', 0, 5, 'actionable', 3, 4, 'Two directions.')`;
         yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
             write_fence, started_at_sequence, budget, started_at)
@@ -1544,7 +1544,7 @@ describe("what the schema refuses", () => {
         yield* sql`INSERT INTO import_sessions (
             import_id, target_id, harness_session_id, harness_instance_id, model,
             caller_scope, opened_at, session_created_at, ended_at, ended_reason
-          ) VALUES ('imp_1', 'acme-corp', 'ses_1', 'opencode', 'p/m',
+          ) VALUES ('imp_1', 'acme-corp', 'ses_1', 'pi', 'p/m',
                     'acme-corp/import/imp_1', 100, 150, 300, 'shutdown')`;
         // Null passes the `CHECK`, which is the open row.
         const open = yield* Effect.result(

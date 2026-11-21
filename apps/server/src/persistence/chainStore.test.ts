@@ -157,7 +157,7 @@ describe("a round's stages", () => {
         const before = yield* store.roundStages("r1");
         yield* store.startStage("r1", 1, {
           harnessSessionId: "ses_1",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           thinking: "high",
@@ -178,7 +178,7 @@ describe("a round's stages", () => {
       ["main", "waiting"],
     ]);
     expect(read.running[0]?.ran).toEqual({
-      instanceId: "opencode",
+      instanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt",
       thinking: "high",
@@ -268,7 +268,7 @@ describe("nothing new, and Completed · Not met", () => {
         yield* openRound(store, "drafted", "d1", withChallenger());
         yield* store.startStage("d1", 1, {
           harnessSessionId: "ses_c",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           thinking: null,
@@ -314,7 +314,7 @@ describe("nothing new, and Completed · Not met", () => {
           question: "Does a second checkout reuse it?",
           attemptId: "att-o",
           workerId: "w",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -523,7 +523,7 @@ describe("a challenger's writes", () => {
         );
         yield* store.startStage("r1", 1, {
           harnessSessionId: "ses_c",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           thinking: null,
@@ -581,7 +581,7 @@ describe("the operator's moves on what the planner decided", () => {
           question: "Does a second checkout reuse it?",
           attemptId: "att-a",
           workerId: "w",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -596,7 +596,7 @@ describe("the operator's moves on what the planner decided", () => {
         );
         yield* store.startStage("r1", 1, {
           harnessSessionId: "ses_c",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           thinking: null,
@@ -692,7 +692,7 @@ describe("the briefing after a chain (A9 H5)", () => {
           question: "Does a second checkout reuse it?",
           attemptId: "att-n",
           workerId: "w",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -716,7 +716,7 @@ describe("the briefing after a chain (A9 H5)", () => {
         yield* openRound(store, "g", "r1", withChallenger());
         yield* store.startStage("r1", 1, {
           harnessSessionId: "ses_c",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt",
           thinking: null,

@@ -311,14 +311,13 @@ export class SessionActivities {
       (detail.state === "closed" || detail.state === "lost")
     ) {
       // `closed`: the session's requests went with it. `lost`: the harness has been
-      // unreachable long enough that nothing waiting on it can be answered through it — an
-      // OpenCode process killed for good never comes back, and its question would count in
+      // unreachable long enough that nothing waiting on it can be answered through it — a
+      // harness process killed for good never comes back, and its question would count in
       // Needs you until bit restarted (A7-Q review 1). Should it come back after all, the
       // driver's re-listing on `restored` brings back what is still real.
       //
       // **Not `restored`** (A7-Q review 2): the set is the driver's to correct then. It
-      // re-lists what is pending straight after (OpenCode's `form.list` on every
-      // connection) and narrates a `questionSettled` for each it knew of that the list no
+      // re-lists what is pending straight after and narrates a `questionSettled` for each it knew of that the list no
       // longer holds — and when that list fails, nothing, so a question still real is not
       // dropped from Needs you by a list that could not be read.
       //

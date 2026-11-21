@@ -233,10 +233,10 @@ describe("what is left out of a replay, and said", () => {
   test("the prompt is found wherever the harness puts it, including last", async () => {
     /*
      * The regression this is for, and the reason the filter is not positional: the order of
-     * a replay is the harness's, and the two drivers disagree. Claude Code returns the
-     * prompt first; OpenCode's `message.list` returned it **last**, after an `idle` and an
+     * a replay is the harness's, and drivers disagree. Claude Code returns the prompt
+     * first; the first driver bit had returned it **last**, after an `idle` and an
      * `assistant` entry — read out of a live round's DOM — so a filter that looked at index
-     * 0 left the entire goal briefing in the chat on the driver this server defaults to.
+     * 0 left the entire goal briefing in the chat.
      */
     const answer = await read({}, () =>
       Effect.succeed([
@@ -303,7 +303,7 @@ describe("what is left out of a replay, and said", () => {
      * The regression that made the rule content-based rather than positional.
      *
      * Steering injects a second `user` entry into the same session (DECISIONS.md §24.1),
-     * and on OpenCode's ordering it can sort **before** the prompt. The old rule — "the
+     * and on such an ordering it can sort **before** the prompt. The old rule — "the
      * first non-blank `user` entry, wherever it sits" — then dropped the *directive* and
      * replayed the entire goal briefing as conversation: both halves wrong from one guess.
      * So the assertion runs both ways round, and checks which of the two survived rather
@@ -587,14 +587,14 @@ describe("the instance a round ran on", () => {
     // The same inference `recovery/harnessStatus.ts` refuses: asking the harness we do have
     // would get a confident "no such session" for a session that may be alive elsewhere.
     let asked = 0;
-    const answer = await read({ harnessInstanceId: "opencode-2" }, () => {
+    const answer = await read({ harnessInstanceId: "pi-2" }, () => {
       asked += 1;
       return Effect.succeed(entries(2));
     });
 
     expect(answer.source).toBe("forgotten");
     expect(asked).toBe(0);
-    expect(answer.note).toContain("opencode-2");
+    expect(answer.note).toContain("pi-2");
     expect(answer.note).toContain("does not configure");
   });
 

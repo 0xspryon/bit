@@ -9,11 +9,9 @@
  *
  * - **A role directory must not be inside the operator's workspace**, where workers run.
  *   A worker can read and change whatever is under its folder, so a planner's or an
- *   importer's machinery there would be the worker's to tamper with; and OpenCode keeps one
- *   MCP set per directory (`opencode-location-per-directory`), so a session nested in the
- *   workspace would see the workers' registrations. Spike B established that a *sibling*
- *   directory is a separate authority under OpenCode; it did not establish that a nested
- *   one is.
+ *   importer's machinery there would be the worker's to tamper with. (It also kept a
+ *   session's registrations apart from the workers' on a harness that scoped MCP servers to
+ *   a directory — DECISIONS.md §24.2 — which no harness bit drives does today.)
  * - **The containment test** (`isWithin`, through `resolveThroughSymlinks`), which
  *   `createTarget` and the upload store ask too.
  */

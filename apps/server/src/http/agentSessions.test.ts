@@ -139,7 +139,7 @@ describe("a goal conversation", () => {
 describe("an importer session", () => {
   const importer = {
     harnessSessionId: "ses_i",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi-z",
     model: "openai/gpt-5.6-sol",
     openedAt: 1,
     latestImportId: "imp_1",
@@ -277,7 +277,7 @@ describe("a worker session", () => {
 
 const IMPORTER = {
   harnessSessionId: "ses_i",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi-z",
   model: "openai/gpt-5.6-sol",
   openedAt: 1,
   latestImportId: "imp_1",
@@ -391,7 +391,7 @@ describe("how a session that is not running ended (A7 E5)", () => {
           { ...IMPORTER, latestImportId: "none", harnessInstanceId: null },
           { ...IMPORTER, latestImportId: "ok" },
         ],
-        instanceRun: (id) => id === "opencode",
+        instanceRun: (id) => id === "pi-z",
       }),
     ).rows;
     expect(rows.map((r) => [r.subjectId, r.resumable])).toEqual([
@@ -427,7 +427,7 @@ describe("how a session that is not running ended (A7 E5)", () => {
     const round = (status: string) => ({
       roundId: `r_${status}`,
       status,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi-z",
       model: "openai/gpt-5.5",
       startedAt: 10,
       endedAt: status === "running" ? null : 20,

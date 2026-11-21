@@ -111,9 +111,9 @@ const ATTEMPT: AttemptCaller = {
  */
 const HARNESSES = PlannerHarnesses.listing([
   {
-    instance_id: "opencode",
-    driver: "opencode",
-    display_name: "OpenCode",
+    instance_id: "pi",
+    driver: "pi",
+    display_name: "Pi",
     ready: true,
     reason: null,
     is_default: true,
@@ -178,7 +178,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-client limiter.",
         attemptId: ATTEMPT.attemptId,
         workerId: ATTEMPT.workerId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -198,7 +198,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-account limiter.",
         attemptId: "attempt-sibling",
         workerId: "worker-sibling",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -214,7 +214,7 @@ class Seeded extends Context.Service<
         question: "Something else.",
         attemptId: "attempt-other",
         workerId: "worker-other",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -230,7 +230,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: ROUND,
         budget: BUDGET,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_planner",
@@ -239,7 +239,7 @@ class Seeded extends Context.Service<
         goalId: GOAL_MET,
         roundId: ROUND_MET,
         budget: BUDGET,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_met",
@@ -295,7 +295,7 @@ class Seeded extends Context.Service<
         question: "Is the CSV export paginated?",
         attemptId: "attempt-stopped",
         workerId: "worker-stopped",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -340,7 +340,7 @@ class Seeded extends Context.Service<
               definitionId: "challenger",
               brief: "Narrow it.",
               pill: {
-                harness: "opencode",
+                harness: "pi",
                 model: "gpt-6.1-terra",
                 thinking: null,
               },
@@ -356,13 +356,13 @@ class Seeded extends Context.Service<
           endAsNotMetAfter: 2,
           defaultWorker: {
             definitionId: "worker",
-            pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+            pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
           },
         },
       });
       yield* store.startStage(ROUND_CHAIN, 1, {
         harnessSessionId: "ses_challenger",
-        instanceId: "opencode",
+        instanceId: "pi",
         providerId: "openai",
         modelId: "gpt-6.1-terra",
         thinking: null,
@@ -725,7 +725,7 @@ describe("list_harnesses", () => {
     const harnesses = outcome.data["harnesses"] as
       Array<Record<string, unknown>> | undefined;
     expect(harnesses).toHaveLength(2);
-    expect(harnesses?.[0]?.["instance_id"]).toBe("opencode");
+    expect(harnesses?.[0]?.["instance_id"]).toBe("pi");
     expect(harnesses?.[0]?.["models"]).toEqual([
       "gpt-5.6-sol",
       "gpt-6.1-terra",
@@ -817,7 +817,7 @@ describe("add_intent", () => {
         "Does the limiter reset on a new window for a rotated client id?",
       anchor_observation_ids: [anchor],
       addresses_dimension: dimension,
-      suggested_instance_id: "opencode",
+      suggested_instance_id: "pi",
       suggested_model: "gpt-5.6-sol",
     });
     expect(outcome.isError).toBe(false);
@@ -840,7 +840,7 @@ describe("add_intent", () => {
     expect(stored?.goalId).toBe(GOAL);
     expect(stored?.status).toBe("open");
     expect(stored?.anchoredTo).toEqual([anchor]);
-    expect(stored?.suggestion.instanceId).toBe("opencode");
+    expect(stored?.suggestion.instanceId).toBe("pi");
   });
 
   test("the same operation_id replays and does not spend the budget twice", async () => {
@@ -855,7 +855,7 @@ describe("add_intent", () => {
         "Does the limiter reset on a new window for a rotated client id?",
       anchor_observation_ids: [anchor],
       addresses_dimension: dimension,
-      suggested_instance_id: "opencode",
+      suggested_instance_id: "pi",
       suggested_model: "gpt-5.6-sol",
     });
     expect(again.isError).toBe(false);
@@ -1270,7 +1270,7 @@ describe("a challenger stage's grant is its tool list", () => {
     expect(intents[0]?.workers).toEqual([
       {
         definitionId: "worker",
-        pill: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+        pill: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
         from: "stage",
         stage: 1,
       },
@@ -2543,7 +2543,7 @@ describe("the main agent names a worker definition", () => {
     expect(stored?.workers).toEqual([
       {
         definitionId: "worker-race",
-        pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+        pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
         from: "default",
         stage: null,
       },

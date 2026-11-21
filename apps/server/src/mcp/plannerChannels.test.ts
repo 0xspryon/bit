@@ -105,7 +105,7 @@ class Seeded extends Context.Service<
             {
               definitionId: "challenger",
               brief: "Narrow it.",
-              pill: { harness: "opencode", model: "m", thinking: null },
+              pill: { harness: "claude-code", model: "m", thinking: null },
             },
             {
               definitionId: "main-agent",
@@ -118,7 +118,7 @@ class Seeded extends Context.Service<
           endAsNotMetAfter: 2,
           defaultWorker: {
             definitionId: "worker",
-            pill: { harness: "opencode", model: "m", thinking: null },
+            pill: { harness: "claude-code", model: "m", thinking: null },
           },
         },
       });
@@ -130,7 +130,7 @@ class Seeded extends Context.Service<
       });
       yield* store.startStage(ROUND, 1, {
         harnessSessionId: "ses_challenger",
-        instanceId: "opencode",
+        instanceId: "claude-code",
         providerId: "p",
         modelId: "m",
         thinking: null,

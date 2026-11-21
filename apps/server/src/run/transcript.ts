@@ -10,8 +10,8 @@
  * harness purges it.
  *
  * That makes the purge the normal end of every transcript, not a fault. Claude Code deletes
- * local transcripts after `cleanupPeriodDays` — 30 by default — and an OpenCode session lives
- * in a server process that restarts. So for anything old, *gone* is the expected answer, and
+ * local transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session
+ * files until they are deleted. So for anything old, *gone* is the expected answer, and
  * the one thing this module must never do is blur the three answers it can give:
  *
  * - **`harness`** — the harness answered with messages. Shown, and labelled as the thing

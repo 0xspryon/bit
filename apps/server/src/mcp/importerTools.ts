@@ -9,7 +9,7 @@
  *
  * ## There is no `fetch_page`, and the absence is the design
  *
- * The importer runs on a harness — OpenCode or Claude Code — that already has a tool for
+ * The importer runs on a harness — Claude Code or Pi — that already has a tool for
  * reading a web page, and it is a better one than we would write. Adding ours would be a
  * second way to do a thing the session can already do, and the agent would have to be told
  * which to prefer.
@@ -18,7 +18,7 @@
  *
  * - The fetch is the harness's own tool rather than one we own, so it runs under the same
  *   permissions as every other tool call: Claude Code's `WebFetch`, pre-approved for the
- *   importer alone (`fetchesPages`), and OpenCode's, which nothing refuses. There is no
+ *   importer alone (`fetchesPages`), and Pi's, which nothing refuses. There is no
  *   policy gate to audit or refuse it since 2026-11-06 (the plan's "Policy gate removed"
  *   entry). When a gate is redone, the importer reading `hackerone.com` is a host outside
  *   every scope, and it will have to permit the importer's own reads explicitly rather

@@ -53,7 +53,7 @@ const seed: SeedInput = {
   question: "Does the Account header override the token?",
   attemptId: "attempt-a",
   workerId: "worker-1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   modelOptions: null,

@@ -120,7 +120,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-client limiter.",
         attemptId: ATTEMPT.attemptId,
         workerId: ATTEMPT.workerId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -130,7 +130,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: ROUND,
         budget: BUDGET,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_planner",
@@ -143,7 +143,7 @@ class Seeded extends Context.Service<
         targetId: TARGET,
         urls: [PAGE_A, PAGE_B],
         droppedLinks: 0,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         model: "opencode/glm-5.3-flash-free",
       });
 
@@ -183,14 +183,14 @@ class Seeded extends Context.Service<
         targetId: TARGET,
         urls: [PAGE_A],
         droppedLinks: 0,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         model: "opencode/glm-5.3-flash-free",
       });
       yield* store.recordImportSession({
         importId: IMPORT_ENDED,
         targetId: TARGET,
         harnessSessionId: "ses_ended",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         model: "opencode/glm-5.3-flash-free",
         agentId: "importer",
       });
@@ -212,14 +212,14 @@ class Seeded extends Context.Service<
           targetId: TARGET,
           urls: [PAGE_A],
           droppedLinks: 0,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           model: "opencode/glm-5.3-flash-free",
         });
         yield* store.recordImportSession({
           importId,
           targetId: TARGET,
           harnessSessionId: `ses_${reason}`,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           model: "opencode/glm-5.3-flash-free",
           agentId: "importer",
         });

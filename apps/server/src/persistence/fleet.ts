@@ -126,8 +126,8 @@ export const isTargetId = (value: string): boolean =>
  * typed, and base62 is mixed-case, so refusing upper case would refuse every real id.
  *
  * The cost is stated rather than hidden: on a case-insensitive filesystem two ids that
- * differ only in case would share one directory, and under OpenCode a shared directory is
- * a shared authority (see {@link FleetPaths.planningDirectory}). It is accepted because
+ * differ only in case would share one directory, and on a harness that registers per
+ * directory a shared directory is a shared authority (see {@link FleetPaths.planningDirectory}). It is accepted because
  * a minted id begins with fourteen lowercase hex characters of a strictly increasing
  * timestamp-and-counter, so two ids from one process always differ there and never in
  * case alone. An id that did not come from `identifier.ts` is not covered by that.
@@ -178,10 +178,10 @@ export interface FleetPaths {
    * The directory one planner round runs in.
    *
    * **One directory per round, and not under the workspace.** The first rule comes from
-   * what Spike B measured (`spike/mcpIsolationProof.ts`, commit `ad4fe94`), and it is
-   * security rather than tidiness:
+   * what Spike B measured (commit `ad4fe94`, on the first harness bit drove, since
+   * removed), and it is security rather than tidiness:
    *
-   * Under OpenCode 2.2.1 an MCP registration belongs to a *directory*. Two sessions shared
+   * On that harness an MCP registration belonged to a *directory*. Two sessions shared
    * one directory, each registered under its own name and token. The second was asked to
    * call the first's server, did, and the write landed under the **first** session's
    * attempt, carried by the first session's bearer token; the second session's own
@@ -216,7 +216,7 @@ export interface FleetPaths {
    * directory it is registered in. Process death and explicit revocation end the
    * credential, and a second session placed in this directory would be able to use it
    * for as long as it lived. Spike B is the evidence that this is a real way to lose
-   * containment under OpenCode rather than a hypothetical one.
+   * containment on a harness that registers per directory rather than a hypothetical one.
    */
   readonly goalDirectory: (targetId: string, goalId: string) => string;
   /**
@@ -225,8 +225,8 @@ export interface FleetPaths {
    * A fourth sibling, outside the workspace and distinct from every round's and every
    * goal's directory, for the reasons on {@link planningDirectory}. The importer is the
    * role with the least business acting in a directory at all — it fetches a page and
-   * calls three tools — and it still gets its own: the harness's per-directory state (its
-   * MCP registration under OpenCode) lives in the directory a session runs in, so a session
+   * calls three tools — and it still gets its own: the harness's per-directory state lives
+   * in the directory a session runs in, so a session
    * sharing one would share that too.
    *
    * Under `targets/<id>/` rather than anywhere global, so `DECISIONS.md` §3's deletion

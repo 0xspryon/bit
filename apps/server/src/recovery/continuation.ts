@@ -44,9 +44,7 @@
  * a restart today.** The driver's `sessionStatus` *fails* for any session this process does
  * not hold — the SDK's live query dies with the process that spawned it and there is no
  * re-attach — so `harnessStatus.ts` answers `missing` or `unreachable`, both of which this
- * refuses. OpenCode answers `abandoned`, because its sessions are rows in a SQLite file a
- * fresh server reads (and `serve --stdio` attaches none of OpenCode's own resume sweep, so
- * "absent from `/api/session/active`" really does mean no turn is running). The fix is not
+ * refuses. The fix is not
  * here: it is for the Claude Code driver to answer `{ activity: "idle", outcome: undefined }`
  * for a transcript it still holds, which is honest now that `activity` exists and was not
  * expressible before it. That is a change to a driver with its own tests, and it is named

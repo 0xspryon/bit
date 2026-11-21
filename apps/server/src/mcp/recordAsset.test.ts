@@ -108,7 +108,7 @@ beforeAll(async () => {
         goalId: "goal-1",
         goal: "Map the client's externally reachable estate.",
         question: "What hosts and endpoints answer on the authorized ranges?",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,

@@ -1043,7 +1043,7 @@ describe("the prompt a round is opened with", () => {
   });
 
   test("tells the planner what to do if its tools have not reached it yet", async () => {
-    // DECISIONS.md §24.2 caveat 1: an OpenCode registration can be connected and not yet
+    // DECISIONS.md §24.2 caveat 1: an MCP registration can be connected and not yet
     // callable — in 3 of 8 first prompts after a registration the model reported the tool
     // was not exposed and the endpoint saw no call — and there is **no API to read that
     // registry**, so a round cannot confirm exposure before prompting. The prompt is never
@@ -1217,9 +1217,9 @@ describe("opening a planner round", () => {
       // then prompt — and a literal would make this test about the wording.
       "prompt",
     ]);
-    // Never the workspace. Under OpenCode the directory is the authority boundary
-    // (DECISIONS.md §24.2), so a planner session in the workers' folder would see every
-    // `bit-<attemptId>` registered there.
+    // Never the workspace. On a harness that registers per directory (DECISIONS.md §24.2) a
+    // planner session in the workers' folder would see every `bit-<attemptId>` registered
+    // there.
     expect(recorder.order.some((entry) => entry.includes(workspace))).toBe(
       false,
     );
@@ -1587,7 +1587,7 @@ describe("a refused round", () => {
         const input = yield* goal(root, workspace, "goal_one");
         const planner = yield* PlanSupervisor;
         const refused = yield* Effect.result(
-          planner.start({ ...input, instanceId: "opencode:default" }),
+          planner.start({ ...input, instanceId: "removed:default" }),
         );
         // The goal is not held: a second start gets the same refusal rather than
         // `goal_busy`, which is the only way to observe a claim that was never taken.
@@ -1797,7 +1797,7 @@ describe("whether a round ever reached its tool surface", () => {
   /**
    * The condition this exists for has no other symptom.
    *
-   * DECISIONS.md §24.2 caveat 1 measured that an OpenCode MCP registration can be
+   * DECISIONS.md §24.2 caveat 1 measured that an MCP registration can be
    * connected and **not yet callable**, and that there is no API to read the tool registry
    * — so the round cannot confirm exposure before prompting, and the prompt is never
    * resubmitted. A round that never had its tools settles exactly like a round that had
@@ -1880,7 +1880,7 @@ describe("whether a round ever reached its tool surface", () => {
      *
      * Zero calls plus no disposition is worth saying, but why depends on how the round
      * ended. A round that ran to its own finish and never reached its tools is
-     * DECISIONS.md §24.2 caveat 1 — the measured case where an OpenCode registration is
+     * DECISIONS.md §24.2 caveat 1 — the measured case where a registration is
      * connected and not yet callable — and that is a harness fault an operator should act
      * on by opening another round. A round an operator **stopped** ten seconds in has made
      * no call because nobody gave it time, and a start that failed never had a session at
@@ -2598,7 +2598,7 @@ describe("steering the round that is live on a goal", () => {
     /*
      * DECISIONS.md §24.1, consequence 5, and the reason this method exists at all.
      *
-     * OpenCode never refuses a prompt — not for being busy and not for being finished — so
+     * A harness may never refuse a prompt — not for being busy and not for being finished — so
      * prompting the session of a round that has just settled starts a **new execution**,
      * with no supervisor watching it, no round record and no disposition. The supervisor
      * therefore has to refuse to deliver rather than let the harness decide, and the
@@ -2640,7 +2640,7 @@ describe("steering the round that is live on a goal", () => {
      * The window the claim is about is between the supervisor deciding the round is live
      * and the prompt landing: if a settlement could run inside it, the directive would
      * arrive at a session whose credential had just been revoked and whose round row had
-     * left `running` — which on OpenCode is new, unsupervised work. The one permit is what
+     * left `running` — which on such a harness is new, unsupervised work. The one permit is what
      * closes it, so a steer that is parked inside the harness holds the settlement off
      * until it has been delivered.
      *
@@ -2728,7 +2728,7 @@ describe("steering the round that is live on a goal", () => {
             question: "Does the limiter reset on a new window?",
             attemptId: "att_running",
             workerId: "wk",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,

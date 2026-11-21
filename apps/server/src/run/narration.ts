@@ -154,7 +154,7 @@ export type NarrationSubject =
  * payload.
  *
  * `harnessSessionId` is carried because it is the join to the harness's own storage, and
- * a reader comparing our narration against `opencode`'s log needs it. It is also what the
+ * a reader comparing our narration against the harness's own log needs it. It is also what the
  * planner view's replay reads from, which is why a round's narration carries it too.
  */
 export interface RunNarrationInput {

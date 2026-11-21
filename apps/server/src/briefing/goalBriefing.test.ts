@@ -87,7 +87,7 @@ const seedIntent = (store: Store, intentId: string, question: string) =>
       question,
       attemptId: `attempt-${intentId}`,
       workerId: "worker-1",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       modelOptions: null,
@@ -613,7 +613,7 @@ describe("Running now", () => {
     expect(rendered).toContain("## Running now (1)");
     expect(rendered).toContain("attempt_id: attempt-intent-run");
     expect(rendered).toContain("Does the limiter reset on a new window?");
-    expect(rendered).toContain("opencode › gpt-5.6-sol");
+    expect(rendered).toContain("claude-code › gpt-5.6-sol");
     expect(rendered).toContain("2 tool call(s)");
     expect(rendered).toContain("- http_request: POST /login");
     expect(rendered).toContain("(negative)");

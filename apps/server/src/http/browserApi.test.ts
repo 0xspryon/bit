@@ -3874,7 +3874,7 @@ describe("a goal's intents", () => {
           question: "q",
           attemptId: "att_seed",
           workerId: "wk_seed",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -4144,7 +4144,7 @@ describe("a goal's intents", () => {
         method: "POST",
         body: {
           definitionId: "worker",
-          pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+          pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
           why: "A second model.",
         },
       }),
@@ -4154,7 +4154,7 @@ describe("a goal's intents", () => {
       { from: "default" },
       {
         from: "operator",
-        pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+        pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
         why: "A second model.",
       },
     ]);
@@ -4166,7 +4166,7 @@ describe("a goal's intents", () => {
     expect(history.at(-1)).toMatchObject({
       who: "you",
       text: "Suggested {pill} as a worker: A second model.",
-      pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+      pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
     });
 
     // A rejected intent takes no worker.
@@ -4260,7 +4260,7 @@ describe("a goal's intents", () => {
     const refused = await read(
       await signedIn(`/targets/${targetId}/runs`, {
         method: "POST",
-        body: { intentId, instanceId: "opencode", model: "gpt" },
+        body: { intentId, instanceId: "pi", model: "gpt" },
       }),
     );
     // This suite's supervisor refuses every start; what matters is what it was given.
@@ -4270,7 +4270,7 @@ describe("a goal's intents", () => {
     expect(startedWith[0]).toMatchObject({
       targetId,
       intentId,
-      instanceId: "opencode",
+      instanceId: "pi",
       model: "gpt",
     });
     // No free text reaches the supervisor: the prompt is the intent's, claimed there.
@@ -4506,7 +4506,7 @@ describe("a goal's planner briefing", () => {
           question: `Probe the limiter, from ${intentId}.`,
           attemptId: `att_${intentId}`,
           workerId: `wk_${intentId}`,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -4969,7 +4969,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(path, {
         method: "POST",
         body: {
-          instanceId: "opencode",
+          instanceId: "pi",
           model: "gpt",
           workspace: "/etc",
           briefingMaxChars: 1,
@@ -5655,7 +5655,7 @@ describe("a target's importer sessions", () => {
             r.importId,
             r.targetId,
             r.session,
-            "opencode",
+            "pi",
             "openai/gpt-5.6-sol",
             r.scope,
             r.openedAt,
@@ -5736,10 +5736,10 @@ describe("a target's importer sessions", () => {
       sessions: [
         {
           sessionId: "ses_new",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           model: "openai/gpt-5.6-sol",
           openedAt: 2_000,
-          // Null, and the list answered all the same: the rows name an `opencode` instance
+          // Null, and the list answered all the same: the rows name a `pi` instance
           // this test server does not run, so the harness is not asked at all (S9). The
           // titled path is `import/importerTitle.test.ts`'s.
           title: null,
@@ -5755,7 +5755,7 @@ describe("a target's importer sessions", () => {
         },
         {
           sessionId: "ses_old",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           model: "openai/gpt-5.6-sol",
           openedAt: 1_000,
           title: null,
@@ -6094,7 +6094,7 @@ describe("a target's importer sessions", () => {
           `INSERT INTO import_sessions (
              import_id, target_id, harness_session_id, harness_instance_id, model,
              caller_scope, opened_at
-           ) VALUES ('imp_never', ?, 'ses_never', 'opencode', 'openai/gpt-5.6-sol', ?, 3000)`,
+           ) VALUES ('imp_never', ?, 'ses_never', 'pi', 'openai/gpt-5.6-sol', ?, 3000)`,
           [withSessions, `${withSessions}/import/imp_never`],
         );
       } finally {
@@ -6898,7 +6898,7 @@ describe("a target's agent sessions", () => {
         `INSERT INTO import_sessions (
            import_id, target_id, harness_session_id, harness_instance_id, model,
            caller_scope, opened_at, session_created_at, ended_at, ended_reason
-         ) VALUES (?, ?, ?, 'opencode', 'openai/gpt-5.6-sol', ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, 'pi', 'openai/gpt-5.6-sol', ?, ?, ?, ?, ?)`,
         tag === "main"
           ? [
               LIVE_IMPORT_ID,
@@ -6980,7 +6980,7 @@ describe("a target's agent sessions", () => {
         `INSERT INTO planner_rounds (
            id, goal_id, target_id, status, harness_session_id, harness_instance_id,
            provider_id, model_id, started_at_sequence, budget, started_at
-         ) VALUES (?, ?, ?, 'running', ?, 'opencode', 'openai', 'gpt-5.5', 0, 3, ?)`,
+         ) VALUES (?, ?, ?, 'running', ?, 'pi', 'openai', 'gpt-5.5', 0, 3, ?)`,
         [`round_${tag}`, `goal_${tag}`, targetId, `pses_${tag}`, base + 3],
       );
       database.run(
@@ -7012,7 +7012,7 @@ describe("a target's agent sessions", () => {
         `INSERT INTO import_sessions (
            import_id, target_id, harness_session_id, harness_instance_id, model,
            caller_scope, opened_at, session_created_at
-         ) VALUES (?, ?, 'ses_idle', 'opencode', 'openai/gpt-5.6-sol', ?, 100, 101)`,
+         ) VALUES (?, ?, 'ses_idle', 'pi', 'openai/gpt-5.6-sol', ?, 100, 101)`,
         [IDLE_HELD_IMPORT_ID, idle, `${idle}/import/${IDLE_HELD_IMPORT_ID}`],
       );
     } finally {

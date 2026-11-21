@@ -772,8 +772,7 @@ const make = Effect.fnUntraced(function* () {
    * finalizer. The spine's header carries each of their arguments, and the one measured
    * defect behind the permit is restated there: two concurrent first messages on one goal
    * each opened a session, and the loser's **no-expiry** goal credential and live MCP
-   * registration — in the goal's own directory, which §24.2 establishes *is* the authority
-   * boundary under OpenCode — stayed alive until process death.
+   * registration — in the goal's own directory — stayed alive until process death.
    *
    * What stays here is what makes it a *goal*: the goal endpoint, a no-clock goal
    * credential, and `revokeGoal` as the belt-and-braces check whose non-zero answer is a
@@ -1111,9 +1110,9 @@ const make = Effect.fnUntraced(function* () {
    *
    * **A goal's directory is named after the goal**, and unlike an import id a goal id does
    * not change between authority periods, so the only acceptable answer is this goal's own
-   * directory. Another goal's is refused: the harness's state is per directory (OpenCode's
-   * MCP set), and resuming goal A's conversation in goal B's directory would run it among
-   * B's registrations.
+   * directory. Another goal's is refused: a harness keeps state per directory (Pi's session
+   * folder, Claude Code's project), and resuming goal A's conversation in goal B's
+   * directory would run it among B's.
    *
    * It answers with the harness it resolved, so a resume runs on the instance the
    * conversation was opened on rather than on today's default — the same rule the importer
@@ -1641,7 +1640,7 @@ const make = Effect.fnUntraced(function* () {
           // rebuild on the shared shell takes over the dock with the importer's re-check.
           operatorQuestions: true,
           // One directory per goal-agent session (slice 6a), named after it: the importer's
-          // and a stage's rule, because OpenCode's MCP set is per directory.
+          // and a stage's rule, because a harness keeps state per directory.
           ensureDirectory: fleet.ensureGoalDirectory(
             input.targetId,
             goalSessionId,

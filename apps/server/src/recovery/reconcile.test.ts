@@ -1356,12 +1356,11 @@ describe("the live harness adapter's own mapping", () => {
    * The regression this whole slice is about, at the seam where it was wrong.
    *
    * This test used to read "a session with no terminal outcome is still running", and it
-   * passed, and it was the defect written down as an assertion. The answer below is
-   * exactly what OpenCode gives for a session whose server has been restarted: the row is
-   * there, nothing is executing it, and `idle_outcome` was never written — because
-   * `projectIdle` returns early for an interrupt tagged `reason: "shutdown"`, which is
-   * what a closing server's own teardown produces, and because an unclean death publishes
-   * no terminal event at all.
+   * passed, and it was the defect written down as an assertion. The answer below is what a
+   * harness gives for a session that survived a restart with nothing running it: the
+   * session is there, nothing is executing it, and no outcome was ever written — a closing
+   * process's own teardown may skip it, and an unclean death publishes no terminal event at
+   * all. (Measured on the first harness bit drove, since removed.)
    *
    * Read as `running` it left the attempt row `running`, the write fence unmoved and the
    * credential live, with nothing that would ever look again.
@@ -1391,9 +1390,9 @@ describe("the live harness adapter's own mapping", () => {
   /**
    * The second defect, defended at this seam as well as in each driver.
    *
-   * OpenCode's `Execution.Started` sets `time_busy` and never clears `idle_outcome`, and
-   * Claude Code's pump overwrites `record.outcome` on each `result`, so on both drivers a
-   * session in its second turn *holds* the first turn's outcome. Both drivers now drop it,
+   * Claude Code's pump overwrites `record.outcome` on each `result`, so a session in its
+   * second turn *holds* the first turn's outcome (the first harness bit drove had the same
+   * defect by another route). The drivers drop it,
    * but this mapping must not depend on them remembering to: an outcome beside a turn in
    * flight is an answer about a turn that is over, and recovery would settle the attempt
    * on it.
@@ -1981,22 +1980,13 @@ describe("a planner round a process left running", () => {
  * The property S7 is built on, stated as a sweep over real rows: **after the sweep, no
  * attempt and no round whose owning process is gone is left `running`.**
  *
- * This is the test that would have caught the OpenCode recovery defect, and it is driven
- * through `HarnessSessionStatus.layer` rather than `fromAnswers` for exactly that reason.
- * The scripted layer takes a `HarnessObservedStatus`, so it starts *after* the mapping that
- * was wrong; the live layer starts from what a driver answers. The answer below —
- * `{ activity: "idle" }` with no outcome — is what OpenCode gives for a session whose
- * server has restarted, verified against its own source:
- *
- * - the session row is still there, because sessions live in one SQLite file under the
- *   user's XDG data directory and a freshly spawned server finds them by primary key;
- * - nothing is executing it, because `/api/session/active` reports only drains this
- *   process owns and a new process owns none — the sweep that would resume them
- *   (`SessionRestart.resumeSuspendedSessions`) is attached only under `--service`, and we
- *   spawn `serve --stdio`;
- * - and `idle_outcome` was never written, because `projectIdle` returns early for an
- *   interrupt tagged `reason: "shutdown"`, which is what a closing server's own teardown
- *   produces, and because an unclean death publishes no terminal event at all.
+ * This is the test that would have caught the first driver's recovery defect, and it is
+ * driven through `HarnessSessionStatus.layer` rather than `fromAnswers` for exactly that
+ * reason. The scripted layer takes a `HarnessObservedStatus`, so it starts *after* the
+ * mapping that was wrong; the live layer starts from what a driver answers. The answer
+ * below — `{ activity: "idle" }` with no outcome — is what a harness gives for a session
+ * that outlived the process running it: the session is still there, nothing is executing
+ * it, and no outcome was ever written.
  *
  * Before the fix this reached `mapObserved` as `running`, so the attempt row stayed
  * `running` with `still_running` filed against it, the write fence never moved, the
@@ -2319,7 +2309,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
         });
       }),
     );
-    // A restart: OpenCode outlived bit, so the stage's session still has a turn in flight.
+    // A restart: the harness outlived bit, so the stage's session still has a turn in flight.
     const outcome = await withEnds(
       path,
       { ses_stage_1: "running" },

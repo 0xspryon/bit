@@ -791,8 +791,8 @@ describe("a row naming an agent this server does not define", () => {
  *
  * Tested through {@link importerReopen} directly as well as through the view, because the
  * directory check is the part that is about *authority* rather than about resuming: the
- * directory a session runs in is its authority boundary (OpenCode keeps its MCP set per
- * directory, and the role-directory check is of this path), so a resume into a directory
+ * directory a session runs in is its authority boundary (the role-directory check is of this
+ * path), so a resume into a directory
  * this server did not make is an agent among registrations nobody checked.
  */
 describe("whether a session this process does not hold can be carried on", () => {

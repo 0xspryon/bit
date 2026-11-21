@@ -61,8 +61,8 @@ describe("which harness answers are a title", () => {
   });
 
   /**
-   * OpenCode keeps the name a session was created under and never generates one over it, so
-   * this is what every importer session on OpenCode answers. It is the same for every session
+   * Pi keeps the name a session was created under and never generates one over it, so this
+   * is what every importer session on Pi answers. It is the same for every session
    * of a target, which says less than the date.
    */
   test("the name this server opened the session under is not a title", () => {

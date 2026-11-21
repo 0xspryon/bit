@@ -1157,12 +1157,12 @@ export interface ReplayProjection {
  *   it marks (`interrupted`, `task`, `compacted`), in either kind of session: nobody said
  *   it, so it is never `You` and never opens a turn of the operator's, and it stays on
  *   screen because it is where the Stop landed, the task ended, or the replay begins.
- * - an entry the harness lists that is neither side — OpenCode's `shell`, `synthetic`,
- *   `system` — as `turn.other` under the harness's own word, so it never reads as the agent;
+ * - an entry the harness lists that is neither side — a harness's own `shell`, `synthetic`
+ *   or `system` entry — as `turn.other` under the harness's own word, so it never reads as the agent;
  * - an `error` the harness recorded on an entry, as `turn.other` labelled `error`,
- *   `outcome` `failed` — once a turn: OpenCode records a failed turn's error on its
- *   assistant message (`step.failed`) **and** on the `idle` entry that ends the turn
- *   (`execution.failed`), and live narrates only the second. An `idle` entry's error that
+ *   `outcome` `failed` — once a turn: a harness may record a failed turn's error on its
+ *   assistant message **and** on the `idle` entry that ends the turn, and live narrates
+ *   only the second. An `idle` entry's error that
  *   repeats one already drawn since the turn's `user` entry is dropped (A6 U4 review).
  * - an operator message stored **directly before another**, nothing the harness wrote
  *   between them, as a `turn.carried` item after it (A6 U6 review 2): its turn ended before
@@ -1182,7 +1182,7 @@ export interface ReplayProjection {
  */
 /**
  * What the stop a session's end made reads as, in the turn it cut (A7-S review 2): the
- * harness records it as an interrupted step — OpenCode's "Step interrupted" — which is the
+ * harness records it as an interrupted step (`MessageEntry.aborted`), which is the
  * operator's own doing, so it is said as that, not as an error.
  */
 export const ENDED_STOP_NOTE = "Stopped when you ended this session.";
@@ -1219,7 +1219,7 @@ export const projectReplay = (input: {
   /*
    * Every body below is capped as a live part's text is (`truncateNarration`, which says in
    * the value that it cut): a stored entry is not bounded by anything the stream bounds,
-   * and an OpenCode `system` entry with no summary is a whole tool catalogue.
+   * and a harness's own `system` entry can be a whole tool catalogue.
    */
   const note = (at: number, headline: string, body: string, failed: boolean) =>
     items.push({

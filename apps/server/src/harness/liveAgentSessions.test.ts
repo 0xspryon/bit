@@ -1098,7 +1098,7 @@ describe("a later message and a Stop (A6 F5)", () => {
 describe("every close ends the harness session", () => {
   /*
    * A conversation's session does not end itself: a Claude Code query stays open between
-   * turns and across a Stop, and an OpenCode session lives in its server's database. Before
+   * turns and across a Stop, and a Pi process runs until it is told to stop. Before
    * this, a close revoked the credential and unregistered the MCP server and left the agent
    * running — a review watched an ended import's CLI dequeue a follow-up and run `curl`.
    */
@@ -1400,7 +1400,7 @@ describe("a Stop's answer about a follow-up", () => {
   });
 
   test("on a harness that holds it, the operator is told the message is held for their next one", async () => {
-    // OpenCode: the interrupted turn goes idle and the follow-up stays in its inbox.
+    // Pi: the interrupted turn goes idle and the follow-up stays in its queue.
     const { harness } = turnHarness({
       queuedOnInterrupt: "held",
       holding: () => Effect.succeed(true),
@@ -1422,9 +1422,9 @@ describe("a Stop's answer about a follow-up", () => {
 
   test("on a harness that holds it, a Stop of the follow-up that had become the turn does not claim it is held", async () => {
     /*
-     * OpenCode starts a queued message the moment the turn ahead of it finishes, with no idle
-     * between, so the spine still counts it as a follow-up when the operator stops it. The
-     * inbox is empty — the message is the turn that was stopped — and the harness says so.
+     * A harness can start a queued message the moment the turn ahead of it finishes, with no
+     * idle between, so the spine still counts it as a follow-up when the operator stops it.
+     * The queue is empty — the message is the turn that was stopped — and the harness says so.
      */
     const { harness } = turnHarness({
       queuedOnInterrupt: "held",
@@ -1499,7 +1499,7 @@ describe("a Stop's answer about a follow-up", () => {
   test("an idle the watcher saw before a later message landed does not clear that message's turn", async () => {
     /*
      * Each turn has its own idle here, as on a real harness, and the answer to the
-     * watcher's first wait is still in flight — an OpenCode idle is an HTTP answer — when
+     * watcher's first wait is still in flight — an idle is an answer that takes time — when
      * the next message is accepted. The watcher must then wait again, for that message's
      * turn, rather than mark the session quiet while it runs: otherwise a message sent
      * behind *it* is not counted, and a Stop says there was none.

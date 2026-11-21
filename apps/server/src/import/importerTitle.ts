@@ -2,8 +2,8 @@
  * What an importer session is called, read from the harness that minted it (S9).
  *
  * The session list used to be labelled by its clock alone — `openedAt`, from bit's own
- * `import_sessions` row. Both harnesses can do better: OpenCode keeps a `title` on the
- * session row and Claude Code an `ai-title` in the transcript. This module asks for it, and
+ * `import_sessions` row. A harness can do better: Claude Code keeps an `ai-title` in the
+ * transcript, and Pi a session name. This module asks for it, and
  * decides what of the answer is fit to show.
  *
  * ## The date stays, and this is why it is a separate field
@@ -23,10 +23,9 @@
  * Two different ways a harness could hand back something bit wrote, and each is recognised by
  * a string this server writes itself rather than by a guess about prose:
  *
- * - **OpenCode keeps the name it was created with.** The importer opens every session with
- *   `title: importerSessionTitle(targetName)`, and OpenCode generates a title only for a
- *   session that has none — so every importer session on OpenCode answers
- *   `bit scope importer: <target>` for ever. That is the same string for every session of a
+ * - **Pi keeps the name it was created with.** The importer opens every session with
+ *   `title: importerSessionTitle(targetName)`, and Pi titles nothing on its own — so every
+ *   importer session on Pi answers `bit scope importer: <target>` for ever. That is the same string for every session of a
  *   target and says less than the date does, so a title beginning with
  *   {@link IMPORTER_SESSION_TITLE_PREFIX} is not one.
  * - **A prompt, if a harness ever titles a session with one.** The Claude Code driver already
@@ -49,8 +48,7 @@
  * again.
  *
  * The other arrangement — answer without titles and let the browser fetch them on a second
- * read — was weighed and not taken. Titles cost a local file read on Claude Code and a
- * localhost round trip on OpenCode, so in the ordinary case the budget is never approached
+ * read — was weighed and not taken. Titles cost a local file read on Claude Code and on Pi, so in the ordinary case the budget is never approached
  * and the second read would be a second request, a second route and a repaint to save
  * milliseconds. The budget is what the list pays *only* when a harness is unreachable, and
  * it is paid once per list rather than once per session.
@@ -65,7 +63,7 @@ import type { HarnessResolver } from "../harness/resolver";
  * The start of the name the importer gives every session it opens.
  *
  * Fixed text this server writes, so recognising it is exact. See this module's header on why
- * OpenCode hands it back.
+ * Pi hands it back.
  */
 export const IMPORTER_SESSION_TITLE_PREFIX = "bit scope importer: ";
 

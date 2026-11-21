@@ -2672,7 +2672,7 @@ describe("an import directory inside the workspace", () => {
 
 /**
  * A fresh pick of a model its harness's catalogue does not list (U8 review 5): refused with
- * a sentence before anything is minted or spawned, as a switch to one is. Live, OpenCode had
+ * a sentence before anything is minted or spawned, as a switch to one is. Live, a harness had
  * answered 202 for `no-such-model` and opened a session that read "Model unavailable". A
  * reopen opens on the model its row recorded, unchecked, as `resolveImporterModel` says.
  */
@@ -3958,7 +3958,7 @@ describe("switching an import's model", () => {
       reason: "model_unavailable",
     });
     // The sentence names the refused model and the catalogue it is not in, and does not
-    // list that catalogue: on OpenCode it is dozens of ids, which the picker already shows.
+    // list that catalogue: on Pi it is dozens of ids, which the picker already shows.
     expect(refused.failure.message).toBe(
       `model_unavailable: 'anthropic/claude-opus-5-5' is not in the catalogue of Scripted harness (harness instance 'stub'), the harness import ${importId} is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.`,
     );
@@ -4013,7 +4013,7 @@ describe("switching an import's model", () => {
   });
 
   test("a session the harness no longer runs has only its row switched, whichever way the 404 is said", async () => {
-    // Claude Code's tag with its 404, then OpenCode's bare 404.
+    // The tag with its 404, then a bare 404.
     for (const tag of [SESSION_NOT_FOUND_TAG, undefined]) {
       const { built, runtime, importId } = await liveImport();
       built.script.switchAnswer = Effect.fail(notFound(tag));
@@ -5070,7 +5070,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
 
   /*
    * A dismissal the harness did not answer is followed up (A7-Q review 2): a paused
-   * `opencode serve` keeps its event socket, so nothing else would ever re-offer a question
+   * harness that keeps its event connection would offer nothing else, so nothing else would ever re-offer a question
    * it still waits on once it is back.
    */
   const unreachable = new HarnessTransportError({
