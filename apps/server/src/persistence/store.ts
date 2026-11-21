@@ -88,6 +88,12 @@ import {
   type ScopeEntry,
   type ScopeState,
   type RecordObservationInput,
+  ObservationOutcome,
+  type AssetIdentity,
+  type LinkedAssetResult,
+  type ObservationAssetInput,
+  type ObservationAssetLink,
+  type ObservationAssetRelation,
   type RoundDisposition,
   type RoundStatus,
   type RoundTrigger,
@@ -2323,6 +2329,21 @@ const storedRow =
     new StoredRowError({ table, rowId, detail: cause.message, cause });
 
 /**
+ * One observation linked to an asset, as a reader of the asset sees it (goal port G1): the
+ * relation, the observation's outcome and claim, and where it lives (intent and goal).
+ */
+export interface AssetObservationRef {
+  readonly observationId: string;
+  readonly relation: "tested" | "used";
+  readonly outcome: ObservationOutcome;
+  readonly testedClaim: string;
+  readonly intentId: string;
+  readonly goalId: string;
+  readonly sequence: number;
+  readonly recordedAt: number;
+}
+
+/**
  * How much of each thing one target's file holds.
  *
  * Every field is named after the table it counts, and there is a field for each table the
@@ -3455,6 +3476,11 @@ const makeStore = Effect.fnUntraced(function* () {
               input.addressesDimensions,
               (address) => resolveAddress(worker, address),
             );
+            // The assets it names, reduced to identities before anything is written (goal
+            // port G1): one that cannot be read refuses the whole call.
+            const assetLinks = yield* resolveObservationAssets(
+              input.assets ?? [],
+            );
 
             // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
             const cursor = yield* bumpSequence(SEQUENCE_NAME).pipe(
@@ -3514,11 +3540,21 @@ const makeStore = Effect.fnUntraced(function* () {
               )`.pipe(Effect.mapError(asDatabaseError("transaction")));
             }
 
+            // Its asset links (goal port G1), after the observation row for the foreign
+            // key: an asset not yet recorded is recorded here, with its discovery.
+            const linked = yield* linkObservationAssets(worker, {
+              observationId,
+              operationId: input.operationId,
+              links: assetLinks,
+              recordedAt,
+            });
+
             const result: RecordObservationResult = {
               observationId,
               sequence,
               replayed: false,
               provenance,
+              ...(input.assets === undefined ? {} : { assets: linked }),
             };
 
             yield* sql`INSERT INTO command_receipts (
@@ -3552,6 +3588,11 @@ const makeStore = Effect.fnUntraced(function* () {
                   (link) => link.dimensionId,
                 ),
                 untestedDimensionCount: input.untestedDimensions.length,
+                assets: linked.map((link) => ({
+                  assetId: link.assetId,
+                  identity: link.identity,
+                  relation: link.relation,
+                })),
               },
               recordedAt,
             });
@@ -3603,6 +3644,199 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`SELECT COUNT(*) AS value FROM asset_discoveries
           WHERE asset_id = ${assetId}`,
   });
+
+  /** One asset link of `record_observation`, reduced to its identity (goal port G1). */
+  interface ResolvedAssetLink {
+    readonly url: string;
+    readonly relation: ObservationAssetRelation;
+    readonly identity: AssetIdentity;
+  }
+
+  /**
+   * Reduces `record_observation`'s `assets` to identities, or refuses the whole call (goal
+   * port G1). Each entry goes through `assetIdentityOf`, the same reduction `record_asset`
+   * and the importer use, so a link and a discovery of one endpoint are one asset row; a
+   * method means an endpoint, none a host. An entry that cannot be read refuses with
+   * `record_asset`'s own sentence, naming the entry. Duplicates — the same asset under the
+   * same relation, however spelled — collapse onto the first, in the order sent.
+   */
+  const resolveObservationAssets = (
+    entries: readonly ObservationAssetInput[],
+  ): Effect.Effect<readonly ResolvedAssetLink[], MutationError> =>
+    Effect.gen(function* () {
+      const seen = new Set<string>();
+      const links: ResolvedAssetLink[] = [];
+      for (const [index, entry] of entries.entries()) {
+        const method = entry.method ?? null;
+        const identity = assetIdentityOf({
+          kind: method === null ? "host" : "endpoint",
+          url: entry.url,
+          method,
+        });
+        if (isAssetIdentityRefusal(identity)) {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `assets[${String(index)}]: ${identity.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
+          });
+        }
+        const key = `${entry.relation} ${identity.kind} ${identity.identity}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({ url: entry.url, relation: entry.relation, identity });
+      }
+      return links;
+    });
+
+  /**
+   * Writes one observation's asset links, in its transaction (goal port G1).
+   *
+   * Each distinct asset is merged on identity as `recordAsset` merges it. One this call
+   * records — testing it is finding it — gets a discovery row for this attempt (the URL as
+   * first sent kept verbatim), an `asset.recorded` event and an `asset.enrich` request, as a
+   * `record_asset` would have. Then each link is checked against the **same-target** rule —
+   * the stored observation's target against the stored asset's, like `intent_anchors`'
+   * same-goal rule — and written. A refusal fails the transaction, so nothing of the
+   * observation is kept.
+   */
+  const linkObservationAssets = (
+    worker: AttemptCaller,
+    input: {
+      readonly observationId: string;
+      readonly operationId: string;
+      readonly links: readonly ResolvedAssetLink[];
+      readonly recordedAt: number;
+    },
+  ) =>
+    Effect.gen(function* () {
+      if (input.links.length === 0) return [] as LinkedAssetResult[];
+      const assets = new Map<
+        string,
+        { readonly assetId: string; readonly created: boolean }
+      >();
+      for (const link of input.links) {
+        const key = `${link.identity.kind} ${link.identity.identity}`;
+        if (assets.has(key)) continue;
+        const { identity } = link;
+        const inserted = yield* sql<{ readonly id: string }>`INSERT INTO assets (
+            id, target_id, kind, identity, host, port, scheme, method, path,
+            first_seen_at
+          ) VALUES (
+            ${identifier.newAssetId()}, ${worker.targetId}, ${identity.kind},
+            ${identity.identity}, ${identity.host}, ${identity.port},
+            ${identity.scheme}, ${identity.method}, ${identity.path},
+            ${input.recordedAt}
+          )
+          ON CONFLICT(target_id, kind, identity) DO NOTHING
+          RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
+        const createdId = inserted[0]?.id;
+        let assetId = createdId;
+        if (assetId === undefined) {
+          const stored = yield* findAssetByIdentity({
+            targetId: worker.targetId,
+            kind: identity.kind,
+            identity: identity.identity,
+          }).pipe(Effect.mapError(lift("assets", identity.identity)));
+          if (Option.isNone(stored)) {
+            return yield* new DatabaseError({
+              operation: "transaction",
+              reason: `asset ${identity.identity} was neither inserted nor found`,
+              cause: identity,
+            });
+          }
+          assetId = stored.value.id;
+        }
+        assets.set(key, { assetId, created: createdId !== undefined });
+        if (createdId === undefined) continue;
+        yield* sql`INSERT INTO asset_discoveries (
+            asset_id, operation_id, caller_scope, intent_id, attempt_id,
+            discovered_as, note, discovered_at
+          ) VALUES (
+            ${assetId}, ${input.operationId}, ${worker.callerScope},
+            ${worker.intentId}, ${worker.attemptId}, ${link.url},
+            ${`recorded with observation ${input.observationId}, which ${link.relation === "tested" ? "tested" : "used"} it`},
+            ${input.recordedAt}
+          )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+        const event = yield* appendEvent({
+          kind: "asset.recorded",
+          targetId: worker.targetId,
+          callerScope: worker.callerScope,
+          intentId: worker.intentId,
+          attemptId: worker.attemptId,
+          operation: "record_observation",
+          operationId: input.operationId,
+          subjectId: assetId,
+          payload: {
+            assetId,
+            kind: identity.kind,
+            identity: identity.identity,
+            created: true,
+            discoveredAs: link.url,
+            observationId: input.observationId,
+          },
+          recordedAt: input.recordedAt,
+        });
+        yield* enqueueRequest({
+          requestType: "asset.enrich",
+          targetId: worker.targetId,
+          payload: {
+            assetId,
+            kind: identity.kind,
+            identity: identity.identity,
+            host: identity.host,
+            port: identity.port,
+          },
+          causedByEventId: event.eventId,
+          enqueuedAt: input.recordedAt,
+        });
+      }
+
+      const scope = yield* readScope(worker.targetId);
+      const linked: LinkedAssetResult[] = [];
+      for (const link of input.links) {
+        const asset = assets.get(
+          `${link.identity.kind} ${link.identity.identity}`,
+        );
+        if (asset === undefined) continue;
+        const sides = yield* sql<{
+          readonly observation_target: string;
+          readonly asset_target: string;
+        }>`SELECT o.target_id AS observation_target, a.target_id AS asset_target
+            FROM observations o, assets a
+            WHERE o.id = ${input.observationId} AND a.id = ${asset.assetId}`.pipe(
+          Effect.mapError(asDatabaseError("transaction")),
+        );
+        const side = sides[0];
+        if (
+          side === undefined ||
+          side.observation_target !== side.asset_target
+        ) {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `asset ${asset.assetId} (${link.identity.identity}) belongs to target '${side?.asset_target ?? "unknown"}' and this observation to target '${side?.observation_target ?? worker.targetId}'; an observation links only assets of its own target. Nothing was recorded`,
+          });
+        }
+        yield* sql`INSERT INTO observation_assets (
+            observation_id, asset_id, relation, created_at
+          ) VALUES (
+            ${input.observationId}, ${asset.assetId}, ${link.relation},
+            ${input.recordedAt}
+          )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+        linked.push({
+          assetId: asset.assetId,
+          kind: link.identity.kind,
+          identity: link.identity.identity,
+          relation: link.relation,
+          created: asset.created,
+          scopeState: scopeStateOf({
+            entries: scope.entries,
+            hostLabel: scope.hostLabels.get(link.identity.host),
+            assetLabel: scope.assetLabels.get(asset.assetId),
+            subject: { host: link.identity.host },
+          }).state,
+        });
+      }
+      return linked;
+    });
 
   /**
    * Records one asset under the authenticated caller's identity, merging on domain
@@ -6442,6 +6676,72 @@ const makeStore = Effect.fnUntraced(function* () {
       ),
   });
 
+  /** One observation → asset link with the asset's identity (goal port G1). */
+  const ObservationAssetRow = Schema.Struct({
+    observation_id: Schema.String,
+    asset_id: Schema.String,
+    kind: Schema.Literals(["host", "endpoint"]),
+    identity: Schema.String,
+    relation: Schema.Literals(["tested", "used"]),
+  });
+
+  /*
+   * The links of a set of observations, by the set's owner: tested first, then by identity,
+   * which is the order a record lists them in. Two statements, so neither joins `intents`
+   * into an observation read that does not need it.
+   */
+  const selectAssetLinksForIntent = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: ObservationAssetRow,
+    execute: (intentId) =>
+      sql`SELECT oa.observation_id AS observation_id, oa.asset_id AS asset_id,
+            a.kind AS kind, a.identity AS identity, oa.relation AS relation
+          FROM observation_assets oa
+          JOIN assets a ON a.id = oa.asset_id
+          JOIN observations o ON o.id = oa.observation_id
+          WHERE o.intent_id = ${intentId}
+          ORDER BY oa.observation_id, oa.relation, a.identity`,
+  });
+
+  const selectAssetLinksForGoal = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: ObservationAssetRow,
+    execute: (goalId) =>
+      sql`SELECT oa.observation_id AS observation_id, oa.asset_id AS asset_id,
+            a.kind AS kind, a.identity AS identity, oa.relation AS relation
+          FROM observation_assets oa
+          JOIN assets a ON a.id = oa.asset_id
+          JOIN observations o ON o.id = oa.observation_id
+          WHERE o.intent_id IN (SELECT id FROM intents WHERE goal_id = ${goalId})
+          ORDER BY oa.observation_id, oa.relation, a.identity`,
+  });
+
+  /**
+   * Puts each observation's asset links on it (goal port G1): `assets` only on one that has
+   * any, so an observation recorded without links reads exactly as it did before.
+   */
+  const withAssetLinks = (
+    observations: readonly Observation[],
+    rows: readonly (typeof ObservationAssetRow.Type)[],
+  ): Observation[] => {
+    if (rows.length === 0) return [...observations];
+    const byObservation = new Map<string, ObservationAssetLink[]>();
+    for (const row of rows) {
+      const list = byObservation.get(row.observation_id) ?? [];
+      list.push({
+        assetId: row.asset_id,
+        kind: row.kind,
+        identity: row.identity,
+        relation: row.relation,
+      });
+      byObservation.set(row.observation_id, list);
+    }
+    return observations.map((observation) => {
+      const assets = byObservation.get(observation.observationId);
+      return assets === undefined ? observation : { ...observation, assets };
+    });
+  };
+
   /** Observations for one intent, in store order, each in the format it was recorded in. */
   const observationsForIntent = Effect.fn(
     "ObservationStore.observationsForIntent",
@@ -6449,7 +6749,11 @@ const makeStore = Effect.fnUntraced(function* () {
     const rows = yield* selectForIntent(intentId).pipe(
       Effect.mapError(lift("observations", `intent:${intentId}`)),
     );
-    return yield* Effect.forEach(rows, toObservation);
+    const observations = yield* Effect.forEach(rows, toObservation);
+    const links = yield* selectAssetLinksForIntent(intentId).pipe(
+      Effect.mapError(lift("observation_assets", `intent:${intentId}`)),
+    );
+    return withAssetLinks(observations, links);
   });
 
   /**
@@ -6647,7 +6951,11 @@ const makeStore = Effect.fnUntraced(function* () {
       const rows = yield* selectObservationsForGoal(goalId).pipe(
         Effect.mapError(lift("observations", `goal:${goalId}`)),
       );
-      return yield* Effect.forEach(rows, toObservation);
+      const observations = yield* Effect.forEach(rows, toObservation);
+      const links = yield* selectAssetLinksForGoal(goalId).pipe(
+        Effect.mapError(lift("observation_assets", `goal:${goalId}`)),
+      );
+      return withAssetLinks(observations, links);
     },
   );
 
@@ -9905,6 +10213,81 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * Every observation → asset link of the target, with what a reader of the asset needs
+   * of the observation (goal port G1): newest first per asset. `list_assets` and the Assets
+   * view bound it themselves; the read is one statement over the edge table's asset index.
+   */
+  const selectAssetObservations = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      asset_id: Schema.String,
+      observation_id: Schema.String,
+      relation: Schema.Literals(["tested", "used"]),
+      outcome: ObservationOutcome,
+      tested_claim: Schema.String,
+      intent_id: Schema.String,
+      goal_id: Schema.String,
+      sequence: Schema.Finite,
+      recorded_at: Schema.Finite,
+    }),
+    execute: (targetId) =>
+      sql`SELECT oa.asset_id AS asset_id, oa.observation_id AS observation_id,
+            oa.relation AS relation, o.outcome AS outcome,
+            o.tested_claim AS tested_claim, o.intent_id AS intent_id,
+            i.goal_id AS goal_id, o.sequence AS sequence,
+            o.recorded_at AS recorded_at
+          FROM observation_assets oa
+          JOIN assets a ON a.id = oa.asset_id
+          JOIN observations o ON o.id = oa.observation_id
+          JOIN intents i ON i.id = o.intent_id
+          WHERE a.target_id = ${targetId}
+          ORDER BY oa.asset_id, o.sequence DESC, oa.relation`,
+  });
+
+  /** {@link selectAssetObservations}, grouped by asset id (goal port G1). */
+  const assetObservations = Effect.fn("ObservationStore.assetObservations")(
+    function* (targetId: string) {
+      const rows = yield* selectAssetObservations(targetId).pipe(
+        Effect.mapError(lift("observation_assets", `target:${targetId}`)),
+      );
+      const byAsset = new Map<string, AssetObservationRef[]>();
+      for (const row of rows) {
+        const list = byAsset.get(row.asset_id) ?? [];
+        list.push({
+          observationId: row.observation_id,
+          relation: row.relation,
+          outcome: row.outcome,
+          testedClaim: row.tested_claim,
+          intentId: row.intent_id,
+          goalId: row.goal_id,
+          sequence: row.sequence,
+          recordedAt: row.recorded_at,
+        });
+        byAsset.set(row.asset_id, list);
+      }
+      return byAsset as ReadonlyMap<string, readonly AssetObservationRef[]>;
+    },
+  );
+
+  /**
+   * The assets any observation of one goal linked as `tested` (goal port G1): what the
+   * planner's "untested known endpoints" hint subtracts from the in-scope estate.
+   */
+  const testedAssetsForGoal = Effect.fn("ObservationStore.testedAssetsForGoal")(
+    function* (goalId: string) {
+      const rows = yield* sql<{ readonly asset_id: string }>`SELECT DISTINCT
+            oa.asset_id AS asset_id
+          FROM observation_assets oa
+          JOIN observations o ON o.id = oa.observation_id
+          JOIN intents i ON i.id = o.intent_id
+          WHERE i.goal_id = ${goalId} AND oa.relation = 'tested'`.pipe(
+        Effect.mapError(lift("observation_assets", `goal:${goalId}`)),
+      );
+      return new Set(rows.map((row) => row.asset_id)) as ReadonlySet<string>;
+    },
+  );
+
+  /**
    * The whole scope of one target: its entries and both label sets.
    *
    * What the prompt block is rendered from, and what the Scope tab shows. The labels come
@@ -10631,6 +11014,8 @@ const makeStore = Effect.fnUntraced(function* () {
     anchorsForIntent,
     assets,
     assetsWithScope,
+    assetObservations,
+    testedAssetsForGoal,
     targetScope,
     scopeStateOfHost,
     addScopeEntry,
@@ -11043,6 +11428,17 @@ export class ObservationStore extends Context.Service<
         }[],
         DatabaseError | StoredRowError
       >;
+      /** Each asset's linked observations, newest first (goal port G1). */
+      readonly assetObservations: (
+        targetId: string,
+      ) => Effect.Effect<
+        ReadonlyMap<string, readonly AssetObservationRef[]>,
+        DatabaseError | StoredRowError
+      >;
+      /** The assets a goal's observations linked as tested (goal port G1). */
+      readonly testedAssetsForGoal: (
+        goalId: string,
+      ) => Effect.Effect<ReadonlySet<string>, DatabaseError | StoredRowError>;
       /** One target's entries and both label sets, for the prompt block and the view. */
       readonly targetScope: (targetId: string) => Effect.Effect<
         {

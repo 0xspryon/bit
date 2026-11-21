@@ -156,6 +156,7 @@ import {
   attemptStopMessage,
   goalAgentWorkerMessage,
   TASK_PROTOCOL,
+  WORKER_ASSET_LINKS_PROTOCOL,
   handoffBriefText,
   renderScopeBlock,
   summaryRequestMessage,
@@ -2863,7 +2864,8 @@ const make = Effect.fnUntraced(function* (options?: {
         );
         const systemPrompt = systemPromptText({
           persona: agent.success.persona,
-          protocol: TASK_PROTOCOL,
+          // The task protocol, then what a worker's observations link (goal port G1).
+          protocol: [TASK_PROTOCOL, WORKER_ASSET_LINKS_PROTOCOL].join("\n\n"),
           readsTask: true,
         });
 

@@ -300,6 +300,56 @@ const uniqueCaseIds = Schema.makeFilter<{
 );
 
 /**
+ * How an observation relates to one asset (goal port G1): `tested` — the request its tested
+ * claim is about; `used` — a supporting call the test needed (a login, a token, a setup
+ * step). Not a role: who called the endpoint is on the case's actors.
+ */
+export const ObservationAssetRelation = Schema.Literals([
+  "tested",
+  "used",
+]).annotate({
+  description:
+    "tested: the request your tested_claim is about. used: a supporting call the test needed (login, token, setup).",
+});
+export type ObservationAssetRelation = typeof ObservationAssetRelation.Type;
+
+/**
+ * One asset a worker links an observation to (goal port G1): an endpoint (with its method)
+ * or a host (no method), by URL, reduced with `assetIdentityOf` exactly as `record_asset`
+ * reduces it, so a link and a discovery of the same thing land on one asset row.
+ *
+ * `method` absent or null means a host. Its own schema rather than `RecordAssetInput`'s
+ * fields with a `kind`: the method alone says which, and a link has no note.
+ */
+export const ObservationAssetInput = Schema.Struct({
+  url: Schema.NonEmptyString.annotate({
+    description:
+      "The asset as an absolute URL, as you called it, for example http://127.0.0.1:8080/api/cart. Query and fragment are not part of its identity.",
+  }),
+  method: Schema.optionalKey(
+    Schema.NullOr(Schema.NonEmptyString).annotate({
+      description:
+        "The HTTP method, for an endpoint. Leave it out (or null) to link the whole host.",
+    }),
+  ),
+  relation: ObservationAssetRelation,
+});
+export type ObservationAssetInput = typeof ObservationAssetInput.Type;
+
+/**
+ * One asset an observation is linked to, as a stored observation carries it (goal port G1).
+ * `identity` is the asset's canonical identity (`METHOD scheme//host:port/path`, or
+ * `host:port`), the same string `list_assets` prints.
+ */
+export const ObservationAssetLink = Schema.Struct({
+  assetId: Schema.String,
+  kind: Schema.Literals(["host", "endpoint"]),
+  identity: Schema.String,
+  relation: ObservationAssetRelation,
+});
+export type ObservationAssetLink = typeof ObservationAssetLink.Type;
+
+/**
  * What a worker submits.
  *
  * Provenance is deliberately absent: caller target, intent, attempt and session are
@@ -347,6 +397,18 @@ const recordObservationInputFields = {
    */
   addressesDimensions: stringList(
     "Addresses of untested dimensions from earlier observations that this observation investigates, exactly as the briefing printed them (for example obs_000003_attempt-x#u1). Empty when this observation addresses none. Addresses are never guessed: an unknown one is refused.",
+  ),
+  /**
+   * The endpoints and hosts this observation tested and the ones it needed (goal port G1),
+   * linked in the same write. Optional while the links are measured: absent and empty both
+   * mean none. Like `addressesDimensions` it is a relationship, persisted as
+   * `observation_assets` rows rather than as a field of the record.
+   */
+  assets: Schema.optionalKey(
+    Schema.Array(ObservationAssetInput).annotate({
+      description:
+        "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
+    }),
   ),
 };
 
@@ -398,6 +460,12 @@ const observationCommonFields = {
   limitations: Schema.Array(Schema.String),
   untestedDimensions: Schema.Array(Schema.String),
   provenance: ObservationProvenance,
+  /**
+   * The assets it was linked to when it was recorded (goal port G1), tested ones first, then
+   * by identity. Absent when it has none — every observation recorded before the links
+   * existed, and any recorded without them. Written with the observation, so as immutable.
+   */
+  assets: Schema.optionalKey(Schema.Array(ObservationAssetLink)),
 };
 
 /**
@@ -501,6 +569,21 @@ export const Observation = Schema.Union([
 ]);
 export type Observation = typeof Observation.Type;
 
+/**
+ * One asset `record_observation` linked (goal port G1), as the worker is told: which row it
+ * landed on, whether this call recorded the asset, and whether the scope covers it.
+ */
+export const LinkedAssetResult = Schema.Struct({
+  assetId: Schema.String,
+  kind: Schema.Literals(["host", "endpoint"]),
+  identity: Schema.String,
+  relation: ObservationAssetRelation,
+  /** True when the asset was not recorded before and this call recorded it. */
+  created: Schema.Boolean,
+  scopeState: Schema.Literals(["in", "out"]),
+});
+export type LinkedAssetResult = typeof LinkedAssetResult.Type;
+
 /** What `record_observation` returns to the worker. */
 export const RecordObservationResult = Schema.Struct({
   observationId: Schema.String,
@@ -508,12 +591,24 @@ export const RecordObservationResult = Schema.Struct({
   /** True when this call replayed an existing receipt rather than writing anew. */
   replayed: Schema.Boolean,
   provenance: ObservationProvenance,
+  /**
+   * The assets linked (goal port G1), in the order first sent, duplicates collapsed. Absent
+   * on a call that sent none, and on a receipt written before links existed.
+   */
+  assets: Schema.optionalKey(Schema.Array(LinkedAssetResult)),
 });
 export type RecordObservationResult = typeof RecordObservationResult.Type;
 
 /** The snake_case encoding of {@link RecordObservationResult}, for tool output. */
 export const RecordObservationResultWire = Schema.Struct({
   ...RecordObservationResult.fields,
+  assets: Schema.optionalKey(
+    Schema.Array(
+      LinkedAssetResult.pipe(
+        Schema.encodeKeys({ assetId: "asset_id", scopeState: "scope_state" }),
+      ),
+    ),
+  ),
   provenance: ObservationProvenance.pipe(
     Schema.encodeKeys({
       targetId: "target_id",

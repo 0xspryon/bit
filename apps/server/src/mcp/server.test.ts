@@ -680,7 +680,12 @@ describe("advertised schema parity", () => {
     expect(advertised).not.toContain("conditions");
     expect(advertised).not.toContain("observed_behavior");
     expect(advertised).not.toContain("evidence_refs");
-    expect(tool?.inputSchema.required.sort()).toEqual(advertised);
+    // Every field is required but `assets`, which is optional while its use is measured
+    // (goal port G1).
+    expect(advertised).toContain("assets");
+    expect(tool?.inputSchema.required.sort()).toEqual(
+      advertised.filter((key) => key !== "assets"),
+    );
   });
 
   test("field descriptions reach the advertised schema", async () => {
@@ -735,6 +740,51 @@ describe("advertised schema parity", () => {
 });
 
 describe("record_observation over MCP", () => {
+  test("links the assets it names and says, in snake_case, which landed where; an unreadable url is an invalid refusal (goal port G1)", async () => {
+    const { isError, data } = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-links",
+            assets: [
+              {
+                url: "http://127.0.0.1:9/login",
+                method: "POST",
+                relation: "tested",
+              },
+              { url: "http://127.0.0.1:9/", relation: "used" },
+            ],
+          }),
+        )
+      ).body,
+    );
+    expect(isError).toBe(false);
+    const links = data["assets"] as Record<string, unknown>[];
+    expect(
+      links.map((link) => [link["identity"], link["relation"], link["created"]]),
+    ).toEqual([
+      ["POST http://127.0.0.1:9/login", "tested", true],
+      ["127.0.0.1:9", "used", true],
+    ]);
+    expect(typeof links[0]?.["asset_id"]).toBe("string");
+    expect(links[0]?.["scope_state"]).toBe("out");
+    const refused = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-links-bad",
+            assets: [{ url: "login", method: "POST", relation: "tested" }],
+          }),
+        )
+      ).body,
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(String(refused.data["detail"])).toContain(
+      "assets[0]: 'login' is not an absolute URL",
+    );
+  });
+
   test("records an observation and derives provenance from the credential", async () => {
     const { isError, data } = payloadOf((await callTool(args())).body);
     expect(isError).toBe(false);
@@ -942,9 +992,10 @@ describe("record_observation over MCP", () => {
         store.observationsForIntent("intent-1"),
       ),
     );
-    // op-http-1, op-http-spoof, op-retry, op-conflict, op-raises, op-addresses:
-    // six accepted operations, all under the one live attempt.
-    expect(stored).toHaveLength(6);
+    // op-links, op-http-1, op-http-spoof, op-retry, op-conflict, op-raises,
+    // op-addresses: seven accepted operations, all under the one live attempt (op-links-bad
+    // was refused whole).
+    expect(stored).toHaveLength(7);
     expect(stored.every((o) => o.provenance.attemptId === "attempt-1")).toBe(
       true,
     );

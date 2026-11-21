@@ -82,6 +82,7 @@ import {
 } from "./workerChain";
 import {
   WORKER_BRIEF,
+  WORKER_ASSET_LINKS_PROTOCOL,
   WORKER_DATA_RULE,
   attemptSteerMessage,
   workerAttemptMessage,
@@ -1380,6 +1381,11 @@ describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
       expect(
         world.fake.session(resumed.harnessSessionId).systemPrompt ?? "",
       ).toContain("IDOR WORKER: swap every id.");
+      // bit's worker protocol is code, after the persona: a custom worker still asks for
+      // its observations' asset links (goal port G1).
+      expect(
+        world.fake.session(resumed.harnessSessionId).systemPrompt ?? "",
+      ).toContain(WORKER_ASSET_LINKS_PROTOCOL);
       // …and the one recorded, on the row and on its start.
       const rows = await attemptsOf(world, intentId);
       expect(rows.map((row) => row.definition_id)).toEqual([
