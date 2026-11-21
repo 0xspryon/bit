@@ -23,8 +23,10 @@
  *    asset it links (a multi-asset line names its flow), labelled a reference and not a
  *    to-do, then the "untested known endpoints" hint;
  * 4. **Records**: the full bodies this round needs, once each, keyed by id — observations
- *    since the previous round, the latest per asset and claim (not superseded), the ones
- *    open work builds on, and the ones that link no asset (`coverage.ts` decides which).
+ *    since the previous round, the latest per asset, claim and actors (not superseded), the
+ *    ones open work builds on, and the ones that link no asset — except that a settled
+ *    intent's non-positive observations from before the previous round are condensed unless
+ *    open work builds on them (`coverage.ts` decides which, and sets out the precedence).
  *
  * Every other observation is **condensed** to its line, and `read_observation` returns it
  * in full; `condensedObservationIds` lists them. Nothing is omitted: an observation is
@@ -61,7 +63,7 @@ import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
 import { briefingTime, plannerNotesSection } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
-import { briefedObservations, coverageIndex } from "./coverage";
+import { actorsText, briefedObservations, coverageIndex } from "./coverage";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -142,6 +144,11 @@ export interface PreparedGoalBriefing {
   readonly briefing: GoalBriefing;
   /** The text a planner round receives, rendered once. */
   readonly rendered: string;
+  /**
+   * The same briefing with the challengers' opening, when the caller passed one: what a
+   * round's challenger stages receive. Measured against the same ceiling.
+   */
+  readonly challengerRendered?: string;
 }
 
 const briefingIntent = (
@@ -205,6 +212,11 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
      * alone (the Briefing tab): printed after the goal. Counted against the ceiling.
      */
     readonly opening?: string | undefined;
+    /**
+     * A round's challenger opening (goal port G2 fix 1): the briefing is rendered with it
+     * too, as `challengerRendered`, and the ceiling refuses when either text is over it.
+     */
+    readonly challengerOpening?: string | undefined;
   } = {},
 ) {
   const store = yield* ObservationStore;
@@ -361,12 +373,24 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
 
   const rendered = renderGoalBriefing(draft);
   const sizeChars = rendered.length;
-  if (sizeChars > maxChars) {
-    return yield* new GoalBriefingTooLarge({ goalId, sizeChars, maxChars });
+  // The challengers' text is the same briefing under another opening; a round sends both,
+  // so both are measured (the G2 review: it was rendered after the check, unmeasured).
+  const challengerRendered =
+    options.challengerOpening === undefined
+      ? undefined
+      : renderGoalBriefing({ ...draft, opening: options.challengerOpening });
+  const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
+  if (largest > maxChars) {
+    return yield* new GoalBriefingTooLarge({
+      goalId,
+      sizeChars: largest,
+      maxChars,
+    });
   }
   return {
     briefing: { ...draft, sizeChars },
     rendered,
+    ...(challengerRendered === undefined ? {} : { challengerRendered }),
   } satisfies PreparedGoalBriefing;
 });
 
@@ -458,27 +482,40 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
 /** Why a body is in Records, in the heading's words. */
 const RECORD_REASON_WORDS: Readonly<Record<BriefingRecordReason, string>> = {
   since_last_round: "recorded since the previous round",
-  latest: "the latest on its assets for its claim",
+  latest: "the latest on its assets for its claim and actors",
   open_work: "open work builds on it",
   unlinked: "it links no asset",
 };
 
 /**
+ * Where an observation's record is: below, or condensed — saying so when it is condensed
+ * because its intent is settled rather than because a later one supersedes it.
+ */
+const recordMark = (entry: BriefedObservation): string =>
+  entry.recordBecause.length > 0
+    ? "in Records"
+    : entry.intentSettled && entry.supersededBy === null
+      ? `condensed: intent ${entry.intentId} is settled`
+      : "condensed";
+
+/**
  * One observation's line, as the coverage index repeats it under each asset: id, outcome,
- * how it links this asset, its claim on one line, its flow when it names several assets,
- * what supersedes it, and whether its record is below or one read_observation away.
+ * how it links this asset, the actor roles it ran under, its claim on one line, its flow
+ * when it names several assets, what supersedes it, and whether its record is below or one
+ * read_observation away.
  */
 const indexLine = (entry: BriefedObservation, line: CoverageLine): string => {
   const parts = [
     entry.observationId,
     entry.outcome,
     line.relations.join(" + "),
+    actorsText(entry.actors),
     entry.claim,
   ];
   if (entry.flow.length > 1) parts.push(`[flow: ${entry.flow.join(" → ")}]`);
   if (entry.supersededBy !== null)
     parts.push(`superseded by ${entry.supersededBy}`);
-  parts.push(entry.recordBecause.length > 0 ? "in Records" : "condensed");
+  parts.push(recordMark(entry));
   return `- ${line.members.length > 0 ? `(${line.members.join(", ")}) ` : ""}${parts.join(" · ")}`;
 };
 
@@ -496,9 +533,12 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
     `place to look up what was already tested where and how it came out. It is not a list of`,
     `what to do next — plan from the claims, flows and open questions above. Each`,
     `observation is one line, repeated under every asset it links; a line naming several`,
-    `assets gives its flow in the order the worker sent them. Endpoints whose paths differ`,
-    `only in ids share one {id} line. "in Records" means the full record is below;`,
-    `"condensed" means read_observation(observation_id) returns it.`,
+    `assets gives its flow in the order the worker sent them, and every line names the`,
+    `actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids`,
+    `share one {id} line. "in Records" means the full record is below; "condensed" means`,
+    `read_observation(observation_id) returns it — a later observation of the same claim,`,
+    `assets and actors superseded it, or its intent is settled and it is older than the`,
+    `previous round and not positive.`,
   ];
   const byId = new Map(
     briefing.index.map((entry) => [entry.observationId, entry] as const),
@@ -532,10 +572,11 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
     lines.push(
       ``,
       `### Observations that link no asset (${String(unlinked.length)})`,
-      `Each is in full under Records.`,
+      `Each is in full under Records unless its intent is settled and it is older than the`,
+      `previous round and not positive.`,
       ...unlinked.map(
         (entry) =>
-          `- ${entry.observationId} · ${entry.outcome} · ${entry.claim}`,
+          `- ${entry.observationId} · ${entry.outcome} · ${actorsText(entry.actors)} · ${entry.claim} · ${recordMark(entry)}`,
       ),
     );
   }

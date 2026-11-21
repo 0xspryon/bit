@@ -108,7 +108,6 @@ import {
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
-  renderGoalBriefing,
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
@@ -1904,7 +1903,10 @@ const make = Effect.fnUntraced(function* (options?: {
           buildGoalBriefing(
             input.goalId,
             input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-            { opening: opening.success.main },
+            {
+              opening: opening.success.main,
+              challengerOpening: opening.success.challenger,
+            },
           ).pipe(Effect.provideService(ObservationStore, store), (built) =>
             Option.isSome(activity)
               ? Effect.provideService(built, WorkerActivity, activity.value)
@@ -1977,11 +1979,10 @@ const make = Effect.fnUntraced(function* (options?: {
       mainHarness,
       briefing: prepared.success.rendered,
       // A challenger's opening is the "what changed" block without the main agent's
-      // trigger-specific instructions: the same briefing, rendered with that (goal port G2).
-      challengerBriefing: renderGoalBriefing({
-        ...prepared.success.briefing,
-        opening: opening.success.challenger,
-      }),
+      // trigger-specific instructions: the same briefing, rendered with that (goal port G2)
+      // and measured against the ceiling with the main agent's (G2 fix 1).
+      challengerBriefing:
+        prepared.success.challengerRendered ?? prepared.success.rendered,
       notes: (prepared.success.briefing.operatorNotes ?? []).map(
         (note) => note.noteId,
       ),

@@ -61,34 +61,38 @@ What this goal's observations have touched, host by host and endpoint by endpoin
 place to look up what was already tested where and how it came out. It is not a list of
 what to do next — plan from the claims, flows and open questions above. Each
 observation is one line, repeated under every asset it links; a line naming several
-assets gives its flow in the order the worker sent them. Endpoints whose paths differ
-only in ids share one {id} line. "in Records" means the full record is below;
-"condensed" means read_observation(observation_id) returns it.
+assets gives its flow in the order the worker sent them, and every line names the
+actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids
+share one {id} line. "in Records" means the full record is below; "condensed" means
+read_observation(observation_id) returns it — a later observation of the same claim,
+assets and actors superseded it, or its intent is settled and it is older than the
+previous round and not positive.
 
 ### shop.test:8080 [asset_<1>]
-- obs_000009_attempt-intent-coupon · inconclusive · tested · The shop sends HSTS. · in Records
+- obs_000009_attempt-intent-coupon · inconclusive · tested · as alice/end-user+anonymous · The shop sends HSTS. · in Records
 #### GET /api/orders/{id} — 3 endpoints: /api/orders/1 [asset_<2>], /api/orders/2 [asset_<3>], /api/orders/7 [asset_<4>]
-- (/api/orders/1, /api/orders/2) obs_000003_attempt-intent-orders · positive · tested · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
-- (/api/orders/7) obs_000007_attempt-intent-orders · positive · tested · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- (/api/orders/1, /api/orders/2) obs_000003_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
+- (/api/orders/7) obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
 #### POST /cart [asset_<5>]
-- obs_000004_attempt-intent-orders · negative · tested · The cart total is recomputed on every change. · superseded by obs_000005_attempt-intent-orders · in Records
-- obs_000005_attempt-intent-orders · positive · tested · The cart total is recomputed on every change · in Records
-- obs_000007_attempt-intent-orders · positive · tested · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- obs_000004_attempt-intent-orders · negative · tested · as alice/end-user+anonymous · The cart total is recomputed on every change. · superseded by obs_000005_attempt-intent-orders · in Records
+- obs_000005_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · The cart total is recomputed on every change · in Records
+- obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
 #### POST /cart/coupon [asset_<6>]
-- obs_000001_attempt-intent-coupon · negative · tested · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
-- obs_000002_attempt-intent-coupon · positive · tested · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
-- obs_000006_attempt-intent-coupon · inconclusive · tested · A used coupon is refused at checkout. · in Records
+- obs_000001_attempt-intent-coupon · negative · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
+- obs_000002_attempt-intent-coupon · positive · tested · as alice/end-user+anonymous · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
+- obs_000006_attempt-intent-coupon · inconclusive · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · in Records
 #### POST /checkout [asset_<7>]
-- obs_000007_attempt-intent-orders · positive · tested · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
 #### POST /login [asset_<8>]
-- obs_000001_attempt-intent-coupon · negative · used · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
-- obs_000002_attempt-intent-coupon · positive · used · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
-- obs_000003_attempt-intent-orders · positive · used · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
-- obs_000007_attempt-intent-orders · positive · used · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- obs_000001_attempt-intent-coupon · negative · used · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
+- obs_000002_attempt-intent-coupon · positive · used · as alice/end-user+anonymous · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
+- obs_000003_attempt-intent-orders · positive · used · as alice/end-user+anonymous · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
+- obs_000007_attempt-intent-orders · positive · used · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
 
 ### Observations that link no asset (1)
-Each is in full under Records.
-- obs_000008_attempt-intent-orders · negative · The admin panel is not reachable without a session.
+Each is in full under Records unless its intent is settled and it is older than the
+previous round and not positive.
+- obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · The admin panel is not reachable without a session. · in Records
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
 
@@ -104,7 +108,7 @@ named it only in its text.
 The full record of each observation this round needs, keyed by id. Every other one is
 named by its line in the coverage index; read_observation(observation_id) returns it.
 
-### obs_000002_attempt-intent-coupon (sequence 2, under intent intent-coupon) — in full: the latest on its assets for its claim
+### obs_000002_attempt-intent-coupon (sequence 2, under intent intent-coupon) — in full: the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
 - tested claim: a used coupon is refused   at checkout
 - assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
@@ -145,7 +149,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000003_attempt-intent-orders (sequence 3, under intent intent-orders) — in full: the latest on its assets for its claim; open work builds on it
+### obs_000003_attempt-intent-orders (sequence 3, under intent intent-orders) — in full: the latest on its assets for its claim and actors; open work builds on it
 - outcome: positive — relative to the tested claim only
 - tested claim: GET /api/orders/{id} returns another customer's order.
 - assets tested: GET http://shop.test:8080/api/orders/1 [asset_<2>]; GET http://shop.test:8080/api/orders/2 [asset_<3>]
@@ -226,7 +230,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim
+### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
 - tested claim: The cart total is recomputed on every change
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]
@@ -266,7 +270,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim
+### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
 - tested claim: A used coupon is refused at checkout.
 - assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
@@ -306,7 +310,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim
+### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
 - tested claim: Checkout completes with a zero total after stacking coupons.
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]; POST http://shop.test:8080/checkout [asset_<7>]; GET http://shop.test:8080/api/orders/7 [asset_<4>]
@@ -386,7 +390,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim
+### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
 - tested claim: The shop sends HSTS.
 - assets tested: shop.test:8080 [asset_<1>]

@@ -318,7 +318,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     // An unlinked observation is never superseded.
     expect(by.get(ids.o8)).toBeNull();
     expect(prepared.rendered).toContain(
-      `${ids.o1} · negative · tested · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by ${ids.o2} · condensed`,
+      `${ids.o1} · negative · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by ${ids.o2} · condensed`,
     );
   });
 
@@ -368,7 +368,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     );
     expect(coverage).toContain("### Observations that link no asset (1)");
     expect(coverage).toContain(
-      `- ${ids.o8} · negative · The admin panel is not reachable without a session.`,
+      `- ${ids.o8} · negative · as alice/end-user+anonymous · The admin panel is not reachable without a session. · in Records`,
     );
     expect(rendered.slice(rendered.indexOf("## Records"))).toContain(
       `### ${ids.o8} (sequence`,
@@ -415,6 +415,248 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     if (process.env["BIT_UPDATE_GOLDEN"] === "1") writeFileSync(path, text);
     expect(text).toBe(readFileSync(path, "utf8"));
     expect(prepared.briefing.sizeChars).toBe(prepared.rendered.length);
+  });
+});
+
+/** One observation under one case whose single actor is `account` (null: unauthenticated). */
+const observeAs = (
+  store: Store,
+  caller: AttemptCaller,
+  operationId: string,
+  testedClaim: string,
+  outcome: "positive" | "negative" | "inconclusive",
+  account: string | null,
+  assets: readonly ObservationAssetInput[],
+) => {
+  const base = multiCaseInput();
+  const first = base.cases[0];
+  return Effect.map(
+    store.recordObservation(
+      caller,
+      multiCaseInput({
+        operationId,
+        testedClaim,
+        outcome,
+        untestedDimensions: [],
+        cases: [
+          {
+            ...first,
+            actors: [
+              {
+                id: "fixed",
+                account,
+                role: null,
+                clientIdentity: "a browser session",
+              },
+            ],
+          },
+        ],
+        ...(assets.length === 0 ? {} : { assets: [...assets] }),
+      }),
+    ),
+    (recorded) => recorded.observationId,
+  );
+};
+
+const settledRound = (store: Store, roundId: string) =>
+  Effect.gen(function* () {
+    yield* store.openRound(HOST, {
+      goalId: GOAL,
+      roundId,
+      budget: 1,
+      harnessInstanceId: null,
+      providerId: null,
+      modelId: null,
+      harnessSessionId: null,
+    });
+    yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
+  });
+
+describe("G2 fix 1 against stored rows (the operator, 2026-11-21)", () => {
+  test("the review's pair: a positive as bob is not superseded by a later negative as an anonymous caller; each line names its actors", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const orders = yield* seedIntent(store, "intent-orders", "IDOR?");
+        const claim =
+          "Another shopper's order can be read through GET /api/orders/{id}.";
+        const asBob = yield* observeAs(
+          store,
+          orders,
+          "bob",
+          claim,
+          "positive",
+          "bob",
+          [tested("/api/orders/1", "GET")],
+        );
+        const anonymous = yield* observeAs(
+          store,
+          orders,
+          "anon",
+          claim,
+          "negative",
+          null,
+          [tested("/api/orders/1", "GET")],
+        );
+        yield* settledRound(store, "round-1");
+        return { asBob, anonymous, prepared: yield* buildGoalBriefing(GOAL) };
+      }),
+    );
+    const { briefing, rendered } = read.prepared;
+    expect(briefing.index.map((entry) => entry.supersededBy)).toEqual([
+      null,
+      null,
+    ]);
+    expect(briefing.condensedObservationIds).toEqual([]);
+    expect(rendered).toContain(
+      `- ${read.asBob} · positive · tested · as bob · ${"Another shopper's order can be read through GET /api/orders/{id}."} · in Records`,
+    );
+    expect(rendered).toContain(
+      `- ${read.anonymous} · negative · tested · anonymous · ${"Another shopper's order can be read through GET /api/orders/{id}."} · in Records`,
+    );
+  });
+
+  test("a completed intent's observations from before the previous round: non-positive ones condensed and named with their intent, positives in full, the intent keeps its outcome", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const coupon = yield* seedIntent(
+          store,
+          "intent-coupon",
+          "Coupon reuse?",
+        );
+        const negative = yield* observeAs(
+          store,
+          coupon,
+          "n",
+          "A used coupon is refused.",
+          "negative",
+          "bob",
+          [tested("/cart/coupon")],
+        );
+        const unsure = yield* observeAs(
+          store,
+          coupon,
+          "u",
+          "Coupon codes are case-blind.",
+          "inconclusive",
+          "bob",
+          [tested("/cart/coupon")],
+        );
+        const positive = yield* observeAs(
+          store,
+          coupon,
+          "p",
+          "Two coupons stack.",
+          "positive",
+          "bob",
+          [tested("/cart/coupon")],
+        );
+        const bare = yield* observeAs(
+          store,
+          coupon,
+          "b",
+          "The admin panel needs a session.",
+          "negative",
+          null,
+          [],
+        );
+        yield* store.endChain({
+          intentId: "intent-coupon",
+          heldBy: null,
+          status: "completed_positive",
+          kind: undefined,
+          payload: {},
+        });
+        const before = yield* buildGoalBriefing(GOAL);
+        yield* settledRound(store, "round-1");
+        // Recorded after the round under the same settled intent: what changed, in full.
+        const late = yield* observeAs(
+          store,
+          coupon,
+          "l",
+          "Coupons expire.",
+          "negative",
+          "bob",
+          [tested("/cart/coupon")],
+        );
+        return {
+          ids: { negative, unsure, positive, bare, late },
+          before,
+          after: yield* buildGoalBriefing(GOAL),
+        };
+      }),
+    );
+    const { ids } = read;
+    // The goal's first round: everything is since the goal began, nothing condenses.
+    expect(read.before.briefing.condensedObservationIds).toEqual([]);
+    const { briefing, rendered } = read.after;
+    expect(briefing.condensedObservationIds).toEqual([
+      ids.negative,
+      ids.unsure,
+      ids.bare,
+    ]);
+    const because = new Map(
+      briefing.index.map((entry) => [entry.observationId, entry.recordBecause]),
+    );
+    expect(because.get(ids.positive)).toEqual(["latest"]);
+    expect(because.get(ids.late)).toEqual(["since_last_round", "latest"]);
+    expect(rendered).toContain(
+      `- ${ids.negative} · negative · tested · as bob · A used coupon is refused. · condensed: intent intent-coupon is settled`,
+    );
+    expect(rendered).toContain(
+      `- ${ids.bare} · negative · anonymous · The admin panel needs a session. · condensed: intent intent-coupon is settled`,
+    );
+    const records = rendered.slice(rendered.indexOf("## Records"));
+    expect(records).toContain(`### ${ids.positive} `);
+    expect(records).toContain(`### ${ids.late} `);
+    expect(records).not.toContain(`### ${ids.negative} `);
+    expect(records).not.toContain(`### ${ids.bare} `);
+    expect(rendered).toContain("- [completed_positive] intent-coupon");
+    expect(rendered).toContain(
+      "Completed · Positive — Coupon reuse? (intent-coupon)",
+    );
+  });
+
+  test("the challengers' briefing is measured against the ceiling too", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const coupon = yield* seedIntent(
+          store,
+          "intent-coupon",
+          "Coupon reuse?",
+        );
+        yield* observeAs(
+          store,
+          coupon,
+          "n",
+          "A used coupon is refused.",
+          "negative",
+          "bob",
+          [tested("/cart/coupon")],
+        );
+        const plain = yield* buildGoalBriefing(GOAL, undefined, {
+          opening: "short",
+          challengerOpening: "short too",
+        });
+        const ceiling = plain.rendered.length + 100;
+        const fits = yield* buildGoalBriefing(GOAL, ceiling, {
+          opening: "short",
+          challengerOpening: "short too",
+        });
+        const over = yield* Effect.flip(
+          buildGoalBriefing(GOAL, ceiling, {
+            opening: "short",
+            challengerOpening: "x".repeat(200),
+          }),
+        );
+        return { fits, over, ceiling };
+      }),
+    );
+    expect(read.fits.challengerRendered).toContain("short too");
+    expect(read.fits.rendered).not.toContain("short too");
+    expect(read.over._tag).toBe("GoalBriefingTooLarge");
+    if (read.over._tag !== "GoalBriefingTooLarge") return;
+    expect(read.over.maxChars).toBe(read.ceiling);
+    expect(read.over.sizeChars).toBeGreaterThan(read.ceiling);
   });
 });
 

@@ -6,12 +6,16 @@
 import { describe, expect, test } from "bun:test";
 
 import type {
+  GoalBriefingIntent,
   Observation,
+  ObservationActor,
   ObservationAssetLink,
   OpenQuestion,
 } from "@bit/contracts";
 
 import {
+  actorRoles,
+  actorsText,
   briefedObservations,
   flowOf,
   isIdSegment,
@@ -36,11 +40,26 @@ const CART = link("a-cart", "POST http://shop.test:80/cart");
 const COUPON = link("a-coupon", "POST http://shop.test:80/cart/coupon");
 const LOGIN_USED = link("a-login", "POST http://shop.test:80/login", "used");
 
+const actor = (
+  account: string | null,
+  role: string | null = null,
+): ObservationActor => ({
+  id: account ?? "anon",
+  account,
+  role,
+  clientIdentity: "a browser session",
+});
+const BOB = [actor("bob")];
+
 let sequence = 0;
 const observation = (
   claim: string,
   outcome: Observation["outcome"],
   assets: readonly ObservationAssetLink[],
+  options: {
+    readonly actors?: readonly ObservationActor[];
+    readonly intentId?: string;
+  } = {},
 ): Observation => {
   sequence += 1;
   return {
@@ -54,7 +73,7 @@ const observation = (
     untestedDimensions: [],
     provenance: {
       targetId: "t",
-      intentId: "i",
+      intentId: options.intentId ?? "i",
       attemptId: "a",
       harnessSessionId: "s",
       workerId: "w",
@@ -65,7 +84,7 @@ const observation = (
       {
         id: "c",
         purpose: "",
-        actors: [],
+        actors: [...(options.actors ?? BOB)],
         relationships: [],
         actions: [],
         configuration: "",
@@ -159,6 +178,135 @@ describe("superseding", () => {
   });
 });
 
+describe("actor roles (G2 fix 1, the operator, 2026-11-21)", () => {
+  test("one label per actor: the account or anonymous, with the role when it says more; normalised, deduplicated, sorted", () => {
+    const of = (actors: readonly ObservationActor[]) =>
+      actorRoles(observation("c", "positive", [CART], { actors }));
+    expect(of([actor("Bob")])).toEqual(["bob"]);
+    expect(of([actor(null)])).toEqual(["anonymous"]);
+    expect(of([actor("alice", "Shopper")])).toEqual(["alice/shopper"]);
+    // A role that only repeats the account adds nothing.
+    expect(of([actor("admin", "ADMIN")])).toEqual(["admin"]);
+    expect(of([actor("bob"), actor("  ADMIN "), actor("bob")])).toEqual([
+      "admin",
+      "bob",
+    ]);
+    // Full-width letters are the same label once NFKC-normalised.
+    expect(of([actor("\uFF42\uFF4F\uFF42")])).toEqual(["bob"]);
+  });
+
+  test("no actor, or an actor whose account or role reads as nothing, leaves the actors unknown", () => {
+    const of = (actors: readonly ObservationActor[]) =>
+      actorRoles(observation("c", "positive", [CART], { actors }));
+    expect(of([])).toBeUndefined();
+    expect(of([actor("  ")])).toBeUndefined();
+    expect(of([actor("bob", "")])).toBeUndefined();
+  });
+
+  test("a summary-format observation's one label is its account; an empty one is unknown", () => {
+    const summary = (account: string) =>
+      ({
+        ...observation("c", "positive", [CART]),
+        _tag: "summary",
+        conditions: { account },
+      }) as unknown as Observation;
+    expect(actorRoles(summary("Bob and Alice"))).toEqual(["bob and alice"]);
+    expect(actorRoles(summary(" "))).toBeUndefined();
+  });
+
+  test("a line says them: as bob, anonymous, as admin+bob, actors unknown", () => {
+    expect(actorsText(["bob"])).toBe("as bob");
+    expect(actorsText(["anonymous"])).toBe("anonymous");
+    expect(actorsText(["admin", "bob"])).toBe("as admin+bob");
+    expect(actorsText([])).toBe("actors unknown");
+    expect(actorsText(["x".repeat(80)])).toBe(`as ${"x".repeat(60)}…`);
+  });
+});
+
+describe("superseding under actors (G2 fix 1)", () => {
+  const IDOR =
+    "Another shopper's order can be read through GET /api/orders/{id}.";
+  const ORDER = link("a-order", "GET http://shop.test:80/api/orders/1");
+
+  test("the review's pair: a positive as bob is not superseded by a later negative as an anonymous caller", () => {
+    const asBob = observation(IDOR, "positive", [ORDER], {
+      actors: [actor("bob")],
+    });
+    const anonymous = observation(IDOR, "negative", [ORDER], {
+      actors: [actor(null)],
+    });
+    expect(supersededBy([asBob, anonymous]).size).toBe(0);
+    const briefed = briefedObservations({
+      observations: [asBob, anonymous],
+      intents: [],
+      openQuestions: [],
+      sinceLastRound: new Set(),
+    });
+    expect(briefed.map((b) => b.supersededBy)).toEqual([null, null]);
+    expect(briefed.map((b) => b.recordBecause)).toEqual([
+      ["latest"],
+      ["latest"],
+    ]);
+    expect(briefed.map((b) => actorsText(b.actors))).toEqual([
+      "as bob",
+      "anonymous",
+    ]);
+  });
+
+  test("the same set of actors in another order, and differently cased, supersedes", () => {
+    const first = observation(IDOR, "positive", [ORDER], {
+      actors: [actor("bob"), actor("alice")],
+    });
+    const second = observation(IDOR, "negative", [ORDER], {
+      actors: [actor("Alice"), actor("bob")],
+    });
+    expect(supersededBy([first, second]).get(first.observationId)).toBe(
+      second.observationId,
+    );
+  });
+
+  test("a role is part of an actor: bob as a shopper is not bob as an admin", () => {
+    const shopper = observation(IDOR, "positive", [ORDER], {
+      actors: [actor("bob", "shopper")],
+    });
+    const admin = observation(IDOR, "negative", [ORDER], {
+      actors: [actor("bob", "admin")],
+    });
+    expect(supersededBy([shopper, admin]).size).toBe(0);
+  });
+
+  test("unknown actors neither supersede nor are superseded", () => {
+    const known = observation(IDOR, "inconclusive", [ORDER]);
+    const unknown = observation(IDOR, "negative", [ORDER], { actors: [] });
+    const unknownAgain = observation(IDOR, "negative", [ORDER], {
+      actors: [],
+    });
+    expect(supersededBy([known, unknown, unknownAgain]).size).toBe(0);
+  });
+});
+
+describe("the asset rule, one side at a time (G2 review L3)", () => {
+  test("a later observation that covers fewer assets never supersedes a wider earlier one (R02)", () => {
+    const wide = observation("Totals are server-side", "negative", [
+      CART,
+      COUPON,
+    ]);
+    const narrow = observation("Totals are server-side", "positive", [CART]);
+    expect(supersededBy([wide, narrow]).has(wide.observationId)).toBe(false);
+  });
+
+  test("an asset the earlier one only used is not part of the comparison (R10)", () => {
+    const earlier = observation("Totals are server-side", "negative", [
+      LOGIN_USED,
+      CART,
+    ]);
+    const later = observation("Totals are server-side", "positive", [CART]);
+    expect(supersededBy([earlier, later]).get(earlier.observationId)).toBe(
+      later.observationId,
+    );
+  });
+});
+
 describe("path ids, for display only", () => {
   test("numbers, UUIDs and long hex are ids; words, versions and short hex are not", () => {
     expect(isIdSegment("42")).toBe(true);
@@ -241,5 +389,155 @@ describe("open questions and the selection (operator, 2026-11-21)", () => {
     expect(reasons.get(addresser.observationId)).toEqual([]);
     // Not superseded: an open question still pins its raiser's body.
     expect(reasons.get(live.observationId)).toContain("open_work");
+  });
+});
+
+describe("a settled intent's older observations condense (G2 fix 1, the operator, 2026-11-21)", () => {
+  const intent = (
+    intentId: string,
+    status: GoalBriefingIntent["status"],
+    anchoredTo: readonly string[] = [],
+  ): GoalBriefingIntent => ({
+    intentId,
+    question: `${intentId}?`,
+    status,
+    anchoredTo: [...anchoredTo],
+    addressesDimension: null,
+  });
+  const question = (raiser: Observation): OpenQuestion =>
+    ({
+      address: `${raiser.observationId}#0`,
+      dimension: "the same as an admin",
+      raisedBy: {
+        observationId: raiser.observationId,
+        sequence: raiser.sequence,
+        outcome: raiser.outcome,
+        includedInBriefing: true,
+      },
+      status: "uninvestigated",
+      addressedBy: [],
+      scheduledBy: [],
+    }) as OpenQuestion;
+  const reasonsOf = (input: Parameters<typeof briefedObservations>[0]) =>
+    new Map(
+      briefedObservations(input).map((b) => [b.observationId, b.recordBecause]),
+    );
+
+  test.each([
+    "completed_negative",
+    "completed_positive",
+    "completed_inconclusive",
+    "closed_by_planner",
+    "rejected",
+  ] as const)(
+    "under a %s intent, before the previous round: negative and inconclusive condense, positive keeps its body",
+    (status) => {
+      const negative = observation("Claim one", "negative", [CART], {
+        intentId: "done",
+      });
+      const unsure = observation("Claim two", "inconclusive", [COUPON], {
+        intentId: "done",
+      });
+      const positive = observation("Claim three", "positive", [CART], {
+        intentId: "done",
+      });
+      const briefed = briefedObservations({
+        observations: [negative, unsure, positive],
+        intents: [intent("done", status)],
+        openQuestions: [],
+        sinceLastRound: new Set(),
+      });
+      expect(briefed.map((b) => b.recordBecause)).toEqual([[], [], ["latest"]]);
+      expect(briefed.every((b) => b.intentSettled)).toBe(true);
+    },
+  );
+
+  test.each(["proposed", "open", "claimed"] as const)(
+    "under a %s intent nothing condenses for being settled",
+    (status) => {
+      const negative = observation("Claim one", "negative", [CART], {
+        intentId: "live",
+      });
+      const briefed = briefedObservations({
+        observations: [negative],
+        intents: [intent("live", status)],
+        openQuestions: [],
+        sinceLastRound: new Set(),
+      });
+      expect(briefed[0]?.recordBecause).toEqual(["latest"]);
+      expect(briefed[0]?.intentSettled).toBe(false);
+    },
+  );
+
+  test("recorded since the previous round, it keeps its body", () => {
+    const negative = observation("Claim one", "negative", [CART], {
+      intentId: "done",
+    });
+    const reasons = reasonsOf({
+      observations: [negative],
+      intents: [intent("done", "completed_negative")],
+      openQuestions: [],
+      sinceLastRound: new Set([negative.observationId]),
+    });
+    expect(reasons.get(negative.observationId)).toEqual([
+      "since_last_round",
+      "latest",
+    ]);
+  });
+
+  test("open work still pins it: a live intent's anchor, or an open question's unsuperseded raiser", () => {
+    const anchored = observation("Claim one", "negative", [CART], {
+      intentId: "done",
+    });
+    const raiser = observation("Claim two", "inconclusive", [COUPON], {
+      intentId: "done",
+    });
+    const reasons = reasonsOf({
+      observations: [anchored, raiser],
+      intents: [
+        intent("done", "completed_negative"),
+        intent("next", "open", [anchored.observationId]),
+      ],
+      openQuestions: [question(raiser)],
+      sinceLastRound: new Set(),
+    });
+    expect(reasons.get(anchored.observationId)).toEqual(["open_work"]);
+    expect(reasons.get(raiser.observationId)).toEqual(["open_work"]);
+  });
+
+  test("a settled intent's anchors are not open work (R07)", () => {
+    const anchored = observation("Claim one", "inconclusive", [CART], {
+      intentId: "live",
+    });
+    const later = observation("Claim one", "negative", [CART], {
+      intentId: "live",
+    });
+    const reasons = reasonsOf({
+      observations: [anchored, later],
+      intents: [
+        intent("live", "open"),
+        intent("closed", "closed_by_planner", [anchored.observationId]),
+        intent("won", "completed_positive", [anchored.observationId]),
+      ],
+      openQuestions: [],
+      sinceLastRound: new Set(),
+    });
+    // Superseded by `later`, and only settled intents anchor to it: condensed.
+    expect(reasons.get(anchored.observationId)).toEqual([]);
+  });
+
+  test("an unlinked one under a settled intent condenses; under a live intent it stays", () => {
+    const settled = observation("Claim one", "negative", [], {
+      intentId: "done",
+    });
+    const live = observation("Claim two", "negative", [], { intentId: "live" });
+    const reasons = reasonsOf({
+      observations: [settled, live],
+      intents: [intent("done", "rejected"), intent("live", "claimed")],
+      openQuestions: [],
+      sinceLastRound: new Set(),
+    });
+    expect(reasons.get(settled.observationId)).toEqual([]);
+    expect(reasons.get(live.observationId)).toEqual(["unlinked"]);
   });
 });

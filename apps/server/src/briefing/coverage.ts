@@ -8,12 +8,17 @@
  *
  * A later observation supersedes an earlier one when, and only when:
  *
- * - **the same claim** — their tested claims are equal after {@link normalisedClaim}: case
- *   folded, whitespace collapsed, trailing punctuation dropped. Nothing fuzzier: two claims
+ * - **the same claim** — their tested claims are equal after {@link normalisedClaim}:
+ *   Unicode NFKC, case folded, whitespace collapsed, trailing punctuation dropped. Nothing fuzzier: two claims
  *   that are worded differently are two claims, because deciding they mean the same thing is
  *   a judgement this code must not make on a planner's behalf. The intent is **not** part of
  *   it: a later intent that re-tests the same claim on the same endpoint is exactly the
  *   repetition this exists to fold, and the claim text is already the narrow part.
+ * - **under the same actors** — their {@link actorRoles} are the same set (G2 fix 1, the
+ *   operator, 2026-11-21): a positive IDOR as bob is not superseded by a later negative as
+ *   an anonymous caller, whose claim text and endpoint are the same. An observation whose
+ *   actors are unknown — no actor, or one without a label — neither supersedes nor is
+ *   superseded: when unsure, do not supersede.
  * - **on the same assets** — the later one is about every asset the earlier one is about
  *   ({@link aboutAssets}: its `tested` links, or every link when it tested none), by raw
  *   asset id. Path-id grouping is display only: `/orders/1` (someone else's order) and
@@ -34,6 +39,15 @@
  * observation is condensed to its line, and `read_observation` returns it. "Latest per
  * (asset, claim)" is read as "not superseded", so a conclusive result that a later
  * inconclusive one could not supersede keeps its body.
+ *
+ * **A settled intent's older observations condense** (G2 fix 1, the operator, 2026-11-21).
+ * Real workers word every claim differently, so superseding alone condensed nothing on real
+ * data. An observation whose intent is finished (completed, closed by a planner, rejected)
+ * and that was recorded before the goal's previous round ended — the boundary of
+ * `since_last_round`, so the two never meet — loses `latest` and `unlinked`, **unless it is
+ * positive**: a positive keeps its body. The precedence, strongest first: `since_last_round`;
+ * `open_work` (a live intent anchors to it, or it is the unsuperseded raiser or addresser of
+ * an open question); then the settled rule; then `latest` and `unlinked`.
  */
 import type {
   BriefedObservation,
@@ -69,6 +83,58 @@ export const oneLineClaim = (claim: string): string => {
   return `${(space > CLAIM_LINE_MAX / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
+/** One label as superseding compares it: NFKC, case folded, whitespace collapsed. */
+const normalisedLabel = (label: string): string =>
+  label.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+
+/**
+ * The actor roles an observation was recorded under, as superseding compares them and its
+ * line shows them: one label per actor — its account, or `anonymous` when it acted
+ * unauthenticated, with `/role` when a role is recorded and differs from the account —
+ * normalised, deduplicated and sorted, over every case. A summary-format observation has one
+ * label: its `conditions.account`, the only actor field it carries.
+ *
+ * `undefined` when they are unknown: no actor at all, or one whose account or role reads as
+ * nothing once normalised. Such an observation never supersedes and is never superseded.
+ */
+export const actorRoles = (
+  observation: Observation,
+): readonly string[] | undefined => {
+  const labels = new Set<string>();
+  if (observation._tag === "summary") {
+    const account = normalisedLabel(observation.conditions.account);
+    if (account === "") return undefined;
+    labels.add(account);
+  } else {
+    for (const testCase of observation.cases)
+      for (const actor of testCase.actors) {
+        const account =
+          actor.account === null ? "anonymous" : normalisedLabel(actor.account);
+        const role = actor.role === null ? null : normalisedLabel(actor.role);
+        if (account === "" || role === "") return undefined;
+        labels.add(
+          role === null || role === account ? account : `${account}/${role}`,
+        );
+      }
+  }
+  return labels.size === 0 ? undefined : [...labels].sort();
+};
+
+/** Actor roles on a one-liner: `as bob`, `anonymous`, `as admin+bob`, `actors unknown`. */
+export const actorsText = (actors: readonly string[]): string =>
+  actors.length === 0
+    ? "actors unknown"
+    : actors.length === 1 && actors[0] === "anonymous"
+      ? "anonymous"
+      : `as ${actors.map((label) => oneLineLabel(label)).join("+")}`;
+
+/** The longest actor label a line prints (a summary's account is prose). */
+const LABEL_LINE_MAX = 60;
+const oneLineLabel = (label: string): string =>
+  label.length <= LABEL_LINE_MAX
+    ? label
+    : `${label.slice(0, LABEL_LINE_MAX).trimEnd()}…`;
+
 const isConclusive = (outcome: Observation["outcome"]): boolean =>
   outcome === "positive" || outcome === "negative";
 
@@ -89,8 +155,8 @@ const covers = (
 
 /**
  * Which observation supersedes which: earlier id → the newest later id that supersedes it.
- * Observations are compared within one claim group, so the cost is quadratic only in how
- * often one claim was repeated.
+ * Observations are compared within one (claim, actor roles) group, so the cost is quadratic
+ * only in how often one claim was repeated under the same actors.
  */
 export const supersededBy = (
   observations: readonly Observation[],
@@ -98,7 +164,10 @@ export const supersededBy = (
   const byClaim = new Map<string, Observation[]>();
   for (const observation of observations) {
     if ((observation.assets ?? []).length === 0) continue;
-    const key = normalisedClaim(observation.testedClaim);
+    const actors = actorRoles(observation);
+    if (actors === undefined) continue;
+    // The NUL cannot occur in a normalised claim's text, so the two parts cannot run together.
+    const key = `${normalisedClaim(observation.testedClaim)}\u0000${actors.join("\u0000")}`;
     const group = byClaim.get(key) ?? [];
     group.push(observation);
     byClaim.set(key, group);
@@ -205,6 +274,10 @@ const LIVE_INTENT: ReadonlySet<GoalBriefingIntent["status"]> = new Set([
   "claimed",
 ]);
 
+/** Finished: completed with any outcome, closed by a planner, or rejected. */
+const isSettled = (status: GoalBriefingIntent["status"]): boolean =>
+  !LIVE_INTENT.has(status);
+
 /**
  * Every observation of the goal as the briefing names it, with why its body is printed —
  * or none, when it is condensed.
@@ -217,6 +290,11 @@ export const briefedObservations = (input: {
   readonly sinceLastRound: ReadonlySet<string>;
 }): readonly BriefedObservation[] => {
   const superseded = supersededBy(input.observations);
+  const settledIntents = new Set(
+    input.intents
+      .filter((intent) => isSettled(intent.status))
+      .map((intent) => intent.intentId),
+  );
   const openWork = new Set<string>();
   for (const intent of input.intents)
     if (LIVE_INTENT.has(intent.status))
@@ -241,18 +319,26 @@ export const briefedObservations = (input: {
       const id = observation.observationId;
       const linked = (observation.assets ?? []).length > 0;
       const by = superseded.get(id) ?? null;
+      const since = input.sinceLastRound.has(id);
+      const intentSettled = settledIntents.has(observation.provenance.intentId);
+      // The settled rule: an older, non-positive observation of a finished intent is not
+      // kept for being the latest or for linking nothing (see the module header).
+      const settledAway =
+        intentSettled && !since && observation.outcome !== "positive";
       const because: BriefingRecordReason[] = [];
-      if (input.sinceLastRound.has(id)) because.push("since_last_round");
-      if (linked && by === null) because.push("latest");
+      if (since) because.push("since_last_round");
+      if (linked && by === null && !settledAway) because.push("latest");
       if (openWork.has(id)) because.push("open_work");
-      if (!linked) because.push("unlinked");
+      if (!linked && !settledAway) because.push("unlinked");
       return {
         observationId: id,
         sequence: observation.sequence,
         intentId: observation.provenance.intentId,
         outcome: observation.outcome,
         claim: oneLineClaim(observation.testedClaim),
+        actors: actorRoles(observation) ?? [],
         supersededBy: by,
+        intentSettled,
         recordBecause: because,
         flow: flowOf(observation),
       };

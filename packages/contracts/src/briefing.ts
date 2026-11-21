@@ -236,9 +236,19 @@ export type RunningAttemptBrief = typeof RunningAttemptBrief.Type;
  *
  * - `since_last_round` — recorded since the goal's previous round ended: what changed.
  * - `latest` — no later observation supersedes it: the latest on its assets for its claim
- *   (see {@link BriefedObservation.supersededBy}).
- * - `open_work` — an open intent anchors to it, or it raised or addressed an open question.
+ *   under its actors (see {@link BriefedObservation.supersededBy}).
+ * - `open_work` — an open intent anchors to it, or it raised or addressed an open question
+ *   and is not superseded.
  * - `unlinked` — it links no asset, so the coverage index cannot name it under one.
+ *
+ * **A settled intent's older observations are condensed** (G2 fix 1, operator 2026-11-21):
+ * when the observation's intent is finished — completed with any outcome, closed by a
+ * planner, or rejected ({@link BriefedObservation.intentSettled}) — and it was recorded
+ * before the goal's previous round ended (it is not `since_last_round`), neither `latest`
+ * nor `unlinked` applies to it, **unless it is positive**: a positive observation keeps
+ * the reasons it has. `since_last_round` and `open_work` still pin it — an observation a
+ * live intent anchors to, or the unsuperseded raiser or addresser of an open question,
+ * stays in full whatever its intent.
  *
  * None of them: the observation is **condensed** to its line in the coverage index, and
  * `read_observation` returns it in full.
@@ -263,14 +273,31 @@ export const BriefedObservation = Schema.Struct({
   /** Its tested claim on one line, cut with an ellipsis past a sentence's length. */
   claim: Schema.String,
   /**
+   * The actor roles it was recorded under, the set superseding compares (G2 fix 1): each
+   * actor's label — its account, or `anonymous` when unauthenticated, with `/role` when a
+   * role is recorded and differs from the account — Unicode-normalised (NFKC), case folded,
+   * whitespace collapsed, deduplicated and sorted, over every case. A summary-format
+   * observation has one label, its `conditions.account`. Empty when the record names no
+   * actor or an actor without a label: then its actors are unknown, and it neither
+   * supersedes nor is superseded.
+   */
+  actors: Schema.Array(Schema.String),
+  /**
    * The later observation that supersedes it, or null: one on the same assets (every asset
-   * this one is about, by raw identity) with the same tested claim (compared after case,
-   * whitespace and trailing punctuation are normalised), recorded later — except that a
-   * conclusive outcome (positive or negative) is never superseded by an inconclusive one.
-   * The newest such observation is named. An observation with no asset link is never
-   * superseded.
+   * this one is about, by raw identity) with the same tested claim (compared after Unicode
+   * NFKC normalisation, case folding, whitespace collapsing and dropping trailing
+   * punctuation) **and the same {@link actors}**, recorded later — except that a conclusive
+   * outcome (positive or negative) is never superseded by an inconclusive one. The newest
+   * such observation is named. An observation with no asset link, or whose actors are
+   * unknown, is never superseded.
    */
   supersededBy: Schema.NullOr(Schema.String),
+  /**
+   * Whether its intent is finished — completed with any outcome, closed by a planner, or
+   * rejected — which condenses it once it is older than the previous round, unless it is
+   * positive (see {@link BriefingRecordReason}).
+   */
+  intentSettled: Schema.Boolean,
   /** Why its full record is in Records; empty when it is condensed to its line. */
   recordBecause: Schema.Array(BriefingRecordReason),
   /**

@@ -555,7 +555,8 @@ export const renderOpenQuestions = (
      * Fold each `addressedWithEvidence` question to one line naming the observations that
      * addressed it (goal-loop slice 6c §6, goal port D1): the goal briefing does, so the
      * planner reads the questions still open in full and the answered ones at a glance. The
-     * observations themselves stay in the briefing above, in full.
+     * observations themselves are still named in the goal briefing — in full under Records
+     * or condensed to their line, one `read_observation` away (goal port G2).
      */
     readonly foldAddressedWithEvidence?: boolean;
     /**
