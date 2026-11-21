@@ -861,7 +861,7 @@ const settingsRefusal = (targetId: string) =>
 const assetView = (
   asset: StoredAssetWithProvenance,
   scope: ScopeState,
-  linked: AssetObservations | undefined = undefined,
+  linked?: AssetObservations,
 ): AssetView => ({
   scope,
   testedCount: linked?.tested ?? 0,
