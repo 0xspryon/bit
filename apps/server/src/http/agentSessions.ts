@@ -468,8 +468,8 @@ export const unionAgentSessions = (
 
   /*
    * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent and each
-   * challenger run in fresh sessions of their own, so each is a row — its role and round in
-   * its place, the goal as its name, and its "full access" mark from the one map
+   * challenger run in fresh sessions of their own, so each is a row — its round and role as
+   * its name, its goal as the place it lives, and its "full access" mark from the one map
    * (`ROLE_PERMISSIONS`: on Claude Code the main agent is marked and challengers are not; on
    * Pi every role is).
    */
@@ -485,7 +485,9 @@ export const unionAgentSessions = (
       fullAccess: fullAccess(role, stage.harnessInstanceId),
       key: `stage:${stage.roundId}:${String(stage.stage)}`,
       sessionId: stage.harnessSessionId,
-      subject: stage.goalName,
+      // The session is the round's stage, and it lives under its goal: the name says which
+      // round and role (never cut at 1024, as a crumb's place is), the crumb names the goal.
+      subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
       subjectId: stage.goalId,
       round: stage.roundNumber,
       stageRole: stage.role,
@@ -495,11 +497,7 @@ export const unionAgentSessions = (
       state: live ? "live" : "ended",
       detail: stage.status === "done" || live ? null : stage.status,
       tally: null,
-      surface: {
-        section: "goals",
-        place: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
-        gone: false,
-      },
+      surface: { section: "goals", place: stage.goalName, gone: false },
       lastActivityAt: Math.max(
         stage.endedAt ?? stage.startedAt,
         doing?.at ?? 0,

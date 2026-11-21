@@ -4030,14 +4030,17 @@ const make = Effect.fnUntraced(function* (options?: {
     const trimmed = reason?.trim() ?? "";
     // Still starting (5a review 4, L1): the reason goes with the stop to the start's cleanup,
     // which records it — there is no supervised entry to record it on yet.
-    if (held === undefined && startingRuns.has(attemptId)) {
+    // Also while its opening prompt is being taken (held, not yet answered): a start the
+    // operator stopped there pauses its intent too (goal port D1, live), or Plan automatically
+    // would start it again at once. Only a start's cleanup reads this.
+    if (startingRuns.has(attemptId))
       startStops.set(attemptId, {
         by: "operator",
         reason: trimmed === "" ? null : trimmed,
       });
-      // Until its half-made session is ended it keeps its place, as a stopped start (L2).
+    // Until its half-made session is ended it keeps its place, as a stopped start (L2).
+    if (held === undefined && startingRuns.has(attemptId))
       releasingStarts.add(attemptId);
-    }
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
     if (held !== undefined && held.ending) held.handoffStopped = true;

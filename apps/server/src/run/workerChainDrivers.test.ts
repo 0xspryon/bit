@@ -1934,6 +1934,23 @@ describe.skipIf(!hasPi)(
           );
           expect(row?.stop_reason).toBe("wrong cart, stop it");
           expect((await intentOf(world, intentId))?.status).toBe("open");
+          // Stopped by the operator in its opening prompt: paused for them, never one Plan
+          // automatically starts again (goal port D1, seen live).
+          const events = await onStore(world, (store) =>
+            store.intentEvents(intentId),
+          );
+          expect(
+            events
+              .filter((event) => event.kind === "intent.chain.paused")
+              .map((event) => JSON.stringify(event.payload)),
+          ).toEqual([expect.stringContaining('"startStopped":true')]);
+          expect(
+            (
+              await onStore(world, (store) =>
+                store.dispatchableIntents("goal-1"),
+              )
+            ).map((each) => each.intentId),
+          ).not.toContain(intentId);
           await until(
             () => intentOf(world, "int-next"),
             (intent) => intent?.status !== "claimed",

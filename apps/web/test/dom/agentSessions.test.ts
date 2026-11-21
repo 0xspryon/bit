@@ -436,18 +436,14 @@ describe("the Agent sessions list", () => {
     const stageRow = (over: Partial<AgentSessionView>): AgentSessionView =>
       agentSessionView({
         kind: "planner",
-        subject: "Map auth",
+        subject: "Round 2 · main agent",
         subjectId: "goal_1",
         harnessInstanceId: "cc-main",
         model: "anthropic/claude-haiku-4-5",
         state: "ended",
         outcome: "completed",
         round: 2,
-        surface: {
-          section: "goals",
-          place: "Round 2 · main agent",
-          gone: false,
-        },
+        surface: { section: "goals", place: "Map auth", gone: false },
         ...over,
       });
     const fake = new FakeServer();
@@ -464,14 +460,10 @@ describe("the Agent sessions list", () => {
           stageRow({
             key: "stage:rnd_1:1",
             sessionId: "ses_ch",
+            subject: "Round 2 · challenger 1",
             stageRole: "challenger",
             definition: "Challenger",
             fullAccess: false,
-            surface: {
-              section: "goals",
-              place: "Round 2 · challenger 1",
-              gone: false,
-            },
           }),
         ]),
       );

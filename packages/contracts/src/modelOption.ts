@@ -228,13 +228,20 @@ export const catalogueEntryOf = (
   const exact = models.find((entry) => entry.id === model);
   if (exact !== undefined) return exact;
   const key = modelKey(model);
-  return (
+  const found =
     models.find((entry) => modelKey(entry.id) === key) ??
     models.find(
       (entry) =>
         entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
-    )
-  );
+    );
+  if (found !== undefined) return found;
+  // A row that records `provider/model` (a planner stage's, a worker's) against a catalogue
+  // that names models without their provider — Claude Code's `claude-haiku-4-5` — is the
+  // model after the provider (goal port D1). Pi's ids carry the provider and matched above.
+  const slash = model.indexOf("/");
+  return slash > 0 && !model.slice(slash + 1).includes("/")
+    ? catalogueEntryOf(models, model.slice(slash + 1))
+    : undefined;
 };
 
 /**
