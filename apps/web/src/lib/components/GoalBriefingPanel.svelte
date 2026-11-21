@@ -234,9 +234,13 @@
   /*
     A tall scroll box rather than the whole page: a briefing is routinely thousands of
     lines, and a panel that pushed the intent list and the end control off the bottom of
-    the goal would make the briefing the page. `white-space: pre` keeps the server's own
-    line breaks and does not wrap, because wrapping a briefing's indented case blocks
-    would change how its structure reads.
+    the goal would make the briefing the page. `white-space: pre-wrap` keeps the server's
+    own line breaks and indentation and wraps a long line instead of hiding its end behind
+    a sideways scroll (goal port G2 fix 1): a coverage-index line puts its flow, "superseded
+    by" and "condensed" marks after the claim, 200–350 characters in, and those are what an
+    operator reads the line for. A wrapped continuation starts at the left edge, which costs
+    a little of an indented case block's look; `overflow-wrap: anywhere` breaks a long URL or
+    id that has no space in it.
 
     No `tabindex`, matching the transcript panels: Svelte's `a11y_no_noninteractive_tabindex`
     rejects a focusable `pre`, and there is no role that both satisfies it and is true of
@@ -254,7 +258,8 @@
     background: var(--bg-layer-01);
     color: var(--text-base);
     font: 400 12px/1.55 var(--font-mono);
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     tab-size: 2;
   }
 </style>
