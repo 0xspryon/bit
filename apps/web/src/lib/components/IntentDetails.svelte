@@ -140,7 +140,12 @@
     const running = ran.find((attempt) => attempt.status === "running");
     if (running !== undefined) return "running now";
     const last = ran.at(-1);
-    if (last !== undefined) return attemptStateLabel(last).toLowerCase();
+    if (last !== undefined) {
+      // Only the label's own first letter: a planner's two-word reason keeps its case
+      // ("stopped by planner · Looping", goal port B1, live).
+      const label = attemptStateLabel(last);
+      return `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+    }
     if (intent.status === "claimed" && intent.chainNext === index)
       return "next";
     return intent.status === "claimed" || intent.status === "open"

@@ -386,6 +386,8 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     );
     expect(text(fold)).toContain("You are testing the admin API");
     expect(words).toContain("started automatically");
+    // The chain's row keeps the reason's own case.
+    expect(words).toContain("stopped by planner · Out of scope");
   });
 
   test("an intent the loop started says so on its row while it runs", async () => {
