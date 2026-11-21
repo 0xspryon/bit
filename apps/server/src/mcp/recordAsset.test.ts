@@ -842,7 +842,7 @@ describe("list_assets", () => {
     const ids = tested.map((each) => each.observation_id);
     expect(ids).toEqual([...ids].sort().reverse());
     expect(row?.["tested_by_more"]).toBe(1);
-    expect((row?.["used_by"] as string[]).length).toBe(1);
+    expect(row?.["used_by"]).toHaveLength(1);
     expect(row?.["used_by_more"]).toBe(0);
     // An asset nothing linked has empty lists.
     const plain = rowsOf(await list()).find(
