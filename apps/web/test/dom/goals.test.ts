@@ -1380,13 +1380,13 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     ) as HTMLInputElement | null;
     expect(input?.value).toBe("1");
     expect(text()).toContain("Run at most (whole target)");
-    const save = button("Save cap");
-    expect(save.disabled).toBe(true);
+    const saveCap = () => button("Save cap") as HTMLButtonElement;
+    expect(saveCap().disabled).toBe(true);
     if (input === null) throw new Error("no cap input");
     input.value = "2";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    expect(button("Save cap").disabled).toBe(false);
+    expect(saveCap().disabled).toBe(false);
     click(button("Save cap"));
     await settle();
     const sent = fake.calls.find(

@@ -4353,6 +4353,30 @@ describe("a goal's intents", () => {
     });
   });
 
+  test("saving the target's Run at most (whole target) tells the goal loop about each running goal, so work with room starts (goal port W1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const heard = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* LoopSignals;
+          const subscription = yield* PubSub.subscribe(signals.published);
+          yield* Effect.promise(async () =>
+            read(
+              await signedIn(`/targets/${targetId}/run-limit`, {
+                method: "PUT",
+                body: { maxConcurrent: 2 },
+              }),
+            ),
+          );
+          const all = yield* PubSub.takeAll(subscription);
+          return [...all] as LoopSignal[];
+        }),
+      ),
+    );
+    expect(heard).toContainEqual({ _tag: "goalChanged", targetId, goalId });
+  });
+
   test("the old one-instruction run is no longer accepted", async () => {
     const targetId = await freshTarget();
     startedWith.length = 0;
