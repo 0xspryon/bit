@@ -76,6 +76,12 @@ export const AttemptWire = Schema.Struct({
   /** Why there is no handoff summary, when there is none. */
   handoff_note: Schema.NullOr(Schema.String),
   stopped_by_operator: Schema.Boolean,
+  /**
+   * Who stopped it (slice 6c, goal port B1): `operator`, `planner` — a round's main agent,
+   * with `stop_attempt` — or null. A planner's stop shows its two-word reason here and never
+   * its message, which was that worker's alone.
+   */
+  stopped_by: Schema.NullOr(Schema.Literals(["operator", "planner"])),
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
@@ -212,7 +218,13 @@ export const attemptWire = (
     row.handoff_summary === null ? null : neutraliseTag(row.handoff_summary),
   handoff_note:
     row.handoff_summary === null ? (row.handoff_reason ?? null) : null,
-  stopped_by_operator: row.stopped_at !== null,
+  stopped_by_operator: row.stopped_at !== null && row.stopped_by !== "planner",
+  stopped_by:
+    row.stopped_at === null
+      ? null
+      : row.stopped_by === "planner"
+        ? "planner"
+        : "operator",
   stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,

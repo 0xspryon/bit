@@ -2251,6 +2251,21 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
     expect(stopsMade).toHaveLength(before);
   });
 
+  test("read_attempt says a stopped attempt was stopped by the planner and why, never the message", async () => {
+    const read = await callPlanner("read_attempt", {
+      attempt_id: "attempt-stopped",
+    });
+    expect(read.isError).toBe(false);
+    expect(read.data).toMatchObject({
+      attempt: {
+        stopped_by: "planner",
+        stopped_by_operator: false,
+        stop_reason: "Out of scope",
+      },
+    });
+    expect(JSON.stringify(read.data)).not.toContain("STOP-SECRET");
+  });
+
   test("a reason of more than two words is refused, and nothing is stopped", async () => {
     const before = stopsMade.length;
     const wordy = await callPlanner("stop_attempt", {
