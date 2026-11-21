@@ -300,7 +300,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     intentId: string,
     attemptId: string,
     newRun: boolean,
-    stopped?: { readonly stopReason: string | null } | undefined,
+    stopped?: { readonly stopReason: string | null },
   ) {
     const at = yield* Clock.currentTimeMillis;
     const statement = newRun
