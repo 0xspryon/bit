@@ -8138,26 +8138,54 @@ const makeStore = Effect.fnUntraced(function* () {
   const selectStageSessionsForTarget = SqlSchema.findAll({
     Request: Schema.Struct({ targetId: Schema.String, limit: Schema.Finite }),
     Result: StageSessionListRow,
+    /*
+     * The page first, then the round numbers (goal port G1, D1 review M2): the number is a
+     * window over the paged rows' goals' rounds, computed once per round, not a correlated
+     * count per stage row over every round of the goal — that was quadratic in the rounds
+     * (4,000 rounds took 4.5 s, synchronously, on every Agent sessions refresh). The
+     * numbering is the same: by start, ties by id.
+     */
     execute: ({ targetId, limit }) =>
-      sql`SELECT s.round_id AS round_id, s.stage AS stage, s.kind AS kind,
-                 s.definition_id AS definition_id,
-                 s.harness_session_id AS harness_session_id,
-                 s.harness_instance_id AS harness_instance_id,
-                 s.provider_id AS provider_id, s.model_id AS model_id,
-                 s.status AS status, s.started_at AS started_at, s.ended_at AS ended_at,
-                 r.status AS round_status, r.started_at AS round_started_at,
-                 (SELECT COUNT(*) FROM planner_rounds p
-                   WHERE p.goal_id = r.goal_id
-                     AND (p.started_at < r.started_at
-                          OR (p.started_at = r.started_at AND p.id <= r.id))) AS round_number,
-                 g.id AS goal_id, g.title AS title
-          FROM round_stages s
-          JOIN planner_rounds r ON r.id = s.round_id
-          JOIN goals g ON g.id = r.goal_id
-          WHERE g.target_id = ${targetId} AND s.harness_session_id IS NOT NULL
-          ORDER BY COALESCE(s.started_at, r.started_at) DESC, s.round_id DESC,
-                   s.stage DESC
-          LIMIT ${limit}`,
+      sql`WITH page AS (
+            SELECT s.round_id AS round_id, s.stage AS stage, s.kind AS kind,
+                   s.definition_id AS definition_id,
+                   s.harness_session_id AS harness_session_id,
+                   s.harness_instance_id AS harness_instance_id,
+                   s.provider_id AS provider_id, s.model_id AS model_id,
+                   s.status AS status, s.started_at AS started_at,
+                   s.ended_at AS ended_at,
+                   r.status AS round_status, r.started_at AS round_started_at,
+                   g.id AS goal_id, g.title AS title
+            FROM round_stages s
+            JOIN planner_rounds r ON r.id = s.round_id
+            JOIN goals g ON g.id = r.goal_id
+            WHERE g.target_id = ${targetId} AND s.harness_session_id IS NOT NULL
+            ORDER BY COALESCE(s.started_at, r.started_at) DESC, s.round_id DESC,
+                     s.stage DESC
+            LIMIT ${limit}
+          ),
+          numbered AS (
+            SELECT p.id AS id,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY p.goal_id ORDER BY p.started_at, p.id
+                   ) AS round_number
+            FROM planner_rounds p
+            WHERE p.goal_id IN (SELECT DISTINCT goal_id FROM page)
+          )
+          SELECT page.round_id AS round_id, page.stage AS stage, page.kind AS kind,
+                 page.definition_id AS definition_id,
+                 page.harness_session_id AS harness_session_id,
+                 page.harness_instance_id AS harness_instance_id,
+                 page.provider_id AS provider_id, page.model_id AS model_id,
+                 page.status AS status, page.started_at AS started_at,
+                 page.ended_at AS ended_at, page.round_status AS round_status,
+                 page.round_started_at AS round_started_at,
+                 numbered.round_number AS round_number,
+                 page.goal_id AS goal_id, page.title AS title
+          FROM page
+          JOIN numbered ON numbered.id = page.round_id
+          ORDER BY COALESCE(page.started_at, page.round_started_at) DESC,
+                   page.round_id DESC, page.stage DESC`,
   });
 
   /**

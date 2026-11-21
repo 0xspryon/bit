@@ -264,6 +264,59 @@ describe("stage sessions for Agent sessions (slice 6c §7, goal port D1)", () =>
   });
 });
 
+describe("stage sessions on a long-running goal (goal port G1, D1 review M2)", () => {
+  test("4,000 rounds read in well under a second, newest first, each numbered by its start within its goal (ties by id)", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        yield* openRound(store, "g", "r-open", chain());
+        const sql = yield* SqlClient.SqlClient;
+        // 4,000 settled rounds, two started stages each; rounds 2000 and 2001 share a start.
+        yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+          INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence,
+            budget, started_at)
+          SELECT printf('r%05d', i), 'g', ${TARGET}, 'settled', 0, 1,
+                 CASE WHEN i = 2001 THEN 2000 ELSE i END
+          FROM n`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+            status, harness_session_id, started_at)
+          SELECT id, 1, 'challenger', 'challenger', 'b', 'done', 'ses_' || id || '_1',
+                 started_at
+          FROM planner_rounds WHERE id <> 'r-open'`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+            status, harness_session_id, started_at)
+          SELECT id, 2, 'main', 'main', 'b', 'done', 'ses_' || id || '_2', started_at
+          FROM planner_rounds WHERE id <> 'r-open'`;
+        const began = performance.now();
+        const rows = yield* store.stageSessionsForTarget(TARGET, 1000);
+        const elapsed = performance.now() - began;
+        const tied = yield* store.stageSessionsForTarget(TARGET, 8000);
+        return { rows, elapsed, tied };
+      }),
+    );
+    // Before: a correlated count per row over every round of the goal took ~4.5 s here.
+    expect(read.elapsed).toBeLessThan(500);
+    expect(read.rows).toHaveLength(1000);
+    expect(
+      read.rows
+        .slice(0, 3)
+        .map((each) => [each.harnessSessionId, each.roundNumber, each.role]),
+    ).toEqual([
+      ["ses_r04000_2", 4000, "main"],
+      ["ses_r04000_1", 4000, "challenger"],
+      ["ses_r03999_2", 3999, "main"],
+    ]);
+    // The open round (started at its real clock time, after the seeded ones) has no
+    // started stage, so it is not listed but still counts: it is round 4001.
+    const numbers = new Map(
+      read.tied.map((each) => [each.roundId, each.roundNumber] as const),
+    );
+    expect(numbers.get("r02000")).toBe(2000);
+    expect(numbers.get("r02001")).toBe(2001);
+    expect(numbers.get("r00001")).toBe(1);
+  });
+});
+
 describe("nothing new, and Completed · Not met", () => {
   test("two nothing-new rounds in a row finish the goal as not met, by the planner, with the round", async () => {
     const read = await withStore(newDatabasePath(), (store) =>
