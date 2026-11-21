@@ -11,7 +11,6 @@ import type {
   ModelPill,
   PromptRole,
 } from "@bit/contracts";
-import { FULL_ACCESS_TITLE } from "@bit/prompts";
 
 import ModelPillPicker from "../../src/lib/components/ModelPillPicker.svelte";
 import { click, mountInto, settle, type Mounted } from "./dom";
@@ -132,7 +131,9 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       const chip = mount(pill, [], role);
       expect(
         said(
-          chip.closest(".pill-picker")?.querySelector(":scope > .full-access"),
+          chip
+            .closest(".pill-picker")
+            ?.querySelector(":scope > .explained > .full-access"),
         ),
       ).toBe("full access");
       expect(chip.getAttribute("aria-label")).toContain("(full access)");
@@ -154,13 +155,18 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     expect(said(chip)).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum");
     expect(
       said(
-        chip.closest(".pill-picker")?.querySelector(":scope > .full-access"),
+        chip
+          .closest(".pill-picker")
+          ?.querySelector(":scope > .explained > .full-access"),
       ),
     ).toBe("full access");
     expect(chip.getAttribute("aria-label")).toBe(
       "Goal agent harness, model and thinking: Pi · z.ai › GLM-5.3 Flash › Maximum (full access)",
     );
-    expect(chip.title).toContain(FULL_ACCESS_TITLE);
+    // Its title says what full access means on Pi (goal port D1).
+    expect(chip.title).toContain(
+      "Full access: Pi has no permission gate: it can run any command.",
+    );
   });
 
   test("the server's default is the first configured instance, named in the title (D4)", () => {

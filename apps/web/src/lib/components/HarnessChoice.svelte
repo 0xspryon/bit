@@ -56,6 +56,7 @@
   import { isFullAccess } from "../modelPill";
   import FullAccessMark from "./FullAccessMark.svelte";
   import type { HarnessInstanceView, PromptRole } from "@bit/contracts";
+  import { fullAccessExplanation } from "@bit/prompts";
   import type { Snippet } from "svelte";
 
   let {
@@ -246,7 +247,9 @@
           </span>
           {#if isFullAccess(instance, role)}
             <!-- The one full-access mark (goal port P8): D5's Pi, slice 6b's bypass roles. -->
-            <span class="rail-access"><FullAccessMark /></span>
+            <span class="rail-access"
+              ><FullAccessMark driver={instance.driver} /></span
+            >
           {/if}
           {#if instance.ready && instance.notice !== undefined}
             <!--
@@ -313,6 +316,15 @@
         <p class="models-empty">
           {active.displayName} is not usable on this server, so a run on it is refused.
           Its models are listed for reference.
+        </p>
+      {/if}
+
+      {#if active !== undefined && isFullAccess(active, role)}
+        <!-- What the rail's full-access mark means on this harness (goal port D1): said
+             here in full, where the instance is chosen, since the mark sits in its row. -->
+        <p class="models-notice access-notice" role="note">
+          <span class="notice-head">Full access on {active.displayName}:</span>
+          {fullAccessExplanation(active.driver)}
         </p>
       {/if}
 

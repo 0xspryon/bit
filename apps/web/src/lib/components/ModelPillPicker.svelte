@@ -27,7 +27,7 @@
     type ModelPill,
     type PromptRole,
   } from "@bit/contracts";
-  import { FULL_ACCESS_TITLE } from "@bit/prompts";
+  import { fullAccessExplanation } from "@bit/prompts";
 
   import { resolvePill, thinkingDescriptor } from "../modelPill";
   import FullAccessMark from "./FullAccessMark.svelte";
@@ -88,7 +88,9 @@
         : value.thinking === null
           ? `Thinking: the model's default (${resolved.thinkingLabel})`
           : `Thinking: ${resolved.thinkingLabel}`,
-      ...(resolved.fullAccess ? [FULL_ACCESS_TITLE] : []),
+      ...(resolved.fullAccess
+        ? [`Full access: ${fullAccessExplanation(resolved.instance?.driver)}`]
+        : []),
     ].join(" · "),
   );
 </script>
@@ -159,7 +161,7 @@
       mark in the chip left the model's name a few pixels. It wraps under the chip when the
       row is narrower than both.
     -->
-    <FullAccessMark />
+    <FullAccessMark explain driver={resolved.instance?.driver} />
   {/if}
 </span>
 

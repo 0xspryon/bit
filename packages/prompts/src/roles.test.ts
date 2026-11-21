@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ROLE_PERMISSIONS,
   ROLES,
+  fullAccessExplanation,
   runsWithFullAccess,
   sessionPermissions,
 } from "./index";
@@ -57,5 +58,19 @@ describe("each role's permissions, per harness", () => {
     expect(runsWithFullAccess("challenger", undefined)).toBe(false);
     expect(runsWithFullAccess("goal", undefined)).toBe(true);
     expect(runsWithFullAccess("challenger", "toString")).toBe(false);
+  });
+});
+
+describe("what the full-access mark says, per harness (slice 6c §7, goal port D1)", () => {
+  test("Claude Code names the operator's own limits; Pi says it has none; an unknown driver reads as Claude Code", () => {
+    expect(fullAccessExplanation("claude-code")).toBe(
+      "Can run any command; your own Claude Code deny rules and hooks still apply.",
+    );
+    expect(fullAccessExplanation("pi")).toBe(
+      "Pi has no permission gate: it can run any command.",
+    );
+    expect(fullAccessExplanation(undefined)).toBe(
+      fullAccessExplanation("claude-code"),
+    );
   });
 });

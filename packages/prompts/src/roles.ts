@@ -185,7 +185,18 @@ export const runsWithFullAccess = (
     ? ROLE_PERMISSIONS[driver as PermissionDriver]
     : ROLE_PERMISSIONS["claude-code"])[role] === "full";
 
-/** What the "full access" mark says on hover, wherever it is drawn. */
+/**
+ * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
+ * mark's own disclosure, by keyboard and touch as well as on hover. Claude Code limits it
+ * with the operator's own settings; Pi has nothing to limit it. A driver this server no
+ * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
+ */
+export const fullAccessExplanation = (driver: string | undefined): string =>
+  driver === "pi"
+    ? "Pi has no permission gate: it can run any command."
+    : "Can run any command; your own Claude Code deny rules and hooks still apply.";
+
+/** What the "full access" mark says on hover where the harness is not known. */
 export const FULL_ACCESS_TITLE =
   "Full access: this agent runs any tool without asking — shell commands, file edits and writes, requests to any host. On Claude Code your own deny rules and hooks still apply; Pi has no permission gate at all.";
 

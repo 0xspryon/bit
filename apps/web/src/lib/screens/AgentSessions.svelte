@@ -97,6 +97,12 @@
 
   let { app }: { app: App } = $props();
 
+  /** The driver a row's harness instance is, for its full-access sentence (goal port D1). */
+  const driverOf = (session: AgentSessionView): string | undefined =>
+    app.harnesses.find(
+      (instance) => instance.instanceId === session.harnessInstanceId,
+    )?.driver;
+
   // The rows are this target's, or nothing: the list is dropped when the target changes, but
   // a render can land between the switch and that drop.
   let mine = $derived(app.agentSessionsTargetId === app.viewTargetId);
@@ -221,6 +227,30 @@
   };
 </script>
 
+<!--
+  The full-access button of a linked row (goal port D1): over the row, in the row's own grid,
+  so it lands on the placeholder the link keeps for it. Only the button takes the pointer;
+  the rest of the row is still the link's.
+-->
+{#snippet accessOverlay(session: AgentSessionView)}
+  {@const AgentGlyph = AGENT_ICON[session.kind]}
+  <div class="row access-overlay">
+    <span></span>
+    <span></span>
+    <span class="agent">
+      <span class="agent-name access-ghost" aria-hidden="true">
+        <span class="agent-glyph"><AgentGlyph width="13" height="13" /></span>
+        {session.definition === ""
+          ? AGENT_SESSION_AGENT_LABEL[session.kind]
+          : session.definition}
+      </span>
+      <span class="access-slot access-live">
+        <FullAccessMark explain driver={driverOf(session)} />
+      </span>
+    </span>
+  </div>
+{/snippet}
+
 {#snippet content(session: AgentSessionView, linked: boolean)}
   {@const harness = harnessOf(session, app.harnesses, app.harnessesLoaded)}
   {@const line = doingLine(session)}
@@ -305,8 +335,17 @@
     {#if session.fullAccess}
       <!-- The one full-access mark (slice 6b, D5): this agent may run any tool without
            asking. Under the agent's name, so the session's name and breadcrumb keep their
-           room at 1024. -->
-      <span class="access-slot"><FullAccessMark /></span>
+           room at 1024. Its explanation is a button (goal port D1), which a link cannot
+           hold: in a linked row this is a placeholder of the same size, and the button sits
+           over it from the row's overlay (`accessOverlay`). -->
+      <span class="access-slot">
+        {#if linked}
+          <span class="access-ghost" aria-hidden="true"><FullAccessMark /></span
+          >
+        {:else}
+          <FullAccessMark explain driver={driverOf(session)} />
+        {/if}
+      </span>
     {/if}
   </span>
   <span class="model mono" title={session.model ?? "model not recorded"}
@@ -489,6 +528,9 @@
                         >
                           {@render content(session, true)}
                         </a>
+                        {#if session.fullAccess}{@render accessOverlay(
+                            session,
+                          )}{/if}
                       {:else}
                         <!-- Inert: there is no screen for a worker attempt to open yet. -->
                         <div class="row">{@render content(session, false)}</div>
@@ -1033,6 +1075,22 @@
   }
   .access-slot {
     display: flex;
+  }
+  /* A linked row's mark is drawn by its overlay (goal port D1); this keeps its room. */
+  .access-ghost {
+    visibility: hidden;
+  }
+  .row-item {
+    position: relative;
+  }
+  .row.access-overlay {
+    position: absolute;
+    inset: 0;
+    border-bottom-color: transparent;
+    pointer-events: none;
+  }
+  .access-overlay .access-live {
+    pointer-events: auto;
   }
   .stranded {
     flex: none;

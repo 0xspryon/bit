@@ -134,7 +134,7 @@
         <span class="trigger-thinking mono">{shown.thinkingLabel}</span>
       {/if}
       {#if shown.fullAccess}
-        <FullAccessMark />
+        <FullAccessMark driver={shown.instance?.driver} />
       {/if}
     {:else if active !== undefined}
       <!--
@@ -152,7 +152,7 @@
         <span class="trigger-thinking mono">{thinking}</span>
       {/if}
       {#if isFullAccess(active, "worker")}
-        <FullAccessMark />
+        <FullAccessMark driver={active.driver} />
       {/if}
     {:else}
       <span class="trigger-model">No harness</span>

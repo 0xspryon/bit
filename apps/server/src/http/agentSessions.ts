@@ -49,6 +49,14 @@ import type { PromptRole } from "@bit/contracts";
 
 import { runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
+import type { StoredStageSession } from "../persistence/store";
+
+/**
+ * How many planner stage sessions are read (goal port D1): every round adds one per stage,
+ * and with Plan automatically rounds start by themselves, so this kind is bounded like
+ * workers' attempts.
+ */
+export const STAGE_SESSIONS_LISTED = 1_000;
 
 /**
  * How many worker sessions are read. Goal, importer and planner sessions grow by an
@@ -163,6 +171,12 @@ export interface AgentSessionSources {
         } | null;
       }[]
     | undefined;
+  /**
+   * Every planner stage session of the target's rounds (slice 6c §7, goal port D1): the main
+   * agent's and each challenger's, each its own row with its role and round. Bounded like
+   * workers' (`STAGE_SESSIONS_LISTED`).
+   */
+  readonly stages?: readonly StoredStageSession[] | undefined;
   /**
    * What a subject has been doing, from the narration bus's summaries
    * (`run/sessionActivity.ts`); never a harness call. Absent: no summaries.
@@ -452,8 +466,61 @@ export const unionAgentSessions = (
     };
   });
 
+  /*
+   * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent and each
+   * challenger run in fresh sessions of their own, so each is a row — its role and round in
+   * its place, the goal as its name, and its "full access" mark from the one map
+   * (`ROLE_PERMISSIONS`: on Claude Code the main agent is marked and challengers are not; on
+   * Pi every role is).
+   */
+  const stages = (sources.stages ?? []).map((stage): AgentSessionRow => {
+    const live = stage.status === "running" && stage.roundStatus === "running";
+    const doing = live
+      ? newest([activity({ _tag: "round", roundId: stage.roundId })])
+      : null;
+    const role = stage.role === "main" ? "main" : "challenger";
+    return {
+      definition: definitionLabel(stage.definitionId),
+      kind: "planner",
+      fullAccess: fullAccess(role, stage.harnessInstanceId),
+      key: `stage:${stage.roundId}:${String(stage.stage)}`,
+      sessionId: stage.harnessSessionId,
+      subject: stage.goalName,
+      subjectId: stage.goalId,
+      round: stage.roundNumber,
+      stageRole: stage.role,
+      harnessInstanceId: stage.harnessInstanceId,
+      model: stage.model,
+      startedAt: stage.startedAt,
+      state: live ? "live" : "ended",
+      detail: stage.status === "done" || live ? null : stage.status,
+      tally: null,
+      surface: {
+        section: "goals",
+        place: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
+        gone: false,
+      },
+      lastActivityAt: Math.max(
+        stage.endedAt ?? stage.startedAt,
+        doing?.at ?? 0,
+      ),
+      activity: doing,
+      waiting: null,
+      outcome: live
+        ? null
+        : stage.status === "done"
+          ? "completed"
+          : stage.status === "skipped"
+            ? "failed"
+            : stage.roundStatus === "uncertain"
+              ? "unknown"
+              : "stopped",
+      resumable: false,
+    };
+  });
+
   return {
-    rows: [...goals, ...importers, ...workers, ...planners],
+    rows: [...goals, ...importers, ...workers, ...planners, ...stages],
     workersOmitted: Math.max(
       0,
       sources.workers.total - sources.workers.sessions.length,

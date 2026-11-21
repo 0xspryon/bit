@@ -8116,6 +8116,84 @@ const makeStore = Effect.fnUntraced(function* () {
     }));
   });
 
+  const StageSessionListRow = Schema.Struct({
+    round_id: Schema.String,
+    stage: Schema.Finite,
+    kind: Schema.String,
+    definition_id: Schema.String,
+    harness_session_id: Schema.String,
+    harness_instance_id: Schema.NullOr(Schema.String),
+    provider_id: Schema.NullOr(Schema.String),
+    model_id: Schema.NullOr(Schema.String),
+    status: Schema.String,
+    started_at: Schema.NullOr(Schema.Finite),
+    ended_at: Schema.NullOr(Schema.Finite),
+    round_status: Schema.String,
+    round_started_at: Schema.Finite,
+    round_number: Schema.Finite,
+    goal_id: Schema.String,
+    title: Schema.String,
+  });
+
+  const selectStageSessionsForTarget = SqlSchema.findAll({
+    Request: Schema.Struct({ targetId: Schema.String, limit: Schema.Finite }),
+    Result: StageSessionListRow,
+    execute: ({ targetId, limit }) =>
+      sql`SELECT s.round_id AS round_id, s.stage AS stage, s.kind AS kind,
+                 s.definition_id AS definition_id,
+                 s.harness_session_id AS harness_session_id,
+                 s.harness_instance_id AS harness_instance_id,
+                 s.provider_id AS provider_id, s.model_id AS model_id,
+                 s.status AS status, s.started_at AS started_at, s.ended_at AS ended_at,
+                 r.status AS round_status, r.started_at AS round_started_at,
+                 (SELECT COUNT(*) FROM planner_rounds p
+                   WHERE p.goal_id = r.goal_id
+                     AND (p.started_at < r.started_at
+                          OR (p.started_at = r.started_at AND p.id <= r.id))) AS round_number,
+                 g.id AS goal_id, g.title AS title
+          FROM round_stages s
+          JOIN planner_rounds r ON r.id = s.round_id
+          JOIN goals g ON g.id = r.goal_id
+          WHERE g.target_id = ${targetId} AND s.harness_session_id IS NOT NULL
+          ORDER BY COALESCE(s.started_at, r.started_at) DESC, s.round_id DESC,
+                   s.stage DESC
+          LIMIT ${limit}`,
+  });
+
+  /**
+   * Every planner stage session of a target's rounds, newest first (slice 6c §7, goal port
+   * D1): each stage — the main agent and each challenger — runs in a fresh session of its
+   * own, so each is its own row on Agent sessions, with its role, its round's number within
+   * its goal, the goal, and what it ran on. Bounded like worker sessions: rounds grow with
+   * the loop. A stage never started has no session and is not listed.
+   */
+  const stageSessionsForTarget = Effect.fn(
+    "ObservationStore.stageSessionsForTarget",
+  )(function* (targetId: string, limit: number) {
+    const rows = yield* selectStageSessionsForTarget({ targetId, limit }).pipe(
+      Effect.mapError(lift("round_stages", targetId)),
+    );
+    return rows.map((row) => ({
+      roundId: row.round_id,
+      roundNumber: row.round_number,
+      roundStatus: row.round_status,
+      stage: row.stage,
+      role: row.kind === "main" ? ("main" as const) : ("challenger" as const),
+      definitionId: row.definition_id,
+      harnessSessionId: row.harness_session_id,
+      harnessInstanceId: row.harness_instance_id,
+      model:
+        row.provider_id === null || row.model_id === null
+          ? null
+          : `${row.provider_id}/${row.model_id}`,
+      status: row.status,
+      startedAt: row.started_at ?? row.round_started_at,
+      endedAt: row.ended_at,
+      goalId: row.goal_id,
+      goalName: row.title,
+    }));
+  });
+
   /* ── The scope importer's sessions ─────────────────────────────────────────── */
 
   const ImportSessionRow = Schema.Struct({
@@ -10582,6 +10660,7 @@ const makeStore = Effect.fnUntraced(function* () {
     goalSessionsForTarget,
     workerSessionsForTarget,
     plannerSessionsForTarget,
+    stageSessionsForTarget,
     importSessions,
     recordImportSession,
     recordImportPages,
@@ -10649,6 +10728,27 @@ export const decideRecovery = (
     revokeAuthority: true,
   };
 };
+
+/** One planner stage session, as Agent sessions lists it (goal port D1). */
+export interface StoredStageSession {
+  readonly roundId: string;
+  /** The round's place within its goal, 1-based, as the round list numbers it. */
+  readonly roundNumber: number;
+  readonly roundStatus: string;
+  readonly stage: number;
+  readonly role: "main" | "challenger";
+  readonly definitionId: string;
+  readonly harnessSessionId: string;
+  readonly harnessInstanceId: string | null;
+  /** `provider/model`, or null when the stage recorded none. */
+  readonly model: string | null;
+  /** The stage's own status: running, done, skipped, interrupted. */
+  readonly status: string;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  readonly goalId: string;
+  readonly goalName: string;
+}
 
 export class ObservationStore extends Context.Service<
   ObservationStore,
@@ -11472,6 +11572,17 @@ export class ObservationStore extends Context.Service<
             readonly disposition: string | null;
           } | null;
         }[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * Every planner stage session of a target's rounds, newest first, at most `limit`
+       * (slice 6c §7, goal port D1): main agent and challengers alike, each with its round.
+       */
+      readonly stageSessionsForTarget: (
+        targetId: string,
+        limit: number,
+      ) => Effect.Effect<
+        readonly StoredStageSession[],
         DatabaseError | StoredRowError
       >;
       /**

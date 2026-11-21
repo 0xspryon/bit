@@ -778,3 +778,140 @@ describe("the full-access mark (slice 6b, goal port P8)", () => {
     ]);
   });
 });
+
+describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
+  const STAGE = (
+    over: Partial<NonNullable<AgentSessionSources["stages"]>[number]> = {},
+  ): NonNullable<AgentSessionSources["stages"]>[number] => ({
+    roundId: "rnd_1",
+    roundNumber: 2,
+    roundStatus: "settled",
+    stage: 2,
+    role: "main",
+    definitionId: "main-agent",
+    harnessSessionId: "ses_main",
+    harnessInstanceId: "claude-code",
+    model: "anthropic/claude-haiku-4-5",
+    status: "done",
+    startedAt: 10,
+    endedAt: 20,
+    goalId: "g1",
+    goalName: "Map auth",
+    ...over,
+  });
+  const driverOf = (id: string) =>
+    id === "claude-code" ? "claude-code" : id === "pi-main" ? "pi" : undefined;
+
+  test("main agent and challengers are each a row with role, round, goal and instance; on Claude Code only the main agent is marked, on Pi every stage", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        stages: [
+          STAGE(),
+          STAGE({
+            stage: 1,
+            role: "challenger",
+            definitionId: "challenger",
+            harnessSessionId: "ses_ch",
+          }),
+          STAGE({
+            roundId: "rnd_2",
+            roundNumber: 3,
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_main",
+          }),
+          STAGE({
+            roundId: "rnd_2",
+            roundNumber: 3,
+            stage: 1,
+            role: "challenger",
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_ch",
+          }),
+        ],
+      }),
+    ).rows;
+    expect(
+      rows.map((row) => [
+        row.key,
+        row.kind,
+        row.stageRole,
+        row.round,
+        row.subject,
+        row.surface.place,
+        row.harnessInstanceId,
+        row.fullAccess,
+      ]),
+    ).toEqual([
+      [
+        "stage:rnd_1:2",
+        "planner",
+        "main",
+        2,
+        "Map auth",
+        "Round 2 · main agent",
+        "claude-code",
+        true,
+      ],
+      [
+        "stage:rnd_1:1",
+        "planner",
+        "challenger",
+        2,
+        "Map auth",
+        "Round 2 · challenger 1",
+        "claude-code",
+        false,
+      ],
+      [
+        "stage:rnd_2:2",
+        "planner",
+        "main",
+        3,
+        "Map auth",
+        "Round 3 · main agent",
+        "pi-main",
+        true,
+      ],
+      [
+        "stage:rnd_2:1",
+        "planner",
+        "challenger",
+        3,
+        "Map auth",
+        "Round 3 · challenger 1",
+        "pi-main",
+        true,
+      ],
+    ]);
+  });
+
+  test("a running stage of a running round is live; a finished one says how it ended", () => {
+    const rows = unionAgentSessions(
+      sources({
+        stages: [
+          STAGE({ status: "running", roundStatus: "running", endedAt: null }),
+          STAGE({ roundId: "r-done" }),
+          STAGE({ roundId: "r-skip", status: "skipped" }),
+          STAGE({
+            roundId: "r-cut",
+            status: "interrupted",
+            roundStatus: "stopped",
+          }),
+          STAGE({
+            roundId: "r-unk",
+            status: "interrupted",
+            roundStatus: "uncertain",
+          }),
+        ],
+      }),
+    ).rows;
+    expect(rows.map((row) => [row.state, row.outcome, row.detail])).toEqual([
+      ["live", null, null],
+      ["ended", "completed", null],
+      ["ended", "failed", "skipped"],
+      ["ended", "stopped", "interrupted"],
+      ["ended", "unknown", "interrupted"],
+    ]);
+  });
+});

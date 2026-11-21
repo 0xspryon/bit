@@ -194,6 +194,76 @@ describe("a round's stages", () => {
   });
 });
 
+describe("stage sessions for Agent sessions (slice 6c §7, goal port D1)", () => {
+  test("every started stage of the target's rounds, newest first, with its role, its round's number in its goal, and what it ran on; a stage never started is not listed", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const start = (roundId: string, stage: number, session: string) =>
+          store.startStage(roundId, stage, {
+            harnessSessionId: session,
+            instanceId: "claude-code",
+            providerId: "anthropic",
+            modelId: "claude-haiku-4-5",
+            thinking: null,
+            message: "m",
+            givenDrafts: 0,
+            givenSuggestions: 0,
+          });
+        yield* openRound(store, "g", "r1", withChallenger());
+        yield* start("r1", 1, "ses_r1_ch");
+        yield* start("r1", 2, "ses_r1_main");
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        yield* Effect.sleep("5 millis");
+        yield* openRound(store, "g", "r2", withChallenger());
+        // Round 2's challenger runs; its main agent has not started.
+        yield* Effect.sleep("5 millis");
+        yield* start("r2", 1, "ses_r2_ch");
+        return yield* store.stageSessionsForTarget(TARGET, 10);
+      }),
+    );
+    expect(
+      read.map((each) => [
+        each.harnessSessionId,
+        each.roundNumber,
+        each.role,
+        each.stage,
+        each.status,
+        each.model,
+        each.goalName,
+      ]),
+    ).toEqual([
+      [
+        "ses_r2_ch",
+        2,
+        "challenger",
+        1,
+        "running",
+        "anthropic/claude-haiku-4-5",
+        "Check that a coupon applies once per order",
+      ],
+      [
+        "ses_r1_main",
+        1,
+        "main",
+        2,
+        "interrupted",
+        "anthropic/claude-haiku-4-5",
+        "Check that a coupon applies once per order",
+      ],
+      [
+        "ses_r1_ch",
+        1,
+        "challenger",
+        1,
+        "interrupted",
+        "anthropic/claude-haiku-4-5",
+        "Check that a coupon applies once per order",
+      ],
+    ]);
+  });
+});
+
 describe("nothing new, and Completed · Not met", () => {
   test("two nothing-new rounds in a row finish the goal as not met, by the planner, with the round", async () => {
     const read = await withStore(newDatabasePath(), (store) =>

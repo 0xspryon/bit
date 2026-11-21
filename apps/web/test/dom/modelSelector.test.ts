@@ -255,6 +255,15 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
         ?.textContent?.replace(/\s+/g, " ")
         .trim(),
     ).toBe(`Pi · z.ai: ${NOTICE}`);
+    // What its full-access mark means on Pi, said in full where it is picked (goal port D1).
+    expect(
+      document
+        .querySelector(".access-notice")
+        ?.textContent?.replace(/\s+/g, " ")
+        .trim(),
+    ).toBe(
+      "Full access on Pi · z.ai: Pi has no permission gate: it can run any command.",
+    );
   });
 
   test("is not said over another instance's models", async () => {

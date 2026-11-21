@@ -127,6 +127,7 @@ import { capacityWaits, intentViewsOf } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
+  STAGE_SESSIONS_LISTED,
   WORKER_SESSIONS_LISTED,
 } from "./agentSessions";
 import {
@@ -2567,6 +2568,10 @@ const fleetHandlers = HttpApiBuilder.group(
               WORKER_SESSIONS_LISTED,
             ),
             planners: store.plannerSessionsForTarget(row.targetId),
+            stages: store.stageSessionsForTarget(
+              row.targetId,
+              STAGE_SESSIONS_LISTED,
+            ),
           }),
         ).pipe(Effect.orDie);
         // "Held", not "a run is in flight": a session is open between turns (S2), and the
@@ -2613,6 +2618,12 @@ const fleetHandlers = HttpApiBuilder.group(
               ? []
               : [{ _tag: "round" as const, roundId: lineage.round.roundId }],
           ),
+          ...read.stages
+            .filter((stage) => stage.status === "running")
+            .map((stage) => ({
+              _tag: "round" as const,
+              roundId: stage.roundId,
+            })),
         ];
         const summaries = new Map<string, AgentSessionActivity>();
         const waiting = new Map<string, string>();
@@ -2644,6 +2655,7 @@ const fleetHandlers = HttpApiBuilder.group(
               )?.instance.driver,
             workers: read.workers,
             planners: read.planners,
+            stages: read.stages,
             activity: (subject) => summaries.get(activityKey(subject)),
             waiting: (subject) => waiting.get(activityKey(subject)),
           }),
