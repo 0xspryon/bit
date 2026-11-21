@@ -3878,6 +3878,31 @@ describe("a goal's intents", () => {
     expect(listed.body).toEqual({ intents: [] });
   });
 
+  test("an ended goal takes no new intent: refused with a sentence, nothing written (goal port G2 fix 2)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const ended = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/end`, {
+        method: "POST",
+        body: { status: "completed_met", reason: "" },
+      }),
+    );
+    expect(ended.status).toBe(200);
+    const refused = await read(await addIntent(targetId, goalId, draft()));
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "not_allowed",
+    });
+    expect(String(refused.body["detail"])).toBe(
+      `goal ${goalId} is completed_met, so it takes no new intent and nothing was added: nothing under an ended goal is run. An ended goal is not reopened; a different conclusion is a new goal.`,
+    );
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    expect(listed.body).toEqual({ intents: [] });
+  });
+
   test("an anchoring refusal comes back as the store's own sentence, and writes nothing", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);

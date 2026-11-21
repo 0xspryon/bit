@@ -3665,6 +3665,15 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
+            // An ended goal takes no new intent from the operator either (goal port G2 fix 2,
+            // G2 review 2 nit): nothing under it is dispatched any more, and a planner round
+            // and the goal agent are refused the same.
+            if (!goalIsOpen(goal.status)) {
+              return yield* new IntentRefused({
+                reason: "not_allowed",
+                detail: `goal ${params.goalId} is ${goal.status}, so it takes no new intent and nothing was added: nothing under an ended goal is run. An ended goal is not reopened; a different conclusion is a new goal.`,
+              });
+            }
             yield* store
               .addIntent(
                 {
