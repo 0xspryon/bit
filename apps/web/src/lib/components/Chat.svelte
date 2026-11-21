@@ -730,11 +730,22 @@
   .subagent-card {
     display: block;
   }
-  .controls,
-  .composer {
+  .controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: 8px;
+  }
+  /*
+   * The composer's contents stack: the box (or the dock that holds its slot) at the full
+   * width, and whatever a chat puts after it — a send's sentence — under it, never beside
+   * it. A row here squeezed the goal chat's box to a sliver beside its notice (P7 review M1).
+   */
+  .composer {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
     gap: 8px;
   }
   /* Not a box of its own until it floats: the log and composer as before. */
