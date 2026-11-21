@@ -29,7 +29,7 @@
  * the tools is new and that nothing of the goal's work is still running — the sweep settled
  * it `uncertain` before this is sent (S7.1). It restates no rule the history already holds.
  */
-import { block, text, type TemplateSpec } from "./template";
+import { block, neutraliseTag, text, type TemplateSpec } from "./template";
 
 /**
  * What a file the operator sends *is*: ruling 4's sentence, cut to two lines on the
@@ -208,6 +208,71 @@ startup sweep — which means its authority was revoked and nobody established w
 did. Call list_attempts before you tell the operator what is happening, and do not
 assume a round you opened earlier carried on.`),
 ];
+
+/**
+ * Why a goal-agent session bit is reopening went away, when it was not a restart (goal port
+ * slice F, P8 review F1). A restart keeps {@link GOAL_RESUME}: there the startup sweep has
+ * settled what was in flight. Here bit's server kept running, so the goal's work may well
+ * still be running, and the note says what bit's record shows rather than "nothing is".
+ *
+ * - `process_exit` — the harness process that ran the session ended on its own (crashed,
+ *   was killed, exited): the harness answered "no such session" to a message.
+ * - `unresponsive` — bit closed the session itself because the harness would not take a
+ *   message into it in time (a message of bit's or the operator's timed out or was refused).
+ */
+export type GoalSessionDeparture = "process_exit" | "unresponsive";
+
+/** What of a goal bit's record shows running when a session is reopened. */
+export interface GoalRunningState {
+  /** Running worker attempts: id, intent and the worker's name. */
+  readonly attempts: readonly {
+    readonly attemptId: string;
+    readonly intentId: string;
+    readonly worker: string;
+  }[];
+  /** A planner round of the goal still running, by id. */
+  readonly roundId?: string | undefined;
+}
+
+const REOPEN_TAIL = `Your tools have been registered again under a fresh grant: they work, and they are the
+same tools. Your goal, your rules and everything you and the operator have already said
+are above, in this same conversation.`;
+
+/** What each non-restart reopen says first: what actually happened to the session. */
+export const GOAL_REOPEN_TEXT: Record<GoalSessionDeparture, string> = {
+  process_exit: `This conversation has been reconnected. The harness process that ran your session
+ended on its own — it crashed, was killed or exited — while bit's server kept running.
+${REOPEN_TAIL}`,
+  unresponsive: `This conversation has been reconnected. bit closed your earlier session because the
+harness did not take a message into it in time — a message of bit's or the operator's
+timed out or was refused — while bit's server kept running.
+${REOPEN_TAIL}`,
+};
+
+/**
+ * What bit's record shows running for the goal, in bit's words: the goal's work does not
+ * stop with the goal agent's own process, so a reopen that is not a restart says what is
+ * still going rather than claiming nothing is.
+ */
+export const goalRunningText = (state: GoalRunningState): string => {
+  const lines = [
+    ...state.attempts.map(
+      (attempt) =>
+        `- worker attempt ${neutraliseTag(attempt.attemptId)} on intent ${neutraliseTag(attempt.intentId)} (${neutraliseTag(attempt.worker)})`,
+    ),
+    ...(state.roundId === undefined
+      ? []
+      : [`- planner round ${neutraliseTag(state.roundId)}`]),
+  ];
+  return lines.length === 0
+    ? `Your session ending stopped none of the goal's work, and bit's record shows none of it
+running now: no worker attempt and no planner round. Call list_attempts before you tell
+the operator what is happening.`
+    : `Your session ending stopped none of the goal's work. bit's record shows this still
+running now:
+${lines.join("\n")}
+Call list_attempts before you tell the operator what is happening.`;
+};
 
 /** The opening's values for one goal. */
 export const goalOpeningValues = (input: GoalOpeningInput) => ({

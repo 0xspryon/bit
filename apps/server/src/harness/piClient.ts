@@ -2056,6 +2056,15 @@ export const piHarness = (
         );
         if (sent._tag === "Failure") {
           record.deliveredIds.delete(delivery.messageId);
+          // The process died while the message was going in (goal port slice F, P8 review
+          // F1): that is the session gone, as above, not a Pi that refused it — so a
+          // conversation reopens it from its file and says its process ended.
+          if (record.closed || record.rpc?.exited === true) {
+            return yield* notFound(
+              "pi.prompt",
+              `session ${sessionId}'s Pi process exited while the message was being sent; nothing was delivered`,
+            );
+          }
           return yield* Effect.fail(sent.failure);
         }
         return { delivered: true };

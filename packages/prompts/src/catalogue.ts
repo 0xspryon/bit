@@ -54,7 +54,11 @@ import {
   GOAL_OPENING_SPEC,
   GOAL_RESUME,
   GOAL_RESUME_SPEC,
+  GOAL_REOPEN_TEXT,
   goalOpeningValues,
+  goalRunningText,
+  type GoalRunningState,
+  type GoalSessionDeparture,
   type GoalOpeningInput,
 } from "./goalAgent";
 import {
@@ -605,9 +609,19 @@ export const goalResumeMessage = (
    * server that stopped before bit's answer reached it.
    */
   settledByRestart: readonly RestartSettledCriticalAction[] = [],
+  /**
+   * Why the session went when it was **not** a restart, and what bit's record shows running
+   * (goal port slice F, P8 review F1). Absent: a restart, framed by `template`.
+   */
+  reopen?: {
+    readonly departure: GoalSessionDeparture;
+    readonly running: GoalRunningState;
+  },
 ): string => {
   const framing = [
-    render(template, momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"), NO_VALUES),
+    reopen === undefined
+      ? render(template, momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"), NO_VALUES)
+      : `${GOAL_REOPEN_TEXT[reopen.departure]}\n\n${goalRunningText(reopen.running)}`,
     ...(settledByRestart.length === 0
       ? []
       : [

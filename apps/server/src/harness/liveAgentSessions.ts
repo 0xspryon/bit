@@ -709,6 +709,14 @@ export interface LiveAgentSessions<Meta> {
     reason: LiveSessionCloseReason,
   ) => Effect.Effect<void>;
   /**
+   * Why this process last let go of one id's session, or `undefined` when it never held one
+   * — which, for a session a row says existed, means another server process held it: a
+   * restart (goal port slice F, P8 review F1). Kept until the id's next session publishes, so
+   * a reopen can tell the agent what actually happened rather than one story for every
+   * reopen. Memory only, as the sessions are.
+   */
+  readonly departure: (id: string) => LiveSessionCloseReason | undefined;
+  /**
    * Moves one id's session onto another model of its harness, and keeps the registry's copy
    * of the model in step (A6 F4).
    *
@@ -768,6 +776,8 @@ export const makeLiveAgentSessions = <Meta>(
      * interrupting work.
      */
     const live = new Map<string, LiveAgentSession<Meta>>();
+    /** Why each id's last session was let go, until its next one publishes (`departure`). */
+    const departures = new Map<string, LiveSessionCloseReason>();
 
     /**
      * Set when the layer finalizer starts closing every session: this server is stopping.
@@ -836,7 +846,10 @@ export const makeLiveAgentSessions = <Meta>(
       reason: LiveSessionCloseReason,
     ) {
       const current = live.get(entry.id)?.scope === entry.scope;
-      if (current) live.delete(entry.id);
+      if (current) {
+        live.delete(entry.id);
+        departures.set(entry.id, reason);
+      }
       const buildsAtClose = builds.get(entry.id) ?? 0;
       /*
        * V2(chat): the policy gate was told first here, so it refused this opening's tool
@@ -1279,6 +1292,7 @@ export const makeLiveAgentSessions = <Meta>(
                     meta: plan.meta,
                   };
                   live.set(input.id, entry);
+                  departures.delete(input.id);
                   stage = { _tag: "published", entry };
 
                   if (plan.beforePrompt !== undefined)
@@ -1641,5 +1655,6 @@ export const makeLiveAgentSessions = <Meta>(
         const entry = live.get(id);
         return entry === undefined ? Effect.void : closeSession(entry, reason);
       },
+      departure: (id) => departures.get(id),
     } satisfies LiveAgentSessions<Meta>;
   });

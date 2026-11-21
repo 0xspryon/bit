@@ -233,6 +233,12 @@ const fakeHarness = (
      */
     readonly events?: Queue.Queue<HarnessNarration> | undefined;
     readonly steerIds?: string[] | undefined;
+    /**
+     * Goal port slice F (P8 review F1): while `now` is set, a steer into a held session
+     * fails — `not_found` as a driver answers once the session's process has ended,
+     * `refused` as one that timed out or would not take it.
+     */
+    readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
   },
 ): AgentHarness["Service"] =>
   stubHarness({
@@ -296,7 +302,20 @@ const fakeHarness = (
       delivery = { _tag: "open" as const },
       operator,
     ) =>
-      options?.promptFails === true
+      delivery._tag === "steer" && options?.steerFails?.now !== undefined
+        ? Effect.fail(
+            new HarnessTransportError({
+              operation: "session.prompt",
+              status: options.steerFails.now === "not_found" ? 404 : undefined,
+              tag:
+                options.steerFails.now === "not_found"
+                  ? SESSION_NOT_FOUND_TAG
+                  : undefined,
+              detail: `scripted: ${options.steerFails.now}`,
+              cause: undefined,
+            }),
+          )
+        : options?.promptFails === true
         ? Effect.fail(
             new (class {
               readonly _tag = "HarnessTransportError";
@@ -396,6 +415,7 @@ const world = (options?: {
   readonly goalMcp?: string | undefined;
   readonly events?: Queue.Queue<HarnessNarration> | undefined;
   readonly steerIds?: string[] | undefined;
+  readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -910,6 +930,109 @@ describe("a later message in the same process", () => {
 
 /* ── The restart ─────────────────────────────────────────────────────────────── */
 
+describe("a reopen says why the session went (goal port slice F, P8 review F1)", () => {
+  /** Opens a planner round on the world's goal, so bit's record shows one running. */
+  const runningRound = (runtime: ChatRuntime, roundId: string) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.openRound(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              goalId: GOAL,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  /**
+   * One process over a fresh world whose harness resolves the goal's session in the goal's
+   * own directory, as both drivers do for a session whose process ended.
+   */
+  const resumingProcess = (steerFails: { now?: "not_found" | "refused" }) => {
+    const built = world({ steerFails });
+    const ready = built.ready.then(() => built.first.runtime.dispose());
+    const process = built.make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(built.root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    return { ...process, ready };
+  };
+
+  for (const [failure, says, note] of [
+    [
+      "not_found",
+      "The harness process that ran your session\nended on its own",
+      "The harness process that ran this conversation ended on its own",
+    ],
+    [
+      "refused",
+      "bit closed your earlier session because the\nharness did not take a message into it in time",
+      "bit closed this conversation's session because the harness did not take a message into it in time",
+    ],
+  ] as const) {
+    test(`a session let go as ${failure} is resumed with what happened and what bit's record shows running, never the restart's "nothing is running"`, async () => {
+      const steerFails: { now?: "not_found" | "refused" } = {};
+      const first = resumingProcess(steerFails);
+      await first.ready;
+      const before = await sending(first.runtime, "what is happening?");
+      await runningRound(first.runtime, "rnd_live");
+
+      // The session's process dies (or stops answering): the next message is refused and
+      // the session let go, while this server keeps running.
+      steerFails.now = failure;
+      const refused = await first.runtime.runPromise(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello?" }),
+        ).pipe(Effect.result),
+      );
+      expect(refused._tag).toBe("Failure");
+      delete steerFails.now;
+
+      const after = await sending(first.runtime, "are you back?");
+      expect(after.conversation).toBe("resumed");
+      expect(after.harnessSessionId).toBe(before.harnessSessionId);
+      const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+      expect(prompt).toContain(says);
+      expect(prompt).toContain("- planner round rnd_live");
+      expect(prompt).not.toContain("Nothing of this goal's work is still running");
+      expect(prompt).not.toContain("server process that opened this session");
+      expect(operatorTextOf(prompt)).toBe("are you back?");
+      expect(after.note).toContain(note);
+      expect(after.note).not.toContain("no longer running");
+      await first.runtime.dispose();
+    });
+  }
+
+  test("with nothing of the goal running, the reopen says so from bit's record", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    await sending(first.runtime, "what is happening?");
+    steerFails.now = "not_found";
+    await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello?" }),
+      ).pipe(Effect.result),
+    );
+    delete steerFails.now;
+    await sending(first.runtime, "are you back?");
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(prompt).toContain("bit's record shows none of it\nrunning now");
+    await first.runtime.dispose();
+  });
+});
+
 describe("a restart with a goal conversation live", () => {
   test("the next message opens a new session and says the old one is unreachable", async () => {
     const { first, make, ready } = world();
@@ -1000,6 +1123,8 @@ describe("a restart with a goal conversation live", () => {
     expect(prompt).not.toContain("You are the goal agent in bit");
     expect(prompt).toContain("This conversation has been reconnected");
     expect(prompt).toContain("Nothing of this goal's work is still running");
+    // A restart, so not the words for a session this server let go (slice F, P8 F1).
+    expect(prompt).not.toContain("kept running");
     // The operator's words, below the same delimiter an opener uses, so a replay trims
     // this framing exactly as it trims an opening prompt's.
     expect(operatorTextOf(prompt)).toBe("are you still there?");
@@ -2373,10 +2498,37 @@ describe("a message's files (A6 F9)", () => {
  */
 const recordingClaudeSdk = (script?: {
   readonly hang?: ((content: unknown) => boolean) | undefined;
+  /** A message this picks makes the stream fail, as the CLI dying mid-turn does (slice F). */
+  readonly die?: ((content: unknown) => boolean) | undefined;
+  /** `interrupt` never answers, as a CLI that will not acknowledge Stop (slice F). */
+  readonly interruptHangs?: boolean | undefined;
+  /**
+   * The session store answers from what was sent, as the CLI's transcript would: a session
+   * this SDK ran is resumable in the directory it ran in (slice F).
+   */
+  readonly transcripts?: boolean | undefined;
 }) => {
   const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
   const sdk: ClaudeCodeSdk = {
     ...liveClaudeCodeSdk,
+    ...(script?.transcripts === true
+      ? {
+          sessionInfo: async (sessionId: string) => {
+            const ran = sent.find((each) => each.sessionId === sessionId);
+            return ran === undefined
+              ? undefined
+              : ({
+                  sessionId,
+                  cwd: ran.cwd,
+                  firstPrompt: "the operator's first words",
+                  summary: "",
+                  lastModified: Date.now(),
+                } as unknown as Awaited<
+                  ReturnType<ClaudeCodeSdk["sessionInfo"]>
+                >);
+          },
+        }
+      : {}),
     query: ({ prompt, options }) => {
       let wake: (() => void) | undefined;
       const queue: unknown[] = [];
@@ -2394,7 +2546,10 @@ const recordingClaudeSdk = (script?: {
       })();
       const query: HarnessQuery = {
         setMcpServers: async () => ({}),
-        interrupt: async () => undefined,
+        interrupt: async () => {
+          if (script?.interruptHangs === true)
+            await new Promise<void>(() => undefined);
+        },
         stopTask: async () => undefined,
         getContextUsage: async () => ({ maxTokens: 200_000 }),
         setModel: async () => undefined,
@@ -2417,6 +2572,8 @@ const recordingClaudeSdk = (script?: {
               readonly message: { readonly content: unknown };
               readonly uuid?: string;
             };
+            if (script?.die?.(next.message.content) === true)
+              throw new Error("Claude Code process exited with code 137");
             if (script?.hang?.(next.message.content) === true) continue;
             yield {
               type: "assistant",
@@ -3161,6 +3318,264 @@ describe('several goal-agent sessions and a critical answer\'s "told", on the re
         await endpoint.stop(true);
         rmSync(piRoot, { recursive: true, force: true });
       }
+    },
+    60_000,
+  );
+});
+
+/* ── Why a goal session went, on the real drivers (goal port slice F, P8 review F1) ─ */
+
+describe("a goal session's reopen says what happened to it, on the real drivers (goal port slice F, P8 review F1)", () => {
+  const RESTART = "The server process that opened this session is\nno longer running";
+  const EXITED = "The harness process that ran your session\nended on its own";
+  const UNRESPONSIVE =
+    "bit closed your earlier session because the\nharness did not take a message into it in time";
+
+  const trying = (runtime: ChatRuntime, text: string) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: GOAL, text }),
+      ).pipe(Effect.result),
+    );
+
+  /** The text of the last message the CLI was sent, as one string. */
+  const lastSent = (sent: readonly { content: unknown }[]) =>
+    JSON.stringify(sent.at(-1)?.content ?? "");
+
+  const onClaudeCode = async (
+    script: Parameters<typeof recordingClaudeSdk>[0],
+    body: (input: {
+      readonly harness: AgentHarness["Service"];
+      readonly sent: ReturnType<typeof recordingClaudeSdk>["sent"];
+    }) => Promise<void>,
+  ) => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-reopen-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const { sdk, sent } = recordingClaudeSdk({ transcripts: true, ...script });
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "1 second" }),
+          harnessScope,
+        ),
+      );
+      await body({ harness: Context.get(context, AgentHarness), sent });
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  };
+
+  test("on Claude Code, a CLI that died: the reopen says its process ended and the server kept running", async () => {
+    await onClaudeCode(
+      { die: (content) => JSON.stringify(content).includes("die now") },
+      async ({ harness, sent }) => {
+        const { first, ready } = world({ harness });
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        // The CLI dies on this message; the next one finds no session and lets it go.
+        await sending(first.runtime, "die now");
+        expect(
+          await eventually(async () => (await trying(first.runtime, "hello?"))._tag === "Failure"),
+        ).toBe(true);
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        expect(after.harnessSessionId).toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastSent(sent);
+        expect(text).toContain(EXITED.replaceAll("\n", "\\n"));
+        expect(text).not.toContain("Nothing of this goal");
+        expect(after.note).toContain("ended on its own");
+        await first.runtime.dispose();
+      },
+    );
+  }, 30_000);
+
+  test("on Claude Code, a CLI that will not acknowledge Stop: the reopen says bit closed the session", async () => {
+    await onClaudeCode(
+      {
+        interruptHangs: true,
+        hang: (content) => JSON.stringify(content).includes("work long"),
+      },
+      async ({ harness, sent }) => {
+        const { first, ready } = world({ harness });
+        await ready;
+        const one = await sending(first.runtime, "work long");
+        const stopped = await stopping(first.runtime);
+        expect(stopped._tag).toBe("Failure");
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        expect(after.harnessSessionId).toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        expect(lastSent(sent)).toContain(
+          UNRESPONSIVE.replaceAll("\n", "\\n"),
+        );
+        expect(after.note).toContain("did not take a message into it in time");
+        await first.runtime.dispose();
+      },
+    );
+  }, 30_000);
+
+  test("on Claude Code, a restart keeps the restart's words", async () => {
+    await onClaudeCode({}, async ({ harness, sent }) => {
+      const { first, make, ready } = world({ harness });
+      await ready;
+      const one = await sending(first.runtime, "first words");
+      await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+      await first.runtime.dispose();
+      const second = make({ harness });
+      const after = await sending(second.runtime, "are you back?");
+      expect(after.conversation).toBe("resumed");
+      await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+      const text = lastSent(sent);
+      expect(text).toContain(RESTART.replaceAll("\n", "\\n"));
+      expect(text).not.toContain("kept running");
+      await second.runtime.dispose();
+    });
+  }, 30_000);
+
+  const onPi = async (
+    body: (input: {
+      readonly harness: AgentHarness["Service"];
+      readonly model: ReturnType<typeof startFakeModel>;
+      readonly pid: () => number;
+      readonly goalMcp: string;
+    }) => Promise<void>,
+  ) => {
+    const model = startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-reopen-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const records = join(piRoot, "records");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const endpoint = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+    });
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            defaultModel: "fake/fake-1",
+            recordDirectory: records,
+            controlTimeout: "1 second",
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      await body({
+        harness: Context.get(context, AgentHarness),
+        model,
+        goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        pid: () => {
+          const [name] = readdirSync(records).filter((file) =>
+            file.endsWith(".json"),
+          );
+          if (name === undefined) throw new Error("no Pi process recorded");
+          return Number(name.replace(/\.json$/, ""));
+        },
+      });
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      await endpoint.stop(true);
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  };
+
+  /** The newest user message the fake model was sent. */
+  const lastUserText = (model: ReturnType<typeof startFakeModel>) =>
+    model.requests
+      .at(-1)
+      ?.messages.filter((message) => message.role === "user")
+      .at(-1)?.text ?? "";
+
+  const piWorld = (harness: AgentHarness["Service"], goalMcp: string) =>
+    world({ harness, goalMcp });
+
+  test.skipIf(!hasPi)(
+    "on Pi, a process SIGKILLed while the server runs: the reopen says its process ended and what is running",
+    async () => {
+      await onPi(async ({ harness, model, pid, goalMcp }) => {
+        const { first, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        process.kill(pid(), "SIGKILL");
+        expect(
+          await eventually(async () => (await trying(first.runtime, "hello?"))._tag === "Failure", 10_000),
+        ).toBe(true);
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastUserText(model);
+        expect(text).toContain(EXITED);
+        expect(text).toContain("bit's record shows none of it");
+        expect(text).not.toContain("Nothing of this goal");
+        await first.runtime.dispose();
+      });
+    },
+    60_000,
+  );
+
+  test.skipIf(!hasPi)(
+    "on Pi, a process that stops answering: bit closes it, and the reopen says so",
+    async () => {
+      await onPi(async ({ harness, model, pid, goalMcp }) => {
+        const { first, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        const stopped = pid();
+        process.kill(stopped, "SIGSTOP");
+        // Pi takes no command while stopped: the send times out and bit lets it go.
+        const refused = await trying(first.runtime, "hello?");
+        expect(refused._tag).toBe("Failure");
+        try {
+          process.kill(stopped, "SIGCONT");
+        } catch {
+          // Ended by the close already.
+        }
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        expect(lastUserText(model)).toContain(UNRESPONSIVE);
+        await first.runtime.dispose();
+      });
+    },
+    60_000,
+  );
+
+  test.skipIf(!hasPi)(
+    "on Pi, a restart keeps the restart's words",
+    async () => {
+      await onPi(async ({ harness, model, goalMcp }) => {
+        const { first, make, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        await first.runtime.dispose();
+        const second = make({ harness });
+        const after = await sending(second.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastUserText(model);
+        expect(text).toContain(RESTART);
+        expect(text).not.toContain("kept running");
+        await second.runtime.dispose();
+      });
     },
     60_000,
   );

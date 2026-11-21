@@ -141,6 +141,8 @@ import {
   sessionPermissions,
   goalOpeningMessage,
   goalResumeMessage,
+  type GoalRunningState,
+  type GoalSessionDeparture,
 } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
@@ -716,6 +718,36 @@ const make = Effect.fnUntraced(function* () {
   const endpoints = yield* WorkerEndpoints;
 
   /**
+   * What bit's record shows running for one goal: its running worker attempts and a running
+   * planner round (goal port slice F, P8 review F1). A read that fails says nothing is known
+   * rather than refusing the reopen: the note then tells the agent to check, as it always does.
+   */
+  const goalRunningState = (
+    targetId: string,
+    goalId: string,
+  ): Effect.Effect<GoalRunningState> =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) =>
+        Effect.all({
+          attempts: store.attemptsForGoal(goalId),
+          rounds: store.roundsForGoal(goalId),
+        }),
+      ),
+      Effect.scoped,
+      Effect.map(({ attempts, rounds }) => ({
+        attempts: attempts
+          .filter((attempt) => attempt.status === "running")
+          .map((attempt) => ({
+            attemptId: attempt.id,
+            intentId: attempt.intent_id,
+            worker: attempt.definition_id ?? attempt.worker_id,
+          })),
+        roundId: rounds.find((round) => round.status === "running")?.roundId,
+      })),
+      Effect.orElseSucceed((): GoalRunningState => ({ attempts: [] })),
+    );
+
+  /**
    * The goal surface's registry on the shared spine (`harness/liveAgentSessions.ts`).
    *
    * What this file used to hold inline and now does not: the `live` map, the per-goal
@@ -1201,6 +1233,8 @@ const make = Effect.fnUntraced(function* () {
     let resumed: SessionReopen | undefined = undefined;
     /** The critical actions the resume note named, marked told once it reached the session. */
     let namedInResume: readonly string[] = [];
+    /** Why this process let the session go, when it did and the open resumed it. */
+    let reopenedAfter: GoalSessionDeparture | undefined = undefined;
     return yield* sessions.open<
       GoalTurnAccepted,
       GoalConversationRefused,
@@ -1418,6 +1452,27 @@ const make = Effect.fnUntraced(function* () {
                 Effect.orElseSucceed(() => []),
               );
         namedInResume = settledByRestart.map((action) => action.actionId);
+        /*
+         * Why the session went, when this process held it and let it go (goal port slice F,
+         * P8 review F1): its harness process ended, or bit closed it when a message would not
+         * go in. Then bit's server never stopped, and the goal's work may still be running,
+         * so the resume says what bit's record shows instead of the restart's "nothing is".
+         */
+        const departed = sessions.departure(goalSessionId);
+        const departure: GoalSessionDeparture | undefined =
+          departed === "process_gone" || departed === "open_failed"
+            ? "process_exit"
+            : departed === "refused"
+              ? "unresponsive"
+              : undefined;
+        reopenedAfter = departure;
+        const reopenFraming =
+          resume === undefined || departure === undefined
+            ? undefined
+            : {
+                departure,
+                running: yield* goalRunningState(input.targetId, input.goalId),
+              };
         return {
           targetId: input.targetId,
           harness,
@@ -1486,6 +1541,7 @@ const make = Effect.fnUntraced(function* () {
                         undefined,
                         "operator",
                         settledByRestart,
+                        reopenFraming,
                       )
                 }\n\n${input.text}`
               : resume === undefined
@@ -1506,6 +1562,7 @@ const make = Effect.fnUntraced(function* () {
                     input.text,
                     input.fromBit === true ? "bit" : "operator",
                     settledByRestart,
+                    reopenFraming,
                   ),
           meta: {
             providerId: provenance.providerId,
@@ -1555,7 +1612,9 @@ const make = Effect.fnUntraced(function* () {
             conversation: carriedOn ? "resumed" : "opened",
             priorUnavailable,
             note: carriedOn
-              ? `The server process that opened this conversation is no longer running, so the authority behind it was gone — but the conversation itself was not: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
+              ? reopenedAfter === undefined
+                ? `The server process that opened this conversation is no longer running, so the authority behind it was gone — but the conversation itself was not: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
+                : `${reopenedAfter === "process_exit" ? "The harness process that ran this conversation ended on its own" : "bit closed this conversation's session because the harness did not take a message into it in time"} — this server kept running, and so did the goal's work. The conversation itself was not lost: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
               : priorUnavailable
                 ? `This session was on harness session ${chosenRow?.harnessSessionId ?? "an earlier session"}, which this server process no longer holds — a restart ends an authority period, because the agent's credential lives only in memory — and the harness no longer holds its earlier context either: ${resumed?.detail ?? "the harness was not asked"}. The session carries on in a new harness session, and the agent in it has not read anything above.`
                 : read.success.sessions.length === 0
