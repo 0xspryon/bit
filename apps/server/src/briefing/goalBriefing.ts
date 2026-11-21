@@ -382,7 +382,13 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   lines.push(``, ...renderIntents(briefing.intents));
   lines.push(...renderCompleted(briefing));
   lines.push(...renderClosed(briefing.intents));
-  lines.push(``, ...renderOpenQuestions(briefing.openQuestions));
+  // Answered questions fold to one line each (slice 6c §6, goal port D1).
+  lines.push(
+    ``,
+    ...renderOpenQuestions(briefing.openQuestions, {
+      foldAddressedWithEvidence: true,
+    }),
+  );
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
   lines.push(...renderRunningNow(briefing));

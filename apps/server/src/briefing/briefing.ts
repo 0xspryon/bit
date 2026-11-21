@@ -527,6 +527,15 @@ const STATUS_HEADINGS: ReadonlyArray<
  */
 export const renderOpenQuestions = (
   questions: readonly OpenQuestion[],
+  options: {
+    /**
+     * Fold each `addressedWithEvidence` question to one line naming the observations that
+     * addressed it (goal-loop slice 6c §6, goal port D1): the goal briefing does, so the
+     * planner reads the questions still open in full and the answered ones at a glance. The
+     * observations themselves stay in the briefing above, in full.
+     */
+    readonly foldAddressedWithEvidence?: boolean;
+  } = {},
 ): readonly string[] => {
   if (questions.length === 0) {
     return [`## Open questions carried forward`, ``, `- none recorded`];
@@ -553,6 +562,22 @@ export const renderOpenQuestions = (
     const group = questions.filter((question) => question.status === status);
     if (group.length === 0) continue;
     lines.push(``, `### ${heading} (${group.length})`, `${note}`);
+    if (
+      status === "addressedWithEvidence" &&
+      options.foldAddressedWithEvidence === true
+    ) {
+      lines.push(``);
+      for (const question of group)
+        lines.push(
+          `- [${question.address}] addressed with evidence by ${question.addressedBy
+            .map(
+              (addresser) =>
+                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : " \u2014 omitted from this briefing"}`,
+            )
+            .join(", ")}`,
+        );
+      continue;
+    }
     for (const question of group) {
       const raised = question.raisedBy;
       lines.push(

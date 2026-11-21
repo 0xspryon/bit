@@ -81,6 +81,7 @@ import {
   ROUND_BRIEF,
   ROUND_BRIEF_SPEC,
   ROUND_OPENINGS,
+  ROUND_START_REASONS,
   ROUND_OPENING_SPEC,
   renderWhatChanged,
   roundOpeningValues,
@@ -847,7 +848,17 @@ export const roundOpeningSection = (
   input: RoundOpeningInput,
 ): string => {
   const changed = renderWhatChanged(input.whatChanged);
-  if (kind === undefined) return `${changed}\n`;
+  if (kind === undefined) {
+    // Plan next or the goal agent (goal port D1, 6c §6): one line says why, then what
+    // changed; a challenger, which no opening is chosen for, says so too when it is known.
+    const why =
+      input.startedBy === undefined
+        ? undefined
+        : ROUND_START_REASONS[input.startedBy];
+    return why === undefined
+      ? `${changed}\n`
+      : `WHY THIS ROUND STARTED: ${why}.\n\n${changed}\n`;
+  }
   const rendered = render(
     ROUND_OPENINGS[kind],
     ROUND_OPENING_SPEC,

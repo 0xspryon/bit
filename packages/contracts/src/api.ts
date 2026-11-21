@@ -1147,6 +1147,13 @@ export const GoalBriefingView = Schema.Struct({
   goalId: Schema.String,
   /** The exact text a planner round receives. */
   rendered: Schema.String,
+  /**
+   * What changed under the goal since its previous round — intents that reached an outcome,
+   * attempts that ended, observations recorded, each with its id — as the next round's task
+   * carries it after its opening (goal-loop slice 6c §6, goal port D1). Absent from an older
+   * server.
+   */
+  whatChanged: Schema.optionalKey(Schema.String),
   /** Its length in characters. An approximation of cost: see the server's module note. */
   sizeChars: Schema.Int,
   /** The ceiling in force, from `GOAL_BRIEFING_MAX_CHARS`. Over it, this is a refusal. */

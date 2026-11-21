@@ -76,7 +76,9 @@ import {
 } from "../briefing/goalBriefing";
 import {
   PlanSupervisor,
+  openingKindFor,
   roundStopReport,
+  waitingWhyOf,
   type PlanInput,
   type PlanRefused,
 } from "./planSupervisor";
@@ -843,7 +845,9 @@ const stagePromptOf = (
  * What a Plan next round's opening is on a goal's first round (slice 6c): the "what changed"
  * block alone, with nothing in it. Part of bit's framing, so part of the overhead.
  */
+// A Plan next round leads with why it started (goal port D1), then what changed.
 const FIRST_ROUND_OPENING = roundOpeningSection(undefined, {
+  startedBy: "plan_next",
   whatChanged: {
     sinceRound: null,
     intentsCompleted: [],
@@ -854,6 +858,101 @@ const FIRST_ROUND_OPENING = roundOpeningSection(undefined, {
 });
 
 describe("the prompt a round is opened with", () => {
+  test("every round says why it started: a Plan next round's task leads with it, then what changed (goal port D1, 6c §6)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_why");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+    const prompt = await stagePromptOf(runtime, "goal_why");
+    expect(prompt).toContain(
+      "WHY THIS ROUND STARTED: the operator asked for it (Plan next).",
+    );
+    expect(prompt.indexOf("WHY THIS ROUND STARTED")).toBeLessThan(
+      prompt.indexOf("WHAT CHANGED SINCE THE GOAL BEGAN"),
+    );
+  });
+
+  test("a heartbeat round with nothing running but an open intent waiting gets the waiting opening, saying why it waits (goal port D1)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_wait");
+        const stores = yield* TargetStores;
+        yield* withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            const host = {
+              callerScope: operatorScope(TARGET),
+              targetId: TARGET,
+            };
+            yield* store.addIntent(host, {
+              operationId: "op_wait_intent",
+              goalId: "goal_wait",
+              intentId: "int_wait",
+              question: "Can SAVE10 be redeemed twice?",
+              anchorObservationIds: [],
+              addressesDimension: null,
+            });
+            const current = yield* store.goalSettings("goal_wait");
+            yield* store.saveGoalSettings(
+              "goal_wait",
+              { ...current.settings, planAutomatically: false },
+              current.version,
+            );
+          }),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+      }).pipe(Effect.orDie),
+    );
+    const prompt = await stagePromptOf(runtime, "goal_wait");
+    expect(prompt).toContain(
+      "Nothing of this goal is running, but 1 open intent(s) wait to start:\nPlan automatically is off for this goal, so they wait for the operator's Run.",
+    );
+    expect(prompt).not.toContain("Review Running now first");
+    expect(prompt).not.toContain("Nothing is running and nothing is waiting");
+  });
+
+  test("the heartbeat's opening: supervision while work runs, waiting while only open intents wait, the stall when nothing does (goal port D1)", () => {
+    expect(
+      openingKindFor("heartbeat", { claimed: 1, running: 0, waiting: 2 }),
+    ).toBe("supervision");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 1, waiting: 0 }),
+    ).toBe("supervision");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 0, waiting: 1 }),
+    ).toBe("waiting");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 0, waiting: 0 }),
+    ).toBe("stalled");
+    expect(
+      openingKindFor("plan_next", { claimed: 0, running: 0, waiting: 1 }),
+    ).toBeUndefined();
+    expect(
+      waitingWhyOf({ planAutomatically: true, targetBusy: 1, targetMax: 1 }),
+    ).toContain(`the target's "Run at most (whole target)" (1) is reached`);
+    expect(
+      waitingWhyOf({ planAutomatically: true, targetBusy: 0, targetMax: 1 }),
+    ).toBe("they start at the next dispatch check that has room");
+  });
+
   test("carries the goal briefing verbatim, and reports both lengths", async () => {
     const recorder = emptyRecorder();
     const { scriptFor } = scripts({ narration: [], status: undefined });

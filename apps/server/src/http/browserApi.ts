@@ -151,7 +151,11 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { StoredStage } from "../persistence/chainStore";
-import { answerQuestionMessage, renderScopeBlock } from "@bit/prompts";
+import {
+  answerQuestionMessage,
+  renderScopeBlock,
+  renderWhatChanged,
+} from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
@@ -179,7 +183,7 @@ import { GoalConversations } from "../plan/goalConversation";
 import { GoalCriticalActions } from "../plan/criticalActions";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import { isCriticalActionId } from "../plan/criticalQuestion";
-import { PlanSupervisor } from "../plan/planSupervisor";
+import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
 import { LoopSignals, announce } from "../run/steering";
 import { roundNarration } from "../plan/roundNarration";
 import { liveTranscript } from "../run/liveTranscript";
@@ -3514,8 +3518,19 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
+            // What changed since the goal's previous round, as its next round's task
+            // carries it (slice 6c §6, goal port D1): the tab shows the same.
+            const whatChanged = renderWhatChanged(
+              whatChangedOf(
+                yield* store.whatChangedSince(params.goalId),
+                yield* store.roundsForGoal(params.goalId),
+              ),
+            );
             return yield* buildGoalBriefing(params.goalId, maxChars).pipe(
-              Effect.map((prepared) => ({ _tag: "built", prepared }) as const),
+              Effect.map(
+                (prepared) =>
+                  ({ _tag: "built", prepared, whatChanged }) as const,
+              ),
               // Kept as a value so this route can turn it into the contract's refusal.
               // Everything else stays on the error channel for the `orDie` below, which
               // is what the sibling goal routes do with the store's own failures.
@@ -3553,6 +3568,7 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: briefing.targetId,
           goalId: briefing.goalId,
           rendered,
+          whatChanged: built.whatChanged,
           sizeChars: briefing.sizeChars,
           maxChars,
           preparedAtSequence: briefing.preparedAtSequence,

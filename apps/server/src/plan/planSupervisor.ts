@@ -1924,9 +1924,23 @@ const make = Effect.fnUntraced(function* (options?: {
             const rounds = yield* store.roundsForGoal(input.goalId);
             const kind = openingKindFor(trigger.startedBy, work);
             const whatChanged = whatChangedOf(changed, rounds);
+            // Why open intents wait, read only for the "waiting" opening (goal port D1).
+            const waitingWhy =
+              kind === "waiting"
+                ? waitingWhyOf({
+                    planAutomatically: (yield* store.goalSettings(input.goalId))
+                      .settings.planAutomatically,
+                    targetBusy: (yield* store.claimedIntents()).length,
+                    targetMax: (yield* store.targetRunLimit(input.targetId))
+                      .maxConcurrent,
+                  })
+                : undefined;
             const values = {
+              startedBy: trigger.startedBy,
               whatChanged,
               runningCount: work.claimed,
+              waitingCount: work.waiting,
+              waitingWhy,
               completedIntents: trigger.intentIds.map((intentId) => ({
                 intentId,
                 outcome:
@@ -2152,12 +2166,32 @@ export const openingKindFor = (
   work: GoalWorkInFlight,
 ): RoundOpeningKind | undefined =>
   startedBy === "heartbeat"
-    ? isInFlight(work)
+    ? work.claimed > 0 || work.running > 0
       ? "supervision"
-      : "stalled"
+      : // Nothing runs, but open intents wait to start (goal port D1): Plan automatically
+        // is off, or a cap is reached by other work. Still in flight for Not met.
+        isInFlight(work)
+        ? "waiting"
+        : "stalled"
     : startedBy === "intent_completed"
       ? "intents-completed"
       : undefined;
+
+/**
+ * Why a goal's open intents wait while none of its work runs (goal port D1), for the
+ * "waiting" opening: Plan automatically off, or the target's "Run at most (whole target)"
+ * reached by other goals' work, or neither — then the next check with room starts them.
+ */
+export const waitingWhyOf = (input: {
+  readonly planAutomatically: boolean;
+  readonly targetBusy: number;
+  readonly targetMax: number;
+}): string =>
+  !input.planAutomatically
+    ? "Plan automatically is off for this goal, so they wait for the operator's Run"
+    : input.targetBusy >= input.targetMax
+      ? `the target's "Run at most (whole target)" (${String(input.targetMax)}) is reached by other goals' work, so they start when a place comes free`
+      : "they start at the next dispatch check that has room";
 
 const OUTCOME_WORDS: Readonly<Record<string, string>> = {
   completed_positive: "Positive",

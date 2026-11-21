@@ -45,3 +45,45 @@ describe("the heartbeat openings (goal port W1, B1 review nit)", () => {
     ).toContain("2 worker\nattempt(s) of this goal are in flight");
   });
 });
+
+describe("the waiting opening and the why line (goal port D1)", () => {
+  const nothing = {
+    sinceRound: 1,
+    intentsCompleted: [],
+    attemptsEnded: [],
+    observations: [],
+  };
+  test("a heartbeat with nothing running but open intents waiting says how many and why, not supervision or the stall", () => {
+    const opening = roundOpeningSection("waiting", {
+      whatChanged: nothing,
+      runningCount: 0,
+      waitingCount: 2,
+      waitingWhy:
+        "Plan automatically is off for this goal, so they wait for the operator's Run",
+    });
+    expect(opening).toContain(
+      "WHY THIS ROUND STARTED: the goal's heartbeat came due",
+    );
+    expect(opening).toContain(
+      "Nothing of this goal is running, but 2 open intent(s) wait to start:\nPlan automatically is off for this goal, so they wait for the operator's Run.",
+    );
+    expect(opening).not.toContain("Review Running now first");
+    expect(opening).not.toContain("nothing is waiting to run");
+    expect(opening).toContain("WHAT CHANGED SINCE ROUND 1 ENDED");
+  });
+
+  test("a round with no opening of its own leads with why it started when that is known", () => {
+    expect(
+      roundOpeningSection(undefined, {
+        startedBy: "goal_agent",
+        whatChanged: nothing,
+        runningCount: 0,
+      }),
+    ).toMatch(
+      /^WHY THIS ROUND STARTED: the goal agent asked the planner to plan\.\n\nWHAT CHANGED SINCE ROUND 1 ENDED/,
+    );
+    expect(
+      roundOpeningSection(undefined, { whatChanged: nothing, runningCount: 0 }),
+    ).toMatch(/^WHAT CHANGED SINCE ROUND 1 ENDED/);
+  });
+});

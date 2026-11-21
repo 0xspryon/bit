@@ -398,6 +398,48 @@ describe("the Briefing tab's Copy (L2)", () => {
   });
 });
 
+describe("the Briefing tab's what changed (slice 6c §6, goal port D1)", () => {
+  test("shows the server's what-changed block above the briefing, as the next round's task carries it", async () => {
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onGoalBriefing = (_b, targetId, goalId) =>
+      ok(
+        goalBriefingView({
+          targetId,
+          goalId,
+          rendered:
+            "# Briefing\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
+          whatChanged:
+            "WHAT CHANGED SINCE ROUND 1 ENDED\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice",
+        }),
+      );
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "briefing");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    const blocks = [...document.querySelectorAll("pre.rendered")].map((each) =>
+      text(each),
+    );
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toContain("WHAT CHANGED SINCE ROUND 1 ENDED");
+    expect(blocks[0]).toContain("obs_2 (intent int_1) · positive");
+    expect(blocks[1]).toContain(
+      "[obs_1#u0] addressed with evidence by obs_2 (positive)",
+    );
+    expect(text(document.querySelector("#briefing-changed"))).toBe(
+      "What changed",
+    );
+  });
+});
+
 /* ── Fix round 2 ──────────────────────────────────────────────────────────── */
 
 describe("fix round 2 on the Planner tab", () => {

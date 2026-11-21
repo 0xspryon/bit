@@ -498,6 +498,11 @@
           Start a planner round ten minutes after the last one ended, and when
           an intent reaches an outcome; start open intents by themselves.
         </p>
+        <p class="plan-auto-off">
+          Open intents start by themselves only while this is on. With it off
+          they wait for your Run, and an open intent waiting counts as work in
+          flight: rounds are never idle, so "End as not met" never counts.
+        </p>
       </div>
       <div class="control">
         {@render toggle(

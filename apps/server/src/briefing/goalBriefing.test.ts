@@ -319,6 +319,55 @@ describe("buildGoalBriefing", () => {
     );
   });
 
+  test("a dimension addressed with evidence folds to one line naming what addressed it; every other state keeps its full entry (slice 6c §6, goal port D1)", async () => {
+    const outcome = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-1", "Limiter.");
+        const raiser = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "raise",
+            untestedDimensions: [
+              "the per-account limit was never approached",
+              "the IPv6 path was never tried",
+            ],
+          }),
+        );
+        const answered = `${raiser.observationId}#u0`;
+        const follow = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "follow-up",
+            outcome: "negative",
+            untestedDimensions: [],
+            addressesDimensions: [answered],
+          }),
+        );
+        return {
+          answered,
+          open: `${raiser.observationId}#u1`,
+          follow: follow.observationId,
+          prepared: yield* buildGoalBriefing(GOAL),
+        };
+      }),
+    );
+    const rendered = outcome.prepared.rendered;
+    expect(rendered).toContain("### Addressed with evidence (1)");
+    expect(rendered).toContain(
+      `- [${outcome.answered}] addressed with evidence by ${outcome.follow} (negative)`,
+    );
+    // Folded: its dimension text and "raised by" lines are not repeated there.
+    const folded = rendered.slice(
+      rendered.indexOf("### Addressed with evidence"),
+    );
+    expect(folded).not.toContain("the per-account limit was never approached");
+    expect(folded).not.toContain("raised by");
+    // The question still open keeps its full entry.
+    expect(rendered).toContain(
+      `- [${outcome.open}] the IPv6 path was never tried`,
+    );
+  });
+
   test("two intents recording the same sentence stay two questions: the join is on identity, not wording", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {

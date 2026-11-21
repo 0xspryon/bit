@@ -473,8 +473,24 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
   return lines.join("\n");
 };
 
+/**
+ * Why a round started, in the words of the line a round without an opening of its own leads
+ * with (goal port D1): Plan next, or the goal agent. The loop's rounds say it in their opening.
+ */
+export const ROUND_START_REASONS: Readonly<
+  Record<"plan_next" | "goal_agent" | "heartbeat" | "intent_completed", string>
+> = {
+  plan_next: "the operator asked for it (Plan next)",
+  goal_agent: "the goal agent asked the planner to plan",
+  heartbeat: "the goal's heartbeat came due",
+  intent_completed: "an intent of this goal reached an outcome",
+};
+
 /** What a round's opening is built from. */
 export interface RoundOpeningInput {
+  /** What started the round; a round without an opening of its own says it in one line. */
+  readonly startedBy?:
+    "plan_next" | "goal_agent" | "heartbeat" | "intent_completed" | undefined;
   readonly whatChanged: WhatChanged;
   /** Worker attempts of the goal in flight: running, or writing a handoff summary. */
   readonly runningCount: number;
@@ -485,6 +501,13 @@ export interface RoundOpeningInput {
   readonly completedIntents?:
     | readonly { readonly intentId: string; readonly outcome: string }[]
     | undefined;
+  /**
+   * Open intents of the goal Plan automatically would start, none of them running yet (goal
+   * port D1): what the "waiting" opening counts.
+   */
+  readonly waitingCount?: number | undefined;
+  /** Why they wait, in words: what the "waiting" opening says after the count. */
+  readonly waitingWhy?: string | undefined;
 }
 
 const ROUND_OPENING_VARIABLES = [
@@ -508,6 +531,20 @@ const ROUND_OPENING_VARIABLES = [
     description:
       "The intents whose outcome started this round, each with its id and outcome",
     mock: "int-8 (Inconclusive)",
+  },
+  {
+    name: "waiting_count",
+    required: false,
+    description:
+      "How many open intents of the goal wait to start while none of its work runs",
+    mock: "2",
+  },
+  {
+    name: "waiting_why",
+    required: false,
+    description:
+      "Why those intents wait: Plan automatically off, or a cap reached by other work",
+    mock: "Plan automatically is off for this goal, so they wait for the operator's Run",
   },
 ] as const;
 
@@ -536,6 +573,21 @@ that the objective is met or not met.
 {{ V.what_changed }}`),
 ];
 
+/**
+ * Heartbeat, with nothing of the goal running but open intents waiting to start (goal port
+ * D1): Plan automatically is off, or the target's cap is reached by other goals' work. Not
+ * supervision — there is nothing to supervise — and not the stall: work is queued.
+ */
+export const ROUND_OPENING_WAITING = [
+  text(`WHY THIS ROUND STARTED: the goal's heartbeat came due.
+
+Nothing of this goal is running, but {{ V.waiting_count }} open intent(s) wait to start:
+{{ V.waiting_why }}. Do not add the same work again. Plan around it, or conclude that
+the objective is met or not met.
+
+{{ V.what_changed }}`),
+];
+
 /** An intent of the goal reached an outcome. */
 export const ROUND_OPENING_INTENTS_COMPLETED = [
   text(`WHY THIS ROUND STARTED: {{ V.completed_intents }} reached an outcome.
@@ -546,13 +598,15 @@ Plan from what changed.
 ];
 
 /** Which opening a round the loop started gets (6c decision 5). */
-export type RoundOpeningKind = "supervision" | "stalled" | "intents-completed";
+export type RoundOpeningKind =
+  "supervision" | "waiting" | "stalled" | "intents-completed";
 
 /** The three openings, by kind: bit's text, not editable (goal port slice F). */
 export const ROUND_OPENINGS: Readonly<
   Record<RoundOpeningKind, PromptTemplate>
 > = {
   supervision: ROUND_OPENING_SUPERVISION,
+  waiting: ROUND_OPENING_WAITING,
   stalled: ROUND_OPENING_STALLED,
   "intents-completed": ROUND_OPENING_INTENTS_COMPLETED,
 };
@@ -572,6 +626,9 @@ export const roundOpeningValues = (input: RoundOpeningInput) => ({
   variables: {
     what_changed: renderWhatChanged(input.whatChanged),
     running_count: String(input.runningCount),
+    waiting_count: String(input.waitingCount ?? 0),
+    waiting_why:
+      input.waitingWhy ?? "they start at the next dispatch check that has room",
     completed_intents: completedWords(
       input.completedIntents === undefined ||
         input.completedIntents.length === 0

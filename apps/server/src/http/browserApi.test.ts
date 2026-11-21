@@ -4629,6 +4629,23 @@ describe("a goal's planner briefing", () => {
     expect(response.body["sizeChars"]).toBe(rendered.length);
   });
 
+  test("the briefing carries what changed since the goal's previous round, as its next round's task does (slice 6c §6, goal port D1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    await seedObservations(targetId, goalId, "int_c", 1);
+
+    const response = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),
+    );
+    expect(response.status).toBe(200);
+    const changed = String(response.body["whatChanged"]);
+    expect(changed).toContain(
+      "WHAT CHANGED SINCE THE GOAL BEGAN (THIS IS ITS FIRST ROUND)",
+    );
+    expect(changed).toContain("Observations recorded (1)");
+    expect(changed).toMatch(/- obs_\S+ \(intent int_c\) · positive/);
+  });
+
   test("the text carries every observation of every intent, and says nothing was omitted", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);

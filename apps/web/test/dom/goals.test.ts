@@ -874,6 +874,22 @@ describe("a goal's Settings tab (H6)", () => {
     }
   });
 
+  test("Plan automatically says dispatch runs only while it is on, and that with it off a waiting intent keeps Not met from counting (goal port D1)", async () => {
+    await open([COUPON], { goal: "goal_coupon", tab: "settings" });
+    const field = [...document.querySelectorAll(".field")].find((each) =>
+      (each.querySelector("h3")?.textContent ?? "").includes(
+        "Plan automatically",
+      ),
+    );
+    const words = text(field ?? document).replace(/\s+/g, " ");
+    expect(words).toContain(
+      "Open intents start by themselves only while this is on.",
+    );
+    expect(words).toContain(
+      'an open intent waiting counts as work in flight: rounds are never idle, so "End as not met" never counts.',
+    );
+  });
+
   test("beside the goal's Run at most, the target's: said, and set in Target settings (goal port W1)", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",

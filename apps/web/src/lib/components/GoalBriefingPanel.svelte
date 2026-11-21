@@ -142,6 +142,18 @@
         : "The briefing has not been read yet."}
     </p>
   {:else}
+    {#if briefing.whatChanged !== undefined}
+      <!-- What changed since the previous round, as the next round's task carries it after
+           its opening (slice 6c §6, goal port D1): the server's text, byte for byte. -->
+      <h3 class="sub" id="briefing-changed">What changed</h3>
+      <p class="hint">
+        The next round's task carries this after its opening, which says why the
+        round started.
+      </p>
+      <pre
+        class="rendered changed"
+        aria-labelledby="briefing-changed">{briefing.whatChanged}</pre>
+    {/if}
     <p class="counts">
       {number.format(briefing.observationCount)} observation{briefing.observationCount ===
       1
@@ -242,6 +254,16 @@
     inner box is scrollable with the pointer and, in browsers that implement it, with
     caret browsing, but it is not in the tab order.
   */
+  .sub {
+    margin: 4px 0 0;
+    font: 600 11px/var(--lh-compact) var(--font-sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  .rendered.changed {
+    max-height: 30dvh;
+  }
   .rendered {
     max-height: 60dvh;
     overflow: auto;
