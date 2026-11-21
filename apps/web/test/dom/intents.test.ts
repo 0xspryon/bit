@@ -5,7 +5,11 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { HarnessInstanceView, IntentView } from "@bit/contracts";
+import {
+  RunRefused,
+  type HarnessInstanceView,
+  type IntentView,
+} from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
@@ -17,6 +21,7 @@ import {
   goalView,
   intentView,
   ok,
+  refused,
   runStarted,
 } from "../fakeServer";
 import { click, mountInto, press, settle, type Mounted } from "./dom";
@@ -570,6 +575,44 @@ describe("fix round 1", () => {
       "att-new",
     );
     expect(document.activeElement).not.toBe(document.body);
+  });
+
+  test("while another run of the target goes, an aimed intent still gets the run form; the server's cap answers by name (goal port W1)", async () => {
+    const { app, fake } = await openIntents([
+      intentView({ intentId: "i-run", status: "open" }),
+    ]);
+    // Another goal's attempt is running on this target.
+    app.runs = [
+      {
+        attemptId: "att-other",
+        targetId: "acme-corp",
+        intentId: "i-other",
+        harnessSessionId: "ses_other",
+        startedAt: AT,
+      },
+    ];
+    const detail =
+      "target 'acme-corp' runs at most 1 attempt at once across its goals, and 1 is running: attempt att-other (intent i-other, goal goal_2). Wait for one to end or stop it, or raise \"Run at most (whole target)\" in Target settings; nothing was started.";
+    fake.onStartRun = () =>
+      refused(new RunRefused({ reason: "target_at_capacity", detail }));
+    app.chooseRun("i-run");
+    await settle();
+    const start = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start run"]',
+    );
+    // The form, not the other run's status strip (this fixture picks no ready harness, so
+    // the button itself waits on the picker; the run is sent as the L5 test sends it).
+    expect(start).not.toBeNull();
+    expect(
+      text(document.querySelector('[aria-label="Run an intent"]')),
+    ).toContain("Run this intent");
+    await app.startRun();
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(fake.calls.some((call) => call.method === "startRun")).toBe(true);
+    expect(app.runDetail).toBe(detail);
+    expect(
+      text(document.querySelector('[aria-label="Run an intent"]')),
+    ).toContain("att-other (intent i-other, goal goal_2)");
   });
 
   test("the Resume dialog marks the stopped worker 'again' when it was the last, and defaults to it", async () => {
