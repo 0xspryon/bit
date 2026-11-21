@@ -230,8 +230,12 @@ describe("each bad field is named", () => {
         ],
       }),
     ).toContain(
-      "instances[1].driver: 'opencode' is not a driver this build has (it has claude-code, pi)",
+      "instances[1].driver: 'opencode' is not a driver this build has (it has claude-code, pi). OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead.",
     );
+    // Only OpenCode is said to be removed: a typo is just not a driver.
+    expect(
+      refusal({ instances: [{ id: "x", driver: "claude-cod" }] }),
+    ).not.toContain("removed");
   });
 });
 

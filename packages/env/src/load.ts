@@ -269,9 +269,13 @@ const expectedFor = (
   const type = entry.type;
   if (type.kind !== "enumList" || raw === undefined) return expectedOf(type);
   const unknown = splitList(raw).filter((item) => !type.choices.includes(item));
+  const retired = unknown.flatMap((item) => {
+    const sentence = type.retired?.[item];
+    return sentence === undefined ? [] : [sentence];
+  });
   return unknown.length === 0
     ? expectedOf(type)
-    : `${expectedOf(type)} (${unknown.map((item) => `'${item}'`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not)`;
+    : `${expectedOf(type)} (${unknown.map((item) => `'${item}'`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not)${retired.length === 0 ? "" : `. ${retired.join(". ")}`}`;
 };
 
 const nonEmpty = (value: string | undefined): string | undefined =>

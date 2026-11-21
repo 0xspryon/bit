@@ -248,6 +248,14 @@ describe("a malformed variable stops startup", () => {
     expect(refusal({ HARNESS: "opencode" }).message).toContain(
       "HARNESS='opencode': expected a comma-separated list of claude-code, 0 ('opencode' is not).",
     );
+    // …and told it was removed and what to configure instead (goal port W1, C1 review nit).
+    expect(refusal({ HARNESS: "opencode,claude-code" }).message).toContain(
+      "('opencode' is not). OpenCode was removed from bit: name claude-code here, or configure Pi through HARNESS_INSTANCES; what ran on OpenCode stays readable. Fix the value",
+    );
+    // A typo is not called removed.
+    expect(refusal({ HARNESS: "claude-cod" }).message).not.toContain(
+      "removed",
+    );
   });
 
   test("every malformed variable is reported at once", () => {

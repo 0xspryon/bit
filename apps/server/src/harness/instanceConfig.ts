@@ -228,6 +228,13 @@ const liveFolderCheck: FolderCheck = (path) => {
   }
 };
 
+/**
+ * Said after an instance file's `opencode` entry is refused (goal port W1, C1 review nit):
+ * OpenCode was removed from bit, so the operator is told what to configure instead.
+ */
+export const OPENCODE_REMOVED =
+  ". OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable";
+
 const DRIVER_NAMES: ReadonlyMap<string, string> = new Map([
   [CLAUDE_CODE_DRIVER, "Claude Code"],
   [PI_DRIVER, "Pi"],
@@ -403,7 +410,9 @@ export const decodeInstanceConfig = (
           typeof driver === "string"
             ? `'${driver}' is not a driver this build has`
             : "missing"
-        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})`,
+        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})${
+          driver === "opencode" ? OPENCODE_REMOVED : ""
+        }`,
       );
     }
   }

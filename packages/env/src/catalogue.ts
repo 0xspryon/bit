@@ -44,7 +44,15 @@ export type EnvType =
   | { readonly kind: "port" }
   | { readonly kind: "positiveInteger" }
   | { readonly kind: "flag" }
-  | { readonly kind: "enumList"; readonly choices: readonly string[] }
+  | {
+      readonly kind: "enumList";
+      readonly choices: readonly string[];
+      /**
+       * Entries an earlier build accepted and this one does not, each with the sentence that
+       * says what to use instead (goal port W1, C1 review nit). Still refused.
+       */
+      readonly retired?: Readonly<Record<string, string>> | undefined;
+    }
   | { readonly kind: "continuation" };
 
 /**
@@ -235,7 +243,14 @@ const PORT = entry<number, true>({
  */
 const HARNESS = entry<readonly HarnessChoice[], false>({
   name: "HARNESS",
-  type: { kind: "enumList", choices: HARNESS_CHOICES },
+  type: {
+    kind: "enumList",
+    choices: HARNESS_CHOICES,
+    retired: {
+      opencode:
+        "OpenCode was removed from bit: name claude-code here, or configure Pi through HARNESS_INSTANCES; what ran on OpenCode stays readable",
+    },
+  },
   default: undefined,
   description:
     "Harnesses to drive, comma-separated in preference order (claude-code; 0 for none). Unset: all.",
