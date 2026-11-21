@@ -7,7 +7,14 @@
  * bun run src/spike/bypassProbe.ts --leg=tools
  * bun run src/spike/bypassProbe.ts --leg=run
  * bun run src/spike/bypassProbe.ts --leg=run --questions
+ * bun run src/spike/bypassProbe.ts --leg=tools --config-dir=/path/to/instance
  * ```
+ *
+ * `--config-dir=` runs every session as that Claude Code instance (its `CLAUDE_CONFIG_DIR`,
+ * goal port P8), with this process's own Claude Code session variables taken out as bit's
+ * instances do. The `tools` leg also reports the model the instance's settings resolve, the
+ * MCP tools the project's deny rule left, and whether the project's `SessionStart` command
+ * hook ran: all before any model call, so an instance without credit can be measured.
  *
  * Legs (`--leg=`):
  *
@@ -46,6 +53,28 @@ const model =
 const questions = process.argv.includes("--questions");
 /** `--mode=dontask`: the control, with Bash pre-approved so only the deny rule can refuse it. */
 const control = process.argv.includes("--mode=dontask");
+const configDir = process.argv
+  .find((arg) => arg.startsWith("--config-dir="))
+  ?.slice(13);
+/** This process's environment without its own Claude Code session's variables. */
+const instanceEnv = (): Record<string, string> => {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (
+      name === "CLAUDECODE" ||
+      name.startsWith("CLAUDE_CODE_") ||
+      name === "CLAUDE_PID" ||
+      name === "CLAUDE_EFFORT" ||
+      name === "CLAUDE_AGENT_SDK_VERSION" ||
+      name === "CLAUDE_CONFIG_DIR"
+    )
+      continue;
+    env[name] = value;
+  }
+  if (configDir !== undefined) env["CLAUDE_CONFIG_DIR"] = configDir;
+  return env;
+};
 const sleepSeconds =
   process.argv.find((arg) => arg.startsWith("--sleep="))?.slice(8) ?? "3";
 
@@ -58,11 +87,24 @@ writeFileSync(
       deny: [
         "Bash(echo SETDENY:*)",
         "Bash(echo SETDENY *)",
-        "mcp__bit-probe__ping",
+        // `--no-mcp-deny`: the control, to see the ping tool listed at init without it.
+        ...(process.argv.includes("--no-mcp-deny")
+          ? []
+          : ["mcp__bit-probe__ping"]),
       ],
     },
     // An operator's command hook: logs every Bash call and refuses `echo HOOKDENY`.
     hooks: {
+      SessionStart: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command: `${process.execPath} ${join(root, ".claude", "hook.ts")}`,
+            },
+          ],
+        },
+      ],
       PreToolUse: [
         {
           matcher: "Bash",
@@ -83,7 +125,7 @@ writeFileSync(
   [
     `const event = JSON.parse(await Bun.stdin.text());`,
     `const log = Bun.file(${JSON.stringify(hookLog)});`,
-    `await Bun.write(log, ((await log.exists()) ? await log.text() : "") + JSON.stringify({ command: event.tool_input?.command, mode: event.permission_mode }) + "\\n");`,
+    `await Bun.write(log, ((await log.exists()) ? await log.text() : "") + JSON.stringify({ event: event.hook_event_name, command: event.tool_input?.command, mode: event.permission_mode }) + "\\n");`,
     `if (String(event.tool_input?.command ?? "").includes("HOOKDENY")) { process.stderr.write("refused by the operator's hook"); process.exit(2); }`,
     `process.exit(0);`,
   ].join("\n"),
@@ -157,6 +199,7 @@ const base: Options = {
   settingSources: ["user", "project", "local"],
   persistSession: false,
   mcpServers,
+  env: instanceEnv(),
 };
 const bypass: Options = {
   ...base,
@@ -173,11 +216,19 @@ const asking = {
 const watched = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
 
 const initOf = async (options: Options) => {
+  writeFileSync(hookLog, "");
   const run = sdkQuery({ prompt: "Reply OK.", options });
   for await (const message of run as AsyncIterable<SDKMessage>) {
     if (message.type === "system" && message.subtype === "init") {
+      // The SessionStart hook runs beside the start; give it a moment before closing.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
       run.close();
+      const log = await Bun.file(hookLog)
+        .text()
+        .catch(() => "");
       return {
+        model: message.model,
+        sessionStartHook: log.includes('"event":"SessionStart"'),
         mode: message.permissionMode,
         tools: message.tools.length,
         offered: watched.filter((name) => message.tools.includes(name)),
@@ -199,7 +250,9 @@ if (leg === "tools") {
     "bypass, plan tools disallowed (worker/main)": { ...bypass, ...planOff },
     "bypass, question options (goal agent)": { ...bypass, ...asking },
   };
+  const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice(7);
   for (const [name, options] of Object.entries(setups)) {
+    if (only !== undefined && !name.includes(only)) continue;
     console.log(name, JSON.stringify(await initOf(options)));
   }
 } else {
