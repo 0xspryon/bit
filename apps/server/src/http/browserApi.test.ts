@@ -56,6 +56,7 @@ import {
   Exit,
   Layer,
   ManagedRuntime,
+  PubSub,
   Redacted,
 } from "effect";
 
@@ -99,7 +100,11 @@ import {
   type RunInput,
 } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
-import { AttemptStopRefused } from "../run/steering";
+import {
+  AttemptStopRefused,
+  LoopSignals,
+  type LoopSignal,
+} from "../run/steering";
 
 const scratch = mkdtempSync(join(tmpdir(), "bit-browser-api-"));
 /** `realpath` because the OS temporary directory is itself a link on some systems. */
@@ -419,7 +424,7 @@ const importerHoldingOne = Layer.effect(
  * Which also means a test can get the same reference out of the runtime and publish into it.
  */
 const endpoint = Layer.unwrap(
-  Effect.map(Effect.context<RunNarrations>(), (shared) =>
+  Effect.map(Effect.context<RunNarrations | LoopSignals>(), (shared) =>
     ControlPlaneEndpoint.layer({
       extraRoutes: browserApiRoutes({
         workspaceRoot,
@@ -505,6 +510,8 @@ const testLayer = Layer.mergeAll(
   McpCallCounter.layer,
 ).pipe(
   Layer.provideMerge(RunNarrations.layer),
+  // The goal loop's hub (goal port B1): a test subscribes to what the routes announce.
+  Layer.provideMerge(LoopSignals.layer),
   Layer.provideMerge(McpCredentials.layer),
   Layer.provideMerge(McpCallCounter.layer),
   // The MCP route on this listener dispatches by credential, so it takes a resolver. The
@@ -4270,6 +4277,30 @@ describe("a goal's intents", () => {
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("task");
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("question");
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("goal");
+  });
+
+  test("an intent the operator adds open tells the goal loop at once (goal port B1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const heard = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* LoopSignals;
+          const subscription = yield* PubSub.subscribe(signals.published);
+          const created = yield* Effect.promise(async () =>
+            read(await addIntent(targetId, goalId, draft())),
+          );
+          const all = yield* PubSub.takeAll(subscription);
+          return { created, all: [...all] as LoopSignal[] };
+        }),
+      ),
+    );
+    expect(heard.all).toContainEqual({
+      _tag: "intentOpened",
+      targetId,
+      goalId,
+      intentId: String(heard.created.body["intentId"]),
+    });
   });
 
   test("the old one-instruction run is no longer accepted", async () => {

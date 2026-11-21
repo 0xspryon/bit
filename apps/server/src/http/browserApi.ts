@@ -3570,6 +3570,15 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
+        // An intent the operator added open is a dispatch check (goal port B1): the loop
+        // may start it now rather than at the next heartbeat.
+        if (created.status === "open")
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: row.targetId,
+            goalId: created.goalId,
+            intentId: created.intentId,
+          });
         return created;
       }),
 
