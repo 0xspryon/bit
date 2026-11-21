@@ -170,7 +170,13 @@ import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
-import { AttemptSettlements, WorkerSteering } from "./run/steering";
+import {
+  AttemptSettlements,
+  LoopSignals,
+  WorkerSteering,
+  WorkerStopping,
+} from "./run/steering";
+import { GoalLoop } from "./plan/goalLoop";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -812,6 +818,8 @@ const withoutHarness = Layer.mergeAll(
   RunNarrations.layer,
   // No session runs, so no task is held (goal port slice F).
   SessionTasks.none,
+  // Nothing runs, so nothing publishes; present so the goal loop's shape is the same.
+  LoopSignals.layer,
 );
 
 /**
@@ -927,6 +935,9 @@ const agent =
         // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
         // the critical actions withdraw what waited on it. One hub, so both see it.
         Layer.provideMerge(AttemptSettlements.layer),
+        // The goal loop's signals (slice 6c): both supervisors, the planner's tools and the
+        // browser API publish into this one hub, and the goal loop reads it.
+        Layer.provideMerge(LoopSignals.layer),
         // Every live session's task and write gate (goal port slice F): the supervisors and
         // the goal conversations register into it, `bit_read_task` and the gated tools read
         // it. One instance, handed to the listener below as a value.
@@ -1018,6 +1029,9 @@ const endpoint = Layer.unwrap(
       | ScopeImportProgress
       // Every live session's task and write gate (goal port slice F).
       | SessionTasks
+      // The goal loop's one signal hub (slice 6c): the browser API's approvals, reopens,
+      // settings saves and pauses publish into the hub the loop reads.
+      | LoopSignals
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
@@ -1086,6 +1100,12 @@ const endpoint = Layer.unwrap(
           Layer.succeed(WorkerSteering, {
             steer: Context.get(shared, RunSupervisor).steer,
           }),
+          // `stop_attempt` (slice 6c) through the same supervisor, and the loop's signals
+          // `add_intent` announces an intent promoted open on.
+          Layer.succeed(WorkerStopping, {
+            stop: Context.get(shared, RunSupervisor).plannerStop,
+          }),
+          Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
           Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
         ),
         /**
@@ -1543,6 +1563,10 @@ const program = Effect.gen(function* () {
   // The chain survives a restart (goal-loop slice 5a): every intent whose chain waits on a
   // settled attempt is driven on from its stored position.
   yield* resumeWorkerChains;
+  // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
+  // goal, only now the sweep is done and the chains are driven on — nothing it starts can
+  // race them, and nothing starts twice.
+  yield* (yield* GoalLoop).begin;
   console.log(`bit control plane: ${control.healthUrl}`);
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(
@@ -1681,10 +1705,24 @@ const booted = await Effect.runPromiseExit(
                * needs: it reads the opener *and* the supervisor out of this context and
                * hands both across the listener's own memo-map boundary as values.
                */
-              RoundOpener.layer({
-                briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+              /*
+               * The goal loop (slice 6c) on top of the opener: it opens its rounds through
+               * the same `RoundOpener` as Plan next and the goal agent, and starts its
+               * workers through the same `RunSupervisor` as Run this intent.
+               */
+              GoalLoop.layer({
+                heartbeatMs: SETTINGS.roundHeartbeatMs,
+                workspaceRoot: WORKSPACE_ROOT,
               }).pipe(
-                Layer.provideMerge(Layer.mergeAll(agent, targetStores, fleet)),
+                Layer.provideMerge(
+                  RoundOpener.layer({
+                    briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+                  }).pipe(
+                    Layer.provideMerge(
+                      Layer.mergeAll(agent, targetStores, fleet),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),

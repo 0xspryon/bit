@@ -590,6 +590,12 @@ interface Supervised extends RunningAttempt {
    * that lands just after a turn ends, when the step runs to its end, must still pause it.
    */
   stopRequested: boolean;
+  /**
+   * A planner round's `stop_attempt` took this attempt (slice 6c, goal port B1): set under
+   * {@link lock} before its message is delivered, so a second stop is refused and the
+   * chain — which reads {@link stopRequested}, the operator's — moves on rather than pauses.
+   */
+  plannerStopping: boolean;
 }
 
 /**
@@ -2314,6 +2320,7 @@ const make = Effect.fnUntraced(function* (options?: {
           steered: false,
           handoffStopped: false,
           stopRequested: false,
+          plannerStopping: false,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -4037,10 +4044,12 @@ const make = Effect.fnUntraced(function* (options?: {
     const recorded = yield* held.lock.withPermit(
       Effect.scoped(
         Effect.gen(function* () {
-          if (held.ending || held.stopRequested) {
+          if (held.ending || held.stopRequested || held.plannerStopping) {
             return yield* new AttemptStopRefused({
-              reason: "not_running",
-              detail: `attempt ${input.attemptId} is finishing or already being stopped, so the planner's stop could not reach it; nothing was sent or recorded`,
+              reason: held.plannerStopping ? "already_stopped" : "not_running",
+              detail: held.plannerStopping
+                ? `attempt ${input.attemptId} is already being stopped by the planner; nothing more was sent`
+                : `attempt ${input.attemptId} is finishing or already being stopped, so the planner's stop could not reach it; nothing was sent or recorded`,
             });
           }
           const store = yield* stores.open(input.targetId).pipe(
@@ -4069,8 +4078,11 @@ const make = Effect.fnUntraced(function* (options?: {
               detail: `attempt ${input.attemptId} was already stopped${row.stopped_by === "planner" ? " by the planner" : " by the operator"}; nothing more was sent`,
             });
           }
-          // 1. The message first, if the harness still takes it: preemptive, so it lands at
-          //    the worker's next step boundary, right before the stop ends its session.
+          // Taken: a second stop is refused from here, and a failed record gives it back.
+          held.plannerStopping = true;
+          // 1. The message first, if the harness still takes it: preemptive, as a steer is
+          //    sent (Pi: `steer`; Claude Code: "Send now"), so it lands at the worker's next
+          //    step boundary, right before the stop ends its session.
           const delivered = yield* Effect.result(
             held.harness
               .prompt(
@@ -4123,6 +4135,11 @@ const make = Effect.fnUntraced(function* (options?: {
                       reason: "not_recorded",
                       detail: `the stop could not be recorded: ${failure.message}; nothing was stopped`,
                     }),
+              ),
+              Effect.tapError(() =>
+                Effect.sync(() => {
+                  held.plannerStopping = false;
+                }),
               ),
             );
           return { at, delivered: delivered._tag === "Success" };

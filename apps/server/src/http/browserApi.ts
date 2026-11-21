@@ -2920,6 +2920,12 @@ const fleetHandlers = HttpApiBuilder.group(
             new Error(`goal ${goalId} was written and could not be read back`),
           );
         }
+        // A new goal arms its loop's heartbeat (slice 6c), when it plans by itself.
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: created.goalId,
+        });
         return goalView(created);
       }),
 

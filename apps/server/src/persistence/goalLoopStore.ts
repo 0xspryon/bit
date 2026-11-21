@@ -93,8 +93,7 @@ export interface StoredPlannerStop {
 export interface StoredWhatChanged {
   /** The previous round, or `undefined` for a goal's first round. */
   readonly since:
-    | { readonly roundId: string; readonly endedAt: number | null }
-    | undefined;
+    { readonly roundId: string; readonly endedAt: number | null } | undefined;
   readonly intentsCompleted: readonly {
     readonly intentId: string;
     readonly status: string;
@@ -390,7 +389,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             ? undefined
             : {
                 roundId: since.id,
-                endedAt: since.ended_at === null ? null : Number(since.ended_at),
+                endedAt:
+                  since.ended_at === null ? null : Number(since.ended_at),
               },
         intentsCompleted: intents.map((row) => ({
           intentId: row.id,
@@ -418,7 +418,90 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /**
+   * Records why the loop could not start something by itself (goal port B1): a round the
+   * goal's main agent could not run (`goal.loop.round_refused`, on the goal) or an intent's
+   * automatic start (`intent.dispatch.refused`, on the intent), each with bit's sentence —
+   * which names a down or removed instance. The loop retries on its next check; the caller
+   * records a refusal only when its sentence changed, so a retry that meets the same
+   * refusal adds nothing.
+   */
+  const recordLoopRefusal = Effect.fn("ObservationStore.recordLoopRefusal")(
+    function* (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly intentId?: string | undefined;
+      readonly trigger?: string | undefined;
+      readonly reason: string;
+      readonly detail: string;
+    }) {
+      const at = yield* Clock.currentTimeMillis;
+      yield* sql
+        .withTransaction(
+          deps.appendEvent({
+            kind:
+              input.intentId === undefined
+                ? "goal.loop.round_refused"
+                : "intent.dispatch.refused",
+            targetId: input.targetId,
+            callerScope: null,
+            intentId: input.intentId ?? null,
+            attemptId: null,
+            operation:
+              input.intentId === undefined ? "loop_round" : "loop_dispatch",
+            operationId: null,
+            subjectId: input.intentId ?? input.goalId,
+            payload: {
+              goalId: input.goalId,
+              ...(input.trigger === undefined
+                ? {}
+                : { trigger: input.trigger }),
+              reason: input.reason,
+              detail: input.detail,
+            },
+            recordedAt: at,
+          }),
+        )
+        .pipe(Effect.mapError(dbFailure("transaction")));
+      return at;
+    },
+  );
+
+  /**
+   * The goal's last refused automatic round, if none of its rounds started since (goal port
+   * B1): what the round list says in place of a round that could not start.
+   */
+  const pendingLoopRoundRefusal = Effect.fn(
+    "ObservationStore.pendingLoopRoundRefusal",
+  )(function* (goalId: string) {
+    const rows = yield* query(
+      sql<{ payload: string; recorded_at: number }>`SELECT payload, recorded_at
+        FROM events
+        WHERE kind = 'goal.loop.round_refused' AND subject_id = ${goalId}
+          AND recorded_at >= COALESCE((SELECT MAX(started_at) FROM planner_rounds
+            WHERE goal_id = ${goalId}), 0)
+        ORDER BY sequence DESC LIMIT 1`,
+    );
+    const row = rows[0];
+    if (row === undefined) return undefined;
+    let detail = "";
+    let trigger: string | undefined;
+    try {
+      const parsed = JSON.parse(row.payload) as {
+        detail?: unknown;
+        trigger?: unknown;
+      };
+      if (typeof parsed.detail === "string") detail = parsed.detail;
+      if (typeof parsed.trigger === "string") trigger = parsed.trigger;
+    } catch {
+      // A payload that does not parse says nothing more than that it was refused.
+    }
+    return { at: Number(row.recorded_at), detail, trigger };
+  });
+
   return {
+    recordLoopRefusal,
+    pendingLoopRoundRefusal,
     dispatchableIntents,
     workInFlight,
     runningGoals,
