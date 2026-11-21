@@ -48,7 +48,13 @@ import {
   workerBriefText,
 } from "@bit/prompts";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -2534,6 +2540,56 @@ describe("one supervisor, two harnesses", () => {
     expect(readAfterShutdown(root, targetId).attempts[0]?.status).toBe(
       "succeeded",
     );
+  });
+
+  test("a target without a folder of its own runs its attempt in the server's workspace root: no attempts/ folder is made and none is recorded (goal port D1, W1 review T1)", async () => {
+    // Only a legacy registry row can have no workspace now (a target draft requires one).
+    // Two such targets may run in the root at once: authority is per session (a Claude Code
+    // session's own MCP server and bearer, a Pi process's own extension), not per folder.
+    const targetId = "target-rootless";
+    const recorder = emptyRecorder();
+    const { scriptFor, release, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = listenerWorld(
+      targetId,
+      scriptFor,
+      recorder,
+      { newSessionId: newClaudeCodeSessionId },
+    );
+    await ready;
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "probe the limiter").pipe(Effect.orDie),
+      );
+      const started = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start({ ...input, targetFolder: false }),
+        ).pipe(Effect.orDie),
+      );
+      // The session runs in the root itself.
+      expect(recorder.directories).toEqual([input.workspace]);
+      expect(existsSync(join(input.workspace, "attempts"))).toBe(false);
+      const row = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.loadAttempt(started.attemptId, targetId),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      expect(row?.folder).toBeNull();
+      await runtime.runPromise(release(started.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, started.attemptId),
+        ),
+      );
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
   });
 
   test("a second concurrent run past the target's Run at most is refused by name, not queued; under it each runs in its own folder (goal port W1)", async () => {

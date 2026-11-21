@@ -205,6 +205,9 @@ export class WorkerStopping extends Context.Service<
  * - `intentCompleted` — an intent reached an outcome: a round trigger.
  * - `runEnded` — a run that started has ended and its chain step let it go (its chain
  *   moved on, paused or ended): a dispatch check of every goal of its target (goal port W1).
+ * - `placeFreed` — a start that never ran gave its place under the target's cap back (a stop
+ *   during its start, or an operator's start that failed): a dispatch check of every goal of
+ *   its target (goal port D1, W1 review L1).
  * - `intentOpened` — an intent became open (promotion, approval, reopen): a dispatch check.
  * - `goalChanged` — a goal's settings or status changed: re-arm and check.
  */
@@ -223,7 +226,7 @@ export type LoopSignal =
       readonly outcome: string;
     }
   | {
-      readonly _tag: "runEnded" | "intentOpened";
+      readonly _tag: "runEnded" | "placeFreed" | "intentOpened";
       readonly targetId: string;
       readonly goalId: string;
       readonly intentId: string;

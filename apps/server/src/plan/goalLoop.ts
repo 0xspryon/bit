@@ -41,7 +41,8 @@
  * **A check is per target** (goal port W1, B1 review L2): it walks every goal of the target,
  * since they share its cap. It runs when an intent becomes open, when a run of the target
  * ends, when an intent completes, when a goal's settings or status or the target's cap
- * change, on a heartbeat, when a round ends, and once after the startup sweep. Each runs in a
+ * change, when a start that never ran gives its place back (goal port D1), on a heartbeat,
+ * when a round ends, and once after the startup sweep. Each runs in a
  * fiber of its own in the loop's scope — never inline in a heartbeat or a signal's fiber
  * (B1 review L3) — and one target's checks never overlap: a check asked for while one runs
  * makes that one run once more, so two racing checks never start two attempts past a cap.
@@ -596,7 +597,9 @@ export class GoalLoop extends Context.Service<
                 requestCheck(targetId),
               );
             // A run of the target ended: every goal of it may have room now (B1 review L2).
+            // A start that never ran gave its place back (goal port D1, W1 review L1).
             case "runEnded":
+            case "placeFreed":
             case "intentOpened":
               return requestCheck(targetId);
             case "goalChanged":

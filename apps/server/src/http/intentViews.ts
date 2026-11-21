@@ -183,7 +183,11 @@ export const historyLine = (
         text:
           field(payload, "goalEnded") === true
             ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
-            : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
+            : // Stopped by the operator while its first worker started (goal port D1): nothing
+              // ran, and Plan automatically leaves it until the operator runs it again.
+              field(payload, "startStopped") === true
+              ? `You stopped its worker while it started${stopReasonWords(text(field(payload, "stopReason")))}; nothing ran. It is open again, and Plan automatically leaves it to you: Run this intent starts it.`
+              : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
       };
     case "intent.chain.no_result":
       return {

@@ -1106,6 +1106,12 @@ const make = Effect.fnUntraced(function* (options?: {
     }
   >();
   /**
+   * Starts that were stopped and are still ending their half-made session (goal port D1, W1
+   * review L2): they keep their place under the target's cap until that end has run, and a
+   * refusal naming one says so rather than calling it running.
+   */
+  const releasingStarts = new Set<string>();
+  /**
    * A planner's stop waiting for its attempt to settle (slice 6c): answered by the run's
    * finalizer once the row is settled, so `stop_attempt` answers with the settlement
    * without waiting out the chain's next start.
@@ -1224,12 +1230,19 @@ const make = Effect.fnUntraced(function* (options?: {
         const named = holders
           .map(
             (held) =>
-              `attempt ${held.attemptId} (intent ${held.intentId}, goal ${held.goalId})`,
+              `attempt ${held.attemptId} (intent ${held.intentId}, goal ${held.goalId})${releasingStarts.has(held.attemptId) ? ", which was stopped and is still releasing its place: its half-started session is being ended" : ""}`,
           )
-          .join(", ");
+          .join("; ");
+        // Only stopped starts hold the places (W1 review L2): the operator was just told they
+        // are stopped, so the refusal says they are releasing, not running.
+        const allReleasing = holders.every((held) =>
+          releasingStarts.has(held.attemptId),
+        );
         return new RunRefused({
           reason: "target_at_capacity",
-          detail: `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and ${String(holders.length)} ${holders.length === 1 ? "is" : "are"} running: ${named}. Wait for one to end or stop it, or raise "Run at most (whole target)" in Target settings; nothing was started.`,
+          detail: allReleasing
+            ? `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and its place${holders.length === 1 ? " is" : "s are"} still held: ${named}. Try again in a moment; nothing was started.`
+            : `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and ${String(holders.length)} ${holders.length === 1 ? "is" : "are"} running: ${named}. Wait for one to end or stop it, or raise "Run at most (whole target)" in Target settings; nothing was started.`,
         });
       }
       startingRuns.set(ids.attemptId, {
@@ -1238,6 +1251,37 @@ const make = Effect.fnUntraced(function* (options?: {
         intentId: input.intentId,
       });
       return undefined;
+    });
+
+  /**
+   * Gives a start's place under the target's cap back when it never ran (goal port W1), and
+   * asks the goal loop for a check of the target (goal port D1, W1 review L1): another goal's
+   * waiting intent may start now rather than on an unrelated signal or its heartbeat. Asked
+   * after a stop, and after a failed start the operator made; it cannot loop, since a start
+   * the operator stopped leaves its intent paused, not dispatchable. The loop's own refused
+   * start stays silent: its check carries on to the next intent anyway, and a start that keeps
+   * failing must not ask for the check that retries it.
+   */
+  const giveBackStartPlace = (
+    input: Dispatch,
+    ids: {
+      readonly goalId: string;
+      readonly intentId: string;
+      readonly attemptId: string;
+    },
+    stopped: boolean,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      startingRuns.delete(ids.attemptId);
+      releasingStarts.delete(ids.attemptId);
+      return closing || (!stopped && input.startedAutomatically === true)
+        ? Effect.void
+        : announce(signals, {
+            _tag: "placeFreed",
+            targetId: input.targetId,
+            goalId: ids.goalId,
+            intentId: ids.intentId,
+          });
     });
 
   /**
@@ -2002,12 +2046,13 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         ),
       );
-      startStops.delete(ids.attemptId);
       remember(ids.attemptId, {
         status: end.status,
         grants: typeof grants === "number" ? grants : 0,
       });
+      // The claim reads the operator's stop, if any, to pause the intent (goal port D1).
       yield* releaseClaim;
+      startStops.delete(ids.attemptId);
       // A Stop on this start is answered now: settled, revoked, the claim back (L3).
       const waiting = stopAnswers.get(ids.attemptId);
       if (waiting !== undefined) yield* Deferred.succeed(waiting, undefined);
@@ -2129,7 +2174,11 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 // Its place under the target's cap goes back before it is answered (goal
                 // port W1): a Run made the moment "stopped" goes out finds the room.
-                startingRuns.delete(ids.attemptId);
+                yield* giveBackStartPlace(
+                  input,
+                  ids,
+                  end.status === "interrupted",
+                );
                 yield* Deferred.fail(gate, end.refusal);
               });
             }),
@@ -2237,7 +2286,7 @@ const make = Effect.fnUntraced(function* (options?: {
               });
               yield* releaseClaim;
               // Its place goes back before it is answered (goal port W1), as above.
-              startingRuns.delete(ids.attemptId);
+              yield* giveBackStartPlace(input, ids, ending._tag === "stopped");
               yield* Deferred.fail(
                 gate,
                 startRefusal ??
@@ -2429,6 +2478,7 @@ const make = Effect.fnUntraced(function* (options?: {
       Effect.ensuring(
         Effect.sync(() => {
           startingRuns.delete(ids.attemptId);
+          releasingStarts.delete(ids.attemptId);
           startStops.delete(ids.attemptId);
         }),
       ),
@@ -2602,15 +2652,25 @@ const make = Effect.fnUntraced(function* (options?: {
      * chain run it took. Only a claim this start still holds moves.
      */
     const releaseClaim: Effect.Effect<void> = Effect.scoped(
-      Effect.flatMap(stores.open(input.targetId), (store) =>
-        start.handBackTo !== undefined
-          ? store.handBackClaim(claim.intentId, attemptId, start.handBackTo)
-          : store.undoClaim(
-              claim.intentId,
-              attemptId,
-              start.mode._tag === "new_run",
-            ),
-      ),
+      Effect.flatMap(stores.open(input.targetId), (store) => {
+        if (start.handBackTo !== undefined)
+          return store.handBackClaim(
+            claim.intentId,
+            attemptId,
+            start.handBackTo,
+          );
+        // The operator stopped this start (goal port D1, W1 review L1): the intent goes back
+        // to open paused, so Plan automatically does not start it again at once.
+        const stopped = startStops.get(attemptId);
+        return store.undoClaim(
+          claim.intentId,
+          attemptId,
+          start.mode._tag === "new_run",
+          !closing && stopped?.by === "operator"
+            ? { stopReason: stopped.reason }
+            : undefined,
+        );
+      }),
     ).pipe(
       Effect.catchCause((cause) =>
         Effect.logError("could not give back a refused start's claim", {
@@ -2867,6 +2927,7 @@ const make = Effect.fnUntraced(function* (options?: {
                             by: "chain",
                             why: `stopped while it started, because you stopped ${start.handoff?.worker == null ? "the worker before it" : `worker ${String(start.handoff.worker)}`}`,
                           });
+                        releasingStarts.add(attemptId);
                       }),
                       Fiber.interrupt(fiber),
                     ),
@@ -3967,11 +4028,14 @@ const make = Effect.fnUntraced(function* (options?: {
     const trimmed = reason?.trim() ?? "";
     // Still starting (5a review 4, L1): the reason goes with the stop to the start's cleanup,
     // which records it — there is no supervised entry to record it on yet.
-    if (held === undefined && startingRuns.has(attemptId))
+    if (held === undefined && startingRuns.has(attemptId)) {
       startStops.set(attemptId, {
         by: "operator",
         reason: trimmed === "" ? null : trimmed,
       });
+      // Until its half-made session is ended it keeps its place, as a stopped start (L2).
+      releasingStarts.add(attemptId);
+    }
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
     if (held !== undefined && held.ending) held.handoffStopped = true;

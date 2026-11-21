@@ -868,6 +868,46 @@ describe("Run at most (whole target) and the dispatch checks (goal port W1)", ()
     );
   });
 
+  test("a start that never ran gives its place back with placeFreed: another goal's waiting intent starts at once (goal port D1, W1 review L1)", async () => {
+    const world = makeWorld(
+      {
+        g1: goal({
+          intents: [{ intentId: "a1", status: "open", createdAt: 1 }],
+        }),
+        g2: goal({
+          intents: [{ intentId: "b1", status: "open", createdAt: 2 }],
+        }),
+      },
+      { targetMax: 1 },
+    );
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.started.map((each) => each.intentId)).toEqual(["a1"]);
+        // The operator stops a1 while it starts: its intent goes back paused (not
+        // dispatchable), and its place is free.
+        const index = world.active.findIndex((run) => run.intentId === "a1");
+        world.active.splice(index, 1);
+        const a1 = world.goals["g1"]?.intents[0];
+        if (a1 !== undefined) {
+          a1.status = "open";
+          a1.leftOpenByChain = true;
+        }
+        yield* signal({
+          _tag: "placeFreed",
+          targetId: TARGET,
+          goalId: "g1",
+          intentId: "a1",
+        });
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "a1",
+          "b1",
+        ]);
+      }),
+    );
+  });
+
   test("a heartbeat's check is not cut by the round that heartbeat starts (B1 review L3)", async () => {
     const world = makeWorld({ g1: goal({ maxConcurrent: 2 }) });
     const gate = Deferred.makeUnsafe<void>();

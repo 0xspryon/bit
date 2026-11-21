@@ -49,7 +49,7 @@ import { roundChainOf } from "../persistence/chainStore";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
-import { AttemptSettlements } from "./steering";
+import { AttemptSettlements, LoopSignals, type LoopSignal } from "./steering";
 import { GoalConversations } from "../plan/goalConversation";
 import {
   CriticalActionRefused,
@@ -409,6 +409,8 @@ const newWorld = (root?: string) => {
     Layer.provideMerge(RunNarrations.layer),
     // Settled attempts announced (slice 6a fix 1), as the server wires it.
     Layer.provideMerge(AttemptSettlements.layer),
+    // What the goal loop would hear (goal port D1): `heard` records it.
+    Layer.provideMerge(LoopSignals.layer),
     // Every live session's task (goal port slice F): what bit_read_task answers.
     Layer.provideMerge(SessionTasks.layer),
     Layer.provideMerge(
@@ -442,6 +444,23 @@ const newWorld = (root?: string) => {
     ),
   );
   const runtime = ManagedRuntime.make(layer);
+  /** Every loop signal the supervisor announced, in order (goal port D1). */
+  const heard: LoopSignal[] = [];
+  runtime.runFork(
+    Effect.scoped(
+      Effect.flatMap(LoopSignals, (signals) =>
+        Effect.flatMap(PubSub.subscribe(signals.published), (subscription) =>
+          Effect.forever(
+            Effect.flatMap(PubSub.take(subscription), (signal) =>
+              Effect.sync(() => {
+                heard.push(signal);
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
   const workspace = join(base, "work");
   mkdirSync(workspace, { recursive: true });
   const run = <A, E>(
@@ -460,7 +479,7 @@ const newWorld = (root?: string) => {
         ),
       ),
     )}`;
-  return { base, runtime, run, fake, workspace, briefing };
+  return { base, runtime, run, fake, workspace, briefing, heard };
 };
 
 type World = ReturnType<typeof newWorld>;
@@ -4027,6 +4046,12 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
       if (busy._tag === "Failure") {
         expect(busy.failure.reason).toBe("target_at_capacity");
         expect(busy.failure.detail).toContain(rows[0]?.id ?? "?");
+        // Not "running": the operator was just told it is stopped (W1 review L2).
+        expect(busy.failure.detail).toContain(
+          "was stopped and is still releasing its place",
+        );
+        expect(busy.failure.detail).not.toContain("is running");
+        expect(busy.failure.detail).toContain("Try again in a moment");
       }
       // The release completes: session ended, then the place free.
       await Effect.runPromise(Deferred.succeed(endPark, undefined));
@@ -4034,6 +4059,86 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
       expect(answer._tag).toBe("Failure");
       expect(world.fake.ended).toContain(rows[0]?.harness_session_id ?? "");
       expect((await startsIn(world, other))._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a stopped start asks the loop for a check of its target once its place is free, and its intent goes back paused, so Plan automatically does not start it again (goal port D1, W1 review L1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = Deferred.makeUnsafe<void>();
+      const starting = startsIn(world, intentId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      const rows = await attemptsOf(world, intentId);
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(rows[0]?.id ?? "", "wrong cart")),
+        ),
+      );
+      expect(stopped._tag).toBe("Success");
+      expect((await starting)._tag).toBe("Failure");
+      await Bun.sleep(20);
+      expect(world.heard).toContainEqual({
+        _tag: "placeFreed",
+        targetId: TARGET,
+        goalId: "goal-1",
+        intentId,
+      });
+      // Open again, but paused for the operator: not one the loop would start.
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      expect(
+        await onStore(world, (store) => store.dispatchableIntents("goal-1")),
+      ).toEqual([]);
+      const events = await onStore(world, (store) =>
+        store.intentEvents(intentId),
+      );
+      const paused = events.filter(
+        (event) => event.kind === "intent.chain.paused",
+      );
+      expect(paused).toHaveLength(1);
+      expect(historyLine(paused[0] as never, () => null)?.text ?? "").toContain(
+        "You stopped its worker while it started (“wrong cart”); nothing ran. It is open again, and Plan automatically leaves it to you",
+      );
+      // The operator's own Run starts it again.
+      world.fake.knobs.parkCreate = undefined;
+      expect((await startsIn(world, intentId))._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a failed start asks for a check when the operator made it, never when the loop did: a start that keeps failing must not ask for its own retry (goal port D1, W1 review L1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      world.fake.knobs.dieCreate = true;
+      const byLoop = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(
+            s.start({ ...input(world, intentId), startedAutomatically: true }),
+          ),
+        ),
+      );
+      expect(byLoop._tag).toBe("Failure");
+      await Bun.sleep(20);
+      expect(world.heard.filter((each) => each._tag === "placeFreed")).toEqual(
+        [],
+      );
+      const byOperator = await startsIn(world, intentId);
+      expect(byOperator._tag).toBe("Failure");
+      await Bun.sleep(20);
+      expect(world.heard.filter((each) => each._tag === "placeFreed")).toEqual([
+        { _tag: "placeFreed", targetId: TARGET, goalId: "goal-1", intentId },
+      ]);
+      // A failed start is not a stop: the intent stays one the loop may start.
+      expect(
+        (
+          await onStore(world, (store) => store.dispatchableIntents("goal-1"))
+        ).map((each) => each.intentId),
+      ).toEqual([intentId]);
     } finally {
       await world.runtime.dispose();
     }

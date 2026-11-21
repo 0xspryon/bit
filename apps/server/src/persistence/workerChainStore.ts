@@ -290,22 +290,63 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * to open exactly as it was — a "Run this intent" gives back the chain run it took, so a
    * refused Run changes nothing about the chain. Only a claim the refused start still holds
    * is undone.
+   *
+   * `stopped` is a start the operator stopped (goal port D1, W1 review L1): the intent goes
+   * back to open with an `intent.chain.paused` event in the same transaction, so Plan
+   * automatically leaves it for the operator rather than starting it again the moment its
+   * place under the target's cap comes free.
    */
   const undoClaim = Effect.fn("ObservationStore.undoClaim")(function* (
     intentId: string,
     attemptId: string,
     newRun: boolean,
+    stopped?: { readonly stopReason: string | null } | undefined,
   ) {
-    yield* query(
-      newRun
-        ? sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
+    const at = yield* Clock.currentTimeMillis;
+    const statement = newRun
+      ? sql<{
+          id: string;
+          target_id: string;
+        }>`UPDATE intents SET status = 'open',
+              claimed_by_attempt_id = NULL,
               chain_next = NULL, chain_run = MAX(chain_run - 1, 0)
             WHERE id = ${intentId} AND status = 'claimed'
-              AND claimed_by_attempt_id = ${attemptId}`
-        : sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL,
-              chain_next = NULL
+              AND claimed_by_attempt_id = ${attemptId}
+            RETURNING id, target_id`
+      : sql<{
+          id: string;
+          target_id: string;
+        }>`UPDATE intents SET status = 'open',
+              claimed_by_attempt_id = NULL, chain_next = NULL
             WHERE id = ${intentId} AND status = 'claimed'
-              AND claimed_by_attempt_id = ${attemptId}`,
+              AND claimed_by_attempt_id = ${attemptId}
+            RETURNING id, target_id`;
+    if (stopped === undefined) {
+      yield* query(statement);
+      return;
+    }
+    yield* transaction(
+      Effect.gen(function* () {
+        const undone = yield* inTx(statement);
+        const row = undone[0];
+        if (row === undefined) return;
+        yield* event({
+          kind: "intent.chain.paused",
+          targetId: row.target_id,
+          intentId,
+          operation: "worker_chain",
+          payload: {
+            attemptId,
+            why: "stopped by the operator while its worker started",
+            status: "interrupted",
+            startStopped: true,
+            ...(stopped.stopReason === null
+              ? {}
+              : { stopReason: stopped.stopReason }),
+          },
+          at,
+        });
+      }),
     );
   });
 
