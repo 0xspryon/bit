@@ -120,7 +120,7 @@ import {
   steerMessage,
   systemPromptText,
   taskReadyMessage,
-  type RoundOpeningBriefId,
+  type RoundOpeningKind,
   type StageDrafts,
   type WhatChanged,
 } from "@bit/prompts";
@@ -1008,9 +1008,7 @@ const make = Effect.fnUntraced(function* (options?: {
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
             roundOpening:
-              plan.kind === "main"
-                ? ctx.opening.main
-                : ctx.opening.challenger,
+              plan.kind === "main" ? ctx.opening.main : ctx.opening.challenger,
           },
           challenger:
             plan.kind === "challenger"
@@ -1924,11 +1922,7 @@ const make = Effect.fnUntraced(function* (options?: {
             const changed = yield* store.whatChangedSince(input.goalId);
             const work = yield* store.workInFlight(input.goalId);
             const rounds = yield* store.roundsForGoal(input.goalId);
-            const briefId = openingBriefFor(trigger.startedBy, work);
-            const template =
-              briefId === undefined
-                ? undefined
-                : yield* briefText(store, input.targetId, briefId);
+            const kind = openingKindFor(trigger.startedBy, work);
             const whatChanged = whatChangedOf(changed, rounds);
             const values = {
               whatChanged,
@@ -1942,12 +1936,7 @@ const make = Effect.fnUntraced(function* (options?: {
               })),
             };
             return {
-              main: roundOpeningSection(
-                briefId === undefined || template === undefined
-                  ? undefined
-                  : { briefId, template },
-                values,
-              ),
+              main: roundOpeningSection(kind, values),
               challenger: roundOpeningSection(undefined, values),
             };
           }),
@@ -2153,21 +2142,21 @@ const make = Effect.fnUntraced(function* (options?: {
 });
 
 /**
- * The opening brief a round's trigger chooses (goal-loop slice 5 of 6c's decisions): a
+ * The opening a round's trigger chooses (goal-loop slice 5 of 6c's decisions): a
  * heartbeat opens on supervision while work is in flight — an attempt running, a handoff
  * being written, an open intent waiting to run — and on the stall when nothing is; an
  * intent's outcome opens on what changed. Plan next and the goal agent have none.
  */
-export const openingBriefFor = (
+export const openingKindFor = (
   startedBy: RoundTrigger,
   work: GoalWorkInFlight,
-): RoundOpeningBriefId | undefined =>
+): RoundOpeningKind | undefined =>
   startedBy === "heartbeat"
     ? isInFlight(work)
-      ? "round-opening-supervision"
-      : "round-opening-stalled"
+      ? "supervision"
+      : "stalled"
     : startedBy === "intent_completed"
-      ? "round-opening-intents-completed"
+      ? "intents-completed"
       : undefined;
 
 const OUTCOME_WORDS: Readonly<Record<string, string>> = {

@@ -34,6 +34,8 @@
  * - `directive` (main agent only) — the goal agent's instruction, when the round was opened
  *   to carry one out (decision 12).
  */
+import type { PromptTemplate } from "@bit/contracts";
+
 import { block, text, type TemplateSpec } from "./template";
 
 /** The first line of a steer, so a reader and a test can recognise one. */
@@ -543,6 +545,18 @@ Plan from what changed.
 
 {{ V.what_changed }}`),
 ];
+
+/** Which opening a round the loop started gets (6c decision 5). */
+export type RoundOpeningKind = "supervision" | "stalled" | "intents-completed";
+
+/** The three openings, by kind: bit's text, not editable (goal port slice F). */
+export const ROUND_OPENINGS: Readonly<
+  Record<RoundOpeningKind, PromptTemplate>
+> = {
+  supervision: ROUND_OPENING_SUPERVISION,
+  stalled: ROUND_OPENING_STALLED,
+  "intents-completed": ROUND_OPENING_INTENTS_COMPLETED,
+};
 
 /** "int-8 (Inconclusive), int-9 (Positive)", or a stand-in when none is named. */
 const completedWords = (

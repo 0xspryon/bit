@@ -618,7 +618,7 @@ describe("Running now", () => {
     expect(rendered).toContain("- http_request: POST /login");
     expect(rendered).toContain("(negative)");
     expect(rendered).toContain("Steers it already got: none");
-    expect(rendered).toContain("You cannot stop a worker");
+    expect(rendered).toContain("stop_attempt(attempt_id, reason, message)");
   });
 
   test("with nothing running the section is left out", async () => {

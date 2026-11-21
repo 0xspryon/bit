@@ -497,7 +497,8 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
 
 /**
  * The goal's worker attempts running now (goal-loop slice 5a, decision 4): what the main
- * agent may steer with `steer_attempt`, once per attempt per round. Absent when none runs.
+ * agent may steer with `steer_attempt` or stop with `stop_attempt`, once per attempt per round.
+ * Absent when none runs.
  */
 const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
   const running = briefing.runningNow ?? [];
@@ -507,8 +508,9 @@ const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
     `## Running now (${String(running.length)})`,
     ``,
     `Worker attempts of this goal running while you plan. You may steer one with`,
-    `steer_attempt(attempt_id, message) — once per attempt in this round, and sparingly.`,
-    `You cannot stop a worker; only the operator can. read_attempt reads one in detail.`,
+    `steer_attempt(attempt_id, message), or stop a stray one with`,
+    `stop_attempt(attempt_id, reason, message) — each once per attempt in this round, and`,
+    `sparingly. read_attempt reads one in detail.`,
   ];
   running.forEach((attempt, index) => {
     const minutes = Math.max(

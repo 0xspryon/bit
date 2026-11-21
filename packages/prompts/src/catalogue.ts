@@ -80,13 +80,12 @@ import {
   MAIN_OPENING_SPEC,
   ROUND_BRIEF,
   ROUND_BRIEF_SPEC,
-  ROUND_OPENING_INTENTS_COMPLETED,
+  ROUND_OPENINGS,
   ROUND_OPENING_SPEC,
-  ROUND_OPENING_STALLED,
-  ROUND_OPENING_SUPERVISION,
   renderWhatChanged,
   roundOpeningValues,
   type RoundOpeningInput,
+  type RoundOpeningKind,
   challengerOpeningValues,
   challengerStageBriefValues,
   mainOpeningValues,
@@ -315,45 +314,6 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     kind: "planner-challenger",
     builtIn: CHALLENGER_STAGE_BRIEF,
     ...CHALLENGER_STAGE_BRIEF_SPEC,
-  },
-  {
-    id: "round-opening-supervision",
-    name: "Round opening · supervision",
-    description:
-      "How the main agent's message opens when the goal's heartbeat started the round while work is in flight: review Running now first — steer a drifting worker or stop a stray one — then plan. Followed by what changed since the last round.",
-    sentWhen:
-      "Plan automatically: ten minutes after the last round ended, while an attempt runs or writes its handoff summary",
-    fromTo: "App → main agent",
-    to: "main",
-    kind: "planner-round",
-    builtIn: ROUND_OPENING_SUPERVISION,
-    ...ROUND_OPENING_SPEC,
-  },
-  {
-    id: "round-opening-stalled",
-    name: "Round opening · stalled",
-    description:
-      "How the main agent's message opens when the goal's heartbeat started the round and nothing is running or waiting to run: propose the next work, or conclude that the objective is met or not met. These rounds are the ones that count toward End as not met.",
-    sentWhen:
-      "Plan automatically: ten minutes after the last round ended, with nothing running and nothing waiting to run",
-    fromTo: "App → main agent",
-    to: "main",
-    kind: "planner-round",
-    builtIn: ROUND_OPENING_STALLED,
-    ...ROUND_OPENING_SPEC,
-  },
-  {
-    id: "round-opening-intents-completed",
-    name: "Round opening · intents completed",
-    description:
-      "How the main agent's message opens when an intent of the goal reached an outcome: plan from what changed, followed by what changed since the last round.",
-    sentWhen:
-      "Plan automatically: an intent reached an outcome (Completed · Positive, Inconclusive or Negative)",
-    fromTo: "App → main agent",
-    to: "main",
-    kind: "planner-round",
-    builtIn: ROUND_OPENING_INTENTS_COMPLETED,
-    ...ROUND_OPENING_SPEC,
   },
   {
     id: "worker-attempt",
@@ -866,36 +826,31 @@ export const stageMessage = (
     briefingChars: input.round.briefing.length,
     promptChars: prompt.length,
     opening,
-    brief,
+    // The round's opening goes with the brief into the stage's task (goal port B1): since
+    // slice F the brief is what `bit_read_task` answers, and every round says why it began.
+    brief:
+      input.round.roundOpening === undefined || input.round.roundOpening === ""
+        ? brief
+        : `${input.round.roundOpening}\n${brief}`,
   };
 };
 
-/** The three round openings, by brief id (goal-loop slice 6c). */
-export type RoundOpeningBriefId = Extract<
-  PromptBriefId,
-  | "round-opening-supervision"
-  | "round-opening-stalled"
-  | "round-opening-intents-completed"
->;
-
 /**
- * A round's opening section (goal-loop slice 6c): for a round the loop started, the target's
- * text for its opening brief — `briefId` — rendered over the round's values, then the "what
- * changed" block unless the opening already carries it; for a round the operator or the goal
- * agent started (`briefId` undefined), the "what changed" block alone. Every round says why
- * it started and what changed.
+ * A round's opening section (goal-loop slice 6c; built-in code since goal port slice F, B1):
+ * for a round the loop started, its opening — chosen by `kind` — rendered over the round's
+ * values, then the "what changed" block unless the opening already carries it; for a round
+ * the operator or the goal agent started (`kind` undefined), the "what changed" block alone.
+ * Every round says why it started and what changed.
  */
 export const roundOpeningSection = (
-  opening:
-    | { readonly briefId: RoundOpeningBriefId; readonly template: PromptTemplate }
-    | undefined,
+  kind: RoundOpeningKind | undefined,
   input: RoundOpeningInput,
 ): string => {
   const changed = renderWhatChanged(input.whatChanged);
-  if (opening === undefined) return `${changed}\n`;
+  if (kind === undefined) return `${changed}\n`;
   const rendered = render(
-    opening.template,
-    briefSpec(opening.briefId),
+    ROUND_OPENINGS[kind],
+    ROUND_OPENING_SPEC,
     roundOpeningValues(input),
   ).replace(/\s+$/, "");
   return rendered.includes(neutraliseTag(changed))

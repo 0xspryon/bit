@@ -99,6 +99,7 @@ import {
   type RunInput,
 } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
+import { AttemptStopRefused } from "../run/steering";
 
 const scratch = mkdtempSync(join(tmpdir(), "bit-browser-api-"));
 /** `realpath` because the OS temporary directory is itself a link on some systems. */
@@ -242,6 +243,14 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
         }),
       ),
     resumeChains: () => Effect.succeed(0),
+    plannerStop: (input) =>
+      Effect.fail(
+        new AttemptStopRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running here`,
+        }),
+      ),
+    active: Effect.succeed([]),
   }),
 );
 

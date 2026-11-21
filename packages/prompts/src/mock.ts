@@ -26,8 +26,6 @@ import {
   mainOpeningValues,
   renderDrafts,
   roundBriefValues,
-  roundOpeningValues,
-  type WhatChanged,
 } from "./round";
 import { SCOPE_BLOCK_MARKER } from "./scope";
 import type { RenderValues } from "./template";
@@ -285,97 +283,10 @@ export const definitionScenarios = (
   return [];
 };
 
-/** What changed since round 3 of the sample goal, for the round openings' previews. */
-const SAMPLE_CHANGED: WhatChanged = {
-  sinceRound: 3,
-  intentsCompleted: [
-    {
-      intentId: "int-8",
-      outcome: "Inconclusive",
-      question: "Do two concurrent redeem requests both succeed?",
-    },
-  ],
-  attemptsEnded: [
-    {
-      attemptId: "att-31",
-      intentId: "int-8",
-      ended: "succeeded · inconclusive",
-    },
-    {
-      attemptId: "att-32",
-      intentId: "int-8",
-      ended: "succeeded · no result recorded",
-    },
-  ],
-  observations: [
-    {
-      observationId: "obs-14",
-      intentId: "int-8",
-      outcome: "inconclusive",
-      testedClaim:
-        "Two concurrent POST /coupons/SAVE10/redeem requests both apply the discount",
-    },
-  ],
-};
-
-/** Nothing changed since round 5: the stalled opening's sample. */
-const SAMPLE_UNCHANGED: WhatChanged = {
-  sinceRound: 5,
-  intentsCompleted: [],
-  attemptsEnded: [],
-  observations: [],
-};
-
 /** The scenarios for one brief. */
 export const briefScenarios = (
   id: PromptBriefId,
 ): readonly PreviewScenario[] => {
-  if (id === "round-opening-supervision") {
-    return [
-      {
-        id: "worker-running",
-        label: "A worker running",
-        detail:
-          "Sample goal · round 6 started by the heartbeat while worker 2 runs int-9.",
-        values: roundOpeningValues({
-          whatChanged: {
-            ...SAMPLE_CHANGED,
-            sinceRound: 5,
-            intentsCompleted: [],
-          },
-          runningCount: 1,
-        }),
-      },
-    ];
-  }
-  if (id === "round-opening-stalled") {
-    return [
-      {
-        id: "nothing-in-flight",
-        label: "Nothing in flight",
-        detail:
-          "Sample goal · round 6 started by the heartbeat; nothing ran since round 5.",
-        values: roundOpeningValues({
-          whatChanged: SAMPLE_UNCHANGED,
-          runningCount: 0,
-        }),
-      },
-    ];
-  }
-  if (id === "round-opening-intents-completed") {
-    return [
-      {
-        id: "one-completed",
-        label: "One intent completed",
-        detail:
-          "Sample goal · round 4 started because int-8 completed Inconclusive.",
-        values: roundOpeningValues({
-          whatChanged: SAMPLE_CHANGED,
-          runningCount: 0,
-        }),
-      },
-    ];
-  }
   if (id === "planner-round") {
     return [
       {
