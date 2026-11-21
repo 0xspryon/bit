@@ -342,6 +342,76 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
   });
 });
 
+describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", () => {
+  test("Stopped by planner · its two words in the chip and the line, the stop message folded under the attempt; started automatically on the attempt", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-s",
+        status: "claimed",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            result: null,
+            startedAutomatically: true,
+            stop: {
+              reason: "Out of scope",
+              at: AT + 30_000,
+              by: "planner",
+              message: "You are testing the admin API, which is out of scope.",
+              roundId: "rnd_4",
+              roundNumber: 4,
+            },
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "running",
+            result: null,
+            chainIndex: 1,
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-s").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-s");
+    const words = text(details);
+    expect(words).toContain("Stopped by planner · Out of scope");
+    expect(words).toContain("round 4");
+    expect(words).not.toContain("Stopped by you");
+    const fold = details?.querySelector(".stop-message");
+    expect(text(fold?.querySelector("summary"))).toBe(
+      "Stop message to the worker",
+    );
+    expect(text(fold)).toContain("You are testing the admin API");
+    expect(words).toContain("started automatically");
+  });
+
+  test("an intent the loop started says so on its row while it runs", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-auto",
+        status: "claimed",
+        attemptList: [
+          attempt({
+            status: "running",
+            result: null,
+            startedAutomatically: true,
+          }),
+        ],
+      }),
+      intentView({
+        intentId: "i-hand",
+        status: "claimed",
+        attemptList: [attempt({ status: "running", result: null })],
+      }),
+    ]);
+    expect(text(row("i-auto"))).toContain("started automatically");
+    expect(text(row("i-hand"))).not.toContain("started automatically");
+  });
+});
+
 describe("Reject… from the menu (H4c)", () => {
   test("by keyboard: the menu, the reason, the button", async () => {
     const { fake } = await openIntents([

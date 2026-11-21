@@ -2594,7 +2594,21 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/rounds",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
-        success: Schema.Struct({ rounds: Schema.Array(PlanRoundView) }),
+        success: Schema.Struct({
+          rounds: Schema.Array(PlanRoundView),
+          /**
+           * A round "Plan automatically" could not start since the goal's last round began
+           * (goal port B1): bit's sentence, which names a down or removed instance. The loop
+           * tries again on its next check. Absent when there is none.
+           */
+          loopRefusal: Schema.optional(
+            Schema.Struct({
+              at: Schema.Number,
+              detail: Schema.String,
+              trigger: Schema.optional(Schema.String),
+            }),
+          ),
+        }),
         error: [GoalNotFound, TargetNotFound, TargetUnavailable],
       },
     ),

@@ -306,6 +306,9 @@
                   >{pillWords(attempt.pill, app.harnesses)}</span
                 >
                 · {durationText(attempt.startedAt, attempt.endedAt ?? now)}
+                {#if attempt.startedAutomatically === true}
+                  · <span class="auto">started automatically</span>
+                {/if}
                 {#if attempt.resumedFrom !== null}
                   {@const from = intent.attemptList.find(
                     (each) => each.attemptId === attempt.resumedFrom,
@@ -320,7 +323,25 @@
             {#if attempt.conditions !== ""}
               <p class="quiet">Conditions: {attempt.conditions}</p>
             {/if}
-            {#if attempt.stop !== null}
+            {#if attempt.stop !== null && attempt.stop.by === "planner"}
+              <!-- A planner round's stop (slice 6c, H4g): its two words, and the message in full. -->
+              <p class="quiet stop-line">
+                Stopped by planner{attempt.stop.reason === null
+                  ? ""
+                  : ` · ${attempt.stop.reason}`}{attempt.stop.roundNumber ===
+                  null || attempt.stop.roundNumber === undefined
+                  ? ""
+                  : ` — round ${String(attempt.stop.roundNumber)}`}, {whenText(
+                  attempt.stop.at,
+                )}. The chain moved on with its message. Its transcript stays.
+              </p>
+              {#if (attempt.stop.message ?? "") !== ""}
+                <details class="fold stop-message">
+                  <summary>Stop message to the worker</summary>
+                  <p class="summary">{attempt.stop.message}</p>
+                </details>
+              {/if}
+            {:else if attempt.stop !== null}
               <p class="quiet stop-line">
                 Stopped by you{attempt.stop.atGoalAgentRequest === true
                   ? " at the goal agent's request"

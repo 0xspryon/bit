@@ -376,6 +376,11 @@ export const attemptStateLabel = (
   if (attempt.status === "running") return "Running";
   // A start whose row was written but that never ran (fix 2, M-1).
   if (attempt.startRefusal !== null) return "Could not start";
+  // A planner round's stop (slice 6c, H4g): "Stopped by planner · <its two words>".
+  if (attempt.stop !== null && attempt.stop.by === "planner")
+    return attempt.stop.reason === null || attempt.stop.reason === ""
+      ? "Stopped by planner"
+      : `Stopped by planner · ${attempt.stop.reason}`;
   if (attempt.stop !== null) return "Stopped by you";
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "uncertain") return "Outcome unknown";
@@ -658,3 +663,10 @@ export const attentionLine = (
     ? "Needs your attention"
     : `Needs your attention · ${parts.join(" · ")}`;
 };
+
+/**
+ * Whether the intent's newest attempt was started by the goal loop (slice 6c, automatic
+ * dispatch): what its row in the intent list says while it runs.
+ */
+export const startedAutomatically = (intent: IntentView): boolean =>
+  intent.attemptList.at(-1)?.startedAutomatically === true;

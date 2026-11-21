@@ -1082,6 +1082,26 @@ describe("history wording (slice 5b fix 1)", () => {
     );
     expect(line?.text).not.toContain("..");
   });
+
+  test("an automatic start refused for a down instance names it in the history (goal port B1)", () => {
+    const line = historyLine(
+      {
+        kind: "intent.dispatch.refused",
+        payload: {
+          goalId: "goal-1",
+          reason: "harness_not_ready",
+          detail: "Pi (lab) is configured but its binary would not start",
+        },
+        recordedAt: 1,
+        callerScope: null,
+      },
+      () => null,
+    );
+    expect(line?.who).toBe("loop");
+    expect(line?.text).toBe(
+      "Plan automatically could not start it: Pi (lab) is configured but its binary would not start. It tries again on its next check.",
+    );
+  });
 });
 
 describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {

@@ -11,6 +11,7 @@ import {
   STAGE_STOPPED_BY_SERVER,
   catalogueEntryOf,
   roundStoppedByServer,
+  roundTriggerWords,
   type HarnessInstanceView,
   type IntentView,
   type PlanRoundView,
@@ -301,6 +302,10 @@ export const roundProgress = (round: PlanRoundView): string => {
         : `${String(round.intentsAdded)} promoted so far`
     }`;
   }
+  // Found nothing new while work was still in flight (slice 6c decision 2): it neither
+  // counted nor reset the streak.
+  if (round.nothingNew === true && round.nothingNewInFlight)
+    return `Nothing new, work still in flight · ${String(round.nothingNewStreak)} of ${String(round.notMetAfter ?? 0)} toward Not met`;
   if (round.nothingNew === true)
     return `Nothing new · ${String(round.nothingNewStreak)} of ${String(round.notMetAfter ?? 0)} toward Not met`;
   const promoted = `${String(round.intentsAdded)} of ${String(round.budget)} promoted`;
@@ -310,6 +315,19 @@ export const roundProgress = (round: PlanRoundView): string => {
   if (round.status === "uncertain")
     return `Ended without a definite outcome · ${promoted}`;
   return `${promoted}${closed}`;
+};
+
+/**
+ * What started a round, as the round list says it (slice 6c, A9 H3): "Plan next", "The goal
+ * agent", "Heartbeat", "Intent completed · int_…". Empty for a round from before rounds
+ * recorded it.
+ */
+export const roundStartedBy = (round: PlanRoundView): string => {
+  if (round.startedBy === null) return "";
+  const words = roundTriggerWords(round.startedBy);
+  return round.startedBy === "intent_completed" && round.startedFor.length > 0
+    ? `${words} · ${round.startedFor.join(", ")}`
+    : words;
 };
 
 /** "5 stages · 1 skipped", "main agent only". */

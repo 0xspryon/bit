@@ -1,0 +1,316 @@
+/**
+ * The goal loop's records against a real SQLite file (goal-loop slice 6c, goal port B1):
+ * which open intents the loop may start, what is in flight, the loop's refusals and what the
+ * round list reads of them, a planner's stop and its retry, and what changed since a round.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { multiCaseInput } from "./fixtures";
+import { sqliteLayer } from "./sql";
+import { ObservationStore } from "./store";
+
+type Store = ObservationStore["Service"];
+
+const directories: string[] = [];
+afterEach(() => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined)
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const newDatabasePath = () => {
+  const directory = mkdtempSync(join(tmpdir(), "bit-goal-loop-store-"));
+  directories.push(directory);
+  return join(directory, "hunt.sqlite");
+};
+
+const withStore = <A, E>(
+  use: (
+    store: Store,
+    sql: SqlClient.SqlClient,
+  ) => Effect.Effect<A, E, SqlClient.SqlClient>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        return yield* use(store, sql);
+      }).pipe(
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(newDatabasePath())),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const TARGET = "shop";
+const HOST = { callerScope: "host/shop", targetId: TARGET };
+
+const add = (store: Store, intentId: string) =>
+  store.addIntent(HOST, {
+    operationId: `op-${intentId}`,
+    goalId: "g",
+    intentId,
+    question: `Question ${intentId}?`,
+    anchorObservationIds: [],
+    addressesDimension: null,
+  });
+
+const seedRunning = (store: Store, intentId: string, attemptId: string) =>
+  store.seedAttempt({
+    targetId: TARGET,
+    goalId: "g",
+    goal: "Coupons are single use.",
+    intentId,
+    question: `Question ${intentId}?`,
+    attemptId,
+    workerId: "w",
+    harnessInstanceId: "pi",
+    providerId: "openai",
+    modelId: "gpt",
+    modelOptions: null,
+    harnessSessionId: `ses_${attemptId}`,
+  });
+
+describe("which open intents the loop may start", () => {
+  test("open ones, oldest first; never proposed, rejected, closed, claimed, or one its chain left open — until it is approved or reopened again", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        for (const id of ["i-1", "i-2", "i-3", "i-4", "i-5", "i-6"])
+          yield* add(store, id);
+        yield* sql`UPDATE intents SET status = 'proposed' WHERE id = 'i-2'`;
+        yield* sql`UPDATE intents SET status = 'rejected' WHERE id = 'i-3'`;
+        yield* sql`UPDATE intents SET status = 'closed_by_planner' WHERE id = 'i-4'`;
+        // Its chain paused it: open, waiting for the operator's Resume.
+        yield* store.endChain({
+          intentId: "i-5",
+          heldBy: null,
+          status: "open",
+          kind: "intent.chain.paused",
+          payload: { why: "stopped by the operator" },
+        });
+        // Its chain ran no worker, then the operator approved it again.
+        yield* store.endChain({
+          intentId: "i-6",
+          heldBy: null,
+          status: "open",
+          kind: "intent.chain.none_ran",
+          payload: {},
+        });
+        const before = yield* store.dispatchableIntents("g");
+        yield* sql`UPDATE intents SET status = 'proposed' WHERE id = 'i-6'`;
+        yield* store.approveIntent(HOST, "i-6");
+        const after = yield* store.dispatchableIntents("g");
+        const inFlight = yield* store.workInFlight("g");
+        return { before, after, inFlight };
+      }),
+    );
+    expect(read.before.map((each) => each.intentId)).toEqual(["i-1"]);
+    expect(read.after.map((each) => each.intentId)).toEqual(["i-1", "i-6"]);
+    expect(read.inFlight).toEqual({ claimed: 0, running: 0, waiting: 2 });
+  });
+
+  test("in flight counts a running attempt and a claimed intent; the running goals are listed for the startup arm", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        yield* seedRunning(store, "i-r", "att-r");
+        yield* sql`UPDATE intents SET status = 'claimed' WHERE id = 'i-r'`;
+        yield* store.openGoal(HOST, {
+          operationId: "op-h",
+          goalId: "h",
+          title: "Another goal.",
+        });
+        yield* sql`UPDATE goals SET status = 'paused' WHERE id = 'h'`;
+        return {
+          inFlight: yield* store.workInFlight("g"),
+          running: yield* store.runningGoals(),
+        };
+      }),
+    );
+    expect(read.inFlight).toEqual({ claimed: 1, running: 1, waiting: 0 });
+    expect(read.running).toEqual(["g"]);
+  });
+});
+
+describe("the loop's refusals", () => {
+  test("a refused automatic round is what the round list shows until a round of the goal starts; an intent's goes in its history", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        yield* add(store, "i-1");
+        const none = yield* store.pendingLoopRoundRefusal("g");
+        yield* store.recordLoopRefusal({
+          targetId: TARGET,
+          goalId: "g",
+          trigger: "heartbeat",
+          reason: "harness_not_ready",
+          detail: "the main agent's harness 'cc-work' is not ready",
+        });
+        yield* store.recordLoopRefusal({
+          targetId: TARGET,
+          goalId: "g",
+          intentId: "i-1",
+          reason: "harness_not_ready",
+          detail: "Pi (lab) is not ready",
+        });
+        const pending = yield* store.pendingLoopRoundRefusal("g");
+        const history = yield* store.intentEvents("i-1");
+        yield* Effect.sleep("5 millis");
+        yield* store.openRound(HOST, {
+          goalId: "g",
+          roundId: "r1",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+        });
+        const afterRound = yield* store.pendingLoopRoundRefusal("g");
+        return { none, pending, history, afterRound };
+      }),
+    );
+    expect(read.none).toBeUndefined();
+    expect(read.pending?.detail).toBe(
+      "the main agent's harness 'cc-work' is not ready",
+    );
+    expect(read.pending?.trigger).toBe("heartbeat");
+    expect(read.history.map((each) => each.kind)).toContain(
+      "intent.dispatch.refused",
+    );
+    expect(read.afterRound).toBeUndefined();
+  });
+});
+
+describe("a planner's stop", () => {
+  test("is recorded on a running attempt once, found again by its message id, refused when not running or already stopped", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        yield* seedRunning(store, "i-1", "att-1");
+        const stop = {
+          attemptId: "att-1",
+          intentId: "i-1",
+          goalId: "g",
+          targetId: TARGET,
+          roundId: "r1",
+          callerScope: "shop/round/r1",
+          operationId: "op-stop",
+          messageId: "msg-stop-1",
+          reason: "Out of scope",
+          message: "The admin API is out of scope.",
+          messageDelivered: true,
+        };
+        const at = yield* store.recordPlannerStop(stop);
+        const again = yield* Effect.result(
+          store.recordPlannerStop({ ...stop, messageId: "msg-stop-2" }),
+        );
+        const replay = yield* store.plannerStopByMessageId("msg-stop-1");
+        const row = yield* store.loadAttempt("att-1", TARGET);
+        yield* store.settleAttempt("att-1", "interrupted");
+        yield* seedRunning(store, "i-2", "att-2");
+        yield* store.settleAttempt("att-2", "succeeded");
+        const settled = yield* Effect.result(
+          store.recordPlannerStop({
+            ...stop,
+            attemptId: "att-2",
+            intentId: "i-2",
+            messageId: "msg-stop-3",
+          }),
+        );
+        return { at, again, replay, row, settled };
+      }),
+    );
+    expect(read.at).toBeGreaterThan(0);
+    expect(read.again._tag).toBe("Failure");
+    if (read.again._tag === "Failure")
+      expect(read.again.failure).toMatchObject({ reason: "already_stopped" });
+    expect(read.replay).toMatchObject({
+      attemptId: "att-1",
+      roundId: "r1",
+      reason: "Out of scope",
+    });
+    expect(read.row?.stopped_by).toBe("planner");
+    expect(read.row?.stop_message).toBe("The admin API is out of scope.");
+    expect(read.settled._tag).toBe("Failure");
+    if (read.settled._tag === "Failure")
+      expect(read.settled.failure).toMatchObject({ reason: "not_running" });
+  });
+});
+
+describe("what changed since the goal's previous round", () => {
+  test("intents that reached an outcome, attempts that ended and observations recorded after that round ended, each with its id", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        const first = yield* store.whatChangedSince("g");
+        yield* store.openRound(HOST, {
+          goalId: "g",
+          roundId: "r1",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+        });
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        yield* Effect.sleep("5 millis");
+        const seeded = yield* seedRunning(store, "i-1", "att-1");
+        yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: "shop/att-1",
+            targetId: TARGET,
+            intentId: "i-1",
+            attemptId: "att-1",
+            harnessSessionId: "ses_att-1",
+            workerId: "w",
+            attemptFence: seeded.writeFence,
+          },
+          multiCaseInput({ operationId: "op-obs" }),
+        );
+        yield* store.settleAttempt("att-1", "succeeded");
+        return { first, changed: yield* store.whatChangedSince("g") };
+      }),
+    );
+    expect(read.first.since).toBeUndefined();
+    expect(read.changed.since?.roundId).toBe("r1");
+    expect(read.changed.attemptsEnded.map((each) => each.attemptId)).toEqual([
+      "att-1",
+    ]);
+    expect(read.changed.observations).toHaveLength(1);
+    expect(read.changed.observations[0]?.intentId).toBe("i-1");
+  });
+});

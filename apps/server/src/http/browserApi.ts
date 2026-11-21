@@ -3827,11 +3827,15 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* roundViews(
-              store,
-              params.goalId,
-              yield* store.roundsForGoal(params.goalId),
-            );
+            return {
+              rounds: yield* roundViews(
+                store,
+                params.goalId,
+                yield* store.roundsForGoal(params.goalId),
+              ),
+              // A round the loop could not start, said in the round list (goal port B1).
+              loopRefusal: yield* store.pendingLoopRoundRefusal(params.goalId),
+            };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -3841,7 +3845,20 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { rounds: found };
+        return {
+          rounds: found.rounds,
+          ...(found.loopRefusal === undefined
+            ? {}
+            : {
+                loopRefusal: {
+                  at: found.loopRefusal.at,
+                  detail: found.loopRefusal.detail,
+                  ...(found.loopRefusal.trigger === undefined
+                    ? {}
+                    : { trigger: found.loopRefusal.trigger }),
+                },
+              }),
+        };
       }),
 
       /**

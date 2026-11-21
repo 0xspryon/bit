@@ -260,6 +260,59 @@ const openPlanner = async (
   return { app, fake };
 };
 
+describe("the round list says what started each round (slice 6c, goal port B1)", () => {
+  test("Heartbeat, Intent completed with its intents, Plan next; a nothing-new round with work in flight says so; a round the loop could not start is named", async () => {
+    const { app, fake } = await openPlanner();
+    fake.onGoalRounds = () =>
+      ok({
+        rounds: [
+          planRoundView({
+            roundId: "rnd_3",
+            number: 3,
+            startedBy: "intent_completed",
+            startedFor: ["int_8", "int_9"],
+          }),
+          planRoundView({
+            roundId: "rnd_2",
+            number: 2,
+            startedBy: "heartbeat",
+            intentsAdded: 0,
+            nothingNew: true,
+            nothingNewInFlight: true,
+            nothingNewStreak: 1,
+            notMetAfter: 2,
+          }),
+          planRoundView({ roundId: "rnd_1", number: 1, startedBy: null }),
+        ],
+        loopRefusal: {
+          at: AT,
+          detail:
+            "the main agent's harness 'cc-work' is not ready: its config folder is missing",
+        },
+      });
+    await app.loadPlanRounds("goal_1");
+    await settle();
+    const rounds = [...document.querySelectorAll(".rounds .round")].map(
+      (each) => text(each),
+    );
+    expect(rounds[0]).toContain("Intent completed · int_8, int_9");
+    expect(rounds[1]).toContain("Heartbeat");
+    expect(rounds[1]).toContain(
+      "Nothing new, work still in flight · 1 of 2 toward Not met",
+    );
+    // A round from before rounds recorded it says nothing about it.
+    expect(
+      document
+        .querySelectorAll(".rounds .round")[2]
+        ?.querySelector(".round-trigger"),
+    ).toBeNull();
+    const refusal = text(document.querySelector(".loop-refusal"));
+    expect(refusal).toContain("Plan automatically could not start a round");
+    expect(refusal).toContain("'cc-work' is not ready");
+    expect(refusal).toContain("tries again on its next check");
+  });
+});
+
 describe("the Planner tab (A9 H3, H3b)", () => {
   test("rounds on the left with a strip per stage and where each stands; Plan next names the chain", async () => {
     await openPlanner();

@@ -52,6 +52,7 @@
     intentStatusLabel,
     resumableAttempt,
     resumeWorkerIndex,
+    startedAutomatically,
     type IntentAction,
   } from "../goalFormat";
   import { IconEllipsis } from "../icons";
@@ -420,6 +421,10 @@
                   >{/if}
                 {intentStatusLabel(intent.status)}
               </span>
+              {#if intent.status === "claimed" && startedAutomatically(intent)}
+                <!-- The goal loop started it (slice 6c, automatic dispatch). -->
+                <span class="auto">started automatically</span>
+              {/if}
             </td>
             <td class="num">{intent.attempts}</td>
             <td class="actions-cell">
@@ -740,6 +745,12 @@
     neutral (a negative is not "safe", and not a fault either), inconclusive is a warning.
     Rejected and planner-closed are decisions, not results, and stay neutral.
   */
+  .auto {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
   .chip {
     display: inline-flex;
     align-items: center;

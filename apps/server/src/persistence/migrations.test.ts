@@ -526,6 +526,73 @@ describe("0008: steers queued for a round's main agent (goal-loop's 0007, renumb
   });
 });
 
+describe("0017: the loop runs by itself (goal-loop's 0014_auto_loop, goal port B1)", () => {
+  /** The chain as it stood before `0017`: a database from goal port slice F. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0017"),
+    ),
+  );
+
+  test("every earlier stop was the operator's; earlier rounds record no start reason and earlier attempts were not started automatically", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at, stopped_at, stop_reason)
+          VALUES ('a-stopped', 'i-1', 't', 'w', 'p', 'm', 'interrupted', 10, 20, 20,
+            'Strayed.')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-done', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at)
+          VALUES ('r-1', 'g-1', 't', 'settled', 0, 1, 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const attempts = yield* sql<{
+          id: string;
+          stopped_by: string | null;
+          started_automatically: number;
+          stop_message: string | null;
+        }>`SELECT id, stopped_by, started_automatically, stop_message
+             FROM attempts ORDER BY id`;
+        const rounds = yield* sql<{
+          started_by: string | null;
+          started_for: string | null;
+          nothing_new_in_flight: number;
+        }>`SELECT started_by, started_for, nothing_new_in_flight FROM planner_rounds`;
+        return { attempts, rounds };
+      }),
+    );
+    expect(read.attempts).toEqual([
+      {
+        id: "a-done",
+        stopped_by: null,
+        started_automatically: 0,
+        stop_message: null,
+      },
+      {
+        id: "a-stopped",
+        stopped_by: "operator",
+        started_automatically: 0,
+        stop_message: null,
+      },
+    ]);
+    expect(read.rounds).toEqual([
+      { started_by: null, started_for: null, nothing_new_in_flight: 0 },
+    ]);
+  });
+});
+
 describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
   /** The chain as it stood before `0011`: a database from goal port P4. */
   const before = SqliteMigrator.fromRecord(

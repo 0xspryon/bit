@@ -843,7 +843,7 @@ describe("a goal's Settings tab (H6)", () => {
     );
   });
 
-  test("the controls that run now say nothing of a later release; the ones that do not still say so (goal port P3)", async () => {
+  test("the controls that run now say nothing of a later release; the ones that do not still say so (goal port P3, B1)", async () => {
     await open([COUPON], { goal: "goal_coupon", tab: "settings" });
     const fieldOf = (heading: string): Element | null =>
       [...document.querySelectorAll(".field")].find((field) =>
@@ -858,11 +858,14 @@ describe("a goal's Settings tab (H6)", () => {
       "New intents need my approval",
       "End as not met",
       "Default worker",
+      // Live since slice 6c (goal port B1).
+      "Plan automatically",
+      "Run at most",
     ]) {
       expect(fieldOf(live), live).not.toBeNull();
       expect(saysLater(live), live).toBe(false);
     }
-    for (const later of ["Plan automatically"]) {
+    for (const later of ["Include in the briefing"]) {
       expect(fieldOf(later), later).not.toBeNull();
       expect(saysLater(later), later).toBe(true);
     }

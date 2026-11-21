@@ -186,6 +186,15 @@ export const historyLine = (
         who: "loop",
         text: "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again.",
       };
+    case "intent.dispatch.refused":
+      // Plan automatically could not start it (goal port B1): bit's sentence names the
+      // instance; the loop tries again on its next check, and records it again only if the
+      // sentence changes.
+      return {
+        at,
+        who: "loop",
+        text: `Plan automatically could not start it: ${(text(field(payload, "detail")) ?? "its worker could not start").replace(/[.\s]+$/u, "")}. It tries again on its next check.`,
+      };
     case "intent.chain.start_refused":
       return {
         at,

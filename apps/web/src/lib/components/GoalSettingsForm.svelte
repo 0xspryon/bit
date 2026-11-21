@@ -14,8 +14,9 @@
    *
    * **Honest about what runs.** The planner chain (each stage on its pill), intents per
    * round, approval, End as not met after and the goal agent's pill run today (goal-loop
-   * slice 4a, goal port P3). The rest is stored with the record and applied by later slices;
-   * each such control says so in one muted line rather than pretending.
+   * slice 4a, goal port P3), and since goal port B1 (slice 6c) Plan automatically and Run at
+   * most. The rest is stored with the record and applied by later slices; each such control
+   * says so in one muted line rather than pretending.
    */
   import {
     GOAL_AGENT_DEFINITION_ID,
@@ -487,8 +488,10 @@
     <div class="field">
       <div class="about">
         <h3 id="settings-plan-automatically-name">Plan automatically</h3>
-        <p>Start the next planner round when running intents settle.</p>
-        {@render later()}
+        <p>
+          Start a planner round ten minutes after the last one ended, and when
+          an intent reaches an outcome; start open intents by themselves.
+        </p>
       </div>
       <div class="control">
         {@render toggle(
@@ -504,11 +507,10 @@
       <div class="about">
         <h3><label for="settings-max-concurrent">Run at most</label></h3>
         <p>
-          The agent loop runs every eligible intent by itself; this caps how
-          many run at the same time. Pause stops new rounds and attempts; Resume
-          lets them start again.
+          With Plan automatically on, open intents start by themselves, oldest
+          first; this caps how many run at the same time. Pause stops new rounds
+          and attempts; Resume lets them start again.
         </p>
-        {@render later()}
       </div>
       <div class="control inline">
         <input

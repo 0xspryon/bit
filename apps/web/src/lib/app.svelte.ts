@@ -997,6 +997,13 @@ export class App {
    * disposition lives — the only place it survives a refresh.
    */
   planRounds = $state<PlanRoundView[]>([]);
+  /**
+   * A round "Plan automatically" could not start since the goal's last round began (goal
+   * port B1): bit's sentence naming the instance. Undefined when there is none.
+   */
+  planLoopRefusal = $state<{ at: number; detail: string } | undefined>(
+    undefined,
+  );
   planRoundsGoalId = $state("");
   planRoundsState = $state<GoalsState>("idle");
   /** The server's own words when the rounds could not be read. */
@@ -4167,6 +4174,7 @@ export class App {
     if (targetId === "" || this.openGoalId !== goalId) return;
     if (this.planRoundsGoalId !== goalId) {
       this.planRounds = [];
+      this.planLoopRefusal = undefined;
       this.planRoundsGoalId = goalId;
     }
     this.planRoundsState = "loading";
@@ -4193,6 +4201,13 @@ export class App {
       return;
     }
     this.planRounds = call.value.rounds.map((round) => ({ ...round }));
+    this.planLoopRefusal =
+      call.value.loopRefusal === undefined
+        ? undefined
+        : {
+            at: call.value.loopRefusal.at,
+            detail: call.value.loopRefusal.detail,
+          };
     this.planRoundsState = "ready";
   }
 
@@ -4317,6 +4332,10 @@ export class App {
       closed: 0,
       nothingNew: null,
       nothingNewStreak: 0,
+      nothingNewInFlight: false,
+      // This view placed it from its own Plan next (slice 6c).
+      startedBy: "plan_next",
+      startedFor: [],
       notMetAfter: null,
       steers: [],
       notes: [],

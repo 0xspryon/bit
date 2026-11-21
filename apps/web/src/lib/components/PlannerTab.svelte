@@ -42,6 +42,7 @@
     promotedChip,
     roundProgress,
     roundShape,
+    roundStartedBy,
     stageLabel,
     stageMarker,
     stageModel,
@@ -347,6 +348,17 @@
       </div>
     {/if}
 
+    {#if app.planLoopRefusal !== undefined}
+      <!-- A round Plan automatically could not start (goal port B1): said by name, retried on the next check. -->
+      <p class="side-note loop-refusal" role="status">
+        Plan automatically could not start a round
+        {whenText(app.planLoopRefusal.at)}: {app.planLoopRefusal.detail.replace(
+          /[.\s]+$/u,
+          "",
+        )}. It tries again on its next check.
+      </p>
+    {/if}
+
     {#if app.planRoundsState === "failed"}
       <p class="side-note error" role="alert">{app.planRoundsDetail}</p>
     {:else if rounds.length === 0}
@@ -385,6 +397,10 @@
                   {/each}
                 {/if}
               </span>
+              {#if roundStartedBy(round) !== ""}
+                <!-- What started it (slice 6c, A9 H3). -->
+                <span class="round-trigger">{roundStartedBy(round)}</span>
+              {/if}
               <span class="round-shape">{roundShape(round)}</span>
               <span
                 class={["round-progress", round.nothingNew === true && "quiet"]}
@@ -933,6 +949,7 @@
     }
   }
   .round-shape,
+  .round-trigger,
   .round-progress {
     font-size: 12px;
     color: var(--text-muted);
