@@ -468,7 +468,10 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
   /** {@link roundStages} for a page of rounds, by round id, in one statement (goal port G2). */
   const roundStagesFor = (
     roundIds: readonly string[],
-  ): Effect.Effect<ReadonlyMap<string, readonly StoredStage[]>, DatabaseError> =>
+  ): Effect.Effect<
+    ReadonlyMap<string, readonly StoredStage[]>,
+    DatabaseError
+  > =>
     roundIds.length === 0
       ? Effect.succeed(new Map())
       : Effect.map(query(selectStagesFor(roundIds)), (rows) => {
@@ -600,13 +603,19 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
   /** {@link roundDrafts} for a page of rounds, by round id, in two statements (goal port G2). */
   const roundDraftsFor = (
     roundIds: readonly string[],
-  ): Effect.Effect<ReadonlyMap<string, readonly StoredDraft[]>, DatabaseError> =>
+  ): Effect.Effect<
+    ReadonlyMap<string, readonly StoredDraft[]>,
+    DatabaseError
+  > =>
     roundIds.length === 0
       ? Effect.succeed(new Map())
       : Effect.gen(function* () {
           const drafts = yield* query(selectDraftsFor(roundIds));
           const suggestions = yield* query(selectSuggestionsFor(roundIds));
-          const byDraft = new Map<string, StoredDraft["suggestions"][number][]>();
+          const byDraft = new Map<
+            string,
+            StoredDraft["suggestions"][number][]
+          >();
           for (const suggestion of suggestions) {
             const list = byDraft.get(suggestion.draft_id) ?? [];
             list.push({

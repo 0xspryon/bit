@@ -1127,7 +1127,10 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
   /** {@link roundNotes} for a page of rounds, by round id, in one statement (goal port G2). */
   const roundNotesFor = (
     roundIds: readonly string[],
-  ): Effect.Effect<ReadonlyMap<string, readonly RoundNoteView[]>, DatabaseError> =>
+  ): Effect.Effect<
+    ReadonlyMap<string, readonly RoundNoteView[]>,
+    DatabaseError
+  > =>
     roundIds.length === 0
       ? Effect.succeed(new Map())
       : Effect.map(query(RoundNoteRowsFor(roundIds)), (rows) => {

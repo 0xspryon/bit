@@ -357,9 +357,9 @@ describe("record_observation's asset links (goal port G1)", () => {
       ),
     ).toEqual(order);
     expect(read.positions).toEqual([0, 1, 2, 3, 4]);
-    expect(
-      read.notes.find((row) => row.discovered_as === LOGIN)?.note,
-    ).toMatch(/which tested and used it$/);
+    expect(read.notes.find((row) => row.discovered_as === LOGIN)?.note).toMatch(
+      /which tested and used it$/,
+    );
     expect(
       read.notes.find((row) => row.discovered_as.endsWith("/cart"))?.note,
     ).toMatch(/which tested it$/);

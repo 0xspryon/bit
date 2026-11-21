@@ -298,7 +298,9 @@ describe("stage sessions of two goals (goal port G2, G1 review L3)", () => {
       }),
     );
     expect(
-      read.map((each) => `${each.harnessSessionId}:${String(each.roundNumber)}`),
+      read.map(
+        (each) => `${each.harnessSessionId}:${String(each.roundNumber)}`,
+      ),
     ).toEqual(["ses_h3:3", "ses_h2:2", "ses_g2:2", "ses_h1:1", "ses_g1:1"]);
   });
 });
