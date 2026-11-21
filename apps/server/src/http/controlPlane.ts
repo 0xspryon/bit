@@ -49,6 +49,7 @@
  * method handling, `415` on the wrong content type, `406` on the wrong accept header and
  * origin checks, none of which the hand-written policy handler did.
  */
+import { SessionTasks } from "../agent/sessionTasks";
 import { LIVE_HEARTBEAT_SECONDS, apiPath, type Health } from "@bit/contracts";
 import { Context, Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -245,6 +246,11 @@ export class ControlPlaneEndpoint extends Context.Service<
     readonly workers?:
       Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
     /**
+     * Every live session's task and write gate (goal port slice F), as the one instance the
+     * supervisors register into: `bit_read_task` and the gated tools read it.
+     */
+    readonly tasks?: Layer.Layer<SessionTasks> | undefined;
+    /**
      * Seconds a connection may be idle, overriding {@link CONTROL_PLANE_IDLE_TIMEOUT}.
      *
      * For tests, and only for tests: the claim worth checking is that a heartbeat keeps a
@@ -292,6 +298,7 @@ export class ControlPlaneEndpoint extends Context.Service<
             ...(options.workers === undefined
               ? {}
               : { workers: options.workers }),
+            ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
           }),
           healthRoutes,
           options.extraRoutes ?? Layer.empty,

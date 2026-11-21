@@ -745,6 +745,8 @@ interface SessionRecord {
   readonly directory: string;
   readonly multiTurn: boolean;
   readonly resumed: boolean;
+  /** From `createSession`'s `systemPrompt`: `--append-system-prompt` at every start (slice F). */
+  readonly systemPrompt: string | undefined;
   model: string;
   /** The thinking level chosen for {@link model}; `undefined` for Pi's default. */
   thinking: PiThinkingLevel | undefined;
@@ -1418,6 +1420,11 @@ export const piHarness = (
             // A resume keeps the name it was given; naming it again appends another
             // `session_info` entry (measured).
             ...(record.resumed ? [] : ["--name", record.title]),
+            // The persona, bit's role protocol and the task pointer (slice F). Pi does not
+            // keep it in the session file, so a resume is given it again.
+            ...(record.systemPrompt === undefined
+              ? []
+              : ["--append-system-prompt", record.systemPrompt]),
             "-e",
             extensionPath,
           ];
@@ -1803,6 +1810,7 @@ export const piHarness = (
           directory: input.directory,
           multiTurn: input.multiTurn === true,
           resumed: input.resume !== undefined,
+          systemPrompt: input.systemPrompt,
           model: input.model,
           thinking: piThinkingOf(input.options),
           // As on Claude Code: only a conversation draws questions, and only one that says so.

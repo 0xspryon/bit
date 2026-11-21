@@ -1842,6 +1842,61 @@ const criticalActionTold = statements(
 );
 
 /**
+ * `0016`: **agent definitions move to files** (goal port slice F, the operator's decision of
+ * 2026-11-20).
+ *
+ * - **`agent_sets`**, one row per target: the folder it reads its agent definition files
+ *   from, and the set it last loaded from there — the agents (JSON: name, role, description,
+ *   persona, file), the files refused with why, and the error of a last load that read
+ *   nothing. Refresh is the only read, so this row is what every session starts from, across
+ *   restarts too.
+ * - **`retired_prompt_edits`**: every row of the two tables the in-app editor wrote, copied
+ *   as they were, with `written_at` unset. The server's startup writes each target's out as
+ *   files into its agent definitions folder — a filesystem write, which must not happen inside
+ *   this migration's transaction — and stamps `written_at`, so nothing the operator made is
+ *   lost and it is written once.
+ * - `agent_definition_edits` and `brief_edits` are dropped: definitions are files now, and
+ *   briefs and openings are bit's code.
+ * - `goal_sessions.system_prompt` and `import_sessions.system_prompt`: the system prompt a
+ *   session was opened with, so a resume passes the same text (null: opened before files).
+ */
+const agentFiles = statements(
+  `CREATE TABLE agent_sets (
+     target_id TEXT PRIMARY KEY,
+     folder TEXT NOT NULL CHECK (length(folder) > 0),
+     loaded_at INTEGER,
+     agents TEXT NOT NULL DEFAULT '[]',
+     problems TEXT NOT NULL DEFAULT '[]',
+     error TEXT
+   )`,
+  `CREATE TABLE retired_prompt_edits (
+     target_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('definition', 'brief')),
+     record_id TEXT NOT NULL,
+     role TEXT,
+     description TEXT,
+     opening TEXT,
+     follow_up TEXT,
+     resume TEXT,
+     text TEXT,
+     archived INTEGER NOT NULL DEFAULT 0,
+     written_at INTEGER,
+     PRIMARY KEY (target_id, kind, record_id)
+   )`,
+  `INSERT INTO retired_prompt_edits
+     (target_id, kind, record_id, role, description, opening, follow_up, resume, archived)
+   SELECT target_id, 'definition', definition_id, role, description, opening, follow_up,
+          resume, archived
+     FROM agent_definition_edits`,
+  `INSERT INTO retired_prompt_edits (target_id, kind, record_id, text)
+   SELECT target_id, 'brief', brief_id, text FROM brief_edits WHERE text IS NOT NULL`,
+  `DROP TABLE agent_definition_edits`,
+  `DROP TABLE brief_edits`,
+  `ALTER TABLE goal_sessions ADD COLUMN system_prompt TEXT`,
+  `ALTER TABLE import_sessions ADD COLUMN system_prompt TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1875,6 +1930,7 @@ export const MIGRATIONS: Record<
   "0013_goal_agent_sessions": goalAgentSessions,
   "0014_critical_action_claims": criticalActionClaims,
   "0015_critical_action_told": criticalActionTold,
+  "0016_agent_files": agentFiles,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

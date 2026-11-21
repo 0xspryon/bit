@@ -95,6 +95,7 @@ import {
   Context,
   Effect,
   Layer,
+  Option,
   Semaphore,
   Stream,
   type Duration,
@@ -138,15 +139,20 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
+  TASK_PROTOCOL,
   sessionPermissions,
-  goalOpeningMessage,
+  goalProtocolText,
   goalResumeMessage,
+  goalTaskReadyMessage,
+  systemPromptText,
   type GoalRunningState,
   type GoalSessionDeparture,
 } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
-import { definitionText } from "../agent/promptTexts";
+import { definitionText, goalAgentOf } from "../agent/promptTexts";
+import { SessionTasks } from "../agent/sessionTasks";
+import { goalAgentTask } from "../agent/taskContent";
 import { conversationTurnMarks } from "../conversation/turnMarks";
 import { goalConversationNarration } from "./goalNarration";
 import { attachmentView } from "../harness/attachments";
@@ -716,6 +722,10 @@ const make = Effect.fnUntraced(function* () {
   const credentials = yield* McpCredentials;
   const narrations = yield* RunNarrations;
   const endpoints = yield* WorkerEndpoints;
+  /** Every live session's task and write gate (goal port slice F), when the process has it. */
+  const tasks = Option.getOrUndefined(
+    yield* Effect.serviceOption(SessionTasks),
+  );
 
   /**
    * What bit's record shows running for one goal: its running worker attempts and a running
@@ -786,6 +796,11 @@ const make = Effect.fnUntraced(function* () {
       // What a restart reads to tell a session cut off mid-turn from an idle one (P4 fix
       // 1, M2): every goal-agent session of a goal has its own mark (goal port P7).
       turns: conversationTurnMarks(stores, "goal conversation"),
+      // Its task goes with its grant (goal port slice F).
+      afterClose: (entry) =>
+        tasks === undefined
+          ? Effect.void
+          : tasks.unregister(`goal:${entry.id}`),
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",
@@ -966,6 +981,7 @@ const make = Effect.fnUntraced(function* () {
   const recordRow = Effect.fnUntraced(function* (
     entry: LiveConversation,
     options: readonly ModelOptionSelection[] | undefined,
+    systemPrompt?: string,
   ) {
     const recorded = yield* Effect.result(
       stores.open(entry.targetId).pipe(
@@ -978,6 +994,7 @@ const make = Effect.fnUntraced(function* () {
             harnessInstanceId: entry.instanceId,
             model: entry.model,
             modelOptions: options,
+            ...(systemPrompt === undefined ? {} : { systemPrompt }),
           }),
         ),
         Effect.scoped,
@@ -1235,6 +1252,8 @@ const make = Effect.fnUntraced(function* () {
     let namedInResume: readonly string[] = [];
     /** Why this process let the session go, when it did and the open resumed it. */
     let reopenedAfter: GoalSessionDeparture | undefined = undefined;
+    /** The target's name, read in `prepare`, for the task `opened` registers (slice F). */
+    let goalTargetName = "";
     return yield* sessions.open<
       GoalTurnAccepted,
       GoalConversationRefused,
@@ -1260,6 +1279,7 @@ const make = Effect.fnUntraced(function* () {
           });
         }
         const targetName = row.success.name;
+        goalTargetName = targetName;
         /*
          * The harness, resolved before anything is built, so a server that cannot give
          * this conversation one leaves nothing behind: no directory, no session, no
@@ -1314,6 +1334,43 @@ const make = Effect.fnUntraced(function* () {
           ),
         );
         if (texts._tag === "Failure") return yield* refuse(texts.failure);
+        /*
+         * Its persona, from the target's loaded agents (goal port slice F), into its system
+         * prompt with bit's goal opening as the role protocol and the task pointer. A
+         * resumed session is given the text it was opened with; one opened before agent
+         * files has none recorded and takes today's.
+         */
+        const recordedPrompt = chosenRow?.systemPrompt ?? null;
+        let systemPrompt: string;
+        if (recordedPrompt !== null) systemPrompt = recordedPrompt;
+        else {
+          const agent = yield* Effect.result(
+            stores.open(input.targetId).pipe(
+              Effect.flatMap((store) => goalAgentOf(store, input.targetId)),
+              Effect.scoped,
+            ),
+          );
+          if (agent._tag === "Failure")
+            return yield* new GoalConversationRefused({
+              reason:
+                agent.failure._tag === "AgentUnavailable"
+                  ? "agent_unavailable"
+                  : "store_unavailable",
+              detail: agent.failure.message,
+            });
+          systemPrompt = systemPromptText({
+            persona: agent.success.persona,
+            protocol: [
+              goalProtocolText(texts.success.opening, {
+                goalId: input.goalId,
+                targetName,
+                objective: goal.title,
+              }),
+              TASK_PROTOCOL,
+            ].join("\n\n"),
+            readsTask: true,
+          });
+        }
         /*
          * The goal agent's pill from the goal's settings (`harness › model › thinking`), for
          * an open that is not a resume (fix 1, L14): before this a fresh conversation always
@@ -1515,7 +1572,9 @@ const make = Effect.fnUntraced(function* () {
            * one permit no interleaving can leave the map naming one session while the row
            * names another.
            */
-          beforePrompt: (entry: LiveConversation) => recordRow(entry, options),
+          beforePrompt: (entry: LiveConversation) =>
+            recordRow(entry, options, systemPrompt),
+          systemPrompt,
           // The message's files, stored by the spine in the checked directory (A6 F9).
           ...(input.uploads === undefined ? {} : { uploads: input.uploads }),
           /*
@@ -1531,11 +1590,7 @@ const make = Effect.fnUntraced(function* () {
                 // resume text) in a tag of its own — there are no operator words to frame.
                 `${
                   resume === undefined
-                    ? goalOpeningMessage(texts.success.opening, {
-                        goalId: input.goalId,
-                        targetName,
-                        objective: goal.title,
-                      })
+                    ? goalTaskReadyMessage()
                     : goalResumeMessage(
                         texts.success.resume,
                         undefined,
@@ -1545,14 +1600,8 @@ const make = Effect.fnUntraced(function* () {
                       )
                 }\n\n${input.text}`
               : resume === undefined
-                ? goalOpeningMessage(
-                    texts.success.opening,
-                    {
-                      goalId: input.goalId,
-                      targetName,
-                      objective: goal.title,
-                      message: input.text,
-                    },
+                ? goalTaskReadyMessage(
+                    input.text,
                     // A continuation whose session could not be resumed still speaks as
                     // bit, inside the tag (goal port P4, L2).
                     input.fromBit === true ? "bit" : "operator",
@@ -1574,6 +1623,31 @@ const make = Effect.fnUntraced(function* () {
       opened: (entry) =>
         Effect.gen(function* () {
           const carriedOn = resumed?._tag === "resume";
+          /*
+           * Its task, held for `bit_read_task` while the session is (goal port slice F): its
+           * goal and the goal's intents. A new revision — the goal reworded or its status
+           * moved — reaches it as a queued message of bit's.
+           */
+          if (tasks !== undefined)
+            yield* tasks.register({
+              key: `goal:${entry.id}`,
+              role: "goal",
+              read: stores.open(entry.targetId).pipe(
+                Effect.flatMap((store) =>
+                  goalAgentTask(store, {
+                    goalId: entry.meta.goalId,
+                    targetName: goalTargetName,
+                  }),
+                ),
+                Effect.scoped,
+              ),
+              deliver: (text) => {
+                const live = sessions.ready(entry.id);
+                return live === undefined
+                  ? Effect.void
+                  : Effect.asVoid(sessions.deliver(live, text, "queued"));
+              },
+            });
           // The resume note reached the session: what it named is told (fix 4, L1).
           if (namedInResume.length > 0)
             yield* stores.open(input.targetId).pipe(

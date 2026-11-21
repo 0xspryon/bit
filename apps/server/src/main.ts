@@ -95,6 +95,8 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
+import { SessionTasks } from "./agent/sessionTasks";
+import { initialiseEveryTargetsAgents } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
@@ -458,6 +460,17 @@ const prepareFleet = Effect.gen(function* () {
 });
 
 /**
+ * Every target's agent definitions, before anything is served (goal port slice F): a target
+ * with no loaded set yet has its default folder seeded (when bit makes it) and loaded, and
+ * the edits the retired in-app editor left are written out as files there, once. Outside any
+ * SQL transaction: files first, then rows. A target this fails for is logged and its
+ * sessions are refused by name until its folder is loaded from Target settings.
+ */
+const prepareAgents = Effect.gen(function* () {
+  yield* initialiseEveryTargetsAgents(yield* FleetStore, yield* TargetStores);
+});
+
+/**
  * The one per-target store resolver in this process.
  *
  * One instance, because it caches open database handles: a second resolver would be a
@@ -797,6 +810,8 @@ const withoutHarness = Layer.mergeAll(
   // make a watcher on a harness-less server a compile-time special case rather than a
   // stream that is simply quiet.
   RunNarrations.layer,
+  // No session runs, so no task is held (goal port slice F).
+  SessionTasks.none,
 );
 
 /**
@@ -912,6 +927,10 @@ const agent =
         // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
         // the critical actions withdraw what waited on it. One hub, so both see it.
         Layer.provideMerge(AttemptSettlements.layer),
+        // Every live session's task and write gate (goal port slice F): the supervisors and
+        // the goal conversations register into it, `bit_read_task` and the gated tools read
+        // it. One instance, handed to the listener below as a value.
+        Layer.provideMerge(SessionTasks.layer),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.
@@ -997,6 +1016,8 @@ const endpoint = Layer.unwrap(
       // records calls into it and the browser API reads them out. One instance, or the
       // panel is a receipt for writes it cannot see.
       | ScopeImportProgress
+      // Every live session's task and write gate (goal port slice F).
+      | SessionTasks
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
@@ -1081,10 +1102,13 @@ const endpoint = Layer.unwrap(
           ScopeImportProgress,
           Context.get(shared, ScopeImportProgress),
         ),
+        // The one task registry (goal port slice F), for `planning`'s reason: a second one
+        // built inside the router's memo map would hold no session, so every gate would be
+        // open and every `bit_read_task` would find nothing.
+        tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
         extraRoutes: browserApiRoutes({
           workspaceRoot: WORKSPACE_ROOT,
           goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
-          promptRevisionSalt: SETTINGS.promptRevisionSalt,
           uploadMaxBytes: UPLOAD_MAX_BYTES,
           uploadMaxFiles: UPLOAD_MAX_FILES,
           uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
@@ -1630,7 +1654,13 @@ const booted = await Effect.runPromiseExit(
       Effect.andThen(
         Effect.andThen(
           Effect.andThen(reapOrphanedHarnesses, checkPiContainment),
-          prepareFleet.pipe(Effect.provide(fleet)),
+          Effect.andThen(
+            prepareFleet.pipe(Effect.provide(fleet)),
+            prepareAgents.pipe(
+              Effect.provide(targetStores),
+              Effect.provide(fleet),
+            ),
+          ),
         ),
         program.pipe(
           Effect.provide(

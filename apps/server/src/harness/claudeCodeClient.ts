@@ -719,6 +719,8 @@ interface SessionRecord {
   readonly fetchesPages: boolean;
   /** From `createSession`'s `permissions` (its role's entry); absent there is `preapproved`. */
   readonly permissions: RolePermissions;
+  /** From `createSession`'s `systemPrompt`: appended to Claude Code's own (slice F). */
+  readonly systemPrompt: string | undefined;
   /**
    * Whether this record stands for a session the CLI already has, to be **resumed**.
    *
@@ -4542,6 +4544,18 @@ export const claudeCodeHarness = (
                   // unless the operator's deny rules or hooks refuse it. See the header
                   // and `permissionOptions`.
                   ...permissionOptions(record),
+                  // The persona, bit's role protocol and the task pointer (slice F), after
+                  // Claude Code's own prompt. Passed on a resume too: the CLI keeps what it
+                  // recorded for the conversation, and the same text is what it recorded.
+                  ...(record.systemPrompt === undefined
+                    ? {}
+                    : {
+                        systemPrompt: {
+                          type: "preset" as const,
+                          preset: "claude_code" as const,
+                          append: record.systemPrompt,
+                        },
+                      }),
                   /*
                    * The operator's answers to `AskUserQuestion`, for a conversation only (A7-Q).
                    * See `answerHook` for what was measured and why the permission mode
@@ -4698,6 +4712,7 @@ export const claudeCodeHarness = (
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
           permissions: input.permissions ?? "preapproved",
+          systemPrompt: input.systemPrompt,
           resumed: input.resume !== undefined,
           idle,
           ended: yield* Deferred.make<void>(),

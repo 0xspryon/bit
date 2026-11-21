@@ -1,14 +1,13 @@
 <script lang="ts">
   /**
-   * The worker definition a worker runs as (goal-loop slice 5b): the agent selector beside a
-   * worker's harness › model › thinking pill — the default worker in goal settings and goal
-   * defaults, Suggest a worker… and Resume in another worker….
+   * The worker a worker runs as (goal-loop slice 5b): the agent selector beside a worker's
+   * harness › model › thinking pill — the default worker in goal settings and goal defaults,
+   * Suggest a worker… and Resume in another worker….
    *
-   * It lists this target's worker definitions, each with its description: bit's `worker` and
-   * the active `worker-…` customs. An archived one is listed only while it is the current
-   * choice — it keeps running where it is already used, and is never offered anywhere new.
-   * With `ondefinition`, the menu also offers Edit definition… and New worker definition…
-   * (Target settings › Agents).
+   * It lists this target's loaded workers by name, each with its description (goal port
+   * slice F: the agent definition files). A name the loaded set no longer holds is shown
+   * with a warning, and refused by name where it would run. With `ondefinition`, the menu
+   * also offers Agent definitions… (Target settings › Agents).
    */
   import type { AgentDefinitionView } from "@bit/contracts";
 
@@ -24,7 +23,7 @@
     ondefinition,
     onchange,
   }: {
-    /** The definition id chosen now. */
+    /** The worker's name chosen now. */
     value: string;
     definitions: readonly AgentDefinitionView[];
     /** The trigger's accessible name, before the current id. */
@@ -35,20 +34,16 @@
   } = $props();
 
   let workers = $derived(
-    definitions.filter(
-      (entry) =>
-        entry.role === "worker" && (!entry.archived || entry.id === value),
-    ),
+    definitions.filter((entry) => entry.role === "worker"),
   );
   let current = $derived(workers.find((entry) => entry.id === value));
-  const EDIT = "\u0000edit";
-  const NEW = "\u0000new";
+  const SETTINGS = "\u0000settings";
 </script>
 
 <MenuButton
   label={`${label}: ${value}`}
   title={current === undefined
-    ? `'${value}' is not a worker definition this target has. Pick another.`
+    ? `'${value}' is not a worker in this target's loaded agent definitions. Pick another.`
     : current.description}
   triggerClass={["worker-definition", current === undefined && "missing"]
     .filter(Boolean)
@@ -60,23 +55,21 @@
     ...workers.map((entry) => ({
       id: entry.id,
       label: entry.id,
-      hint: `${entry.description}${entry.builtIn ? " · built-in" : entry.archived ? " · archived" : " · custom"}`,
+      hint: entry.description,
       current: entry.id === value,
     })),
     ...(ondefinition === undefined
       ? []
       : [
           {
-            id: EDIT,
-            label: "Edit definition…",
+            id: SETTINGS,
+            label: "Agent definitions…",
             hint: "Target settings › Agents",
           },
-          { id: NEW, label: "New worker definition…" },
         ]),
   ]}
   onpick={(id) => {
-    if (id === EDIT) ondefinition?.({ kind: "edit", id: value });
-    else if (id === NEW) ondefinition?.({ kind: "new", role: "worker" });
+    if (id === SETTINGS) ondefinition?.({ kind: "settings" });
     else onchange(id);
   }}
 >

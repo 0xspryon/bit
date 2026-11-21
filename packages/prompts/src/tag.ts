@@ -58,6 +58,7 @@ export const BIT_MESSAGE_KINDS = [
   "attempt-steer",
   "goal-agent-message",
   "critical-action-answer",
+  "task-revision",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -115,6 +116,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "attempt-steer",
   "goal-agent-message",
   "critical-action-answer",
+  "task-revision",
 ]);
 
 /**

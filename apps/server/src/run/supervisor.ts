@@ -150,13 +150,18 @@ import {
   sessionPermissions,
   attemptSteerMessage,
   goalAgentWorkerMessage,
-  handoffMessage,
+  TASK_PROTOCOL,
+  handoffBriefText,
   renderScopeBlock,
   summaryRequestMessage,
-  workerAttemptMessage,
+  systemPromptText,
+  taskReadyMessage,
+  workerBriefText,
   type HandoffAttemptOutcome,
 } from "@bit/prompts";
-import { briefText, workerOpeningText } from "../agent/promptTexts";
+import { agentNamed, briefText } from "../agent/promptTexts";
+import { SessionTasks } from "../agent/sessionTasks";
+import { workerTask } from "../agent/taskContent";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
@@ -503,6 +508,13 @@ interface Dispatch extends RunInput {
    * the whole of what it is told.
    */
   readonly task: string;
+  /**
+   * What `bit_read_task` hands the worker as its briefing (goal port slice F): the Worker
+   * attempt brief or the Next-worker handoff. `task` is then only the trigger pointing at it.
+   */
+  readonly briefing?: string | undefined;
+  /** Appended to the harness's system prompt: persona, role protocol, task pointer (slice F). */
+  readonly systemPrompt?: string | undefined;
   readonly fallback: HarnessChoice["fallback"];
   /** Its place in the intent's worker chain (goal-loop slice 5a). */
   readonly chain: {
@@ -911,6 +923,13 @@ const refuse = (
      * own dispatch (S7) — and the useful audience is the log line and the outbox row's
      * `last_error`.
      */
+    // The worker's agent is not in the target's loaded set (goal port slice F): refused by
+    // name, as a worker definition this target does not have.
+    case "AgentUnavailable":
+      return new RunRefused({
+        reason: "definition_unavailable",
+        detail: error.message ?? "that worker is not in this target's agents",
+      });
     case "MutationError":
       return new RunRefused({
         reason: "store_unavailable",
@@ -945,6 +964,10 @@ const make = Effect.fnUntraced(function* (options?: {
   const resolver = yield* HarnessResolver;
   const stores = yield* TargetStores;
   const credentials = yield* McpCredentials;
+  /** Every live session's task and write gate (goal port slice F), when the process has it. */
+  const tasks = Option.getOrUndefined(
+    yield* Effect.serviceOption(SessionTasks),
+  );
   /** Where each settled attempt is announced (slice 6a fix 1), when the process has it. */
   const settlementsHub = yield* Effect.serviceOption(AttemptSettlements);
   const endpoints = yield* WorkerEndpoints;
@@ -1332,6 +1355,9 @@ const make = Effect.fnUntraced(function* (options?: {
       multiTurn: true,
       // Every worker, built-in or custom, runs as the worker role (slice 6b).
       permissions: sessionPermissions("worker"),
+      ...(input.systemPrompt === undefined
+        ? {}
+        : { systemPrompt: input.systemPrompt }),
       // Absent rather than `[]` when nothing was explicitly chosen, so the harness
       // applies its own default instead of being pinned to today's answer.
       ...(modelOptions === undefined ? {} : { options: modelOptions }),
@@ -1363,6 +1389,36 @@ const make = Effect.fnUntraced(function* (options?: {
       // the credential stops working even though the registry still holds it.
       attemptFence: authority.writeFence,
     });
+    /*
+     * Its task, held for `bit_read_task` while this scope lasts, with the gate on its write
+     * tools (goal port slice F). A new revision reaches the worker as a queued steer.
+     */
+    if (tasks !== undefined && input.briefing !== undefined) {
+      const key = `attempt:${ids.attemptId}`;
+      const briefing = input.briefing;
+      yield* Effect.acquireRelease(
+        tasks.register({
+          key,
+          role: "worker",
+          read: Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (taskStore) =>
+              workerTask(taskStore, {
+                goalId: ids.goalId,
+                intentId: ids.intentId,
+                briefing,
+              }),
+            ),
+          ),
+          deliver: (text) =>
+            harness.prompt(session.id, text, {
+              _tag: "steer",
+              urgency: "queued",
+              messageId: `rev_${crypto.randomUUID()}`,
+            }),
+        }),
+        () => tasks.unregister(key),
+      );
+    }
 
     // One builder, in `@bit/contracts`, because the live transcript's tool-name reduction
     // is written against it — see `mcpToolName.ts`.
@@ -1554,8 +1610,7 @@ const make = Effect.fnUntraced(function* (options?: {
             askTimeout,
           ),
         );
-        const outcome =
-          forced._tag === "Success" ? forced.success : "survived";
+        const outcome = forced._tag === "Success" ? forced.success : "survived";
         if (outcome === "survived") {
           unkilled.add(row.id);
           yield* Effect.logError(
@@ -1642,16 +1697,9 @@ const make = Effect.fnUntraced(function* (options?: {
           "its session is no longer open here: the server restarted after the attempt ended",
       };
     }
-    const template = yield* Effect.result(
-      briefText(store, targetId, "handoff-summary-request"),
-    );
-    if (template._tag === "Failure") {
-      return {
-        state: "missing",
-        summary: null,
-        reason: `the Handoff summary request brief could not be read: ${template.failure.message}`,
-      };
-    }
+    const template = {
+      success: yield* briefText(store, targetId, "handoff-summary-request"),
+    };
     const prompted = yield* Effect.result(
       Effect.timeout(
         held.harness.prompt(
@@ -2526,17 +2574,17 @@ const make = Effect.fnUntraced(function* (options?: {
           start.definitionId === undefined
             ? chainWorker
             : { ...chainWorker, definitionId: start.definitionId };
-        // The worker's definition's opening, as this target has it now (slice 5b): the
-        // built-in worker's (an edit, or bit's) or a custom worker's own. Its tools are the
-        // worker role's whatever it says (`@bit/prompts`' role list).
-        const opening = yield* Effect.result(
+        // The worker's agent, from the target's loaded set (goal port slice F): its persona
+        // goes into the system prompt. A name the set no longer holds is refused by name,
+        // never replaced. Its tools are the worker role's whatever its file says.
+        const agent = yield* Effect.result(
           Effect.scoped(
             Effect.flatMap(stores.open(input.targetId), (store) =>
-              workerOpeningText(store, input.targetId, worker.definitionId),
+              agentNamed(store, input.targetId, worker.definitionId, "worker"),
             ),
           ),
         );
-        if (opening._tag === "Failure") return yield* refuse(opening.failure);
+        if (agent._tag === "Failure") return yield* refuse(agent.failure);
 
         // The operator's explicit pick, else the chain worker's pill, else the intent's old
         // suggestion (`chooseHarness`). A pill on "the server's default" with no suggestion
@@ -2612,36 +2660,38 @@ const make = Effect.fnUntraced(function* (options?: {
             ? undefined
             : renderScopeBlock({ scope: scope.success, audience: "worker" });
 
-        const task =
+        // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
+        // its first message, with no opening — the persona is in its system prompt.
+        const briefing =
           start.handoff === undefined
-            ? workerAttemptMessage(
-                template,
-                {
-                  question: claim.question,
-                  scopeBlock,
-                  continuationNote: start.continuation?.note,
-                  earlierAttempts: claim.earlierAttempts,
-                },
-                opening.success,
-              )
-            : handoffMessage(
-                template,
-                {
-                  thesis: claim.question,
-                  conditions: drafts
-                    .map((draft) => draft.conditions)
-                    .filter((text) => text.trim() !== "")
-                    .join("\n"),
-                  attemptNumber: start.handoff.attemptNumber,
-                  attemptId: start.handoff.attemptId,
-                  outcome: start.handoff.outcome,
-                  summary: start.handoff.summary,
-                  summaryMissing: start.handoff.summaryMissing,
-                  lastRequests: start.handoff.lastRequests,
-                  scopeBlock,
-                },
-                opening.success,
-              );
+            ? workerBriefText(template, {
+                question: claim.question,
+                scopeBlock,
+                continuationNote: start.continuation?.note,
+                earlierAttempts: claim.earlierAttempts,
+              })
+            : handoffBriefText(template, {
+                thesis: claim.question,
+                conditions: drafts
+                  .map((draft) => draft.conditions)
+                  .filter((text) => text.trim() !== "")
+                  .join("\n"),
+                attemptNumber: start.handoff.attemptNumber,
+                attemptId: start.handoff.attemptId,
+                outcome: start.handoff.outcome,
+                summary: start.handoff.summary,
+                summaryMissing: start.handoff.summaryMissing,
+                lastRequests: start.handoff.lastRequests,
+                scopeBlock,
+              });
+        const task = taskReadyMessage(
+          start.handoff === undefined ? "worker-attempt" : "worker-handoff",
+        );
+        const systemPrompt = systemPromptText({
+          persona: agent.success.persona,
+          protocol: TASK_PROTOCOL,
+          readsTask: true,
+        });
 
         const dispatch: Dispatch = {
           ...input,
@@ -2650,6 +2700,8 @@ const make = Effect.fnUntraced(function* (options?: {
           goal: claim.goal,
           question: claim.question,
           task,
+          briefing,
+          systemPrompt,
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,

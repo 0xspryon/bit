@@ -77,7 +77,7 @@
     /** Whether the draft differs from the record. */
     dirty?: boolean;
     /**
-     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * Agent definitions… from an agent picker's menu: Target settings › Agents
      * (A9 H6, A10 T1). Absent: the menu offers neither.
      */
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
@@ -112,10 +112,6 @@
       // A pill naming an instance taken out of the configuration is kept with a warning
       // while it is unchanged from the saved record, as the server keeps it (D3).
       previous: settings,
-      // The chain as saved: an archived challenger may stay, never be added (fix 1, L3).
-      storedChain: settings.plannerChain.map((agent) => agent.definitionId),
-      // The default worker as saved: an archived one may stay, never be chosen (slice 5b).
-      storedDefaultWorker: settings.defaultWorker.definitionId,
     }),
   );
   let problems = $derived(check.problems);

@@ -124,6 +124,8 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
       "target_unavailable",
       "store_unavailable",
       "unknown_round",
+      // A chain's main agent is not in the target's loaded agent set (goal port slice F).
+      "agent_unavailable",
     ]),
     detail: Schema.String,
   },

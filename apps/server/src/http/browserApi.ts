@@ -47,9 +47,6 @@ import {
   type GoalPlannerChannelsView,
   GoalRefused,
   GoalSettingsConflict,
-  PromptConflict,
-  PromptInvalid,
-  PromptNotFound,
   GoalSettingsInvalid,
   builtInGoalSettings,
   type GoalDefaultsView,
@@ -97,7 +94,6 @@ import {
   type ScopeView,
   type TargetCounts,
   type TargetSummary,
-  customPrefix,
   goalGlance,
 } from "@bit/contracts";
 import {
@@ -154,12 +150,7 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { StoredStage } from "../persistence/chainStore";
-import {
-  answerQuestionMessage,
-  briefRevision,
-  customRoleOf,
-  renderScopeBlock,
-} from "@bit/prompts";
+import { answerQuestionMessage, renderScopeBlock } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
@@ -169,28 +160,16 @@ import {
 } from "../agent/registry";
 import {
   agentDefinitionsFor,
-  briefDetail,
   briefText,
-  checkBriefDraft,
-  checkDefinitionDraft,
-  customDetail,
-  customParts,
-  customSpec,
-  definitionDetail,
-  definitionUsage,
-  isCustom,
-  newDefinitionProblems,
   workerChoiceProblem,
-  customRoleOpeningText,
-  draftParts,
-  noEdits,
-  partsWithout,
   importerAgentsFor,
-  knownBrief,
-  knownDefinition,
-  promptsIndex,
 } from "../agent/promptTexts";
-import type { PromptEditConflict } from "../persistence/promptStore";
+import {
+  agentFolderView,
+  initialiseAgents,
+  refreshAgents,
+  setAgentFolder,
+} from "../agent/agentSets";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
@@ -206,7 +185,6 @@ import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
-import { effectiveChain } from "../run/workerChain";
 import { readTranscript } from "../run/transcript";
 import {
   DEFAULT_UPLOAD_LIMITS,
@@ -218,11 +196,6 @@ import {
 
 /** What the browser API needs to know about this installation. */
 export interface BrowserApiConfig {
-  /**
-   * The test seam that makes every built-in prompt's revision read as changed
-   * (`BIT_PROMPT_REVISION_SALT`, goal-loop slice 3). Empty or absent in every real run.
-   */
-  readonly promptRevisionSalt?: string | undefined;
   /**
    * The one directory the folder picker may look inside, already `realpath`'d.
    *
@@ -805,30 +778,6 @@ const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
-/**
- * A prompt save's refusals as the wire carries them: a stale version is `PromptConflict`
- * (A10 T7's concurrent save) with who saved last and when; anything else from the store is
- * a defect, for the reason the settings routes treat theirs as one.
- */
-const promptRefusal = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    Effect.catch((error) => {
-      const tagged = error as { readonly _tag?: string };
-      if (tagged._tag !== "PromptEditConflict") return Effect.die(error);
-      const conflict = error as unknown as PromptEditConflict;
-      return Effect.fail(
-        new PromptConflict({
-          record: conflict.record,
-          expected: conflict.expected,
-          current: conflict.current,
-          savedAt: conflict.savedAt,
-          savedBy: conflict.savedBy,
-          detail: `This was saved in another tab since you opened it (now version ${String(conflict.current)}; you started from ${String(conflict.expected)}), so your save was refused and nothing changed. Reload to take the saved text, or Compare to keep yours.`,
-        }),
-      );
-    }),
-  );
-
 /** {@link keepSettingsRefusals} for the defaults, which belong to no goal. */
 const keepConflict = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -862,19 +811,6 @@ const checkSettings = (
         }),
       );
 };
-
-/** A record's chain as definition ids: what an archived challenger may stay in. */
-const chainIds = (settings: GoalSettings): readonly string[] =>
-  settings.plannerChain.map((agent) => agent.definitionId);
-
-/**
- * What a stored record already names, for a save's check (slices 4a, 5b): an archived
- * challenger or worker may stay where it already is, and is refused where it would be added.
- */
-const storedNames = (settings: GoalSettings) => ({
-  storedChain: chainIds(settings),
-  storedDefaultWorker: settings.defaultWorker.definitionId,
-});
 
 /** The store's settings refusals, as the contract's. */
 const settingsRefusal = (targetId: string) =>
@@ -1436,9 +1372,8 @@ const fleetHandlers = HttpApiBuilder.group(
           isReady(listing) && listing.instance.catalogueRead !== false,
       }));
     /**
-     * What a target's settings are checked against: its definitions — read through this
-     * target's stored edits (`agentDefinitionsFor`, goal-loop slice 3) — and this server's
-     * harnesses. One read, outside any transaction.
+     * What a target's settings are checked against: its loaded agents (`agentDefinitionsFor`,
+     * goal port slice F) and this server's harnesses. One read, outside any transaction.
      */
     const settingsCatalogue = (
       targetId: string,
@@ -1452,19 +1387,6 @@ const fleetHandlers = HttpApiBuilder.group(
           instances: harnessViews(),
         })),
       );
-    /** The revision seam's salt: empty in every real run. */
-    const salt = config.promptRevisionSalt ?? "";
-    const definitionOrRefuse = (id: string) => {
-      const definition = knownDefinition(id);
-      return definition === undefined
-        ? Effect.fail(
-            new PromptNotFound({
-              record: id,
-              detail: `this server has no agent definition '${id}' to show: it is not one bit defines, or bit does not offer it yet`,
-            }),
-          )
-        : Effect.succeed(definition);
-    };
     /** Approve or reopen, as the operator, answered with the intent as it now stands. */
     const operatorIntentMove = (
       params: { readonly targetId: string; readonly intentId: string },
@@ -1506,38 +1428,6 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         return moved;
       });
-    /**
-     * A definition this target has: a built-in it may show, or one of its own custom
-     * challengers or workers (goal-loop slices 4a, 5b). Anything else is a typed 404.
-     */
-    const anyDefinitionOrRefuse = (
-      store: ObservationStore["Service"],
-      targetId: string,
-      id: string,
-    ) =>
-      Effect.gen(function* () {
-        const builtIn = knownDefinition(id);
-        if (builtIn !== undefined)
-          return { _tag: "builtIn", definition: builtIn } as const;
-        const edit = yield* store.definitionEdit(targetId, id);
-        if (edit !== undefined && isCustom(edit))
-          return { _tag: "custom", edit } as const;
-        return yield* new PromptNotFound({
-          record: id,
-          detail: `this target has no agent definition '${id}': it is not one bit defines, and no custom challenger or worker of that name was made here`,
-        });
-      });
-    const briefOrRefuse = (id: string) => {
-      const brief = knownBrief(id);
-      return brief === undefined
-        ? Effect.fail(
-            new PromptNotFound({
-              record: id,
-              detail: `this server sends no brief '${id}': it is not one bit defines, or the moment it is sent at does not exist yet`,
-            }),
-          )
-        : Effect.succeed(brief);
-    };
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
     // above: it holds the fiber map for the whole process, and `main.ts` hands this layer
     // the instance the rest of the program uses rather than letting a second one be built
@@ -1913,6 +1803,22 @@ const fleetHandlers = HttpApiBuilder.group(
           );
 
         yield* fleet.migrateTarget(targetId).pipe(Effect.orDie);
+        /*
+         * Its agent definitions folder (goal port slice F): `<workspace>/agent_definitions/`,
+         * seeded with bit's built-in agents when bit makes it — never written into when it
+         * is already there — and loaded, so the import below and the first goal have their
+         * agents. A folder bit cannot write is logged, and the target is created anyway:
+         * Target settings › Agents says what is missing, and every session needing an agent
+         * is refused by name.
+         */
+        yield* initialiseAgents(fleet, stores, targetId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "a new target's agent definitions folder could not be prepared",
+              { targetId, cause },
+            ),
+          ),
+        );
         const target = yield* describeTarget(fleet, row).pipe(Effect.orDie);
 
         /*
@@ -3019,362 +2925,37 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalView(goal);
       }),
 
-      /**
-       * Target settings › Agents and › Briefs: where each text on this target comes from.
-       * Hidden definitions and briefs are not listed; a row that cannot be read is listed
-       * as `unreadable` rather than failing the page.
-       */
-      prompts: Effect.fn(function* ({ params }) {
+      /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
+      agentFolder: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* withTargetStore(stores, row.targetId, (store) =>
-          promptsIndex(store, row.targetId, salt),
-        ).pipe(Effect.orDie);
+        return yield* agentFolderView(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
       }),
 
-      /** One agent definition, as its editor reads it. Hidden or unknown: 404. */
-      agentDefinition: Effect.fn(function* ({ params }) {
+      /** Points the target at another folder and loads it, as Refresh does. */
+      setAgentFolder: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const found = yield* anyDefinitionOrRefuse(
-              store,
-              row.targetId,
-              params.definitionId,
-            );
-            if (found._tag === "custom")
-              return customDetail(row.targetId, found.edit);
-            const edit = yield* store.definitionEdit(
-              row.targetId,
-              found.definition.id,
-            );
-            return definitionDetail(row.targetId, found.definition, edit, salt);
-          }),
+        return yield* setAgentFolder(
+          fleet,
+          stores,
+          row.targetId,
+          payload.folder,
         ).pipe(
           Effect.catch((error) =>
-            error._tag === "PromptNotFound"
+            error._tag === "AgentFolderInvalid"
               ? Effect.fail(error)
               : Effect.die(error),
           ),
         );
       }),
 
-      /**
-       * New agent definition: duplicates a challenger into `challenger-<slug>`, or a worker
-       * into `worker-<slug>` (A10 T9; workers since slice 5b).
-       */
-      createAgentDefinition: Effect.fn(function* ({ params, payload }) {
+      /** Refresh: the only read of the folder. */
+      refreshAgents: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const created = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const edits = yield* store.definitionEdits(row.targetId);
-            const checked = newDefinitionProblems(payload, edits);
-            if (checked._tag === "invalid") {
-              return yield* new PromptInvalid({
-                record: `${customPrefix(payload.role)}${payload.slug}`,
-                problems: checked.problems,
-                detail: checked.problems
-                  .map((problem) => problem.message)
-                  .join(" "),
-              });
-            }
-            const opening = yield* customRoleOpeningText(
-              store,
-              row.targetId,
-              payload.role,
-              payload.copyFrom,
-            );
-            return yield* store.saveDefinitionEdit(
-              row.targetId,
-              checked.id,
-              payload.role,
-              {
-                description: {
-                  value: payload.description.trim(),
-                  basedOnRevision: null,
-                },
-                opening: { value: opening, basedOnRevision: null },
-                followUp: null,
-                resume: null,
-              },
-              0,
-            );
-          }),
-        ).pipe(
-          Effect.catch(
-            (error): Effect.Effect<never, PromptInvalid | PromptNotFound> =>
-              error._tag === "PromptInvalid"
-                ? Effect.fail(error)
-                : error._tag === "PromptRowError"
-                  ? Effect.fail(
-                      new PromptNotFound({
-                        record: payload.copyFrom,
-                        detail: error.message,
-                      }),
-                    )
-                  : Effect.die(error),
-          ),
+        return yield* refreshAgents(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
         );
-        return customDetail(row.targetId, created);
-      }),
-
-      /** Archive or restore a custom challenger or worker (A10 T8). Built-ins are refused. */
-      archiveAgentDefinition: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const found = yield* anyDefinitionOrRefuse(
-              store,
-              row.targetId,
-              params.definitionId,
-            );
-            if (found._tag === "builtIn") {
-              return yield* new PromptInvalid({
-                record: params.definitionId,
-                problems: [],
-                detail: `${params.definitionId} is built into bit and cannot be archived; Reset to built-in is how its text goes back to bit's.`,
-              });
-            }
-            return yield* store.setDefinitionArchived(
-              row.targetId,
-              params.definitionId,
-              payload.archived,
-              payload.version,
-            );
-          }),
-        ).pipe(
-          Effect.catch(
-            (
-              error,
-            ): Effect.Effect<
-              never,
-              PromptNotFound | PromptInvalid | PromptConflict
-            > =>
-              error._tag === "PromptNotFound" || error._tag === "PromptInvalid"
-                ? Effect.fail(error)
-                : promptRefusal(Effect.fail(error)),
-          ),
-        );
-        return customDetail(row.targetId, saved);
-      }),
-
-      /** Where a definition is used, for the archive dialog (A10 T8). */
-      agentDefinitionUsage: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const running = new Set(
-          (yield* planner.running)
-            .filter((round) => round.targetId === row.targetId)
-            .map((round) => round.goalId),
-        );
-        // The attempts a worker runs now (slice 5b): an archived worker keeps running
-        // there, and is marked running only where a worker of its own runs (fix 1, L2).
-        const runningAttempts = (yield* supervisor.running).filter(
-          (attempt) => attempt.targetId === row.targetId,
-        );
-        const uses = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            yield* anyDefinitionOrRefuse(
-              store,
-              row.targetId,
-              params.definitionId,
-            );
-            return yield* definitionUsage(
-              store,
-              row.targetId,
-              params.definitionId,
-              running,
-              runningAttempts,
-            );
-          }),
-        ).pipe(
-          Effect.catch((error) =>
-            error._tag === "PromptNotFound"
-              ? Effect.fail(error)
-              : Effect.die(error),
-          ),
-        );
-        return {
-          targetId: row.targetId,
-          definitionId: params.definitionId,
-          uses,
-        };
-      }),
-
-      /**
-       * Saves this target's text for one definition over the version its editor started
-       * from (A10 T7). Every problem the checks find refuses it, naming each. Each part is
-       * stored on its own (fix 1, M2): a part that is bit's text exactly follows bit, and an
-       * edited part keeps the revision of bit's text it first started from, so a save does
-       * not silently clear "bit's text changed since your edit".
-       */
-      saveAgentDefinition: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const found = yield* withTargetStore(stores, row.targetId, (store) =>
-          anyDefinitionOrRefuse(store, row.targetId, params.definitionId),
-        ).pipe(
-          Effect.catch((error) =>
-            error._tag === "PromptNotFound"
-              ? Effect.fail(error)
-              : Effect.die(error),
-          ),
-        );
-        if (found._tag === "custom") {
-          // A custom's description and opening are always its own (A10 T3).
-          const spec = customSpec(found.edit);
-          const custom = checkDefinitionDraft(spec, payload);
-          if (custom._tag === "invalid") {
-            return yield* new PromptInvalid({
-              record: spec.id,
-              problems: custom.problems,
-              detail: `${String(custom.problems.length)} problem${custom.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
-            });
-          }
-          const savedCustom = yield* withTargetStore(
-            stores,
-            row.targetId,
-            (store) =>
-              store.saveDefinitionEdit(
-                row.targetId,
-                spec.id,
-                spec.role,
-                customParts(custom),
-                payload.version,
-              ),
-          ).pipe(promptRefusal);
-          return customDetail(row.targetId, savedCustom);
-        }
-        const definition = found.definition;
-        const checked = checkDefinitionDraft(definition, payload);
-        if (checked._tag === "invalid") {
-          return yield* new PromptInvalid({
-            record: definition.id,
-            problems: checked.problems,
-            detail: `${String(checked.problems.length)} problem${checked.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
-          });
-        }
-        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const current = yield* store.definitionEdit(
-              row.targetId,
-              definition.id,
-            );
-            const parts = draftParts(definition, checked, current, salt);
-            // Nothing edited and nothing to clear: bit's text, as it already was.
-            if (
-              noEdits(parts) &&
-              current === undefined &&
-              payload.version === 0
-            )
-              return undefined;
-            return yield* store.saveDefinitionEdit(
-              row.targetId,
-              definition.id,
-              definition.role,
-              parts,
-              payload.version,
-            );
-          }),
-        ).pipe(promptRefusal);
-        return definitionDetail(row.targetId, definition, saved, salt);
-      }),
-
-      /**
-       * Reset to built-in (every part), or Use bit's new text (`parts`: the parts bit
-       * changed): those parts take bit's text, the rest keep their edits. Guarded by the
-       * version like a save, and it never reads the row's text, so it also overwrites a row
-       * that cannot be read.
-       */
-      resetAgentDefinition: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const customOf = customRoleOf(params.definitionId);
-        if (customOf !== undefined) {
-          return yield* new PromptNotFound({
-            record: params.definitionId,
-            detail: `${params.definitionId} is a custom ${customOf}: it has no built-in text to reset to`,
-          });
-        }
-        const definition = yield* definitionOrRefuse(params.definitionId);
-        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            if (payload.parts === undefined)
-              return yield* store.resetDefinitionEdit(
-                row.targetId,
-                definition.id,
-                definition.role,
-                payload.version,
-              );
-            const current = yield* store.definitionEdit(
-              row.targetId,
-              definition.id,
-            );
-            return yield* store.saveDefinitionEdit(
-              row.targetId,
-              definition.id,
-              definition.role,
-              partsWithout(current, payload.parts),
-              payload.version,
-            );
-          }),
-        ).pipe(promptRefusal);
-        return definitionDetail(row.targetId, definition, saved, salt);
-      }),
-
-      /** One brief, as its editor reads it. Hidden or unknown: 404. */
-      brief: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const brief = yield* briefOrRefuse(params.briefId);
-        const edit = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.briefEdit(row.targetId, brief.id),
-        ).pipe(Effect.orDie);
-        return briefDetail(row.targetId, brief, edit, salt);
-      }),
-
-      /** Saves this target's text for one brief. See `saveAgentDefinition`. */
-      saveBrief: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const brief = yield* briefOrRefuse(params.briefId);
-        const checked = checkBriefDraft(brief, payload);
-        if (checked._tag === "invalid") {
-          return yield* new PromptInvalid({
-            record: brief.id,
-            problems: checked.problems,
-            detail: `${String(checked.problems.length)} problem${checked.problems.length === 1 ? "" : "s"} to fix before this can be saved; nothing was changed.`,
-          });
-        }
-        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const current = yield* store.briefEdit(row.targetId, brief.id);
-            if (checked.isBuiltIn) {
-              if (current === undefined && payload.version === 0)
-                return undefined;
-              return yield* store.resetBriefEdit(
-                row.targetId,
-                brief.id,
-                payload.version,
-              );
-            }
-            return yield* store.saveBriefEdit(
-              row.targetId,
-              brief.id,
-              {
-                value: checked.text,
-                basedOnRevision:
-                  current?.text?.basedOnRevision ?? briefRevision(brief, salt),
-              },
-              payload.version,
-            );
-          }),
-        ).pipe(promptRefusal);
-        return briefDetail(row.targetId, brief, saved, salt);
-      }),
-
-      /** bit's text over this target's edit of one brief, readable or not. */
-      resetBrief: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const brief = yield* briefOrRefuse(params.briefId);
-        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.resetBriefEdit(row.targetId, brief.id, payload.version),
-        ).pipe(promptRefusal);
-        return briefDetail(row.targetId, brief, saved, salt);
       }),
 
       /**
@@ -3417,7 +2998,6 @@ const fleetHandlers = HttpApiBuilder.group(
           yield* settingsCatalogue(row.targetId),
           {
             previous: stored?.settings,
-            ...storedNames(stored?.settings ?? builtInGoalSettings()),
           },
         );
         const saved = yield* keepConflict(
@@ -3472,7 +3052,6 @@ const fleetHandlers = HttpApiBuilder.group(
                 {
                   goalAgent: false,
                   previous: stored.settings,
-                  ...storedNames(stored.settings),
                 },
               );
               const goal = yield* store.saveGoalSettings(
@@ -3546,7 +3125,6 @@ const fleetHandlers = HttpApiBuilder.group(
                 {
                   goalAgent: false,
                   previous: defaults?.settings,
-                  ...storedNames(defaults?.settings ?? builtInGoalSettings()),
                 },
               );
               return yield* store.saveGoalSettingsAsDefaults(
@@ -4084,25 +3662,14 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
       resumeIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        // Another definition for the chain worker (slice 5b): an active worker definition
-        // of this target, or the chain worker's own even when it is archived since.
+        // Another worker for the chain worker (slice 5b): one of the target's loaded
+        // workers, by name (goal port slice F).
         if (payload.definitionId !== undefined) {
           const definitions = (yield* settingsCatalogue(row.targetId))
             .definitions;
-          const own = yield* withTargetStore(stores, row.targetId, (store) =>
-            Effect.gen(function* () {
-              const intent = yield* store.intent(params.intentId);
-              if (intent === undefined) return undefined;
-              const settings = yield* store.goalSettings(intent.goalId);
-              return effectiveChain(intent, settings.settings.defaultWorker)[
-                payload.workerIndex
-              ]?.definitionId;
-            }),
-          ).pipe(Effect.orElseSucceed(() => undefined));
           const problem = workerChoiceProblem(
             definitions,
             payload.definitionId,
-            payload.definitionId === own,
           );
           if (problem !== undefined)
             return yield* new RunRefused({

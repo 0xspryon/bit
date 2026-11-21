@@ -133,11 +133,16 @@ const createRoleSession = (
     readonly fetchesPages?: boolean | undefined;
     /** See {@link LiveSessionRole.permissions}. */
     readonly permissions: RolePermissions;
+    /** See {@link OpenPlan.systemPrompt}. */
+    readonly systemPrompt?: string | undefined;
   },
 ) =>
   harness.createSession({
     title: input.title,
     permissions: input.permissions,
+    ...(input.systemPrompt === undefined
+      ? {}
+      : { systemPrompt: input.systemPrompt }),
     ...(input.operatorQuestions === true ? { operatorQuestions: true } : {}),
     ...(input.fetchesPages === true ? { fetchesPages: true } : {}),
     model: input.model,
@@ -337,6 +342,12 @@ export interface OpenPlan<Meta> {
    * (`AgentHarness.createSession`'s `fetchesPages`): the importer.
    */
   readonly fetchesPages?: boolean | undefined;
+  /**
+   * Appended to the harness's system prompt (`AgentHarness.createSession`'s
+   * `systemPrompt`, goal port slice F): the agent's persona, bit's role protocol and the task
+   * pointer. A resume passes the text the session was opened with.
+   */
+  readonly systemPrompt?: string | undefined;
   readonly title: string;
   /** Makes the role directory. Checked by the spine and by no other code path. */
   readonly ensureDirectory: Effect.Effect<
@@ -1117,6 +1128,9 @@ export const makeLiveAgentSessions = <Meta>(
               ? { operatorQuestions: true }
               : {}),
             ...(plan.fetchesPages === true ? { fetchesPages: true } : {}),
+            ...(plan.systemPrompt === undefined
+              ? {}
+              : { systemPrompt: plan.systemPrompt }),
             permissions: role.permissions,
           }),
           (made) =>

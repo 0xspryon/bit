@@ -44,11 +44,6 @@ import {
   MESSAGE_FILES_FIELD,
   SessionGuard,
   type AGENT_SESSION_PAGE_SIZES,
-  type AgentDefinitionDraft,
-  type DefinitionArchiveDraft,
-  type NewDefinitionDraft,
-  type BriefDraft,
-  type PromptResetDraft,
   type AgentSessionKind,
   type AgentSessionsTab,
   type ConversationModelDraft,
@@ -238,9 +233,8 @@ export const REFUSAL_TAGS = new Set([
   "GoalSettingsConflict",
   // A save that breaks the settings' rules: the form puts each problem next to its field.
   "GoalSettingsInvalid",
-  "PromptInvalid",
-  "PromptConflict",
-  "PromptNotFound",
+  // An agent definitions folder path that is not absolute (goal port slice F).
+  "AgentFolderInvalid",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -728,128 +722,27 @@ export const server = {
       ),
     ),
 
-  /** Target settings › Agents and › Briefs: every definition and brief, and where its text comes from. */
-  prompts: (baseUrl: string, targetId: string) =>
+  /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
+  agentFolder: (baseUrl: string, targetId: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.prompts({ params: { targetId } }),
+        api.fleet.agentFolder({ params: { targetId } }),
       ),
     ),
 
-  /** One agent definition, as its editor reads it (A10 T3). */
-  agentDefinition: (baseUrl: string, targetId: string, definitionId: string) =>
+  /** Points the target at another folder, which is loaded at once. */
+  setAgentFolder: (baseUrl: string, targetId: string, folder: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.agentDefinition({ params: { targetId, definitionId } }),
+        api.fleet.setAgentFolder({ params: { targetId }, payload: { folder } }),
       ),
     ),
 
-  /** Saves this target's text for one definition over the version the editor started from. */
-  saveAgentDefinition: (
-    baseUrl: string,
-    targetId: string,
-    definitionId: string,
-    draft: AgentDefinitionDraft,
-  ) =>
+  /** Refresh: the folder is read again — the only read. */
+  refreshAgents: (baseUrl: string, targetId: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.saveAgentDefinition({
-          params: { targetId, definitionId },
-          payload: draft,
-        }),
-      ),
-    ),
-
-  /** New agent definition: duplicates a challenger into `challenger-<slug>` (A10 T9). */
-  createAgentDefinition: (
-    baseUrl: string,
-    targetId: string,
-    draft: NewDefinitionDraft,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.createAgentDefinition({
-          params: { targetId },
-          payload: draft,
-        }),
-      ),
-    ),
-
-  /** Archive or restore a custom definition (A10 T8). */
-  archiveAgentDefinition: (
-    baseUrl: string,
-    targetId: string,
-    definitionId: string,
-    draft: DefinitionArchiveDraft,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.archiveAgentDefinition({
-          params: { targetId, definitionId },
-          payload: draft,
-        }),
-      ),
-    ),
-
-  /** Where a definition is used, for the archive dialog. */
-  agentDefinitionUsage: (
-    baseUrl: string,
-    targetId: string,
-    definitionId: string,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.agentDefinitionUsage({ params: { targetId, definitionId } }),
-      ),
-    ),
-
-  /** Reset to built-in, or Use bit's new text: bit's text over this target's edit. */
-  resetAgentDefinition: (
-    baseUrl: string,
-    targetId: string,
-    definitionId: string,
-    draft: PromptResetDraft,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.resetAgentDefinition({
-          params: { targetId, definitionId },
-          payload: draft,
-        }),
-      ),
-    ),
-
-  /** One handoff brief, as its editor reads it (A10 T4). */
-  brief: (baseUrl: string, targetId: string, briefId: string) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.brief({ params: { targetId, briefId } }),
-      ),
-    ),
-
-  /** Saves this target's text for one brief over the version the editor started from. */
-  saveBrief: (
-    baseUrl: string,
-    targetId: string,
-    briefId: string,
-    draft: BriefDraft,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.saveBrief({ params: { targetId, briefId }, payload: draft }),
-      ),
-    ),
-
-  /** bit's text over this target's edit of one brief. */
-  resetBrief: (
-    baseUrl: string,
-    targetId: string,
-    briefId: string,
-    draft: PromptResetDraft,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.resetBrief({ params: { targetId, briefId }, payload: draft }),
+        api.fleet.refreshAgents({ params: { targetId } }),
       ),
     ),
 

@@ -28,7 +28,6 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   WORKER_DEFINITION_ID,
-  PromptNotFound,
   type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
@@ -37,19 +36,9 @@ import {
   claudeCodeToolName,
   openCodeToolName,
 } from "@bit/contracts";
-import {
-  BUILT_IN_BRIEFS,
-  BUILT_IN_DEFINITIONS,
-  builtInBrief,
-  builtInDefinition,
-  builtInMoments,
-} from "@bit/prompts";
+import { BUILT_IN_AGENTS } from "@bit/prompts";
 import type {
-  AgentDefinitionDetail,
-  BriefDetail,
-  PromptPartState,
-  PromptState,
-  PromptsIndexView,
+  AgentFolderView,
   AgentSessionView,
   AgentSessionsView,
   AssetView,
@@ -484,29 +473,21 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     role: "challenger",
     description:
       "Reads every earlier stage's drafts and drafts what they missed.",
-    builtIn: true,
-    archived: false,
   },
   {
     id: MAIN_AGENT_DEFINITION_ID,
     role: "main",
     description: "Closes the round and promotes its intents.",
-    builtIn: true,
-    archived: false,
   },
   {
     id: WORKER_DEFINITION_ID,
     role: "worker",
     description: "Runs one intent against the target.",
-    builtIn: true,
-    archived: false,
   },
   {
     id: GOAL_AGENT_DEFINITION_ID,
     role: "goal",
     description: "Talks with you about the goal.",
-    builtIn: true,
-    archived: false,
   },
 ];
 
@@ -525,104 +506,24 @@ export const goalDefaultsView = (
   ...over,
 });
 
-/** Every part of a built-in definition, each in `state`: the description, then its moments. */
-export const partsOf = (
-  id: string,
-  state: PromptState = "built_in",
-): readonly PromptPartState[] => {
-  const definition = builtInDefinition(id);
-  return [
-    { part: "description", state },
-    ...(definition?.moments ?? []).map((moment) => ({
-      part: moment.moment,
-      state,
-    })),
-  ];
-};
-
-/** Target settings › Agents and › Briefs as the server answers them: bit's text everywhere. */
-export const promptsIndexView = (
-  over: Partial<PromptsIndexView> = {},
-): PromptsIndexView => ({
+/** Target settings › Agents as the server answers it: bit's seeded agents, loaded (slice F). */
+export const agentFolderView = (
+  over: Partial<AgentFolderView> = {},
+): AgentFolderView => ({
   targetId: "acme-corp",
-  // The server lists no hidden definition (the quota probe, until slice 7).
-  definitions: BUILT_IN_DEFINITIONS.filter(
-    (definition) => definition.hiddenUntil === undefined,
-  ).map((definition) => ({
-    id: definition.id,
-    role: definition.role,
-    description: definition.description,
-    state: "built_in" as const,
-    usedBy:
-      definition.role === "importer"
-        ? "Target import"
-        : "Goal defaults · 2 goals",
-    editedAt: null,
-    editedBy: null,
-    version: 0,
-    parts: partsOf(definition.id),
-    custom: false,
-    archived: false,
+  folder: "/work/acme/agent_definitions",
+  defaultFolder: "/work/acme/agent_definitions",
+  loadedAt: 1_795_000_000_000,
+  agents: BUILT_IN_AGENTS.map((agent) => ({
+    name: agent.name,
+    role: agent.role,
+    description: agent.description,
+    file: `${agent.name}.md`,
   })),
-  briefs: BUILT_IN_BRIEFS.map((brief) => ({
-    id: brief.id,
-    state: "built_in" as const,
-    editedAt: null,
-    editedBy: null,
-    version: 0,
-  })),
+  problems: [],
+  error: null,
   ...over,
 });
-
-/** One definition as its editor reads it: bit's text, never edited, by default. */
-export const agentDefinitionDetailView = (
-  id: string,
-  over: Partial<AgentDefinitionDetail> = {},
-): AgentDefinitionDetail => {
-  const definition = builtInDefinition(id);
-  if (definition === undefined) throw new Error(`no built-in ${id}`);
-  return {
-    targetId: "acme-corp",
-    state: "built_in",
-    version: 0,
-    editedAt: null,
-    editedBy: null,
-    unreadable: null,
-    parts: partsOf(id),
-    custom: false,
-    archived: false,
-    id,
-    role: definition.role,
-    description: definition.description,
-    builtInDescription: definition.description,
-    moments: builtInMoments(definition),
-    builtIn: builtInMoments(definition),
-    ...over,
-  };
-};
-
-/** One brief as its editor reads it: bit's text, never edited, by default. */
-export const briefDetailView = (
-  id: string,
-  over: Partial<BriefDetail> = {},
-): BriefDetail => {
-  const brief = builtInBrief(id);
-  if (brief === undefined) throw new Error(`no built-in ${id}`);
-  return {
-    targetId: "acme-corp",
-    state: "built_in",
-    version: 0,
-    editedAt: null,
-    editedBy: null,
-    builtInRevision: "00000000000002",
-    basedOnRevision: null,
-    unreadable: null,
-    id: brief.id,
-    text: brief.builtIn,
-    builtIn: brief.builtIn,
-    ...over,
-  };
-};
 
 /** One goal's settings as the server answers them; copied from the built-in record by default. */
 export const goalSettingsView = (
@@ -1631,62 +1532,6 @@ export class FakeServer implements ServerClient {
       defaultAgentId: "importer",
     });
 
-  onPrompts: (
-    ...args: Parameters<ServerClient["prompts"]>
-  ) => Answer<"prompts"> = (_baseUrl, targetId) =>
-    ok(promptsIndexView({ targetId }));
-
-  onAgentDefinition: (
-    ...args: Parameters<ServerClient["agentDefinition"]>
-  ) => Answer<"agentDefinition"> = (_baseUrl, targetId, definitionId) =>
-    builtInDefinition(definitionId) !== undefined &&
-    builtInDefinition(definitionId)?.hiddenUntil === undefined
-      ? ok(agentDefinitionDetailView(definitionId, { targetId }))
-      : refused(
-          new PromptNotFound({
-            record: definitionId,
-            detail: `this server has no agent definition '${definitionId}' to show`,
-          }),
-        );
-
-  onCreateAgentDefinition: (
-    ...args: Parameters<ServerClient["createAgentDefinition"]>
-  ) => Answer<"createAgentDefinition"> = (_baseUrl, targetId, draft) =>
-    ok(
-      agentDefinitionDetailView(draft.role, {
-        targetId,
-        id: `${draft.role}-${draft.slug}`,
-        description: draft.description,
-        state: "edited",
-        version: 1,
-        custom: true,
-      }),
-    );
-
-  onArchiveAgentDefinition: (
-    ...args: Parameters<ServerClient["archiveAgentDefinition"]>
-  ) => Answer<"archiveAgentDefinition"> = (
-    _baseUrl,
-    targetId,
-    definitionId,
-    draft,
-  ) =>
-    ok(
-      agentDefinitionDetailView("challenger", {
-        targetId,
-        id: definitionId,
-        state: "edited",
-        version: draft.version + 1,
-        custom: true,
-        archived: draft.archived,
-      }),
-    );
-
-  onAgentDefinitionUsage: (
-    ...args: Parameters<ServerClient["agentDefinitionUsage"]>
-  ) => Answer<"agentDefinitionUsage"> = (_baseUrl, targetId, definitionId) =>
-    ok({ targetId, definitionId, uses: [] });
-
   onApproveIntent: (
     ...args: Parameters<ServerClient["approveIntent"]>
   ) => Answer<"approveIntent"> = (_baseUrl, _targetId, intentId) =>
@@ -1717,77 +1562,20 @@ export class FakeServer implements ServerClient {
   ) => Answer<"stageNarration"> = (_baseUrl, _targetId, _goalId, roundId) =>
     ok(roundNarration({ roundId }));
 
-  /** A save that works: the draft becomes the edit, one version on. */
-  onSaveAgentDefinition: (
-    ...args: Parameters<ServerClient["saveAgentDefinition"]>
-  ) => Answer<"saveAgentDefinition"> = (
-    _baseUrl,
-    targetId,
-    definitionId,
-    draft,
-  ) =>
-    ok(
-      agentDefinitionDetailView(definitionId, {
-        targetId,
-        state: "edited",
-        version: draft.version + 1,
-        editedAt: AT + 1,
-        editedBy: "operator",
-        parts: partsOf(definitionId, "edited"),
-        description: draft.description,
-        moments: draft.moments,
-      }),
-    );
+  onAgentFolder: (
+    ...args: Parameters<ServerClient["agentFolder"]>
+  ) => Answer<"agentFolder"> = (_baseUrl, targetId) =>
+    ok(agentFolderView({ targetId }));
 
-  /** A reset that works: bit's text, one version on. */
-  onResetAgentDefinition: (
-    ...args: Parameters<ServerClient["resetAgentDefinition"]>
-  ) => Answer<"resetAgentDefinition"> = (
-    _baseUrl,
-    targetId,
-    definitionId,
-    draft,
-  ) =>
-    ok(
-      agentDefinitionDetailView(definitionId, {
-        targetId,
-        version: draft.version + 1,
-      }),
-    );
+  onSetAgentFolder: (
+    ...args: Parameters<ServerClient["setAgentFolder"]>
+  ) => Answer<"setAgentFolder"> = (_baseUrl, targetId, folder) =>
+    ok(agentFolderView({ targetId, folder }));
 
-  onBrief: (...args: Parameters<ServerClient["brief"]>) => Answer<"brief"> = (
-    _baseUrl,
-    targetId,
-    briefId,
-  ) =>
-    builtInBrief(briefId) === undefined
-      ? refused(
-          new PromptNotFound({
-            record: briefId,
-            detail: `this server sends no brief '${briefId}'`,
-          }),
-        )
-      : ok(briefDetailView(briefId, { targetId }));
-
-  onSaveBrief: (
-    ...args: Parameters<ServerClient["saveBrief"]>
-  ) => Answer<"saveBrief"> = (_baseUrl, targetId, briefId, draft) =>
-    ok(
-      briefDetailView(briefId, {
-        targetId,
-        state: "edited",
-        version: draft.version + 1,
-        editedAt: AT + 1,
-        editedBy: "operator",
-        basedOnRevision: "00000000000002",
-        text: draft.text,
-      }),
-    );
-
-  onResetBrief: (
-    ...args: Parameters<ServerClient["resetBrief"]>
-  ) => Answer<"resetBrief"> = (_baseUrl, targetId, briefId, draft) =>
-    ok(briefDetailView(briefId, { targetId, version: draft.version + 1 }));
+  onRefreshAgents: (
+    ...args: Parameters<ServerClient["refreshAgents"]>
+  ) => Answer<"refreshAgents"> = (_baseUrl, targetId) =>
+    ok(agentFolderView({ targetId }));
 
   onAgentSessions: (
     ...args: Parameters<ServerClient["agentSessions"]>
@@ -2253,27 +2041,6 @@ export class FakeServer implements ServerClient {
   stageNarration = (...args: Parameters<ServerClient["stageNarration"]>) =>
     this.record("stageNarration", args, () => this.onStageNarration(...args));
 
-  createAgentDefinition = (
-    ...args: Parameters<ServerClient["createAgentDefinition"]>
-  ) =>
-    this.record("createAgentDefinition", args, () =>
-      this.onCreateAgentDefinition(...args),
-    );
-
-  archiveAgentDefinition = (
-    ...args: Parameters<ServerClient["archiveAgentDefinition"]>
-  ) =>
-    this.record("archiveAgentDefinition", args, () =>
-      this.onArchiveAgentDefinition(...args),
-    );
-
-  agentDefinitionUsage = (
-    ...args: Parameters<ServerClient["agentDefinitionUsage"]>
-  ) =>
-    this.record("agentDefinitionUsage", args, () =>
-      this.onAgentDefinitionUsage(...args),
-    );
-
   harnesses = (baseUrl: string) =>
     this.record("harnesses", [baseUrl], () => this.onHarnesses(baseUrl));
 
@@ -2287,34 +2054,14 @@ export class FakeServer implements ServerClient {
       this.onAgents(baseUrl, targetId),
     );
 
-  prompts = (...args: Parameters<ServerClient["prompts"]>) =>
-    this.record("prompts", args, () => this.onPrompts(...args));
+  agentFolder = (...args: Parameters<ServerClient["agentFolder"]>) =>
+    this.record("agentFolder", args, () => this.onAgentFolder(...args));
 
-  agentDefinition = (...args: Parameters<ServerClient["agentDefinition"]>) =>
-    this.record("agentDefinition", args, () => this.onAgentDefinition(...args));
+  setAgentFolder = (...args: Parameters<ServerClient["setAgentFolder"]>) =>
+    this.record("setAgentFolder", args, () => this.onSetAgentFolder(...args));
 
-  saveAgentDefinition = (
-    ...args: Parameters<ServerClient["saveAgentDefinition"]>
-  ) =>
-    this.record("saveAgentDefinition", args, () =>
-      this.onSaveAgentDefinition(...args),
-    );
-
-  resetAgentDefinition = (
-    ...args: Parameters<ServerClient["resetAgentDefinition"]>
-  ) =>
-    this.record("resetAgentDefinition", args, () =>
-      this.onResetAgentDefinition(...args),
-    );
-
-  brief = (...args: Parameters<ServerClient["brief"]>) =>
-    this.record("brief", args, () => this.onBrief(...args));
-
-  saveBrief = (...args: Parameters<ServerClient["saveBrief"]>) =>
-    this.record("saveBrief", args, () => this.onSaveBrief(...args));
-
-  resetBrief = (...args: Parameters<ServerClient["resetBrief"]>) =>
-    this.record("resetBrief", args, () => this.onResetBrief(...args));
+  refreshAgents = (...args: Parameters<ServerClient["refreshAgents"]>) =>
+    this.record("refreshAgents", args, () => this.onRefreshAgents(...args));
 
   agentSessions = (...args: Parameters<ServerClient["agentSessions"]>) =>
     this.record("agentSessions", args, () => this.onAgentSessions(...args));

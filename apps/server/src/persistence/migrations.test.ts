@@ -321,7 +321,7 @@ describe("a fresh database", () => {
     );
     expect(outcome.journal).toHaveLength(Object.keys(MIGRATIONS).length);
     expect(outcome.tables).toEqual([
-      "agent_definition_edits",
+      "agent_sets",
       "asset_discoveries",
       "asset_imports",
       "asset_scope_labels",
@@ -330,7 +330,6 @@ describe("a fresh database", () => {
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
-      "brief_edits",
       "command_receipts",
       "conversation_turns",
       "draft_suggestions",
@@ -353,6 +352,7 @@ describe("a fresh database", () => {
       "planner_question_answers",
       "planner_questions",
       "planner_rounds",
+      "retired_prompt_edits",
       "round_drafts",
       "round_notes",
       "round_stages",
@@ -978,6 +978,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [13, "goal_agent_sessions"],
       [14, "critical_action_claims"],
       [15, "critical_action_told"],
+      [16, "agent_files"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -1568,7 +1569,18 @@ describe("what the schema refuses", () => {
     );
     // Every entry above 0003 ran; the one under test is the first of them.
     expect(outcome.applied[0]).toEqual([4, "import_session_process_gone"]);
-    expect(outcome.now).toEqual(outcome.was);
+    // Every column carried across; `0016` adds `system_prompt`, null on every old row.
+    expect(outcome.now.map((row) => row["system_prompt"])).toEqual([
+      null,
+      null,
+    ]);
+    expect(
+      outcome.now.map((row) => {
+        const rest: Record<string, unknown> = { ...row };
+        delete rest["system_prompt"];
+        return rest;
+      }),
+    ).toEqual([...outcome.was]);
     expect(outcome.was.length).toBe(2);
     expect(outcome.left).not.toContain("import_sessions_0003");
     expect(outcome.ended).toEqual([{ ended_reason: "process_gone" }]);

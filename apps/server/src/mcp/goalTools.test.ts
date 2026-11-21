@@ -594,7 +594,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its thirteen tools and neither write the other roles have", async () => {
+  test("it is offered exactly its fourteen tools (read_task since goal port slice F) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -606,6 +606,7 @@ describe("the goal agent's tool surface", () => {
       "message_worker",
       "read_attempt",
       "read_graph",
+      "read_task",
       "request_worker_stop",
       "send_planner_note",
       "steer_planner",

@@ -22,6 +22,7 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -95,6 +96,7 @@ import {
   builtInBrief,
   goalResumeMessage,
   splitBitMessage,
+  TASK_POINTER,
 } from "@bit/prompts";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
 import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
@@ -132,6 +134,8 @@ interface Recorder {
     options: readonly ModelOptionSelection[] | undefined;
     /** What it may do beyond its bit tools (slice 6b). */
     permissions: string | undefined;
+    /** Its system prompt: persona, role protocol, task pointer (goal port slice F). */
+    systemPrompt: string | undefined;
   }[];
   /** Every `switchModel`, as the stub's `recordModelSwitches` records it (A6 F4). */
   readonly switches: readonly RecordedModelSwitch[];
@@ -271,6 +275,7 @@ const fakeHarness = (
           model: input.model,
           options: input.options,
           permissions: input.permissions,
+          systemPrompt: input.systemPrompt,
         });
         return { id };
       }),
@@ -316,40 +321,40 @@ const fakeHarness = (
             }),
           )
         : options?.promptFails === true
-        ? Effect.fail(
-            new (class {
-              readonly _tag = "HarnessTransportError";
-              readonly message = "scripted: the session would not take it";
-            })() as never,
-          )
-        : Effect.gen(function* () {
-            if (delivery._tag === "open") {
-              if (options?.openPromptEntered !== undefined) {
-                yield* Deferred.succeed(options.openPromptEntered, undefined);
+          ? Effect.fail(
+              new (class {
+                readonly _tag = "HarnessTransportError";
+                readonly message = "scripted: the session would not take it";
+              })() as never,
+            )
+          : Effect.gen(function* () {
+              if (delivery._tag === "open") {
+                if (options?.openPromptEntered !== undefined) {
+                  yield* Deferred.succeed(options.openPromptEntered, undefined);
+                }
+                if (options?.openPromptGate !== undefined) {
+                  yield* Deferred.await(options.openPromptGate);
+                }
               }
-              if (options?.openPromptGate !== undefined) {
-                yield* Deferred.await(options.openPromptGate);
-              }
-            }
-            if (delivery._tag === "steer")
-              options?.steerIds?.push(delivery.messageId);
-            recorder.prompts.push({
-              sessionId,
-              text,
-              delivery: delivery._tag,
-              ...(delivery._tag === "steer"
-                ? { urgency: delivery.urgency }
-                : {}),
-              ...(operator === undefined || operator.attachments.length === 0
-                ? {}
-                : {
-                    attachments: operator.attachments.map(
-                      (file) => [file.kind, file.name, file.path] as const,
-                    ),
-                  }),
-            });
-            return { delivered: true };
-          }),
+              if (delivery._tag === "steer")
+                options?.steerIds?.push(delivery.messageId);
+              recorder.prompts.push({
+                sessionId,
+                text,
+                delivery: delivery._tag,
+                ...(delivery._tag === "steer"
+                  ? { urgency: delivery.urgency }
+                  : {}),
+                ...(operator === undefined || operator.attachments.length === 0
+                  ? {}
+                  : {
+                      attachments: operator.attachments.map(
+                        (file) => [file.kind, file.name, file.path] as const,
+                      ),
+                    }),
+              });
+              return { delivered: true };
+            }),
     messages: (_sessionId, read) =>
       Effect.sync(() => {
         recorder.reads.push(read?.uploadsFolder);
@@ -540,6 +545,7 @@ const world = (options?: {
         workspacePath: workspace,
       });
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       yield* withTargetStore(targets, TARGET, (store) =>
         store.openGoal(
@@ -624,22 +630,30 @@ describe("the first message on a goal", () => {
     await first.runtime.dispose();
   });
 
-  test("the prompt is the framing plus the operator's words, unaltered and last", async () => {
+  test("the system prompt is the persona and bit's goal protocol; the message is the trigger, then the operator's words, unaltered and last (goal port slice F)", async () => {
     const { first, ready } = world();
     await ready;
 
     await sending(first.runtime, "is anything running right now?");
 
-    const prompt = first.recorder.prompts[0];
-    expect(prompt?.delivery).toBe("open");
-    expect(prompt?.text).toContain("You are the goal agent in bit");
+    const system = first.recorder.created[0]?.systemPrompt ?? "";
+    // The goal agent's persona from its file comes first.
+    expect(
+      system.startsWith("You are the operator's partner on one goal"),
+    ).toBe(true);
+    expect(system).toContain("You are the goal agent in bit");
     // The goal's own objective, so the agent knows what it is talking about without
     // spending a tool call on the briefing.
-    expect(prompt?.text).toContain("login limiter");
+    expect(system).toContain("login limiter");
     // The goal agent cannot end the goal, and is told where the operator does it.
-    expect(prompt?.text).toContain("YOU CANNOT END THIS GOAL");
+    expect(system).toContain("YOU CANNOT END THIS GOAL");
     // The ruling, in the prompt as well as in the toolkit: it steers, it does not write.
-    expect(prompt?.text).toContain("YOU CANNOT CREATE AN INTENT");
+    expect(system).toContain("YOU CANNOT CREATE AN INTENT");
+    expect(system.endsWith(TASK_POINTER)).toBe(true);
+    const prompt = first.recorder.prompts[0];
+    expect(prompt?.delivery).toBe("open");
+    expect(prompt?.text).toContain("bit_read_task");
+    expect(prompt?.text).not.toContain("You are the goal agent in bit");
     // The operator's text is last and untouched, below the separator the framing names.
     expect(prompt?.text.endsWith("is anything running right now?")).toBe(true);
 
@@ -993,7 +1007,11 @@ describe("a reopen says why the session went (goal port slice F, P8 review F1)",
       steerFails.now = failure;
       const refused = await first.runtime.runPromise(
         Effect.flatMap(GoalConversations, (conversations) =>
-          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello?" }),
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            text: "hello?",
+          }),
         ).pipe(Effect.result),
       );
       expect(refused._tag).toBe("Failure");
@@ -1005,7 +1023,9 @@ describe("a reopen says why the session went (goal port slice F, P8 review F1)",
       const prompt = first.recorder.prompts.at(-1)?.text ?? "";
       expect(prompt).toContain(says);
       expect(prompt).toContain("- planner round rnd_live");
-      expect(prompt).not.toContain("Nothing of this goal's work is still running");
+      expect(prompt).not.toContain(
+        "Nothing of this goal's work is still running",
+      );
       expect(prompt).not.toContain("server process that opened this session");
       expect(operatorTextOf(prompt)).toBe("are you back?");
       expect(after.note).toContain(note);
@@ -1343,7 +1363,7 @@ describe("a restart with a goal conversation live", () => {
     await sending(first.runtime, "is anything running right now?");
     // What the harness really holds for a first message: the whole assembled prompt.
     const stored = first.recorder.prompts[0]?.text ?? "";
-    expect(stored).toContain("You are the goal agent in bit");
+    expect(stored).toContain("bit_read_task");
     await first.runtime.dispose();
 
     const second = make({ messages: [{ type: "user", text: stored }] });
@@ -3326,7 +3346,8 @@ describe('several goal-agent sessions and a critical answer\'s "told", on the re
 /* ── Why a goal session went, on the real drivers (goal port slice F, P8 review F1) ─ */
 
 describe("a goal session's reopen says what happened to it, on the real drivers (goal port slice F, P8 review F1)", () => {
-  const RESTART = "The server process that opened this session is\nno longer running";
+  const RESTART =
+    "The server process that opened this session is\nno longer running";
   const EXITED = "The harness process that ran your session\nended on its own";
   const UNRESPONSIVE =
     "bit closed your earlier session because the\nharness did not take a message into it in time";
@@ -3381,7 +3402,10 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         // The CLI dies on this message; the next one finds no session and lets it go.
         await sending(first.runtime, "die now");
         expect(
-          await eventually(async () => (await trying(first.runtime, "hello?"))._tag === "Failure"),
+          await eventually(
+            async () =>
+              (await trying(first.runtime, "hello?"))._tag === "Failure",
+          ),
         ).toBe(true);
         const after = await sending(first.runtime, "are you back?");
         expect(after.conversation).toBe("resumed");
@@ -3412,9 +3436,7 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         expect(after.conversation).toBe("resumed");
         expect(after.harnessSessionId).toBe(one.harnessSessionId);
         await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
-        expect(lastSent(sent)).toContain(
-          UNRESPONSIVE.replaceAll("\n", "\\n"),
-        );
+        expect(lastSent(sent)).toContain(UNRESPONSIVE.replaceAll("\n", "\\n"));
         expect(after.note).toContain("did not take a message into it in time");
         await first.runtime.dispose();
       },
@@ -3515,7 +3537,11 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
         process.kill(pid(), "SIGKILL");
         expect(
-          await eventually(async () => (await trying(first.runtime, "hello?"))._tag === "Failure", 10_000),
+          await eventually(
+            async () =>
+              (await trying(first.runtime, "hello?"))._tag === "Failure",
+            10_000,
+          ),
         ).toBe(true);
         const after = await sending(first.runtime, "are you back?");
         expect(after.conversation).toBe("resumed");

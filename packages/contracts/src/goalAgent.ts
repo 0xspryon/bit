@@ -185,6 +185,8 @@ export class GoalConversationRefused extends Schema.TaggedError<GoalConversation
       "upload_unwritable",
       "session_ended",
       "unknown_session",
+      // The goal agent's file is not in the target's loaded set (goal port slice F).
+      "agent_unavailable",
     ]),
     detail: Schema.String,
   },

@@ -69,6 +69,7 @@
  * the answer is `noLiveRound`.
  */
 import {
+  CHALLENGER_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
   STAGE_STOPPED_BY_OPERATOR,
@@ -109,18 +110,19 @@ import {
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
+  TASK_PROTOCOL,
   sessionPermissions,
   renderDrafts,
   renderScopeBlock,
   stageMessage,
   steerMessage,
+  systemPromptText,
+  taskReadyMessage,
   type StageDrafts,
 } from "@bit/prompts";
-import {
-  briefText,
-  challengerOpeningText,
-  definitionText,
-} from "../agent/promptTexts";
+import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
+import { SessionTasks } from "../agent/sessionTasks";
+import { plannerTask } from "../agent/taskContent";
 import { WorkerActivity } from "../run/workerActivity";
 import { thinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
@@ -632,6 +634,10 @@ const make = Effect.fnUntraced(function* (options?: {
   const stores = yield* TargetStores;
   const fleet = yield* FleetStore;
   const credentials = yield* McpCredentials;
+  /** Every live session's task and write gate (goal port slice F), when the process has it. */
+  const tasks = Option.getOrUndefined(
+    yield* Effect.serviceOption(SessionTasks),
+  );
   const narrations = yield* RunNarrations;
   const calls = yield* McpCallCounter;
   const endpoints = yield* WorkerEndpoints;
@@ -847,25 +853,23 @@ const make = Effect.fnUntraced(function* (options?: {
       });
 
     const body = Effect.gen(function* () {
-      // 1. Its text, as this target has it now.
-      const opening = yield* Effect.result(
-        plan.kind === "main"
-          ? definitionText(
-              store,
-              input.targetId,
-              MAIN_AGENT_DEFINITION_ID,
-              "opening",
-            )
-          : challengerOpeningText(
-              store,
-              input.targetId,
-              plan.agent.definitionId,
-            ),
+      // 1. bit's opening for its role (code), and its agent from the target's loaded set
+      // (goal port slice F): the persona goes into its system prompt. A name the set no
+      // longer holds is skipped by name, never replaced by another agent.
+      const opening = {
+        success: yield* definitionText(
+          store,
+          input.targetId,
+          plan.kind === "main"
+            ? MAIN_AGENT_DEFINITION_ID
+            : CHALLENGER_DEFINITION_ID,
+          "opening",
+        ),
+      };
+      const agent = yield* Effect.result(
+        agentNamed(store, input.targetId, plan.agent.definitionId, plan.kind),
       );
-      if (opening._tag === "Failure")
-        return yield* skip(
-          `its definition '${plan.agent.definitionId}' could not be read: ${opening.failure.message}`,
-        );
+      if (agent._tag === "Failure") return yield* skip(agent.failure.message);
 
       // 2. Where it runs.
       let resolved: ResolvedHarness = ctx.mainHarness;
@@ -1029,6 +1033,13 @@ const make = Effect.fnUntraced(function* (options?: {
           // The main agent runs with full permissions and a challenger does not (slice
           // 6b): the stage's role decides, through the role list's one map.
           permissions: sessionPermissions(plan.kind),
+          // Its persona, bit's opening for its role as the protocol, and the task pointer
+          // (slice F); the briefing is its task, read through `bit_read_task`.
+          systemPrompt: systemPromptText({
+            persona: agent.success.persona,
+            protocol: [message.opening ?? "", TASK_PROTOCOL].join("\n\n"),
+            readsTask: true,
+          }),
           ...(thinking.options === undefined
             ? {}
             : { options: thinking.options }),
@@ -1153,9 +1164,43 @@ const make = Effect.fnUntraced(function* (options?: {
         narrateStage(harness, roundId, input.targetId, session.id, report),
       );
 
-      // 6. The prompt. Never resubmitted.
+      // Its task, held for `bit_read_task` while this stage's scope lasts (slice F).
+      if (tasks !== undefined) {
+        const key =
+          plan.kind === "main"
+            ? `round:${roundId}`
+            : `challenger:${roundId}:${String(plan.stage)}`;
+        const briefing = message.brief ?? "";
+        yield* Effect.acquireRelease(
+          tasks.register({
+            key,
+            role: plan.kind,
+            read: plannerTask(store, {
+              role: plan.kind,
+              goalId: input.goalId,
+              roundId,
+              stage: plan.stage,
+              briefing,
+            }),
+            deliver: (text) =>
+              harness.prompt(session.id, text, {
+                _tag: "steer",
+                urgency: "queued",
+                messageId: `rev_${crypto.randomUUID()}`,
+              }),
+          }),
+          () => tasks.unregister(key),
+        );
+      }
+
+      // 6. The prompt — a trigger pointing at its task (slice F). Never resubmitted.
       const prompted = yield* Effect.result(
-        harness.prompt(session.id, message.prompt),
+        harness.prompt(
+          session.id,
+          taskReadyMessage(
+            plan.kind === "main" ? "planner-round" : "planner-challenger",
+          ),
+        ),
       );
       if (prompted._tag === "Failure")
         return yield* skip(
@@ -1702,13 +1747,28 @@ const make = Effect.fnUntraced(function* (options?: {
       agent,
     }));
     const main = stages.at(-1);
-    if (
-      main === undefined ||
-      main.agent.definitionId !== MAIN_AGENT_DEFINITION_ID
-    ) {
+    if (main === undefined) {
       return yield* new PlanRefused({
         reason: "store_unavailable",
         detail: `goal ${input.goalId}'s planner chain does not end in its main agent, so no round was opened`,
+      });
+    }
+    // Its main agent by name from the loaded set (goal port slice F): refused by name when
+    // the set has no main agent of that name, rather than a round with nobody to close it.
+    const mainAgent = yield* Effect.result(
+      Effect.scoped(
+        Effect.flatMap(stores.open(input.targetId), (store) =>
+          agentNamed(store, input.targetId, main.agent.definitionId, "main"),
+        ),
+      ),
+    );
+    if (mainAgent._tag === "Failure") {
+      return yield* new PlanRefused({
+        reason:
+          mainAgent.failure._tag === "AgentUnavailable"
+            ? "agent_unavailable"
+            : "store_unavailable",
+        detail: `no round was opened: ${mainAgent.failure.message}`,
       });
     }
 

@@ -5772,7 +5772,7 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
               const forced =
                 how === "forceEnd"
                   ? yield* harness.forceEnd?.(ref) ??
-                    Effect.succeed("absent" as const)
+                      Effect.succeed("absent" as const)
                   : undefined;
               if (how === "endSession") yield* harness.endSession(ref);
               const took = Date.now() - started;

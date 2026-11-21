@@ -9,11 +9,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
-  PromptInvalid,
   type GoalView,
   type IntentView,
   type PlanRoundView,
-  type PromptsIndexView,
   type RoundStageView,
 } from "@bit/contracts";
 
@@ -23,26 +21,15 @@ import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
-  agentDefinitionDetailView,
   goalBriefingView,
   goalView,
   intentView,
   ok,
   planRoundStarted,
   planRoundView,
-  promptsIndexView,
-  refused,
   runningRound,
 } from "../fakeServer";
-import {
-  click,
-  focused,
-  mountInto,
-  press,
-  pressEnterIn,
-  settle,
-  type Mounted,
-} from "./dom";
+import { click, focused, mountInto, press, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
 afterEach(() => {
@@ -339,238 +326,6 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
   });
 });
 
-describe("Target settings › Agents after fix 1 (M1, L8, L9, decision 5)", () => {
-  const custom = (
-    id: string,
-    archived: boolean,
-    version = 2,
-  ): PromptsIndexView["definitions"][number] => ({
-    id,
-    role: "challenger",
-    description: `${id}'s purpose.`,
-    state: "edited",
-    usedBy: "Not used",
-    editedAt: AT,
-    editedBy: "operator",
-    version,
-    parts: [],
-    custom: true,
-    archived,
-  });
-
-  /** Agents with customs whose archived flags the fake keeps, so the list moves. */
-  const openAgents = async (
-    customs: { id: string; archived: boolean }[],
-  ): Promise<{ app: App; fake: FakeServer }> => {
-    const fake = new FakeServer();
-    const state = new Map(customs.map((each) => [each.id, each.archived]));
-    fake.onGoals = () => ok({ goals: [] });
-    const base = promptsIndexView();
-    fake.onPrompts = (_b, targetId) =>
-      ok(
-        promptsIndexView({
-          targetId,
-          definitions: [
-            ...base.definitions,
-            ...[...state].map(([id, archived]) => custom(id, archived)),
-          ],
-        }),
-      );
-    const archive = fake.onArchiveAgentDefinition;
-    fake.onArchiveAgentDefinition = (...args) => {
-      state.set(args[2], args[3].archived);
-      return archive(...args);
-    };
-    fake.onAgentDefinition = (_b, targetId, id) =>
-      ok(
-        agentDefinitionDetailView("challenger", {
-          targetId,
-          id,
-          description: `${id}'s purpose.`,
-          state: "edited",
-          version: 2,
-          custom: true,
-          archived: state.get(id) ?? false,
-        }),
-      );
-    const app = new App(fake, new FakeCountdown());
-    app.password = "correct-horse";
-    await app.connect();
-    app.openTarget("acme-corp");
-    await settle();
-    app.openTargetSettings("agents");
-    await settle();
-    mounted.push(mountInto(TitleBar, { app }));
-    mounted.push(mountInto(Target, { app }));
-    await settle();
-    return { app, fake };
-  };
-
-  const confirmArchive = async (): Promise<void> => {
-    const dialog = document.querySelector('[role="dialog"]');
-    if (dialog === null) throw new Error("no dialog");
-    click(byText("Archive", dialog));
-    await settle();
-    await settle();
-  };
-
-  test("row buttons carry the row in their names (L8)", async () => {
-    await openAgents([
-      { id: "challenger-boundary", archived: false },
-      { id: "challenger-race-v1", archived: true },
-    ]);
-    expect(byLabel("Archive challenger-boundary").textContent?.trim()).toBe(
-      "Archive",
-    );
-    click(byText("All 7"));
-    await settle();
-    expect(byLabel("Restore challenger-race-v1").textContent?.trim()).toBe(
-      "Restore",
-    );
-  });
-
-  test("Archive confirm puts focus on the row that took the archived one's place (M1)", async () => {
-    await openAgents([
-      { id: "challenger-boundary", archived: false },
-      { id: "challenger-timing", archived: false },
-    ]);
-    click(byLabel("Archive challenger-boundary"));
-    await settle();
-    await confirmArchive();
-    expect(
-      document.querySelector('li[data-definition="challenger-boundary"]'),
-    ).toBe(null);
-    expect(focusedName()).toBe("challenger-timing");
-  });
-
-  test("Archive of the last row puts focus on the row before it (M1)", async () => {
-    await openAgents([{ id: "challenger-boundary", archived: false }]);
-    click(byLabel("Archive challenger-boundary"));
-    await settle();
-    await confirmArchive();
-    expect(focusedName()).toBe("worker");
-  });
-
-  test("Restore that empties the Archived list puts focus on the filter (M1)", async () => {
-    await openAgents([{ id: "challenger-race-v1", archived: true }]);
-    click(byText("Archived 1"));
-    await settle();
-    click(byLabel("Restore challenger-race-v1"));
-    await settle();
-    await settle();
-    expect(document.querySelectorAll("li[data-definition]").length).toBe(0);
-    expect(focusedName()).toBe("Archived 0");
-  });
-
-  test("Restore under All keeps the row and puts focus on its new Archive (M1)", async () => {
-    await openAgents([{ id: "challenger-race-v1", archived: true }]);
-    click(byText("All 6"));
-    await settle();
-    click(byLabel("Restore challenger-race-v1"));
-    await settle();
-    await settle();
-    expect(focusedName()).toBe("Archive challenger-race-v1");
-  });
-
-  const fillNew = async (slug: string): Promise<void> => {
-    click(byText("New agent definition"));
-    await settle();
-    const field = document.getElementById("new-definition-slug");
-    const description = document.getElementById("new-definition-description");
-    if (
-      !(field instanceof HTMLInputElement) ||
-      !(description instanceof HTMLInputElement)
-    )
-      throw new Error("no fields");
-    field.value = slug;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    description.value = "Look for steps that can be raced.";
-    description.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-  };
-
-  test("Create opens the new editor with focus on its heading (M1)", async () => {
-    const { app } = await openAgents([]);
-    await fillNew("timing");
-    click(byText("Create"));
-    await settle();
-    await settle();
-    await settle();
-    expect(app.targetSettingsItem).toBe("challenger-timing");
-    expect(focused().startsWith("<h1")).toBe(true);
-    expect(text(document.activeElement)).toBe("challenger-timing");
-  });
-
-  test("a slug the server refuses puts focus on the slug field (L9)", async () => {
-    const { fake } = await openAgents([]);
-    fake.onCreateAgentDefinition = () =>
-      refused(
-        new PromptInvalid({
-          record: "challenger-timing",
-          problems: [
-            {
-              kind: "description",
-              name: "slug",
-              message:
-                "challenger-timing already exists on this target. Choose another name.",
-            },
-          ],
-          detail:
-            "challenger-timing already exists on this target. Choose another name.",
-        }),
-      );
-    await fillNew("timing");
-    click(byText("Create"));
-    await settle();
-    await settle();
-    expect(document.activeElement?.id).toBe("new-definition-slug");
-    expect(text(document.querySelector('[role="alert"]'))).toContain(
-      "already exists on this target",
-    );
-  });
-
-  test("the editor's ··· menu archives and restores, keeping focus on the menu (decision 5)", async () => {
-    const { app, fake } = await openAgents([
-      { id: "challenger-boundary", archived: false },
-    ]);
-    app.openTargetSettings("agents", "challenger-boundary");
-    await settle();
-    await settle();
-    const more = byLabel("More actions for challenger-boundary");
-    more.focus();
-    click(more);
-    await settle();
-    click(byText("Archive Hidden from pickers; keeps running where used"));
-    await settle();
-    await settle();
-    await confirmArchive();
-    const calls = fake.calls
-      .filter((each) => each.method === "archiveAgentDefinition")
-      .map((each) => JSON.stringify(each.args.slice(2)));
-    expect(calls).toEqual([
-      JSON.stringify(["challenger-boundary", { version: 2, archived: true }]),
-    ]);
-    expect(text(document.querySelector(".title-row"))).toContain("Archived");
-    expect(focusedName()).toBe("More actions for challenger-boundary");
-
-    click(byLabel("More actions for challenger-boundary"));
-    await settle();
-    click(byText("Restore Back in pickers and new chains"));
-    await settle();
-    await settle();
-    expect(
-      fake.calls
-        .filter((each) => each.method === "archiveAgentDefinition")
-        .map((each) => JSON.stringify(each.args.slice(2)))
-        .at(-1),
-    ).toBe(
-      JSON.stringify(["challenger-boundary", { version: 3, archived: false }]),
-    );
-    expect(text(document.querySelector(".title-row"))).toContain("Custom");
-    expect(focusedName()).toBe("More actions for challenger-boundary");
-  });
-});
-
 describe("the Briefing tab's Copy (L2)", () => {
   const openBriefing = async (): Promise<void> => {
     const fake = new FakeServer();
@@ -752,70 +507,5 @@ describe("fix round 2 on the Planner tab", () => {
     expect(focused().startsWith("<button")).toBe(true);
     expect(text(document.activeElement)).toContain("Round 2");
     expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
-  });
-});
-
-describe("New agent definition submits on Enter (L-b)", () => {
-  const openNew = async (): Promise<FakeServer> => {
-    const fake = new FakeServer();
-    fake.onGoals = () => ok({ goals: [] });
-    fake.onPrompts = (_b, targetId) => ok(promptsIndexView({ targetId }));
-    fake.onAgentDefinition = (_b, targetId, id) =>
-      ok(
-        agentDefinitionDetailView("challenger", {
-          targetId,
-          id,
-          state: "edited",
-          version: 1,
-          custom: true,
-        }),
-      );
-    const app = new App(fake, new FakeCountdown());
-    app.password = "correct-horse";
-    await app.connect();
-    app.openTarget("acme-corp");
-    await settle();
-    app.openTargetSettings("agents");
-    await settle();
-    mounted.push(mountInto(Target, { app }));
-    await settle();
-    click(byText("New agent definition"));
-    await settle();
-    return fake;
-  };
-  const field = (id: string): HTMLInputElement => {
-    const found = document.getElementById(id);
-    if (!(found instanceof HTMLInputElement)) throw new Error(`no ${id}`);
-    return found;
-  };
-
-  test("Enter with no name puts focus on the name, which says what it needs", async () => {
-    const fake = await openNew();
-    pressEnterIn(field("new-definition-description"));
-    await settle();
-    expect(document.activeElement?.id).toBe("new-definition-slug");
-    expect(text(document.getElementById("slug-hint"))).toBe(
-      "Choose a name: lowercase letters, numbers and hyphens.",
-    );
-    expect(
-      fake.calls.some((each) => each.method === "createAgentDefinition"),
-    ).toBe(false);
-  });
-
-  test("Enter in a filled form creates the definition", async () => {
-    const fake = await openNew();
-    const slug = field("new-definition-slug");
-    slug.value = "timing";
-    slug.dispatchEvent(new Event("input", { bubbles: true }));
-    const description = field("new-definition-description");
-    description.value = "Look for steps that can be raced.";
-    description.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    pressEnterIn(description);
-    await settle();
-    await settle();
-    expect(
-      fake.calls.some((each) => each.method === "createAgentDefinition"),
-    ).toBe(true);
   });
 });

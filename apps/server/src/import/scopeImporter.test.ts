@@ -29,6 +29,7 @@
  *   operator's review of an imported scope is the only control on it, and that review
  *   exists only because there is a real gap between the import and the first execution.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
@@ -978,6 +979,7 @@ const importWith = async (
         workspacePath: workspace,
       });
       yield* fleet.migrateTarget(TARGET);
+      yield* seedEveryTargetsTestAgents;
 
       const started = yield* importer.start({
         targetId: TARGET,
@@ -1213,6 +1215,7 @@ describe("the session index", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* (yield* ScopeImporter).start({
           targetId: TARGET,
           targetName: "Acme Corp",
@@ -1685,6 +1688,7 @@ describe("more links than one session can read", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget("many-corp");
+        yield* seedEveryTargetsTestAgents;
         return yield* importer.start({
           targetId: "many-corp",
           targetName: "Many Corp",
@@ -1956,6 +1960,7 @@ describe("a session that outlives its first turn", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* (yield* ScopeImporter).start({
           targetId: TARGET,
           targetName: "Acme Corp",
@@ -2578,6 +2583,7 @@ describe("a conversation opened with no links", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -2636,6 +2642,7 @@ describe("an import directory inside the workspace", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -2683,6 +2690,7 @@ describe("a model the catalogue does not list", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -3086,6 +3094,7 @@ describe("a message to an import that is still opening", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* (yield* ScopeImporter).start({
           targetId: TARGET,
           targetName: "Acme Corp",
@@ -3768,6 +3777,7 @@ describe("an agent granted another authority", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -4782,6 +4792,7 @@ describe("a message's files (A6 F9)", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -4981,6 +4992,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
           workspacePath: join(base, "other-work"),
         });
         yield* fleet.migrateTarget("other-corp");
+        yield* seedEveryTargetsTestAgents;
         yield* withTargetStore(stores, "other-corp", (store) =>
           store.recordImportSession({
             importId,

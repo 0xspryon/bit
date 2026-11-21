@@ -44,6 +44,7 @@ import type { PromptRole } from "@bit/contracts";
 export const ROLE_TOOLS = {
   importer: ["add_scope_entry", "record_imported_asset", "read_scope"],
   goal: [
+    "read_task",
     "steer_planner",
     "wake_planner",
     "send_planner_note",
@@ -59,6 +60,7 @@ export const ROLE_TOOLS = {
     "list_open_questions",
   ],
   main: [
+    "read_task",
     "add_intent",
     "close_draft",
     "record_round_disposition",
@@ -73,6 +75,7 @@ export const ROLE_TOOLS = {
     "read_attempt",
   ],
   worker: [
+    "read_task",
     "record_observation",
     "record_asset",
     "list_assets",
@@ -80,6 +83,7 @@ export const ROLE_TOOLS = {
     "read_attempt",
   ],
   challenger: [
+    "read_task",
     "save_draft",
     "append_suggestion",
     "read_drafts",

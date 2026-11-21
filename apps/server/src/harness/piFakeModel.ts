@@ -109,23 +109,65 @@ export const startFakeModel = (): FakeModel => {
             ? body.reasoning_effort
             : undefined,
       });
+      /*
+       * The script is in the newest user message that carries one — or, since goal port slice
+       * F, in the newest tool result that does: a session's task (the intent's question with
+       * its script) reaches it through `bit_read_task`, not in its first message. A session
+       * prompted with only the task trigger, with `bit_read_task` offered and not yet called,
+       * calls it first, as a well-behaved agent does.
+       */
+      const scriptIn = (message: { role: string; content: unknown }) => {
+        const text = textOf(message.content);
+        if (!text.includes("SCRIPT:")) return undefined;
+        if (message.role === "user") return text;
+        if (message.role !== "tool") return undefined;
+        const found: string[] = [];
+        const walk = (value: unknown): void => {
+          if (typeof value === "string") {
+            if (value.includes("SCRIPT:")) found.push(value);
+            else if (value.trim().startsWith("{")) {
+              try {
+                walk(JSON.parse(value));
+              } catch {
+                // Not JSON: nothing nested.
+              }
+            }
+          } else if (Array.isArray(value)) value.forEach(walk);
+          else if (value !== null && typeof value === "object")
+            Object.values(value).forEach(walk);
+        };
+        try {
+          walk(JSON.parse(text));
+        } catch {
+          found.push(text);
+        }
+        return found[0];
+      };
       let start = -1;
+      let scripted: string | undefined;
       for (let index = messages.length - 1; index >= 0; index--) {
         const message = messages[index];
-        if (
-          message?.role === "user" &&
-          textOf(message.content).includes("SCRIPT:")
-        ) {
+        const found = message === undefined ? undefined : scriptIn(message);
+        if (found !== undefined) {
           start = index;
+          scripted = found;
           break;
         }
       }
-      let step: FakeStep = { text: "ok" };
+      const offered = (body.tools ?? []).map((tool) => tool.function?.name);
+      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+      const readTask =
+        start < 0 &&
+        offered.includes("bit_read_task") &&
+        lastUser !== undefined &&
+        textOf(lastUser.content).includes("bit_read_task") &&
+        !messages.some((message) => message.role === "tool");
+      let step: FakeStep = readTask
+        ? { tool: "bit_read_task", args: {} }
+        : { text: "ok" };
       if (start >= 0) {
         const raw =
-          textOf(messages[start]?.content)
-            .split("SCRIPT:")[1]
-            ?.split("\n")[0] ?? "[]";
+          (scripted ?? "").split("SCRIPT:")[1]?.split("\n")[0] ?? "[]";
         const script = JSON.parse(raw) as FakeStep[];
         const taken = messages
           .slice(start + 1)

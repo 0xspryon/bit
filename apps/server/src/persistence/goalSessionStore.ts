@@ -107,6 +107,11 @@ export interface StoredGoalSession {
   readonly lastActiveAt: number;
   readonly endedAt: number | null;
   readonly endedReason: "operator" | "goal_ended" | null;
+  /**
+   * The system prompt text the session was opened with (goal port slice F, `0016`), passed
+   * again on a resume; `null` for one opened before agent files.
+   */
+  readonly systemPrompt: string | null;
 }
 
 /** One critical action, as stored. */
@@ -178,6 +183,7 @@ const SessionRow = Schema.Struct({
   last_active_at: Schema.Finite,
   ended_at: Schema.NullOr(Schema.Finite),
   ended_reason: Schema.NullOr(Schema.Literals(["operator", "goal_ended"])),
+  system_prompt: Schema.NullOr(Schema.String),
 });
 
 const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
@@ -192,6 +198,7 @@ const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
   lastActiveAt: row.last_active_at,
   endedAt: row.ended_at,
   endedReason: row.ended_reason,
+  systemPrompt: row.system_prompt,
 });
 
 const ActionRow = Schema.Struct({
@@ -268,7 +275,7 @@ const toMessage = (row: typeof MessageRow.Type): StoredAttemptGoalMessage => ({
 });
 
 const SESSION_COLUMNS = `id, goal_id, target_id, harness_session_id, harness_instance_id,
-  model, model_options, opened_at, last_active_at, ended_at, ended_reason`;
+  model, model_options, opened_at, last_active_at, ended_at, ended_reason, system_prompt`;
 
 /** The goal-agent session operations, on the target's one connection. */
 export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
@@ -365,6 +372,8 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
       readonly harnessInstanceId: string | null;
       readonly model: string;
       readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
+      /** The system prompt it was opened with (slice F); absent keeps what the row holds. */
+      readonly systemPrompt?: string | undefined;
     }) {
       const now = yield* Clock.currentTimeMillis;
       const modelOptions = canonicalModelOptions(input.modelOptions ?? null);
@@ -387,18 +396,19 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
           }
           yield* inTx(sql`INSERT INTO goal_sessions (
                 id, goal_id, target_id, harness_session_id, harness_instance_id, model,
-                model_options, opened_at, last_active_at
+                model_options, opened_at, last_active_at, system_prompt
               ) VALUES (
                 ${input.goalSessionId}, ${input.goalId}, ${input.targetId},
                 ${input.harnessSessionId}, ${input.harnessInstanceId}, ${input.model},
-                ${encoded}, ${now}, ${now}
+                ${encoded}, ${now}, ${now}, ${input.systemPrompt ?? null}
               )
               ON CONFLICT(id) DO UPDATE SET
                 harness_session_id = excluded.harness_session_id,
                 harness_instance_id = excluded.harness_instance_id,
                 model = excluded.model,
                 model_options = excluded.model_options,
-                last_active_at = excluded.last_active_at`);
+                last_active_at = excluded.last_active_at,
+                system_prompt = coalesce(excluded.system_prompt, goal_sessions.system_prompt)`);
         }),
       );
     },

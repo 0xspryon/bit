@@ -90,6 +90,7 @@
  * And behind all three, the store's own authority paths refuse the write regardless of how
  * the call arrived — which is the layer slice 4 built and the one this does not replace.
  */
+import { SessionTasks } from "../agent/sessionTasks";
 import { apiPath } from "@bit/contracts";
 import { Context, Effect, Layer, type Types } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
@@ -465,6 +466,13 @@ export const mcpApplicationLayer = (options?: {
    * not need them: the tools then say no worker runs here.
    */
   readonly workers?: Layer.Layer<WorkerSteering | HarnessResolver> | undefined;
+  /**
+   * Every live session's task and write gate (goal port slice F), as the built instance the
+   * supervisors register into — `bit_read_task` and every gated write read it. Handed across
+   * for `planning`'s reason: a second registry would hold no session, so every gate would
+   * be open and every task unreadable. Absent: {@link SessionTasks.none}.
+   */
+  readonly tasks?: Layer.Layer<SessionTasks> | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({
@@ -473,6 +481,7 @@ export const mcpApplicationLayer = (options?: {
       registration: workerRegistered.pipe(
         Layer.provide(WorkerToolkitLayer),
         Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     roleEndpoint({
@@ -482,6 +491,7 @@ export const mcpApplicationLayer = (options?: {
         Layer.provide(PlannerToolkitLayer),
         Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
         Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     /**
@@ -504,6 +514,7 @@ export const mcpApplicationLayer = (options?: {
       serves: "challenger",
       registration: challengerRegistered.pipe(
         Layer.provide(ChallengerToolkitLayer),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     roleEndpoint({
@@ -515,6 +526,7 @@ export const mcpApplicationLayer = (options?: {
         Layer.provide(options?.briefingCeiling ?? GoalBriefingCeiling.default),
         // `read_attempt`'s transcript (slice 6a), through the resolver the workers' tools use.
         Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     /**

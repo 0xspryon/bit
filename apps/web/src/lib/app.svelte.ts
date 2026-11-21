@@ -102,7 +102,7 @@ import {
 } from "./chat";
 import { server, type ServerClient } from "./client";
 import { GoalSettingsState } from "./goalSettings.svelte";
-import { PromptsState } from "./prompts.svelte";
+import { AgentFolderState } from "./agentFolder.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -702,12 +702,10 @@ export class App {
   /** Which page of Target settings is showing while `navItem` is `settings` (A10). */
   targetSettingsPage = $state<TargetSettingsPage>("goal-defaults");
   /**
-   * The definition (Agents) or brief (Briefs) whose editor is open, or `""` for the page's
-   * index (A10 T3, T4). Always `""` on Goal defaults.
+   * Target settings › Agents: the agent definitions folder and the set last loaded from it
+   * (goal port slice F), as the server last said.
    */
-  targetSettingsItem = $state("");
-  /** Target settings › Agents and › Briefs, as the server last said (A10 T2–T7). */
-  readonly prompts = new PromptsState(
+  readonly agentFolder = new AgentFolderState(
     ((app: App) => ({
       get client() {
         return app.client;
@@ -2737,8 +2735,7 @@ export class App {
     this.openGoalId = "";
     this.openGoalTab = DEFAULT_GOAL_TAB;
     this.targetSettingsPage = "goal-defaults";
-    this.targetSettingsItem = "";
-    this.prompts.clear();
+    this.agentFolder.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];
@@ -3962,56 +3959,36 @@ export class App {
 
   /**
    * Opens Target settings on one of its pages (A10): the sidenav footer's Settings button,
-   * the Goals list's Defaults button and a goal Settings tab's "goal defaults" link — and,
-   * with `item`, one definition's (Agents) or brief's (Briefs) editor. Quotas arrives with
-   * its feature (goal-loop slice 7).
+   * the Goals list's Defaults button, a goal Settings tab's "goal defaults" link and an agent
+   * picker's Agent definitions…. Quotas arrives with its feature (goal-loop slice 7).
    */
-  openTargetSettings(page: TargetSettingsPage = "goal-defaults", item = "") {
+  openTargetSettings(page: TargetSettingsPage = "goal-defaults") {
     this.toSection("settings");
     this.targetSettingsPage = page;
-    this.targetSettingsItem = page === "goal-defaults" ? "" : item;
     const targetId = this.viewTargetId;
-    // The briefing ceiling is shown on Goal defaults and in a preview's count (T5).
+    // The briefing ceiling is shown on Goal defaults (T5).
     void this.goalSettings.loadBriefingCeiling();
     if (page === "goal-defaults") {
       void this.goalSettings.loadDefaults(targetId);
       return;
     }
-    if (this.targetSettingsItem === "") {
-      this.prompts.clearItem();
-      void this.prompts.loadIndex(targetId);
-      return;
-    }
-    void this.prompts.loadItem(
-      targetId,
-      page === "agents" ? "definition" : "brief",
-      this.targetSettingsItem,
-    );
+    void this.agentFolder.load(targetId);
   }
 
   /**
-   * A challenger's definition menu asked to edit its definition, or for a new one (A10 T1):
-   * Target settings › Agents, on the definition's editor or with New agent definition open.
+   * An agent picker's menu asked for Agent definitions… (goal port slice F): Target
+   * settings › Agents, where the target's agent definitions folder is.
    */
   definitionAction(action: DefinitionAction) {
-    if (action.kind === "edit") {
-      this.openTargetSettings("agents", action.id);
-      return;
-    }
-    this.prompts.newDefinitionRequested = action.role ?? "challenger";
-    this.openTargetSettings("agents");
+    if (action.kind === "settings") this.openTargetSettings("agents");
   }
 
   /** Target settings' path on the open target, for links that also have an `href`. */
-  targetSettingsHref(
-    page: TargetSettingsPage = "goal-defaults",
-    item = "",
-  ): string {
+  targetSettingsHref(page: TargetSettingsPage = "goal-defaults"): string {
     return pathOf({
       kind: "targetSettings",
       targetId: this.viewTargetId,
       page,
-      item,
     });
   }
 
@@ -5326,10 +5303,7 @@ export class App {
       dialog.kind === "suggest"
         ? lastDefinition !== undefined &&
           this.intentDialogDefinitions.some(
-            (entry) =>
-              entry.id === lastDefinition &&
-              entry.role === "worker" &&
-              !entry.archived,
+            (entry) => entry.id === lastDefinition && entry.role === "worker",
           )
           ? lastDefinition
           : WORKER_DEFINITION_ID

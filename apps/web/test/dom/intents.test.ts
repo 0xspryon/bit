@@ -845,22 +845,11 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
       id: "worker",
       role: "worker" as const,
       description: "Runs one intent.",
-      builtIn: true,
-      archived: false,
     },
     {
       id: "worker-race",
       role: "worker" as const,
       description: "Sends each request twice at once.",
-      builtIn: false,
-      archived: false,
-    },
-    {
-      id: "worker-old",
-      role: "worker" as const,
-      description: "An earlier race worker.",
-      builtIn: false,
-      archived: true,
     },
   ];
   const withDefinitions = (fake: FakeServer) => {
@@ -878,7 +867,7 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     ].map((each) => text(each));
   };
 
-  test("Suggest a worker… lists the active worker definitions with their descriptions, and sends the one picked", async () => {
+  test("Suggest a worker… lists the target's loaded workers with their descriptions, and sends the one picked", async () => {
     const { app, fake } = await openIntents([
       intentView({
         intentId: "i-1",
@@ -894,8 +883,8 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     const entries = await pickerEntries(dialog);
     expect(entries.join(" | ")).toContain("worker-race");
     expect(entries.join(" | ")).toContain("Sends each request twice at once.");
-    // Archived: never offered anywhere new.
-    expect(entries.join(" | ")).not.toContain("worker-old");
+    // The loaded workers, and the way to their folder (goal port slice F).
+    expect(entries.join(" | ")).not.toContain("Edit definition");
     // Placed against the viewport, so a dialog's scrolling body never clips it.
     expect(
       document.querySelector('[role="menu"]')?.classList.contains("fixed"),
@@ -917,7 +906,7 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     expect(sent?.definitionId).toBe("worker-race");
   });
 
-  test("Resume keeps a chain worker's archived definition as its own, and sends another one only when picked", async () => {
+  test("Resume names a chain worker no longer loaded, lists only the loaded workers, and sends another one only when picked (goal port slice F)", async () => {
     const { app, fake } = await openIntents([
       intentView({
         intentId: "i-1",
@@ -944,11 +933,11 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     // The chain worker is named by its definition.
     expect(text(dialog)).toContain("worker-old");
     const entries = await pickerEntries(dialog);
-    // Its own archived definition stays listed (it is the current choice); no other is.
+    // Only the loaded workers are offered; the one no longer loaded is the trigger's,
+    // flagged, never offered (goal port slice F).
     expect(entries.map((entry) => entry.split(" ")[0])).toEqual([
       "worker",
       "worker-race",
-      "worker-old",
     ]);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(

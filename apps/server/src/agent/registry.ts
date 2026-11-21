@@ -35,6 +35,7 @@
  * the text as last saved.
  */
 import {
+  AGENT_NAME,
   type AgentDefinitionView,
   type AgentView,
   type PromptTemplate,
@@ -140,9 +141,16 @@ export const DEFAULT_AGENT_ID = IMPORTER_AGENT.id;
  */
 export const agentById = (
   id: string,
-  agents: readonly AgentDefinition<ImporterPromptInput>[] = AGENTS,
+  agents?: readonly AgentDefinition<ImporterPromptInput>[],
 ): AgentDefinition<ImporterPromptInput> | undefined =>
-  agents.find((agent) => agent.id === id);
+  agents !== undefined
+    ? agents.find((agent) => agent.id === id)
+    : // Any well-formed name is an importer of the role's definition (goal port slice F):
+      // which names exist is the target's loaded set, checked where the session opens
+      // (its persona is read there), never this list.
+      AGENT_NAME.test(id)
+      ? { ...IMPORTER_AGENT, id, label: id }
+      : undefined;
 
 /**
  * Why a draft naming `id` opens no conversation: no agent by that name here. The same

@@ -17,6 +17,8 @@
  * web app renders previews and checks drafts with the same code the server sends with.
  */
 export * from "./roles";
+export * from "./agents";
+export * from "./task";
 export * from "./template";
 export * from "./tag";
 export * from "./scope";

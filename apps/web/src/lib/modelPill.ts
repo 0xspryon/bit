@@ -135,8 +135,8 @@ export const pillText = (resolved: ResolvedPill): string =>
     ...(resolved.thinkingLabel === undefined ? [] : [resolved.thinkingLabel]),
   ].join(" › ") + (resolved.fullAccess ? " (full access)" : "");
 
-/** What a challenger's definition menu asks for beyond a pick (A10 T1). */
-export type DefinitionAction =
-  | { readonly kind: "edit"; readonly id: string }
-  /** New agent definition…, for a challenger (the chain) or a worker (slice 5b). */
-  | { readonly kind: "new"; readonly role?: "challenger" | "worker" };
+/**
+ * What an agent picker's menu asks for beyond a pick: Agent definitions…, which opens Target
+ * settings › Agents, where the folder the agents are read from is (goal port slice F).
+ */
+export type DefinitionAction = { readonly kind: "settings" };

@@ -104,7 +104,10 @@ import {
   makeGoalSettingsOperations,
   type GoalSettingsOperations,
 } from "./goalSettingsStore";
-import { makePromptOperations, type PromptOperations } from "./promptStore";
+import {
+  makeAgentSetOperations,
+  type AgentSetOperations,
+} from "./agentSetStore";
 import {
   ChainWriteRefused,
   decodeRoundChain,
@@ -2641,8 +2644,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const settingsOperations = yield* makeGoalSettingsOperations({
     appendEvent,
   });
-  /** This target's edits of bit's definitions and briefs (`promptStore.ts`). */
-  const promptOperations = yield* makePromptOperations();
+  /** This target's loaded agent set and the retired editor's edits (`agentSetStore.ts`). */
+  const agentSetOperations = yield* makeAgentSetOperations();
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
@@ -8215,6 +8218,8 @@ const makeStore = Effect.fnUntraced(function* () {
       readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
       readonly pages?: readonly string[] | undefined;
       readonly agentId: string;
+      /** The system prompt its session was opened with (goal port slice F). */
+      readonly systemPrompt?: string | undefined;
     }) {
       const openedAt = yield* Clock.currentTimeMillis;
       // `0015`'s encoding, so the two columns compare byte for byte.
@@ -8226,13 +8231,14 @@ const makeStore = Effect.fnUntraced(function* () {
       });
       yield* sql`INSERT INTO import_sessions (
             import_id, target_id, harness_session_id, harness_instance_id, model,
-            model_options, pages, caller_scope, opened_at, agent_id
+            model_options, pages, caller_scope, opened_at, agent_id, system_prompt
           ) VALUES (
             ${input.importId}, ${input.targetId}, ${input.harnessSessionId},
             ${input.harnessInstanceId}, ${input.model},
             ${modelOptions === null ? null : JSON.stringify(modelOptions)},
             ${input.pages === undefined ? null : JSON.stringify(input.pages)},
-            ${callerScope}, ${openedAt}, ${input.agentId}
+            ${callerScope}, ${openedAt}, ${input.agentId},
+            ${input.systemPrompt ?? null}
           )
           ON CONFLICT(import_id) DO NOTHING`.pipe(
         Effect.mapError(asDatabaseError("query")),
@@ -8387,13 +8393,14 @@ const makeStore = Effect.fnUntraced(function* () {
       session_created_at: Schema.NullOr(Schema.Finite),
       agent_id: Schema.String,
       latest_import_id: Schema.NullOr(Schema.String),
+      system_prompt: Schema.NullOr(Schema.String),
     }),
     // `latest_import_id` is `selectImportSessions`' subquery, correlated to this row: the
     // newest confirmed run of the same harness session on the same target.
     execute: (importId) =>
       sql`SELECT s.target_id, s.harness_session_id, s.harness_instance_id, s.model,
                  s.model_options, s.pages, s.ended_at, s.ended_reason,
-                 s.session_created_at, s.agent_id,
+                 s.session_created_at, s.agent_id, s.system_prompt,
                  (SELECT r.import_id FROM import_sessions r
                    WHERE r.target_id = s.target_id
                      AND r.harness_session_id = s.harness_session_id
@@ -8431,6 +8438,8 @@ const makeStore = Effect.fnUntraced(function* () {
         confirmedAt: value.session_created_at,
         agentId: value.agent_id,
         latestImportId: value.latest_import_id,
+        // The system prompt its session was opened with (goal port slice F), for a resume.
+        systemPrompt: value.system_prompt,
       }),
     });
   });
@@ -10350,7 +10359,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   return ObservationStore.of({
     ...goalSettingsOperations,
-    ...promptOperations,
+    ...agentSetOperations,
     roundStages: chainOperations.roundStages,
     stageMessage: chainOperations.stageMessage,
     startStage: chainOperations.startStage,
@@ -10529,7 +10538,7 @@ export const decideRecovery = (
 export class ObservationStore extends Context.Service<
   ObservationStore,
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
-    PromptOperations &
+    AgentSetOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &
@@ -11441,6 +11450,8 @@ export class ObservationStore extends Context.Service<
              * of the session was ever confirmed.
              */
             readonly latestImportId: string | null;
+            /** The system prompt its session was opened with (`0016`); null before. */
+            readonly systemPrompt: string | null;
           }
         | undefined,
         DatabaseError | StoredRowError
@@ -11468,6 +11479,8 @@ export class ObservationStore extends Context.Service<
          * is the one place that knows which agent it opened, and a row is written once.
          */
         readonly agentId: string;
+        /** The system prompt its session was opened with (`0016`, goal port slice F). */
+        readonly systemPrompt?: string | undefined;
       }) => Effect.Effect<void, DatabaseError>;
       /** Rewrites the pages an import's entries may cite, once a message widened them (`0029`). */
       readonly recordImportPages: (

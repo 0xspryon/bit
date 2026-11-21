@@ -23,6 +23,12 @@
  *
  * Skipped with `pi` missing, as the other real-Pi suites are.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import {
+  seedEveryTargetsTestAgents,
+  seedTestAgents,
+  testWorker,
+} from "../agent/testAgents";
 import {
   afterAll,
   afterEach,
@@ -140,6 +146,30 @@ const granted: {
 let grantOf:
   | ((token: string) => Promise<{ readonly _tag: string } | undefined>)
   | undefined;
+/** The world in use's `bit_read_task` for an attempt (goal port slice F). */
+let taskOf: ((attemptId: string) => Promise<unknown>) | undefined;
+/** Every task registered, as it read when its session was opened (goal port slice F). */
+const registeredTasks = new Map<string, Readonly<Record<string, unknown>>>();
+/** The process's task registry, recording each session's task as it registers. */
+const recordingTasks = Layer.effect(
+  SessionTasks,
+  Effect.map(SessionTasks, (inner) =>
+    SessionTasks.of({
+      ...inner,
+      register: (session) =>
+        Effect.andThen(
+          inner.register(session),
+          Effect.ignore(
+            Effect.tap(session.read, (content) =>
+              Effect.sync(() => {
+                registeredTasks.set(session.key, content.task);
+              }),
+            ),
+          ),
+        ),
+    }),
+  ),
+).pipe(Layer.provide(SessionTasks.layer));
 
 beforeAll(async () => {
   if (!hasPi) return;
@@ -167,6 +197,29 @@ beforeAll(async () => {
         attemptId: (grant as { readonly attemptId?: string } | undefined)
           ?.attemptId,
       });
+      const attemptId = (grant as { readonly attemptId?: string } | undefined)
+        ?.attemptId;
+      const body = (await request.json().catch(() => ({}))) as {
+        readonly id?: unknown;
+        readonly method?: string;
+        readonly params?: { readonly name?: string };
+      };
+      // A tool call: `read_task` answers the attempt's task from the world's registry, as
+      // bit's worker endpoint does (goal port slice F); any other call is a plain "ok".
+      if (body.method === "tools/call") {
+        const result =
+          body.params?.name === "read_task" && attemptId !== undefined
+            ? await (taskOf?.(attemptId) ?? Promise.resolve({}))
+            : { ok: true };
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+          },
+        });
+      }
       const tools =
         grant?._tag === "attempt"
           ? ROLE_TOOLS.worker.map((name) => ({
@@ -175,7 +228,11 @@ beforeAll(async () => {
               inputSchema: { type: "object", properties: {} },
             }))
           : [];
-      return Response.json({ jsonrpc: "2.0", id: 1, result: { tools } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id ?? 1,
+        result: { tools },
+      });
     },
   });
 });
@@ -210,6 +267,8 @@ interface SentToCli {
  */
 const recordingSdk = (hang: (content: string) => boolean) => {
   const sent: SentToCli[] = [];
+  /** What each query appended to the system prompt, in order (goal port slice F). */
+  const systemPrompts: string[] = [];
   /** The session id of every query the driver opened, in order: one per CLI it started. */
   const queries: string[] = [];
   /** Every MCP server set on a query, with its URL and headers, in order (goal port P6). */
@@ -242,6 +301,15 @@ const recordingSdk = (hang: (content: string) => boolean) => {
     sessionMessages: async (sessionId) => transcripts.get(sessionId) ?? [],
     query: ({ prompt, options }) => {
       queries.push(String(options.sessionId ?? options.resume ?? ""));
+      // The text appended to Claude Code's own system prompt (goal port slice F).
+      const system = options.systemPrompt;
+      if (
+        typeof system === "object" &&
+        !Array.isArray(system) &&
+        system.type === "preset" &&
+        system.append !== undefined
+      )
+        systemPrompts.push(system.append);
       const sessionId = String(options.sessionId ?? options.resume ?? "");
       let wake: (() => void) | undefined;
       const queue: {
@@ -356,7 +424,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
       return query;
     },
   };
-  return { sdk, sent, queries, servers };
+  return { sdk, sent, queries, servers, systemPrompts };
 };
 
 /* ── The world ───────────────────────────────────────────────────────────────── */
@@ -459,19 +527,19 @@ const newWorld = async (options: {
         options.hangOnEnd === which
           ? Effect.never
           : options.dieOnEnd === which
-          ? Effect.andThen(
-              real.endSession(ref),
-              Effect.die(new Error("a defect while ending (test)")),
-            )
-          : end === undefined || end.on !== which
-            ? real.endSession(ref)
-            : Effect.andThen(
-                Effect.andThen(
-                  Effect.sync(end.entered),
-                  Effect.promise(() => end.gate),
-                ),
+            ? Effect.andThen(
                 real.endSession(ref),
-              ),
+                Effect.die(new Error("a defect while ending (test)")),
+              )
+            : end === undefined || end.on !== which
+              ? real.endSession(ref)
+              : Effect.andThen(
+                  Effect.andThen(
+                    Effect.sync(end.entered),
+                    Effect.promise(() => end.gate),
+                  ),
+                  real.endSession(ref),
+                ),
     };
   };
   const pi = parked(realPi, "pi");
@@ -514,6 +582,8 @@ const newWorld = async (options: {
     Layer.provideMerge(stores),
     Layer.provideMerge(McpCredentials.layer),
     Layer.provideMerge(RunNarrations.layer),
+    // Every live session's task (goal port slice F): what the endpoint's read_task answers.
+    Layer.provideMerge(recordingTasks),
     Layer.provideMerge(
       Layer.succeed(
         WorkerEndpoints,
@@ -535,6 +605,12 @@ const newWorld = async (options: {
       Effect.flatMap(McpCredentials, (credentials) =>
         credentials.resolve(token),
       ),
+    );
+  taskOf = (attemptId) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionTasks, (tasks) =>
+        tasks.read(`attempt:${attemptId}`),
+      ).pipe(Effect.orElseSucceed(() => ({}))),
     );
   const workspace = join(base, "work");
   mkdirSync(workspace, { recursive: true });
@@ -582,6 +658,7 @@ const seed = async (
         .register({ targetId: TARGET, name: TARGET, scopeNote: "lab" })
         .pipe(Effect.ignore);
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   const intentId = "int-drivers";
@@ -701,7 +778,11 @@ const alive = (pid: number): boolean => {
 const requestsWith = (marker: string) =>
   model.requests.filter((request) =>
     request.messages.some(
-      (message) => message.role === "user" && message.text.includes(marker),
+      (message) =>
+        // The operator's or bit's message, or — since goal port slice F — the task the
+        // worker read through bit_read_task.
+        (message.role === "user" || message.role === "tool") &&
+        message.text.includes(marker),
     ),
   );
 
@@ -760,8 +841,13 @@ describe.skipIf(!hasPi)(
         const toWorker2 = world.cli.sent.filter(
           (each) => each.sessionId === two?.harness_session_id,
         );
+        // Its first message is the trigger; the summary is in the task it reads (slice F).
         expect(toWorker2[0]?.content).toContain('kind=\\"worker-handoff\\"');
-        expect(toWorker2[0]?.content).toContain("HANDOFF-P5");
+        expect(
+          String(
+            registeredTasks.get(`attempt:${two?.id ?? ""}`)?.["briefing"] ?? "",
+          ),
+        ).toContain("HANDOFF-P5");
 
         const intent = await until(
           () => intentOf(world, intentId),
@@ -1205,30 +1291,16 @@ describe.skipIf(!hasPi)(
   "a custom worker definition on Pi and on Claude Code (goal port P6, slice 5b)",
   () => {
     const MARK = "RACE-MARK-5531";
-    /** The goal's default worker becomes `worker-race`, then it is archived (5b). */
+    /** The goal's default worker becomes `worker-race`, a file of the loaded set (slice F). */
     const raceWorker = async (world: World, harness: string | null) =>
       onStore(world, (store) =>
         Effect.gen(function* () {
-          const made = yield* store.saveDefinitionEdit(
-            TARGET,
-            "worker-race",
-            "worker",
-            {
-              description: { value: "Races.", basedOnRevision: null },
-              opening: {
-                value: [
-                  {
-                    kind: "text",
-                    text: `${MARK}: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.`,
-                  },
-                ],
-                basedOnRevision: null,
-              },
-              followUp: null,
-              resume: null,
-            },
-            0,
-          );
+          yield* seedTestAgents(store, TARGET, [
+            testWorker(
+              "worker-race",
+              `${MARK}: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.`,
+            ),
+          ]);
           const settings = yield* store.goalSettings("goal-1");
           yield* store.saveGoalSettings(
             "goal-1",
@@ -1241,17 +1313,10 @@ describe.skipIf(!hasPi)(
             },
             settings.version,
           );
-          // Archived after the goal took it: it keeps running where it is used.
-          yield* store.setDefinitionArchived(
-            TARGET,
-            "worker-race",
-            true,
-            made.version,
-          );
         }),
       );
 
-    test("on Pi: its opening is sent, its definition recorded, and Pi offers exactly the worker's tools through an attempt credential", async () => {
+    test("on Pi: its persona is Pi's system prompt, its task is read through bit_read_task, its name recorded, and Pi offers exactly the worker's tools through an attempt credential", async () => {
       const world = await newWorld({});
       try {
         const intentId = await seed(
@@ -1266,10 +1331,32 @@ describe.skipIf(!hasPi)(
             supervisor.start(input(world, intentId)),
           ),
         );
+        // The persona reaches the model as Pi's system prompt (--append-system-prompt),
+        // never as a user message (goal port slice F).
         const [request] = await until(
-          async () => requestsWith(MARK),
+          async () =>
+            model.requests.filter((each) =>
+              each.messages.some(
+                (message) =>
+                  message.role === "system" && message.text.includes(MARK),
+              ),
+            ),
           (found) => found.length > 0,
         );
+        expect(requestsWith(MARK)).toEqual([]);
+        // It called bit_read_task first, and the question came back in the task.
+        const read = await until(
+          async () =>
+            model.requests.filter((each) =>
+              each.messages.some(
+                (message) =>
+                  message.role === "tool" &&
+                  message.text.includes("Can a coupon apply twice?"),
+              ),
+            ),
+          (found) => found.length > 0,
+        );
+        expect(read.length).toBeGreaterThan(0);
         const offered = (request?.tools ?? [])
           .filter((name) => name.startsWith("bit_"))
           .sort();
@@ -1294,9 +1381,9 @@ describe.skipIf(!hasPi)(
       }
     }, 90_000);
 
-    test("on Claude Code: its opening is sent, its definition recorded, and the CLI is handed bit's worker endpoint with an attempt credential", async () => {
+    test("on Claude Code: its persona is appended to the CLI's system prompt, its name recorded, and the CLI is handed bit's worker endpoint with an attempt credential", async () => {
       const world = await newWorld({
-        ccHangs: (content) => content.includes(MARK),
+        ccHangs: (content) => content.includes("bit_read_task"),
       });
       try {
         const intentId = await seed(world, "Can a coupon apply twice?", []);
@@ -1308,8 +1395,12 @@ describe.skipIf(!hasPi)(
         );
         await until(
           async () =>
-            world.cli.sent.filter((each) => each.content.includes(MARK)),
+            world.cli.systemPrompts.filter((each) => each.includes(MARK)),
           (found) => found.length > 0,
+        );
+        // Only the trigger is a user message; the persona is not.
+        expect(world.cli.sent.some((each) => each.content.includes(MARK))).toBe(
+          false,
         );
         const server = world.cli.servers.find(
           (each) => each.sessionId === started.harnessSessionId,

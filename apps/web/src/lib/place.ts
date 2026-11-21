@@ -67,15 +67,11 @@ export const DEFAULT_GOAL_TAB: GoalTab = "overview";
 
 /**
  * Target settings' pages (A10), each its own URL: `/t/<id>/settings/goal-defaults`,
- * `/t/<id>/settings/agents`, `/t/<id>/settings/briefs`. Agents and Briefs have an editor
- * per item under them: `/t/<id>/settings/agents/<definitionId>`. Quotas joins this list
- * with the feature it configures (goal-loop slice 7) and stays off it until then.
+ * `/t/<id>/settings/agents` (the agent definitions folder, goal port slice F). Briefs and
+ * the per-definition editors are gone: bit's briefs are code, agents are files. Quotas joins
+ * this list with the feature it configures (goal-loop slice 7) and stays off it until then.
  */
-export const TARGET_SETTINGS_PAGES = [
-  "goal-defaults",
-  "agents",
-  "briefs",
-] as const;
+export const TARGET_SETTINGS_PAGES = ["goal-defaults", "agents"] as const;
 
 export type TargetSettingsPage = (typeof TARGET_SETTINGS_PAGES)[number];
 
@@ -169,11 +165,6 @@ export type Place =
       readonly kind: "targetSettings";
       readonly targetId: string;
       readonly page: TargetSettingsPage;
-      /**
-       * The definition or brief whose editor is open on Agents or Briefs, or `""` for the
-       * page's index. Always `""` on Goal defaults.
-       */
-      readonly item: string;
     }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
@@ -284,7 +275,6 @@ export const placeOf = (app: App): Place => {
       kind: "targetSettings",
       targetId,
       page: app.targetSettingsPage,
-      item: app.targetSettingsItem,
     };
   }
 
@@ -398,9 +388,7 @@ export const pathOf = (place: Place): string => {
                 : ""
           }`;
     case "targetSettings":
-      return place.item === ""
-        ? `${target}/${SETTINGS}/${place.page}`
-        : `${target}/${SETTINGS}/${place.page}/${segment(place.item)}`;
+      return `${target}/${SETTINGS}/${place.page}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -449,7 +437,6 @@ export const parsePath = (path: string): Place => {
         kind: "targetSettings",
         targetId,
         page: "goal-defaults",
-        item: "",
       };
     }
     // A tab this app does not have is the goal on its landing tab: one level out.
@@ -494,9 +481,9 @@ export const parsePath = (path: string): Place => {
     const page =
       TARGET_SETTINGS_PAGES.find((known) => known === third) ??
       DEFAULT_SETTINGS_PAGE;
-    // An editor under Agents or Briefs; anything under Goal defaults is the page itself.
-    const item = page === "agents" || page === "briefs" ? (parts[4] ?? "") : "";
-    return { kind: "targetSettings", targetId, page, item };
+    // Anything under a page is the page itself: the in-app editors are gone (slice F), so
+    // an old editor link lands on Agents.
+    return { kind: "targetSettings", targetId, page };
   }
 
   if (second === ATTEMPTS) {
@@ -593,12 +580,8 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       app.toSection(place.section);
       return SETTLED;
     case "targetSettings":
-      if (
-        app.navItem !== SETTINGS ||
-        app.targetSettingsPage !== place.page ||
-        app.targetSettingsItem !== place.item
-      ) {
-        app.openTargetSettings(place.page, place.item);
+      if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {
+        app.openTargetSettings(place.page);
       }
       return SETTLED;
     case "goal":

@@ -1330,6 +1330,15 @@ export class AgentHarness extends Context.Service<
        */
       readonly permissions?: RolePermissions | undefined;
       /**
+       * Text appended to the harness's own system prompt (goal port slice F): the agent's
+       * persona from its file, bit's role protocol and the line pointing at `bit_read_task`.
+       * **Claude Code**: `systemPrompt: { type: "preset", preset: "claude_code", append }`.
+       * **Pi**: `--append-system-prompt`, on every process start of the session, a resume's
+       * included. A caller resuming a session passes the text it was opened with.
+       * **OpenCode**: ignored. Absent: nothing is appended.
+       */
+      readonly systemPrompt?: string | undefined;
+      /**
        * Continue this existing session of this harness instead of creating one.
        *
        * **The conversation was never ours and was never in memory** (S2.5): Claude Code

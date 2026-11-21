@@ -443,18 +443,6 @@ export interface SettingsCheckScope {
    * changed (D3). Absent: every such pill is refused.
    */
   readonly previous?: GoalSettingsShape | undefined;
-  /**
-   * The definition ids in this record's chain as last stored (goal-loop slice 4a, fix 1):
-   * an archived challenger may stay where it already is, but a save that would ADD one is
-   * refused. Absent: no such check (a view of what is stored, a copy from defaults).
-   */
-  readonly storedChain?: readonly string[] | undefined;
-  /**
-   * The default worker's definition id as last stored (goal-loop slice 5b): an archived
-   * worker may stay the default where it already is, but a save that would MAKE it the
-   * default is refused. Absent: no such check.
-   */
-  readonly storedDefaultWorker?: string | undefined;
 }
 
 /** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
@@ -474,19 +462,49 @@ export const goalSettingsCheck = (
     problems.push({ path, message });
   const chain = settings.plannerChain;
   const last = chain.at(-1);
+  /**
+   * An agent's role, from the target's loaded set when the check has it (goal port slice
+   * F: a name says nothing about a role), else from the built-in names a record made
+   * before files used — a shape check with no catalogue.
+   */
+  const roleOf = (id: string): AgentDefinitionView["role"] | undefined =>
+    catalogue === undefined
+      ? id === MAIN_AGENT_DEFINITION_ID
+        ? "main"
+        : isChallengerDefinition(id)
+          ? "challenger"
+          : isWorkerDefinition(id)
+            ? "worker"
+            : undefined
+      : catalogue.definitions.find((definition) => definition.id === id)?.role;
+  const isMain = (id: string) =>
+    roleOf(id) === "main" ||
+    (catalogue !== undefined &&
+      roleOf(id) === undefined &&
+      id === MAIN_AGENT_DEFINITION_ID);
   if (last === undefined) {
     add("plannerChain", "The planner chain needs its main agent.");
-  } else if (last.definitionId !== MAIN_AGENT_DEFINITION_ID) {
+  } else if (!isMain(last.definitionId)) {
     add(
       "plannerChain",
-      "The main agent must be the last agent in the planner chain.",
+      roleOf(last.definitionId) === undefined && catalogue !== undefined
+        ? `The planner chain ends with ${quoted(last.definitionId)}, which is not in this target's loaded agent definitions: its main agent must be.`
+        : "The main agent must be the last agent in the planner chain.",
     );
   }
-  if (
-    chain.filter((agent) => agent.definitionId === MAIN_AGENT_DEFINITION_ID)
-      .length > 1
-  ) {
+  if (chain.filter((agent) => isMain(agent.definitionId)).length > 1) {
     add("plannerChain", "A planner chain has exactly one main agent.");
+  }
+  if (
+    last !== undefined &&
+    catalogue !== undefined &&
+    roleOf(last.definitionId) === undefined &&
+    last.definitionId === MAIN_AGENT_DEFINITION_ID
+  ) {
+    add(
+      `plannerChain.${String(chain.length - 1)}.definitionId`,
+      `The main agent ${quoted(last.definitionId)} is not in this target's loaded agent definitions.`,
+    );
   }
   if (chain.length - 1 > MAX_CHALLENGERS) {
     add(
@@ -494,45 +512,22 @@ export const goalSettingsCheck = (
       `A planner chain holds at most ${String(MAX_CHALLENGERS)} challengers.`,
     );
   }
-  const known = (id: string, role: AgentDefinitionView["role"]) =>
-    catalogue === undefined ||
-    catalogue.definitions.some(
-      (definition) => definition.id === id && definition.role === role,
-    );
-  /**
-   * How many times each id appears up to the row being checked: an archived challenger may
-   * stay as many times as the stored chain held it, and never once more (fix 2, L-c) — so
-   * `[probe, challenger, probe]` is refused when only one `probe` was stored.
-   */
-  const seen = new Map<string, number>();
-  const storedCount = (id: string): number =>
-    (scope.storedChain ?? []).filter((each) => each === id).length;
   chain.slice(0, -1).forEach((agent, index) => {
     const name = `Challenger ${String(index + 1)}`;
-    const occurrence = (seen.get(agent.definitionId) ?? 0) + 1;
-    seen.set(agent.definitionId, occurrence);
     const at = `plannerChain.${String(index)}`;
-    if (agent.definitionId === MAIN_AGENT_DEFINITION_ID) return;
-    if (!isChallengerDefinition(agent.definitionId)) {
-      add(`${at}.definitionId`, `${name} names no challenger definition.`);
-    } else if (!known(agent.definitionId, "challenger")) {
+    if (isMain(agent.definitionId)) return;
+    const role = roleOf(agent.definitionId);
+    if (role === undefined) {
       add(
         `${at}.definitionId`,
-        `${name} names the challenger definition ${quoted(agent.definitionId)}, which this target does not have.`,
+        catalogue === undefined
+          ? `${name} names no challenger.`
+          : `${name} names ${quoted(agent.definitionId)}, which is not in this target's loaded agent definitions.`,
       );
-    } else if (
-      scope.storedChain !== undefined &&
-      occurrence > storedCount(agent.definitionId) &&
-      catalogue?.definitions.some(
-        (definition) =>
-          definition.id === agent.definitionId && definition.archived,
-      ) === true
-    ) {
+    } else if (role !== "challenger") {
       add(
         `${at}.definitionId`,
-        storedCount(agent.definitionId) === 0
-          ? `${name} names ${quoted(agent.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be added to a chain. Restore it in Target settings › Agents first.`
-          : `${name} names ${quoted(agent.definitionId)} again. It is archived: it keeps running as many times as this chain already held it (${String(storedCount(agent.definitionId))}), but another copy cannot be added. Restore it in Target settings › Agents first.`,
+        `${name} names ${quoted(agent.definitionId)}, a ${role} agent, not a challenger.`,
       );
     }
     if (agent.brief.trim() === "") {
@@ -578,28 +573,18 @@ export const goalSettingsCheck = (
       );
     }
   }
-  if (!isWorkerDefinition(settings.defaultWorker.definitionId)) {
+  const workerRole = roleOf(settings.defaultWorker.definitionId);
+  if (workerRole === undefined) {
     add(
       "defaultWorker.definitionId",
-      "The default worker names no worker definition.",
+      catalogue === undefined
+        ? "The default worker names no worker."
+        : `The default worker names ${quoted(settings.defaultWorker.definitionId)}, which is not in this target's loaded agent definitions.`,
     );
-  } else if (!known(settings.defaultWorker.definitionId, "worker")) {
+  } else if (workerRole !== "worker") {
     add(
       "defaultWorker.definitionId",
-      `The default worker names the worker definition ${quoted(settings.defaultWorker.definitionId)}, which this target does not have.`,
-    );
-  } else if (
-    scope.storedDefaultWorker !== undefined &&
-    scope.storedDefaultWorker !== settings.defaultWorker.definitionId &&
-    catalogue?.definitions.some(
-      (definition) =>
-        definition.id === settings.defaultWorker.definitionId &&
-        definition.archived,
-    ) === true
-  ) {
-    add(
-      "defaultWorker.definitionId",
-      `The default worker names ${quoted(settings.defaultWorker.definitionId)}, which is archived: it keeps running where it is already used, but it cannot be made a default. Restore it in Target settings › Agents first.`,
+      `The default worker names ${quoted(settings.defaultWorker.definitionId)}, a ${workerRole} agent, not a worker.`,
     );
   }
   if (catalogue !== undefined) {
@@ -877,17 +862,11 @@ export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
 /** An agent definition a settings record may name, as the browser sees it. */
 export const AgentDefinitionView = Schema.Struct({
+  /** The agent's name, from its file's front matter (goal port slice F). */
   id: Schema.String,
   role: AgentDefinitionRole,
-  /** What the definition does, for the challenger and worker pickers. */
+  /** What the agent does, from its file, for the pickers. */
   description: Schema.String,
-  /** Built into bit, as opposed to a target's own custom (`challenger-…`, `worker-…`). */
-  builtIn: Schema.Boolean,
-  /**
-   * Hidden from pickers and new chains (A10 T8). Still listed, so a chain that already names
-   * it validates and shows it; a picker leaves it out unless it is the current choice.
-   */
-  archived: Schema.Boolean,
 });
 export type AgentDefinitionView = typeof AgentDefinitionView.Type;
 

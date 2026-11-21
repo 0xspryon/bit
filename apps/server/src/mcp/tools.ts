@@ -39,6 +39,8 @@
  * schema cannot: outcome is relative to `tested_claim` alone, a technical failure is
  * inconclusive, and provenance is not the worker's to supply.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
   describeScopeState,
@@ -125,6 +127,8 @@ export class RecordObservationRefused extends Schema.TaggedError<RecordObservati
       "stale",
       "stored",
       "unavailable",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -199,6 +203,8 @@ export class RecordAssetRefused extends Schema.TaggedError<RecordAssetRefused>()
       "stale",
       "stored",
       "unavailable",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -348,6 +354,7 @@ export const ListAssets = Tool.make("list_assets", {
  */
 // Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
 export const WorkerToolkit = roleToolkit("worker", {
+  read_task: ReadTask,
   record_observation: RecordObservation,
   record_asset: RecordAsset,
   list_assets: ListAssets,
@@ -522,34 +529,48 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
     const stores = yield* TargetStores;
     // The resolver, when this process has one, for read_attempt's transcript.
     const resolver = yield* Effect.serviceOption(HarnessResolver);
+    // Every live session's task and write gate (goal port slice F), when this process has it.
+    const gated = gatedWrite(
+      Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
+    );
+    const read_task = yield* readTaskHandler;
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
+        read_task,
         record_observation: Effect.fn("record_observation")(function* (input) {
           const caller = yield* McpInvocation;
-          return yield* onWorkersStore(
-            stores,
-            {
-              targetId: caller.targetId,
-              tool: "record_observation",
-              consequence: "this observation was NOT recorded",
-              refuse: (refusal) => new RecordObservationRefused(refusal),
-            },
-            (store) => store.recordObservation(caller, input),
+          return yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "record_observation",
+                consequence: "this observation was NOT recorded",
+                refuse: (refusal) => new RecordObservationRefused(refusal),
+              },
+              (store) => store.recordObservation(caller, input),
+            ),
+            (detail) =>
+              new RecordObservationRefused({ reason: "task_unread", detail }),
           );
         }),
         record_asset: Effect.fn("record_asset")(function* (input) {
           const caller = yield* McpInvocation;
-          return yield* onWorkersStore(
-            stores,
-            {
-              targetId: caller.targetId,
-              tool: "record_asset",
-              consequence: "this asset was NOT recorded",
-              refuse: (refusal) => new RecordAssetRefused(refusal),
-            },
-            (store) => store.recordAsset(caller, input),
+          return yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "record_asset",
+                consequence: "this asset was NOT recorded",
+                refuse: (refusal) => new RecordAssetRefused(refusal),
+              },
+              (store) => store.recordAsset(caller, input),
+            ),
+            (detail) =>
+              new RecordAssetRefused({ reason: "task_unread", detail }),
           );
         }),
         /**

@@ -1017,7 +1017,9 @@ describe("a goal's Settings tab (H6)", () => {
       );
     result.app.openGoal("goal_coupon", "settings");
     await settle();
-    expect(text()).toContain("Challenger 1 names no challenger definition.");
+    expect(text()).toContain(
+      "Challenger 1 names 'reviewer-old', which is not in this target's loaded agent definitions.",
+    );
   });
 });
 
@@ -1304,9 +1306,9 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const nav = [
       ...document.querySelectorAll('nav[aria-label="Target settings"] a'),
     ].map((each) => text(each));
-    // Agents and Briefs arrived with goal-loop slice 3; Quotas stays hidden until its
-    // feature exists, and General is not designed: neither is listed, not even disabled.
-    expect(nav).toEqual(["Goal defaults", "Agents", "Briefs"]);
+    // Agents is the agent definitions folder (goal port slice F; Briefs went with the
+    // editors); Quotas stays hidden until its feature exists, and General is not designed.
+    expect(nav).toEqual(["Goal defaults", "Agents"]);
     expect(text()).toContain("v7 · edited by you");
     // The goal agent's pill: definition, then harness › model › thinking.
     expect(text()).toContain("goal-agent");

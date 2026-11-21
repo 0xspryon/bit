@@ -28,6 +28,7 @@
  * choosing the answer. Here the only input is a token, the auth middleware resolves it,
  * and which file is written is downstream of that and of nothing else.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -225,6 +226,7 @@ beforeAll(async () => {
         });
       }
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
 
       // Each target's own attempt, seeded in its own file through the resolver — which is
       // also the first thing in this suite that proves the resolver reaches two files.

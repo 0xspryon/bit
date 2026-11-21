@@ -8,6 +8,12 @@
  * advance the chain, that a steer is recorded only once the harness took it, and that a
  * chain waiting on a settled attempt is driven on after a restart.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import {
+  seedEveryTargetsTestAgents,
+  seedTestAgents,
+  testWorker,
+} from "../agent/testAgents";
 import { builtInGoalSettings, RunRefused } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -34,8 +40,6 @@ import {
 import { HarnessTransportError } from "../harness/errors";
 import { historyLine, intentViewsOf } from "../http/intentViews";
 import { attemptWire } from "../mcp/attemptReads";
-import { definitionUsage } from "../agent/promptTexts";
-import { PromptRowError } from "../persistence/promptStore";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -105,6 +109,8 @@ interface FakeSession {
   summary: string;
   summaryHangs: boolean;
   toolCalls: string[];
+  /** What `createSession` was handed as its system prompt (goal port slice F). */
+  systemPrompt: string | undefined;
 }
 
 const entry = (
@@ -182,6 +188,7 @@ const fakeHarness = () => {
       summary: `Summary from ${id}: tried GET /a, saw 200.`,
       summaryHangs: false,
       toolCalls: [],
+      systemPrompt: undefined,
     };
     sessions.set(id, made);
     return made;
@@ -198,7 +205,7 @@ const fakeHarness = () => {
           return Effect.die(new Error("a bug in createSession"));
         const make = Effect.sync(() => {
           const id = input.sessionId ?? "ses_unnamed";
-          session(id);
+          session(id).systemPrompt = input.systemPrompt;
           created.push(id);
           return { id };
         });
@@ -392,6 +399,8 @@ const newWorld = (root?: string) => {
     Layer.provideMerge(RunNarrations.layer),
     // Settled attempts announced (slice 6a fix 1), as the server wires it.
     Layer.provideMerge(AttemptSettlements.layer),
+    // Every live session's task (goal port slice F): what bit_read_task answers.
+    Layer.provideMerge(SessionTasks.layer),
     Layer.provideMerge(
       Layer.succeed(
         WorkerEndpoints,
@@ -432,7 +441,16 @@ const newWorld = (root?: string) => {
       FleetStore | TargetStores | McpCredentials | RunSupervisor
     >,
   ) => runtime.runPromise(effect);
-  return { base, runtime, run, fake, workspace };
+  /** What an attempt's worker reads through bit_read_task: the prompt and its briefing. */
+  const briefing = async (attemptId: string, harnessSessionId: string) =>
+    `${fake.session(harnessSessionId).prompts[0]?.text ?? ""}\n${await runtime.runPromise(
+      Effect.flatMap(SessionTasks, (tasks) =>
+        Effect.map(tasks.read(`attempt:${attemptId}`), (read) =>
+          String(read.task["briefing"] ?? ""),
+        ),
+      ),
+    )}`;
+  return { base, runtime, run, fake, workspace, briefing };
 };
 
 type World = ReturnType<typeof newWorld>;
@@ -456,6 +474,7 @@ const seed = async (world: World, extra = 1, goalId = "goal-1") => {
         .register({ targetId: TARGET, name: TARGET, scopeNote: "lab" })
         .pipe(Effect.ignore);
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   const intentId = `int-${goalId}`;
@@ -853,9 +872,11 @@ describe("an intent's workers run one after another", () => {
       expect(second?.chain_index).toBe(1);
       expect(second?.model_id).toBe("model-2");
       // Worker 2 starts from the handoff brief, with the summary and the last requests.
-      const handoff =
-        world.fake.session(second!.harness_session_id ?? "").prompts[0]?.text ??
-        "";
+      // Its trigger, then the handoff it reads through bit_read_task (goal port slice F).
+      const handoff = await world.briefing(
+        second!.id,
+        second!.harness_session_id ?? "",
+      );
       expect(handoff).toContain('kind="worker-handoff"');
       expect(handoff).toContain("ended inconclusive");
       expect(handoff).toContain("tried GET /a, saw 200.");
@@ -967,7 +988,7 @@ describe("an intent's workers run one after another", () => {
         1,
       );
       expect(
-        world.fake.session(both[1]!.harness_session_id ?? "").prompts[0]?.text,
+        await world.briefing(both[1]!.id, both[1]!.harness_session_id ?? ""),
       ).toContain("ended in an error");
       await release(world, both[1]!.harness_session_id ?? "");
     } finally {
@@ -1023,8 +1044,10 @@ describe("Stop worker… and Resume in another worker…", () => {
       const after = await attemptsOf(world, intentId);
       expect(after[1]?.resumed_from).toBe(started.attemptId);
       expect(after[1]?.chain_index).toBe(1);
-      const brief =
-        world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "";
+      const brief = await world.briefing(
+        resumed.attemptId,
+        resumed.harnessSessionId,
+      );
       expect(brief).toContain('kind="worker-handoff"');
       expect(brief).toContain("ended when the operator stopped it");
       expect(brief).toContain(`read_attempt("${started.attemptId}")`);
@@ -1059,22 +1082,6 @@ describe("history wording (slice 5b fix 1)", () => {
     );
     expect(line?.text).not.toContain("..");
   });
-
-  test("L4: an unreadable custom is to be fixed or archived, never reset to bit's text", () => {
-    const custom = new PromptRowError({
-      table: "agent_definition_edits",
-      rowId: "worker-race",
-      detail: "the custom worker has no opening text",
-    });
-    expect(custom.message).toContain("save its text again, or archive it");
-    expect(custom.message).not.toContain("Reset");
-    const builtIn = new PromptRowError({
-      table: "agent_definition_edits",
-      rowId: "worker",
-      detail: "x",
-    });
-    expect(builtIn.message).toContain("Reset it to bit's text");
-  });
 });
 
 describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
@@ -1083,41 +1090,13 @@ describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
     try {
       const intentId = await seed(world, 0);
       await onStore(world, (store) =>
-        store.saveDefinitionEdit(
-          TARGET,
-          "worker-idor",
-          "worker",
-          {
-            description: {
-              value: "Tries other tenants' ids.",
-              basedOnRevision: null,
-            },
-            opening: {
-              value: [{ kind: "text", text: "IDOR WORKER: swap every id." }],
-              basedOnRevision: null,
-            },
-            followUp: null,
-            resume: null,
-          },
-          0,
-        ),
+        seedTestAgents(store, TARGET, [
+          testWorker("worker-idor", "IDOR WORKER: swap every id."),
+        ]),
       );
       const started = await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
-      // "Used by" marks the goal's default worker running only while a worker of that
-      // definition runs (fix 1, L2).
-      const runningUses = async (definitionId: string, attemptId: string) =>
-        (
-          await onStore(world, (store) =>
-            definitionUsage(store, TARGET, definitionId, new Set(), [
-              { attemptId },
-            ]),
-          )
-        ).map((use) => [use.kind, use.position, use.running]);
-      expect(await runningUses("worker", started.attemptId)).toEqual([
-        ["goal", "Default worker", true],
-      ]);
       await world.run(
         Effect.flatMap(RunSupervisor, (s) =>
           s.stop(started.attemptId, "Wrong angle."),
@@ -1140,13 +1119,9 @@ describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
           }),
         ),
       );
-      // The goal's default `worker` is not running now: worker-idor is.
-      expect(await runningUses("worker", resumed.attemptId)).toEqual([
-        ["goal", "Default worker", false],
-      ]);
-      // Its opening is the one sent…
+      // Its persona is the one it ran with (goal port slice F: in its system prompt)…
       expect(
-        world.fake.session(resumed.harnessSessionId).prompts[0]?.text ?? "",
+        world.fake.session(resumed.harnessSessionId).systemPrompt ?? "",
       ).toContain("IDOR WORKER: swap every id.");
       // …and the one recorded, on the row and on its start.
       const rows = await attemptsOf(world, intentId);
@@ -1416,9 +1391,10 @@ describe("the chain survives a restart", () => {
       expect(rows[0]?.handoff_state).toBe("missing");
       expect(rows[0]?.handoff_reason).toContain("restarted");
       expect(rows[1]?.chain_index).toBe(1);
-      const brief =
-        second.fake.session(rows[1]!.harness_session_id ?? "").prompts[0]
-          ?.text ?? "";
+      const brief = await second.briefing(
+        rows[1]!.id,
+        rows[1]!.harness_session_id ?? "",
+      );
       expect(brief).toContain("No summary");
       await release(second, rows[1]!.harness_session_id ?? "");
       const done = await until(

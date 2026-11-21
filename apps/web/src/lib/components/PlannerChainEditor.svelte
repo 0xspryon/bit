@@ -50,7 +50,7 @@
     editable: boolean;
     onchange: (next: readonly ChainAgent[]) => void;
     /**
-     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * Agent definitions… from an agent picker's menu: Target settings › Agents
      * (A9 H6, A10 T1). Absent: the menu offers neither.
      */
     ondefinition?: ((action: DefinitionAction) => void) | undefined;

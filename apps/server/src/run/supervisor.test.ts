@@ -32,15 +32,20 @@
  * narration bus and the supervisor itself. The attempt rows these tests read are rows in
  * files on disk, which is why this suite is part of `test:persistence`.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import { seedTestAgents, testWorker } from "../agent/testAgents";
 import type { ModelOptionSelection } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   WORKER_BRIEF,
-  WORKER_OPENING,
   ROLE_TOOLS,
+  TASK_POINTER,
+  TASK_PROTOCOL,
   WORKER_DATA_RULE,
   untagged,
-  workerAttemptMessage,
+  taskReadyMessage,
+  workerBriefText,
 } from "@bit/prompts";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -161,6 +166,8 @@ interface Recorder {
   readonly sessionOptions: (readonly ModelOptionSelection[] | undefined)[];
   /** The `permissions` each `createSession` was handed (slice 6b). */
   readonly sessionPermissions: (string | undefined)[];
+  /** The `systemPrompt` each `createSession` was handed (goal port slice F). */
+  readonly systemPrompts: (string | undefined)[];
 }
 
 const transport = (operation: string, detail: string) =>
@@ -238,6 +245,7 @@ const fakeClient = (
           recorder.created.push(id);
           recorder.sessionOptions.push(input.options);
           recorder.sessionPermissions.push(input.permissions);
+          recorder.systemPrompts.push(input.systemPrompt);
           return { id };
         }),
       prompt: (sessionId, text) =>
@@ -304,7 +312,16 @@ const emptyRecorder = (): Recorder => ({
   created: [],
   sessionOptions: [],
   sessionPermissions: [],
+  systemPrompts: [],
 });
+
+/** What a worker reads through bit_read_task: its task's briefing (goal port slice F). */
+const briefingOf = (attemptId: string) =>
+  Effect.flatMap(SessionTasks, (tasks) =>
+    Effect.map(tasks.read(`attempt:${attemptId}`), (read) =>
+      String(read.task["briefing"] ?? ""),
+    ),
+  );
 
 /**
  * A fleet with the given targets registered and swept, and a supervisor over it.
@@ -335,7 +352,10 @@ const world = (
     stores,
     McpCredentials.layer,
     RunNarrations.layer,
+    // The task registry (goal port slice F): what a worker reads through bit_read_task.
+    SessionTasks.layer,
     supervisor.pipe(
+      Layer.provide(SessionTasks.layer),
       // One instance in most of this file: the resolver in front of the seam is a wrapper
       // here rather than a choice, which is the point — nothing in the supervisor changed
       // shape when the choice arrived. The two-instance cases are in their own block.
@@ -373,6 +393,7 @@ const world = (
         });
       }
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   /**
@@ -718,10 +739,10 @@ describe("starting a run", () => {
     // leaves a row pointing at a session recovery can ask about.
     expect(observed.session).toBe(observed.started.harnessSessionId);
     expect(recorder.created).toEqual([observed.started.harnessSessionId]);
-    // Prompted, which is what makes this a run rather than an open session.
-    // The worker attempt brief: bit's text in its tag, the question last.
+    // Prompted, which is what makes this a run rather than an open session: with the
+    // trigger pointing at its task (goal port slice F), bit's text in its tag.
     expect(observed.prompts).toEqual([
-      `${observed.started.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "probe it" }, WORKER_OPENING)}`,
+      `${observed.started.harnessSessionId}:${taskReadyMessage("worker-attempt")}`,
     ]);
     // One credential, delivered in the registration body and nowhere else.
     expect(observed.liveCredentials).toBe(1);
@@ -922,6 +943,7 @@ describe("starting a run", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -1007,6 +1029,7 @@ describe("starting a run", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -1369,6 +1392,7 @@ describe("carrying an interrupted attempt on", () => {
             }),
           ),
           prompts: [...recorder.prompts],
+          briefing: yield* briefingOf(continued.attemptId),
         };
       }).pipe(Effect.orDie),
     );
@@ -1400,19 +1424,13 @@ describe("carrying an interrupted attempt on", () => {
       observed.continued.attemptId,
     );
 
-    // The one thing that crosses: the summary, above the question and not instead of it.
-    const prompt =
-      observed.prompts.find((entry) =>
-        entry.startsWith(`${observed.continued.harnessSessionId}:`),
-      ) ?? "";
+    // The one thing that crosses: the summary, above the question and not instead of it —
+    // in the task the new worker reads (goal port slice F).
+    const prompt = observed.briefing;
     expect(prompt).toContain("CARRYING ON FROM AN INTERRUPTED ATTEMPT");
     expect(prompt).toContain("It got as far as reading the login page.");
     // Last, as every message bit sends puts the task's own words last.
-    expect(
-      untagged(
-        prompt.slice(`${observed.continued.harnessSessionId}:`.length),
-      ).endsWith("probe it"),
-    ).toBe(true);
+    expect(prompt.endsWith("probe it")).toBe(true);
 
     // And the log says a replacement was opened rather than a run started from nothing.
     expect(observed.rows.events.map((event) => event.kind)).toEqual([
@@ -1706,6 +1724,7 @@ describe("when the harness stops being readable", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -2251,6 +2270,7 @@ describe("one supervisor, two harnesses", () => {
           scopeNote: "the local fixture only",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready };
@@ -2333,7 +2353,7 @@ describe("one supervisor, two harnesses", () => {
    * the goal's default worker, it still runs there; what it is sent is its own text; and
    * its credential admits exactly the worker role's tools, whatever that text claims.
    */
-  test("a custom worker runs where it is used, is sent its own text, and gets exactly the worker's tools", async () => {
+  test("a custom worker from the agent files runs with its persona as its system prompt, is sent only the task trigger, and gets exactly the worker's tools", async () => {
     const targetId = "target-custom-worker";
     const recorder = emptyRecorder();
     const { scriptFor, release, held } = scripts({
@@ -2358,21 +2378,9 @@ describe("one supervisor, two harnesses", () => {
         Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, targetId, (store) =>
             Effect.gen(function* () {
-              const made = yield* store.saveDefinitionEdit(
-                targetId,
-                "worker-race",
-                "worker",
-                {
-                  description: { value: "Races.", basedOnRevision: null },
-                  opening: {
-                    value: [{ kind: "text", text: ownText }],
-                    basedOnRevision: null,
-                  },
-                  followUp: null,
-                  resume: null,
-                },
-                0,
-              );
+              yield* seedTestAgents(store, targetId, [
+                testWorker("worker-race", ownText),
+              ]);
               const intent = yield* store.intent(input.intentId);
               const goalId = intent?.goalId ?? "";
               const settings = yield* store.goalSettings(goalId);
@@ -2387,13 +2395,6 @@ describe("one supervisor, two harnesses", () => {
                 },
                 settings.version,
               );
-              // Archived after the goal took it: it keeps running where it is used.
-              yield* store.setDefinitionArchived(
-                targetId,
-                "worker-race",
-                true,
-                made.version,
-              );
             }),
           ),
         ).pipe(Effect.orDie),
@@ -2404,16 +2405,22 @@ describe("one supervisor, two harnesses", () => {
         ).pipe(Effect.orDie),
       );
 
-      // Its own text, first, then bit's attempt brief with the data rule and the question.
+      // Its own persona heads its system prompt, then bit's task protocol and the pointer
+      // (goal port slice F); its first message is only the trigger, and the brief — with
+      // the data rule and the question — is its task, read through bit_read_task.
+      const system = recorder.systemPrompts[0] ?? "";
+      expect(system.startsWith(ownText)).toBe(true);
+      expect(system).not.toContain("You are a worker of bit");
+      expect(system).toContain(TASK_PROTOCOL);
+      expect(system.endsWith(TASK_POINTER)).toBe(true);
       const prompt = untagged(
         (recorder.prompts[0] ?? "").slice(
           `${started.harnessSessionId}:`.length,
         ),
       );
-      expect(prompt.startsWith(ownText)).toBe(true);
-      expect(prompt).not.toContain("You are a worker of bit");
-      expect(prompt).toContain(WORKER_DATA_RULE);
-      expect(prompt.endsWith("can a coupon apply twice?")).toBe(true);
+      expect(prompt).toContain("bit_read_task");
+      expect(prompt).not.toContain(ownText);
+      expect(prompt).not.toContain(WORKER_DATA_RULE);
 
       // Its grant: the worker endpoint's tools, exactly, from the role list.
       const registration = recorder.registrations[0];
@@ -2585,7 +2592,11 @@ describe("one supervisor, two harnesses", () => {
             name: "target-two",
             scopeNote: "the local fixture only",
           })
-          .pipe(Effect.andThen(registry.migrateFleet()), Effect.orDie),
+          .pipe(
+            Effect.andThen(registry.migrateFleet()),
+            Effect.andThen(seedEveryTargetsTestAgents),
+            Effect.orDie,
+          ),
       );
       const started = [];
       for (const targetId of ["target-one", "target-two"]) {
@@ -2740,6 +2751,7 @@ describe("two configured instances", () => {
           });
         }
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready };
@@ -3282,6 +3294,7 @@ describe("settlement keeps no transcript", () => {
           scopeNote: "the local fixture only",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready, release };
@@ -3622,6 +3635,7 @@ describe("running an existing intent", () => {
           after: yield* countsOf("alpha"),
           run,
           intent: yield* intentIn("alpha", input.intentId),
+          briefing: yield* briefingOf(run.attemptId),
         };
       }).pipe(Effect.orDie),
     );
@@ -3633,9 +3647,13 @@ describe("running an existing intent", () => {
     expect(observed.after.attempts).toBe(observed.before.attempts + 1);
     // The run is against the intent it was given, and its prompt is that intent's question.
     expect(observed.run.intentId).toBe(observed.input.intentId);
+    // Its first message is the trigger; the brief is its task (goal port slice F).
     expect([...recorder.prompts]).toEqual([
-      `${observed.run.harnessSessionId}:${workerAttemptMessage(WORKER_BRIEF, { question: "does login rate-limit?" }, WORKER_OPENING)}`,
+      `${observed.run.harnessSessionId}:${taskReadyMessage("worker-attempt")}`,
     ]);
+    expect(observed.briefing).toBe(
+      workerBriefText(WORKER_BRIEF, { question: "does login rate-limit?" }),
+    );
     // Held by the attempt that is running it, and counted.
     expect(observed.intent?.status).toBe("claimed");
     expect(observed.intent?.claimedByAttemptId).toBe(observed.run.attemptId);
@@ -3696,28 +3714,20 @@ describe("running an existing intent", () => {
           ),
         ).pipe(Effect.orDie);
         const run = yield* supervisor.start(input);
-        return { run };
+        return { run, briefing: yield* briefingOf(run.attemptId) };
       }).pipe(Effect.orDie),
     );
 
     expect(recorder.prompts).toHaveLength(1);
-    const prompt = untagged(
-      (recorder.prompts[0] ?? "").slice(
-        `${observed.run.harnessSessionId}:`.length,
-      ),
-    );
-
-    // The worker definition's opening first (goal-loop slice 5b), then the block, with
-    // every item spelling out its reach.
-    expect(prompt.startsWith("You are a worker of bit")).toBe(true);
+    // The worker's persona is its system prompt (goal port slice F); the scope block is in
+    // its task's briefing, first, with every item spelling out its reach.
     expect(
-      prompt
-        .slice(prompt.indexOf("[Authorized testing scope"))
-        .startsWith("[Authorized testing scope — highest priority]"),
+      (recorder.systemPrompts[0] ?? "").startsWith("You are a worker of bit"),
     ).toBe(true);
-    expect(prompt.indexOf("[Authorized testing scope")).toBeGreaterThan(
-      prompt.indexOf("You are a worker of bit"),
-    );
+    const prompt = observed.briefing;
+    expect(
+      prompt.startsWith("[Authorized testing scope — highest priority]"),
+    ).toBe(true);
     expect(prompt).toContain("acme.test and every subdomain");
     expect(prompt).toContain("203.0.113.0/24 (every address in the block)");
     expect(prompt).toContain("blog.acme.test (that host only)");

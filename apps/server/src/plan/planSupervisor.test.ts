@@ -32,6 +32,7 @@
  * these tests read are rows in a file on disk, which is why this suite is part of
  * `test:persistence`.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -84,7 +85,7 @@ import {
   roundMessageOverhead as roundPromptOverhead,
   untagged,
 } from "@bit/prompts";
-import { renderScopeBlock } from "@bit/prompts";
+import { renderScopeBlock, taskReadyMessage } from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -581,6 +582,7 @@ const world = (
         workspacePath: workspace,
       });
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   /**
@@ -806,6 +808,31 @@ const awaitSettled = (
     ),
   );
 
+/**
+ * What a goal's first round's main agent was given (goal port slice F): its opening as its
+ * role protocol, in its system prompt, and its brief as its task — recorded together on the
+ * stage row as the stage's message. Its first user message is only the trigger.
+ */
+const stagePromptOf = (
+  runtime: {
+    runPromise: <A, E>(effect: Effect.Effect<A, E, TargetStores>) => Promise<A>;
+  },
+  goalId: string,
+) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const rounds = yield* store.roundsForGoal(goalId);
+          const round = rounds.at(-1);
+          return round === undefined
+            ? ""
+            : ((yield* store.stageMessage(round.roundId, 1)) ?? "");
+        }),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
 /* ── The prompt, and the ceiling that refuses a round before it starts ───────── */
 
 describe("the prompt a round is opened with", () => {
@@ -826,7 +853,9 @@ describe("the prompt a round is opened with", () => {
     );
 
     expect(recorder.prompts).toHaveLength(1);
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_prompt");
 
     // The briefing is pasted in whole and nothing is inserted into it, which is what lets
     // the briefing panel claim it shows the same bytes the planner gets.
@@ -901,7 +930,9 @@ describe("the prompt a round is opened with", () => {
       }).pipe(Effect.orDie),
     );
 
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_scope");
 
     // The round is told the scope, which it never was before this slice.
     expect(prompt).toContain("[Authorized testing scope — highest priority]");
@@ -2694,7 +2725,9 @@ describe("steering the round that is live on a goal", () => {
       }).pipe(Effect.orDie),
     );
 
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_running");
     expect(prompt).toContain("## Running now (1)");
     expect(prompt).toContain("attempt_id: att_running");
     expect(prompt).toContain("- http_request: GET /login");
@@ -2732,7 +2765,9 @@ describe("steering the round that is live on a goal", () => {
       }).pipe(Effect.orDie),
     );
 
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_carried");
     expect(prompt).toContain("A DIRECTIVE FROM THE GOAL AGENT");
     expect(prompt).toContain("Start with the lockout path");
     // Below the rules and above the briefing: a directive is not permission to ignore the

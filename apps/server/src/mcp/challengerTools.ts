@@ -16,10 +16,12 @@
  * credential presented at the planner endpoint is refused `401` before any tool list is
  * produced, so it cannot call `add_intent` by naming it.
  */
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import { McpInvocation } from "./invocation";
+import { SessionTasks } from "../agent/sessionTasks";
+import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   ListIntents,
   ListObservations,
@@ -114,6 +116,7 @@ export const AppendSuggestion = Tool.make("append_suggestion", {
 /* ── The toolkit ────────────────────────────────────────────────────────────── */
 
 export const ChallengerToolkit = roleToolkit("challenger", {
+  read_task: ReadTask,
   save_draft: SaveDraft,
   append_suggestion: AppendSuggestion,
   read_drafts: ReadDrafts,
@@ -174,49 +177,65 @@ const onStore = <A>(
 export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
+    // Every live session's task and write gate (goal port slice F), when this process has it.
+    const tasks = Option.getOrUndefined(
+      yield* Effect.serviceOption(SessionTasks),
+    );
+    const read_task = yield* readTaskHandler;
     return ChallengerToolkit.of(
-      roleHandlers("challenger", {
-        save_draft: Effect.fn("save_draft")(function* (input) {
-          const caller = yield* challengerCaller();
-          const saved = yield* onStore(stores, caller.targetId, (store) =>
-            store.saveDraft(caller, {
-              operationId: input.operation_id,
-              thesis: input.thesis,
-              conditions: input.conditions,
-              requests: input.requests,
-              whyNew: input.why_new,
-            }),
-          );
-          return {
-            draft_id: saved.draftId,
-            replayed: saved.replayed,
-            saved: saved.saved,
-            limit: saved.limit,
-          };
+      gateHandlers(
+        tasks,
+        roleHandlers("challenger", {
+          read_task,
+          save_draft: Effect.fn("save_draft")(function* (input) {
+            const caller = yield* challengerCaller();
+            const saved = yield* onStore(stores, caller.targetId, (store) =>
+              store.saveDraft(caller, {
+                operationId: input.operation_id,
+                thesis: input.thesis,
+                conditions: input.conditions,
+                requests: input.requests,
+                whyNew: input.why_new,
+              }),
+            );
+            return {
+              draft_id: saved.draftId,
+              replayed: saved.replayed,
+              saved: saved.saved,
+              limit: saved.limit,
+            };
+          }),
+          append_suggestion: Effect.fn("append_suggestion")(function* (input) {
+            const caller = yield* challengerCaller();
+            const appended = yield* onStore(stores, caller.targetId, (store) =>
+              store.appendSuggestion(caller, {
+                operationId: input.operation_id,
+                draftId: input.draft_id,
+                text: input.text,
+              }),
+            );
+            return {
+              suggestion_id: appended.suggestionId,
+              draft_id: input.draft_id,
+              replayed: appended.replayed,
+            };
+          }),
+          read_drafts: Effect.fn("read_drafts")(function* () {
+            const caller = yield* challengerCaller();
+            return yield* onStore(stores, caller.targetId, (store) =>
+              readDraftsOf(store, caller.roundId),
+            );
+          }),
+          ...graphReads(stores),
         }),
-        append_suggestion: Effect.fn("append_suggestion")(function* (input) {
-          const caller = yield* challengerCaller();
-          const appended = yield* onStore(stores, caller.targetId, (store) =>
-            store.appendSuggestion(caller, {
-              operationId: input.operation_id,
-              draftId: input.draft_id,
-              text: input.text,
-            }),
-          );
-          return {
-            suggestion_id: appended.suggestionId,
-            draft_id: input.draft_id,
-            replayed: appended.replayed,
-          };
-        }),
-        read_drafts: Effect.fn("read_drafts")(function* () {
-          const caller = yield* challengerCaller();
-          return yield* onStore(stores, caller.targetId, (store) =>
-            readDraftsOf(store, caller.roundId),
-          );
-        }),
-        ...graphReads(stores),
-      }),
+        ["save_draft", "append_suggestion"],
+        (detail) =>
+          new PlannerToolRefused({
+            reason: "task_unread",
+            detail,
+            duplicate_of: null,
+          }),
+      ),
     );
   }),
 );

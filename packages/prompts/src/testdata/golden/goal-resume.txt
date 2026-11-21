@@ -9,6 +9,8 @@ startup sweep — which means its authority was revoked and nobody established w
 did. Call list_attempts before you tell the operator what is happening, and do not
 assume a round you opened earlier carried on.
 
+Read your task with bit_read_task before you act: bit refuses your bit tools that write until you have.
+
 THE OPERATOR'S MESSAGE FOLLOWS.
 
 ----------------------------------------------------------------------

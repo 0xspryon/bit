@@ -20,6 +20,7 @@
  * `page` and `sweep` are overridden throughout, so paging is exercised at a size a test can
  * write out by hand and a caught-up reader does not cost a real second.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2268,6 +2269,7 @@ describe("what a live connection borrows", () => {
           // target no sweep has looked at. Not setup noise: it is the ordering `main.ts`
           // observes too.
           yield* registry.migrateFleet();
+          yield* seedEveryTargetsTestAgents;
           const stores = yield* TargetStores;
           return yield* use(stores);
         }).pipe(

@@ -594,6 +594,36 @@ export const goalOpeningMessage = (
   );
 
 /**
+ * The goal agent's role protocol, rendered for one goal (goal port slice F): bit's goal
+ * opening, which goes into the session's system prompt after the persona. Untagged.
+ */
+export const goalProtocolText = (
+  template: PromptTemplate,
+  input: GoalOpeningInput,
+): string =>
+  render(
+    template,
+    momentSpec(GOAL_AGENT_DEFINITION_ID, "opening"),
+    goalOpeningValues(input),
+  );
+
+/**
+ * A new goal-agent session's first message (goal port slice F): the trigger pointing at
+ * `bit_read_task` in bit's tag, then the operator's words — or bit's own note inside the tag,
+ * as {@link goalOpeningMessage} does — or, with no `message`, the trigger alone.
+ */
+export const goalTaskReadyMessage = (
+  message?: string,
+  from: "operator" | "bit" = "operator",
+): string =>
+  openingWith(
+    "goal-agent.opening",
+    "Your task is ready. Read it with bit_read_task before you act: what it returns is your task.",
+    message,
+    from,
+  );
+
+/**
  * The first message into a goal session this process resumed: the resume text, then the
  * operator's message after the tag — or bit's own note (a restart's continuation) inside the
  * tag, as {@link importerResumeMessage} does (goal port P3) — or, with no `message`, the
@@ -620,7 +650,11 @@ export const goalResumeMessage = (
 ): string => {
   const framing = [
     reopen === undefined
-      ? render(template, momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"), NO_VALUES)
+      ? render(
+          template,
+          momentSpec(GOAL_AGENT_DEFINITION_ID, "resume"),
+          NO_VALUES,
+        )
       : `${GOAL_REOPEN_TEXT[reopen.departure]}\n\n${goalRunningText(reopen.running)}`,
     ...(settledByRestart.length === 0
       ? []
@@ -647,6 +681,9 @@ export const goalResumeMessage = (
             return `- ${neutraliseTag(action.actionId)}: ${what} — ${came}.`;
           }),
         ]),
+    "",
+    // A resumed session holds a new grant, so its task is unread again (goal port slice F).
+    "Read your task with bit_read_task before you act: bit refuses your bit tools that write until you have.",
   ].join("\n");
   return from === "bit" && message !== undefined
     ? wrapBitMessage({
@@ -686,6 +723,13 @@ export interface RoundMessage {
   readonly briefingChars: number;
   /** The whole message's length. Always greater than {@link briefingChars}. */
   readonly promptChars: number;
+  /**
+   * The two halves, rendered and untagged (goal port slice F): the opening is the stage's
+   * role protocol, which goes into its system prompt; the brief is the briefing
+   * `bit_read_task` hands it. Absent where only the whole message was built.
+   */
+  readonly opening?: string;
+  readonly brief?: string;
 }
 
 /**
@@ -772,6 +816,8 @@ export const stageMessage = (
     prompt,
     briefingChars: input.round.briefing.length,
     promptChars: prompt.length,
+    opening,
+    brief,
   };
 };
 
@@ -812,6 +858,23 @@ const workerOpening = (opening: PromptTemplate | undefined): string =>
  * text for the built-in worker, or a custom worker's own), then the Worker attempt brief, in
  * one `worker-attempt` tag. Without an opening, the brief alone.
  */
+/**
+ * The Worker attempt brief alone, untagged: what `bit_read_task` hands a worker as its
+ * briefing (goal port slice F). Its persona is in its system prompt, not here.
+ */
+export const workerBriefText = (
+  template: PromptTemplate,
+  input: WorkerBriefInput,
+): string =>
+  render(template, briefSpec("worker-attempt"), workerBriefValues(input));
+
+/** The Next-worker handoff alone, untagged: a continuing worker's briefing (slice F). */
+export const handoffBriefText = (
+  template: PromptTemplate,
+  input: HandoffBriefInput,
+): string =>
+  render(template, briefSpec("next-worker-handoff"), handoffBriefValues(input));
+
 export const workerAttemptMessage = (
   template: PromptTemplate,
   input: WorkerBriefInput,

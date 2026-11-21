@@ -51,6 +51,8 @@
  * "a round is already planning this goal, so I steered that one instead" is a sentence an
  * operator can act on, and a turn that died on a transport error is not.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
   IntentStatus,
@@ -303,6 +305,8 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "not_yours",
       "not_running",
       "not_delivered",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -948,6 +952,7 @@ export const ReadGraph = Tool.make("read_graph", {
  */
 // Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
 export const GoalToolkit = roleToolkit("goal", {
+  read_task: ReadTask,
   steer_planner: SteerPlanner,
   wake_planner: WakePlanner,
   send_planner_note: SendPlannerNote,
@@ -1187,6 +1192,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
       Effect.map(Option.getOrUndefined),
     );
     const reads = attemptReads(stores, resolver);
+    // Every live session's task and write gate (goal port slice F), when this process has it.
+    const tasks = Option.getOrUndefined(
+      yield* Effect.serviceOption(SessionTasks),
+    );
+    const read_task = yield* readTaskHandler;
 
     /**
      * One permit per `(caller scope, operation id)`, held for the length of one steer.
@@ -1267,612 +1277,639 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
     });
 
     return GoalToolkit.of(
-      // Held to the role list at run time too: a handler not listed, or a listed tool
-      // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
-      roleHandlers("goal", {
-        /**
-         * Delivers a directive, and three orderings in it are decisions rather than code.
-         *
-         * ## 1. The receipt is read **before** either branch is chosen
-         *
-         * `steer_planner` has two ways of reaching the planner — into a live round, or in the
-         * opening prompt of a round opened for it — and one `operation_id` must reach it
-         * **once, whichever way**. A review measured what the absence of this read cost: an
-         * operation that opened a round, retried a moment later when that round was live,
-         * delivered the same directive a second time *as a steer* and wrote a
-         * `plan.round.steered` event claiming the round had changed direction when it had
-         * started that way. `harness/messageId.ts`'s dedupe cannot help — the new round's
-         * session has never been offered that id — so the identity has to be the receipt, and
-         * the receipt has to be consulted before a round is opened.
-         *
-         * A retry therefore replays: the answer names the round the operation really reached
-         * and says `delivered: false`.
-         *
-         * **A receipt cannot make a concurrent retry safe, and an earlier version of this
-         * comment claimed it degraded to a refusal. It did not.** The gap is on the `opened`
-         * side: `plan/planSupervisor.ts` publishes a round as steerable *before* the start's
-         * gate completes, so from that moment until the first call's receipt commits — the
-         * remainder of `openRound` plus one transaction, milliseconds — a second call with the
-         * same id would pass the receipt read, find a live round, and steer the directive into
-         * the session that already has it in its opening prompt. Nothing downstream catches
-         * that: the derived message id has never been offered to that session, so the harness's
-         * own dedupe has nothing to match.
-         *
-         * So the window is closed here instead, with a permit per `(caller scope, operation
-         * id)` held across all three steps — see {@link steering}, including why in-process
-         * exclusion is sufficient for this particular authority rather than a best effort.
-         *
-         * ## 2. Deliver, then record
-         *
-         * The two cannot be atomic — one is a prompt into a harness and the other is a
-         * transaction — so one of them is going to be able to happen without the other, and
-         * which way round that is is a decision. Recording first would mean a delivery
-         * failure left an event for a steer that never reached the round: a false record, and
-         * the kind that is impossible to detect later. Delivering first means a record
-         * failure leaves a round that really was steered with nothing in its transcript to
-         * say so — reported to the agent as `recorded: false` so it can tell the operator,
-         * and logged. The directive being in the session is the primary fact; the record is
-         * what explains it.
-         *
-         * ## 3. A record failure is never reported as a refusal
-         *
-         * **Not even a `conflict`,** and an earlier version of this comment had that exactly
-         * wrong in both directions. It claimed a reused `operation_id` with different words
-         * reached this branch; it does not — the directive is deliberately not in the hashed
-         * input, so such a call is indistinguishable from a retry and is now answered by the
-         * receipt read above, before anything is delivered. And it mis-described the case that
-         * *does* reach here: a store `invalid` (a round that is not this goal's) arrives as
-         * `conflict` through `asRefusal`'s default, and refusing with "nothing was recorded"
-         * would tell the agent nothing happened **after the directive had already landed**.
-         * So every failure from here on is `recorded: false` plus an error log, which is the
-         * one description that is true of all of them.
-         */
-        steer_planner: Effect.fn("steer_planner")(function* (input) {
-          const caller = yield* goalCaller();
-          const urgency = input.urgency ?? "queued";
-          const messageId = derivedMessageId(
-            caller.callerScope,
-            input.operation_id,
-          );
-          /** A round's place in the goal, from 1; `undefined` when it cannot be read. */
-          const roundNumberFor = (roundId: string) =>
-            Effect.map(
-              Effect.result(
-                onCallersStore(stores, caller.targetId, (store) =>
-                  store.roundsForGoal(caller.goalId),
-                ),
-              ),
-              (read) => {
-                if (read._tag === "Failure") return undefined;
-                const at = read.success.findIndex(
-                  (round) => round.roundId === roundId,
-                );
-                return at < 0 ? undefined : read.success.length - at;
-              },
+      // The writes wait for the session to read its task (goal port slice F).
+      gateHandlers(
+        tasks,
+        // Held to the role list at run time too: a handler not listed, or a listed tool
+        // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+        roleHandlers("goal", {
+          read_task,
+          /**
+           * Delivers a directive, and three orderings in it are decisions rather than code.
+           *
+           * ## 1. The receipt is read **before** either branch is chosen
+           *
+           * `steer_planner` has two ways of reaching the planner — into a live round, or in the
+           * opening prompt of a round opened for it — and one `operation_id` must reach it
+           * **once, whichever way**. A review measured what the absence of this read cost: an
+           * operation that opened a round, retried a moment later when that round was live,
+           * delivered the same directive a second time *as a steer* and wrote a
+           * `plan.round.steered` event claiming the round had changed direction when it had
+           * started that way. `harness/messageId.ts`'s dedupe cannot help — the new round's
+           * session has never been offered that id — so the identity has to be the receipt, and
+           * the receipt has to be consulted before a round is opened.
+           *
+           * A retry therefore replays: the answer names the round the operation really reached
+           * and says `delivered: false`.
+           *
+           * **A receipt cannot make a concurrent retry safe, and an earlier version of this
+           * comment claimed it degraded to a refusal. It did not.** The gap is on the `opened`
+           * side: `plan/planSupervisor.ts` publishes a round as steerable *before* the start's
+           * gate completes, so from that moment until the first call's receipt commits — the
+           * remainder of `openRound` plus one transaction, milliseconds — a second call with the
+           * same id would pass the receipt read, find a live round, and steer the directive into
+           * the session that already has it in its opening prompt. Nothing downstream catches
+           * that: the derived message id has never been offered to that session, so the harness's
+           * own dedupe has nothing to match.
+           *
+           * So the window is closed here instead, with a permit per `(caller scope, operation
+           * id)` held across all three steps — see {@link steering}, including why in-process
+           * exclusion is sufficient for this particular authority rather than a best effort.
+           *
+           * ## 2. Deliver, then record
+           *
+           * The two cannot be atomic — one is a prompt into a harness and the other is a
+           * transaction — so one of them is going to be able to happen without the other, and
+           * which way round that is is a decision. Recording first would mean a delivery
+           * failure left an event for a steer that never reached the round: a false record, and
+           * the kind that is impossible to detect later. Delivering first means a record
+           * failure leaves a round that really was steered with nothing in its transcript to
+           * say so — reported to the agent as `recorded: false` so it can tell the operator,
+           * and logged. The directive being in the session is the primary fact; the record is
+           * what explains it.
+           *
+           * ## 3. A record failure is never reported as a refusal
+           *
+           * **Not even a `conflict`,** and an earlier version of this comment had that exactly
+           * wrong in both directions. It claimed a reused `operation_id` with different words
+           * reached this branch; it does not — the directive is deliberately not in the hashed
+           * input, so such a call is indistinguishable from a retry and is now answered by the
+           * receipt read above, before anything is delivered. And it mis-described the case that
+           * *does* reach here: a store `invalid` (a round that is not this goal's) arrives as
+           * `conflict` through `asRefusal`'s default, and refusing with "nothing was recorded"
+           * would tell the agent nothing happened **after the directive had already landed**.
+           * So every failure from here on is `recorded: false` plus an error log, which is the
+           * one description that is true of all of them.
+           */
+          steer_planner: Effect.fn("steer_planner")(function* (input) {
+            const caller = yield* goalCaller();
+            const urgency = input.urgency ?? "queued";
+            const messageId = derivedMessageId(
+              caller.callerScope,
+              input.operation_id,
             );
-          // Everything from the receipt read to the record, under this operation's own
-          // permit. See {@link steering} for the window that leaves open without it.
-          return yield* perOperation(
-            `${caller.callerScope}:${input.operation_id}`,
-            Effect.gen(function* () {
-              /*
-               * What this operation id already did, if anything. See part 1 above.
-               *
-               * A read failure is **not** treated as "no receipt": that would be the double
-               * delivery again, reached by a database that could not be opened. It is refused
-               * with the store's own `unavailable`, which says nothing was read or recorded.
-               */
-              const prior = yield* onCallersStore(
-                stores,
-                caller.targetId,
-                (store) => store.steerReceipt(caller, input.operation_id),
-              );
-              if (prior !== undefined) {
-                const number = yield* roundNumberFor(prior.roundId);
-                const queued =
-                  prior.how === "queued"
-                    ? yield* Effect.result(
-                        onCallersStore(stores, caller.targetId, (store) =>
-                          store.steerByMessage(prior.messageId),
-                        ),
-                      )
-                    : undefined;
-                const steer =
-                  queued?._tag === "Success" ? queued.success : undefined;
-                return {
-                  round_id: prior.roundId,
-                  ...(number === undefined ? {} : { round_number: number }),
-                  goal_id: caller.goalId,
-                  how: prior.how,
-                  ...(steer === undefined
-                    ? {}
-                    : {
-                        steer_state: steer.state,
-                        ...(steer.reason === null
-                          ? {}
-                          : {
-                              not_delivered_reason: steerNotDeliveredWords(
-                                steer.reason,
-                              ),
-                            }),
-                      }),
-                  urgency: prior.urgency,
-                  // Nothing was sent again, which is the whole point of the id being derived
-                  // from the operation rather than minted per attempt.
-                  delivered: false,
-                  recorded: true,
-                };
-              }
-
-              const attempt = yield* Effect.result(
-                planning.steer({
-                  goalId: caller.goalId,
-                  directive: input.directive,
-                  urgency,
-                  messageId,
-                  operationId: input.operation_id,
-                  // A queued steer records the session that sent it (slice 6a).
-                  goalSessionId: caller.goalSessionId,
-                }),
-              );
-              if (attempt._tag === "Failure") {
-                return yield* asPlanRefusal(attempt.failure);
-              }
-
-              /**
-               * Writes the receipt, and the event only for a round that was really redirected.
-               *
-               * One function for both branches so that the receipt cannot be written on one and
-               * forgotten on the other, which is the shape of the defect this fixes. A failure is
-               * reported rather than raised; the caller decides what to say about it.
-               */
-              const record = (
-                how: "steered" | "opened" | "queued",
-                roundId: string,
-              ) =>
+            /** A round's place in the goal, from 1; `undefined` when it cannot be read. */
+            const roundNumberFor = (roundId: string) =>
+              Effect.map(
                 Effect.result(
                   onCallersStore(stores, caller.targetId, (store) =>
-                    store.recordRoundSteer(caller, {
-                      operationId: input.operation_id,
-                      roundId,
-                      how,
-                      urgency,
-                      messageId,
-                    }),
+                    store.roundsForGoal(caller.goalId),
                   ),
+                ),
+                (read) => {
+                  if (read._tag === "Failure") return undefined;
+                  const at = read.success.findIndex(
+                    (round) => round.roundId === roundId,
+                  );
+                  return at < 0 ? undefined : read.success.length - at;
+                },
+              );
+            // Everything from the receipt read to the record, under this operation's own
+            // permit. See {@link steering} for the window that leaves open without it.
+            return yield* perOperation(
+              `${caller.callerScope}:${input.operation_id}`,
+              Effect.gen(function* () {
+                /*
+                 * What this operation id already did, if anything. See part 1 above.
+                 *
+                 * A read failure is **not** treated as "no receipt": that would be the double
+                 * delivery again, reached by a database that could not be opened. It is refused
+                 * with the store's own `unavailable`, which says nothing was read or recorded.
+                 */
+                const prior = yield* onCallersStore(
+                  stores,
+                  caller.targetId,
+                  (store) => store.steerReceipt(caller, input.operation_id),
                 );
+                if (prior !== undefined) {
+                  const number = yield* roundNumberFor(prior.roundId);
+                  const queued =
+                    prior.how === "queued"
+                      ? yield* Effect.result(
+                          onCallersStore(stores, caller.targetId, (store) =>
+                            store.steerByMessage(prior.messageId),
+                          ),
+                        )
+                      : undefined;
+                  const steer =
+                    queued?._tag === "Success" ? queued.success : undefined;
+                  return {
+                    round_id: prior.roundId,
+                    ...(number === undefined ? {} : { round_number: number }),
+                    goal_id: caller.goalId,
+                    how: prior.how,
+                    ...(steer === undefined
+                      ? {}
+                      : {
+                          steer_state: steer.state,
+                          ...(steer.reason === null
+                            ? {}
+                            : {
+                                not_delivered_reason: steerNotDeliveredWords(
+                                  steer.reason,
+                                ),
+                              }),
+                        }),
+                    urgency: prior.urgency,
+                    // Nothing was sent again, which is the whole point of the id being derived
+                    // from the operation rather than minted per attempt.
+                    delivered: false,
+                    recorded: true,
+                  };
+                }
 
-              if (attempt.success._tag === "noLiveRound") {
-                // Decision 12's second clause. The directive is in the new round's own opening
-                // prompt, so nothing was redirected and no `plan.round.steered` is written — but
-                // the receipt is, because without it the retry above has nothing to replay.
-                const started = yield* openRound({
-                  targetId: caller.targetId,
-                  goalId: caller.goalId,
-                  directive: input.directive,
-                });
-                const recorded = yield* record("opened", started.roundId);
+                const attempt = yield* Effect.result(
+                  planning.steer({
+                    goalId: caller.goalId,
+                    directive: input.directive,
+                    urgency,
+                    messageId,
+                    operationId: input.operation_id,
+                    // A queued steer records the session that sent it (slice 6a).
+                    goalSessionId: caller.goalSessionId,
+                  }),
+                );
+                if (attempt._tag === "Failure") {
+                  return yield* asPlanRefusal(attempt.failure);
+                }
+
+                /**
+                 * Writes the receipt, and the event only for a round that was really redirected.
+                 *
+                 * One function for both branches so that the receipt cannot be written on one and
+                 * forgotten on the other, which is the shape of the defect this fixes. A failure is
+                 * reported rather than raised; the caller decides what to say about it.
+                 */
+                const record = (
+                  how: "steered" | "opened" | "queued",
+                  roundId: string,
+                ) =>
+                  Effect.result(
+                    onCallersStore(stores, caller.targetId, (store) =>
+                      store.recordRoundSteer(caller, {
+                        operationId: input.operation_id,
+                        roundId,
+                        how,
+                        urgency,
+                        messageId,
+                      }),
+                    ),
+                  );
+
+                if (attempt.success._tag === "noLiveRound") {
+                  // Decision 12's second clause. The directive is in the new round's own opening
+                  // prompt, so nothing was redirected and no `plan.round.steered` is written — but
+                  // the receipt is, because without it the retry above has nothing to replay.
+                  const started = yield* openRound({
+                    targetId: caller.targetId,
+                    goalId: caller.goalId,
+                    directive: input.directive,
+                  });
+                  const recorded = yield* record("opened", started.roundId);
+                  if (recorded._tag === "Failure") {
+                    /*
+                     * The round is open and carrying the directive, and this operation is now
+                     * unprotected against a retry: there is no receipt to replay, so a second call
+                     * under the same id would steer the round it just opened. Said to the agent as
+                     * `recorded: false` — whose field doc is what tells it not to retry blindly —
+                     * and logged, because the consequence is a double delivery rather than a
+                     * missing sentence.
+                     */
+                    yield* Effect.logError(
+                      "a round was opened carrying a directive and the operation could not be recorded; a retry under the same operation id would deliver it again",
+                      {
+                        roundId: started.roundId,
+                        goalId: caller.goalId,
+                        operationId: input.operation_id,
+                        reason: recorded.failure.reason,
+                        detail: recorded.failure.detail,
+                      },
+                    );
+                  }
+                  return {
+                    round_id: started.roundId,
+                    goal_id: caller.goalId,
+                    how: "opened" as const,
+                    urgency,
+                    delivered: true,
+                    recorded: recorded._tag === "Success",
+                  };
+                }
+
+                const steered = attempt.success;
+                // The round's place in the goal, so the agent can say "round N".
+                const roundNumber = yield* roundNumberFor(steered.roundId);
+                if (steered._tag === "queued") {
+                  // Already recorded, with its receipt, by the queue itself (fix 2): the row,
+                  // the receipt and `plan.round.steer.queued`, in one transaction. Nothing
+                  // claims a redirect until the main agent takes it.
+                  return {
+                    round_id: steered.roundId,
+                    ...(roundNumber === undefined
+                      ? {}
+                      : { round_number: roundNumber }),
+                    goal_id: caller.goalId,
+                    how: "queued" as const,
+                    steer_state: "queued" as const,
+                    urgency,
+                    // Not delivered yet: it waits for the main agent (see the field's doc).
+                    delivered: false,
+                    recorded: true,
+                  };
+                }
+                const how = "steered" as const;
+                const recorded = yield* record(how, steered.roundId);
                 if (recorded._tag === "Failure") {
-                  /*
-                   * The round is open and carrying the directive, and this operation is now
-                   * unprotected against a retry: there is no receipt to replay, so a second call
-                   * under the same id would steer the round it just opened. Said to the agent as
-                   * `recorded: false` — whose field doc is what tells it not to retry blindly —
-                   * and logged, because the consequence is a double delivery rather than a
-                   * missing sentence.
-                   */
                   yield* Effect.logError(
-                    "a round was opened carrying a directive and the operation could not be recorded; a retry under the same operation id would deliver it again",
+                    "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
                     {
-                      roundId: started.roundId,
+                      roundId: steered.roundId,
                       goalId: caller.goalId,
-                      operationId: input.operation_id,
+                      urgency,
                       reason: recorded.failure.reason,
                       detail: recorded.failure.detail,
                     },
                   );
                 }
                 return {
-                  round_id: started.roundId,
-                  goal_id: caller.goalId,
-                  how: "opened" as const,
-                  urgency,
-                  delivered: true,
-                  recorded: recorded._tag === "Success",
-                };
-              }
-
-              const steered = attempt.success;
-              // The round's place in the goal, so the agent can say "round N".
-              const roundNumber = yield* roundNumberFor(steered.roundId);
-              if (steered._tag === "queued") {
-                // Already recorded, with its receipt, by the queue itself (fix 2): the row,
-                // the receipt and `plan.round.steer.queued`, in one transaction. Nothing
-                // claims a redirect until the main agent takes it.
-                return {
                   round_id: steered.roundId,
                   ...(roundNumber === undefined
                     ? {}
                     : { round_number: roundNumber }),
                   goal_id: caller.goalId,
-                  how: "queued" as const,
-                  steer_state: "queued" as const,
+                  how,
                   urgency,
-                  // Not delivered yet: it waits for the main agent (see the field's doc).
-                  delivered: false,
-                  recorded: true,
+                  delivered: steered.delivered,
+                  recorded: recorded._tag === "Success",
                 };
-              }
-              const how = "steered" as const;
-              const recorded = yield* record(how, steered.roundId);
-              if (recorded._tag === "Failure") {
-                yield* Effect.logError(
-                  "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
-                  {
-                    roundId: steered.roundId,
-                    goalId: caller.goalId,
-                    urgency,
-                    reason: recorded.failure.reason,
-                    detail: recorded.failure.detail,
-                  },
-                );
-              }
-              return {
-                round_id: steered.roundId,
-                ...(roundNumber === undefined
-                  ? {}
-                  : { round_number: roundNumber }),
-                goal_id: caller.goalId,
-                how,
-                urgency,
-                delivered: steered.delivered,
-                recorded: recorded._tag === "Success",
-              };
-            }),
-          );
-        }),
+              }),
+            );
+          }),
 
-        wake_planner: Effect.fn("wake_planner")(function* () {
-          const caller = yield* goalCaller();
-          const started = yield* openRound({
-            targetId: caller.targetId,
-            goalId: caller.goalId,
-          });
-          return {
-            round_id: started.roundId,
-            goal_id: caller.goalId,
-            budget: started.budget,
-            stages: started.stages,
-            briefing_chars: started.briefingChars,
-          };
-        }),
-
-        send_planner_note: Effect.fn("send_planner_note")(function* (input) {
-          const caller = yield* goalCaller();
-          const sent = yield* onCallersStore(stores, caller.targetId, (store) =>
-            store.sendNote(caller, {
-              operationId: input.operation_id,
-              text: input.text,
-              intentIds: input.intent_ids ?? [],
-            }),
-          );
-          return {
-            note_id: sent.noteId,
-            number: sent.number,
-            state: sent.state,
-            running_round_number: sent.runningRound?.number ?? null,
-            replayed: sent.replayed,
-          };
-        }),
-
-        answer_planner_question: Effect.fn("answer_planner_question")(
-          function* (input) {
+          wake_planner: Effect.fn("wake_planner")(function* () {
             const caller = yield* goalCaller();
-            const answered = yield* onCallersStore(
+            const started = yield* openRound({
+              targetId: caller.targetId,
+              goalId: caller.goalId,
+            });
+            return {
+              round_id: started.roundId,
+              goal_id: caller.goalId,
+              budget: started.budget,
+              stages: started.stages,
+              briefing_chars: started.briefingChars,
+            };
+          }),
+
+          send_planner_note: Effect.fn("send_planner_note")(function* (input) {
+            const caller = yield* goalCaller();
+            const sent = yield* onCallersStore(
               stores,
               caller.targetId,
               (store) =>
-                store.answerQuestion(caller, {
+                store.sendNote(caller, {
                   operationId: input.operation_id,
-                  questionId: input.question_id,
-                  answer: input.answer,
+                  text: input.text,
+                  intentIds: input.intent_ids ?? [],
                 }),
             );
             return {
-              question_id: answered.questionId,
-              number: answered.number,
-              state: "answered" as const,
-              replayed: answered.replayed,
+              note_id: sent.noteId,
+              number: sent.number,
+              state: sent.state,
+              running_round_number: sent.runningRound?.number ?? null,
+              replayed: sent.replayed,
             };
-          },
-        ),
+          }),
 
-        get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
-          const caller = yield* goalCaller();
-          const prepared = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) =>
-              // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
-              // for the two ways reading the wrong one was visible to an operator.
-              buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
-                Effect.provideService(ObservationStore, store),
-              ),
-          );
-          const steers = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) => store.goalSteers(caller.goalId),
-          );
-          return {
-            goal_id: prepared.briefing.goalId,
-            objective: prepared.briefing.title,
-            rendered: prepared.rendered,
-            size_chars: prepared.briefing.sizeChars,
-            prepared_at_sequence: prepared.briefing.preparedAtSequence,
-            queued_steers: steers.map((steer) => ({
-              round_id: steer.roundId,
-              operation_id: steer.operationId,
-              directive: steer.directive,
-              state: steer.state,
-              not_delivered_reason:
-                steer.reason === null
-                  ? null
-                  : steerNotDeliveredWords(steer.reason),
-              queued_at: steer.queuedAt,
-            })),
-          };
-        }),
+          answer_planner_question: Effect.fn("answer_planner_question")(
+            function* (input) {
+              const caller = yield* goalCaller();
+              const answered = yield* onCallersStore(
+                stores,
+                caller.targetId,
+                (store) =>
+                  store.answerQuestion(caller, {
+                    operationId: input.operation_id,
+                    questionId: input.question_id,
+                    answer: input.answer,
+                  }),
+              );
+              return {
+                question_id: answered.questionId,
+                number: answered.number,
+                state: "answered" as const,
+                replayed: answered.replayed,
+              };
+            },
+          ),
 
-        list_intents: Effect.fn("list_intents")(function* () {
-          const caller = yield* goalCaller();
-          const intents = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) => store.intentsForGoal(caller.goalId),
-          );
-          return {
-            goal_id: caller.goalId,
-            // Every intent, including the finished ones: see `LIVE_INTENT_STATUSES` above
-            // on why this does not filter where the planner's own `list_intents` does.
-            intents: intents.map((intent) => ({
-              intent_id: intent.intentId,
-              question: intent.question,
-              status: intent.status,
-              anchored_to: intent.anchoredTo,
-              addresses_dimension: intent.addressesDimension,
-              attempts: intent.attemptCount,
-              created_at: intent.createdAt,
-            })),
-          };
-        }),
+          get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
+            const caller = yield* goalCaller();
+            const prepared = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
+                // for the two ways reading the wrong one was visible to an operator.
+                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
+                  Effect.provideService(ObservationStore, store),
+                ),
+            );
+            const steers = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.goalSteers(caller.goalId),
+            );
+            return {
+              goal_id: prepared.briefing.goalId,
+              objective: prepared.briefing.title,
+              rendered: prepared.rendered,
+              size_chars: prepared.briefing.sizeChars,
+              prepared_at_sequence: prepared.briefing.preparedAtSequence,
+              queued_steers: steers.map((steer) => ({
+                round_id: steer.roundId,
+                operation_id: steer.operationId,
+                directive: steer.directive,
+                state: steer.state,
+                not_delivered_reason:
+                  steer.reason === null
+                    ? null
+                    : steerNotDeliveredWords(steer.reason),
+                queued_at: steer.queuedAt,
+              })),
+            };
+          }),
 
-        list_attempts: Effect.fn("list_attempts")(function* () {
-          const caller = yield* goalCaller();
-          const attempts = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) => store.attemptsForGoal(caller.goalId),
-          );
-          return {
-            goal_id: caller.goalId,
-            attempts: attempts.map((attempt) => ({
-              attempt_id: attempt.id,
-              intent_id: attempt.intent_id,
-              status: attempt.status,
-              provider_id: attempt.provider_id,
-              model_id: attempt.model_id,
-              started_at: attempt.started_at,
-              ended_at: attempt.ended_at,
-              recovery_disposition: attempt.recovery_disposition,
-            })),
-          };
-        }),
+          list_intents: Effect.fn("list_intents")(function* () {
+            const caller = yield* goalCaller();
+            const intents = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.intentsForGoal(caller.goalId),
+            );
+            return {
+              goal_id: caller.goalId,
+              // Every intent, including the finished ones: see `LIVE_INTENT_STATUSES` above
+              // on why this does not filter where the planner's own `list_intents` does.
+              intents: intents.map((intent) => ({
+                intent_id: intent.intentId,
+                question: intent.question,
+                status: intent.status,
+                anchored_to: intent.anchoredTo,
+                addresses_dimension: intent.addressesDimension,
+                attempts: intent.attemptCount,
+                created_at: intent.createdAt,
+              })),
+            };
+          }),
 
-        /*
-         * `read_attempt` for the goal agent (slice 6a): the 5a reader, scoped by the
-         * credential to this goal's attempts (`mcp/attemptReads.ts`). Its refusals are the
-         * reader's own, which the shared tool declares.
-         */
-        read_attempt: reads.read_attempt,
+          list_attempts: Effect.fn("list_attempts")(function* () {
+            const caller = yield* goalCaller();
+            const attempts = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.attemptsForGoal(caller.goalId),
+            );
+            return {
+              goal_id: caller.goalId,
+              attempts: attempts.map((attempt) => ({
+                attempt_id: attempt.id,
+                intent_id: attempt.intent_id,
+                status: attempt.status,
+                provider_id: attempt.provider_id,
+                model_id: attempt.model_id,
+                started_at: attempt.started_at,
+                ended_at: attempt.ended_at,
+                recovery_disposition: attempt.recovery_disposition,
+              })),
+            };
+          }),
 
-        /**
-         * `message_worker` (slice 6a). A message not marked critical is delivered now, through
-         * the attempt steer's mechanism, and recorded with this session only once the harness
-         * took it. **A critical one is never delivered here**: it becomes a pending critical
-         * action in this session's dock, and only the operator's Approve once sends it.
-         */
-        message_worker: Effect.fn("message_worker")(function* (input) {
-          const caller = yield* goalCaller();
-          // One line, at the boundary (fix 2, F4): the agent's reason is stored, shown and
-          // quoted back as one line, so it can never open a paragraph of bit's.
-          const why = oneLine(input.why);
-          if (input.critical) {
-            const asked = yield* planning
-              .requestCritical({
-                caller,
-                kind: "message",
+          /*
+           * `read_attempt` for the goal agent (slice 6a): the 5a reader, scoped by the
+           * credential to this goal's attempts (`mcp/attemptReads.ts`). Its refusals are the
+           * reader's own, which the shared tool declares.
+           */
+          read_attempt: reads.read_attempt,
+
+          /**
+           * `message_worker` (slice 6a). A message not marked critical is delivered now, through
+           * the attempt steer's mechanism, and recorded with this session only once the harness
+           * took it. **A critical one is never delivered here**: it becomes a pending critical
+           * action in this session's dock, and only the operator's Approve once sends it.
+           */
+          message_worker: Effect.fn("message_worker")(function* (input) {
+            const caller = yield* goalCaller();
+            // One line, at the boundary (fix 2, F4): the agent's reason is stored, shown and
+            // quoted back as one line, so it can never open a paragraph of bit's.
+            const why = oneLine(input.why);
+            if (input.critical) {
+              const asked = yield* planning
+                .requestCritical({
+                  caller,
+                  kind: "message",
+                  attemptId: input.attempt_id,
+                  message: input.message,
+                  why,
+                  operationId: input.operation_id,
+                })
+                .pipe(Effect.mapError(criticalRefusal));
+              const settled = asked.action.state !== "pending";
+              return {
+                attempt_id: input.attempt_id,
+                status: "awaiting_operator" as const,
+                action_id: asked.action.actionId,
+                delivered: false,
+                said: settled
+                  ? `This critical message (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}. Nothing more was sent.`
+                  : `Nothing has been sent yet. The operator is asked in their question dock whether to send this message to ${asked.worker}; you will be told their choice in a message from bit. Do not send it again.`,
+              };
+            }
+            const messageId = derivedMessageId(
+              caller.callerScope,
+              input.operation_id,
+            );
+            const sent = yield* planning
+              .messageWorker({
+                targetId: caller.targetId,
+                goalId: caller.goalId,
+                goalSessionId: caller.goalSessionId,
                 attemptId: input.attempt_id,
                 message: input.message,
                 why,
+                actionId: null,
+                callerScope: caller.callerScope,
                 operationId: input.operation_id,
+                messageId,
               })
-              .pipe(Effect.mapError(criticalRefusal));
-            const settled = asked.action.state !== "pending";
+              .pipe(Effect.mapError(steerRefusal));
             return {
-              attempt_id: input.attempt_id,
-              status: "awaiting_operator" as const,
-              action_id: asked.action.actionId,
-              delivered: false,
-              said: settled
-                ? `This critical message (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}. Nothing more was sent.`
-                : `Nothing has been sent yet. The operator is asked in their question dock whether to send this message to ${asked.worker}; you will be told their choice in a message from bit. Do not send it again.`,
+              attempt_id: sent.attemptId,
+              status: "delivered" as const,
+              action_id: null,
+              delivered: sent.delivered,
+              said: sent.delivered
+                ? "Delivered: it lands at the worker's next step, and it is recorded on the attempt."
+                : "Already delivered under this operation id; nothing was sent again.",
             };
-          }
-          const messageId = derivedMessageId(
-            caller.callerScope,
-            input.operation_id,
-          );
-          const sent = yield* planning
-            .messageWorker({
-              targetId: caller.targetId,
-              goalId: caller.goalId,
-              goalSessionId: caller.goalSessionId,
-              attemptId: input.attempt_id,
-              message: input.message,
-              why,
-              actionId: null,
-              callerScope: caller.callerScope,
-              operationId: input.operation_id,
-              messageId,
-            })
-            .pipe(Effect.mapError(steerRefusal));
-          return {
-            attempt_id: sent.attemptId,
-            status: "delivered" as const,
-            action_id: null,
-            delivered: sent.delivered,
-            said: sent.delivered
-              ? "Delivered: it lands at the worker's next step, and it is recorded on the attempt."
-              : "Already delivered under this operation id; nothing was sent again.",
-          };
-        }),
+          }),
 
-        /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
-        request_worker_stop: Effect.fn("request_worker_stop")(
-          function* (input) {
+          /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
+          request_worker_stop: Effect.fn("request_worker_stop")(
+            function* (input) {
+              const caller = yield* goalCaller();
+              const asked = yield* planning
+                .requestCritical({
+                  caller,
+                  kind: "stop",
+                  attemptId: input.attempt_id,
+                  message: null,
+                  // One line, at the boundary (fix 2, F4).
+                  why: oneLine(input.reason),
+                  operationId: input.operation_id,
+                })
+                .pipe(Effect.mapError(criticalRefusal));
+              return {
+                attempt_id: input.attempt_id,
+                status: "awaiting_operator" as const,
+                action_id: asked.action.actionId,
+                said:
+                  asked.action.state === "pending"
+                    ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
+                    : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
+              };
+            },
+          ),
+
+          /**
+           * `read_graph` (slice 6a): intents, observations and attempts in one read, every
+           * agent-written string neutralised, held to the briefing's ceiling.
+           */
+          read_graph: Effect.fn("read_graph")(function* () {
             const caller = yield* goalCaller();
-            const asked = yield* planning
-              .requestCritical({
-                caller,
-                kind: "stop",
-                attemptId: input.attempt_id,
-                message: null,
-                // One line, at the boundary (fix 2, F4).
-                why: oneLine(input.reason),
-                operationId: input.operation_id,
-              })
-              .pipe(Effect.mapError(criticalRefusal));
-            return {
-              attempt_id: input.attempt_id,
-              status: "awaiting_operator" as const,
-              action_id: asked.action.actionId,
-              said:
-                asked.action.state === "pending"
-                  ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
-                  : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
-            };
-          },
-        ),
-
-        /**
-         * `read_graph` (slice 6a): intents, observations and attempts in one read, every
-         * agent-written string neutralised, held to the briefing's ceiling.
-         */
-        read_graph: Effect.fn("read_graph")(function* () {
-          const caller = yield* goalCaller();
-          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-            Effect.all({
-              goal: store.loadGoal(caller.goalId),
-              intents: store.intentsForGoal(caller.goalId),
-              observations: store.observationsForGoal(caller.goalId),
-              attempts: store.attemptsForGoal(caller.goalId),
-              sequence: store.currentSequence,
-            }),
-          );
-          const numbers = new Map<string, number>();
-          const attempts: AttemptWire[] = read.attempts.map((row) => {
-            const number = (numbers.get(row.intent_id) ?? 0) + 1;
-            numbers.set(row.intent_id, number);
-            return attemptWire(
-              row,
-              number,
-              read.observations.filter(
-                (observation) => observation.provenance.attemptId === row.id,
-              ),
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  goal: store.loadGoal(caller.goalId),
+                  intents: store.intentsForGoal(caller.goalId),
+                  observations: store.observationsForGoal(caller.goalId),
+                  attempts: store.attemptsForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
             );
-          });
-          const answer = {
-            goal_id: caller.goalId,
-            objective: neutraliseTag(read.goal?.title ?? ""),
-            graph_sequence: read.sequence,
-            intents: read.intents.map((intent) => ({
-              intent_id: intent.intentId,
-              question: neutraliseTag(intent.question),
-              status: intent.status,
-              anchored_to: intent.anchoredTo,
-              addresses_dimension: intent.addressesDimension,
-              chain: [...intent.workers, ...intent.suggestedWorkers].map(
-                (worker) => `${worker.definitionId} (${pillText(worker.pill)})`,
-              ),
-              chain_next: intent.chainNext,
-            })),
-            observations: [...read.observations]
-              .sort((left, right) => left.sequence - right.sequence)
-              .map((observation) => ({
-                observation_id: observation.observationId,
-                intent_id: observation.provenance.intentId ?? null,
-                tested_claim: neutraliseTag(observation.testedClaim),
-                outcome: observation.outcome,
-                conditions: neutraliseTag(observationConditions(observation)),
+            const numbers = new Map<string, number>();
+            const attempts: AttemptWire[] = read.attempts.map((row) => {
+              const number = (numbers.get(row.intent_id) ?? 0) + 1;
+              numbers.set(row.intent_id, number);
+              return attemptWire(
+                row,
+                number,
+                read.observations.filter(
+                  (observation) => observation.provenance.attemptId === row.id,
+                ),
+              );
+            });
+            const answer = {
+              goal_id: caller.goalId,
+              objective: neutraliseTag(read.goal?.title ?? ""),
+              graph_sequence: read.sequence,
+              intents: read.intents.map((intent) => ({
+                intent_id: intent.intentId,
+                question: neutraliseTag(intent.question),
+                status: intent.status,
+                anchored_to: intent.anchoredTo,
+                addresses_dimension: intent.addressesDimension,
+                chain: [...intent.workers, ...intent.suggestedWorkers].map(
+                  (worker) =>
+                    `${worker.definitionId} (${pillText(worker.pill)})`,
+                ),
+                chain_next: intent.chainNext,
               })),
-            attempts,
-          };
-          const size = JSON.stringify(answer).length;
-          if (size > briefingCeiling.maxChars) {
-            return yield* refused(
-              "briefing_too_large",
-              `this goal's graph reads as ${String(size)} characters, over this server's ceiling of ${String(briefingCeiling.maxChars)} (GOAL_BRIEFING_MAX_CHARS); read it in parts with list_intents, list_observations and list_attempts`,
+              observations: [...read.observations]
+                .sort((left, right) => left.sequence - right.sequence)
+                .map((observation) => ({
+                  observation_id: observation.observationId,
+                  intent_id: observation.provenance.intentId ?? null,
+                  tested_claim: neutraliseTag(observation.testedClaim),
+                  outcome: observation.outcome,
+                  conditions: neutraliseTag(observationConditions(observation)),
+                })),
+              attempts,
+            };
+            const size = JSON.stringify(answer).length;
+            if (size > briefingCeiling.maxChars) {
+              return yield* refused(
+                "briefing_too_large",
+                `this goal's graph reads as ${String(size)} characters, over this server's ceiling of ${String(briefingCeiling.maxChars)} (GOAL_BRIEFING_MAX_CHARS); read it in parts with list_intents, list_observations and list_attempts`,
+              );
+            }
+            return { ...answer, size_chars: size };
+          }),
+
+          list_observations: Effect.fn("list_observations")(function* () {
+            const caller = yield* goalCaller();
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  observations: store.observationsForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
             );
-          }
-          return { ...answer, size_chars: size };
-        }),
+            return {
+              goal_id: caller.goalId,
+              graph_sequence: read.sequence,
+              observations: [...read.observations]
+                .sort(
+                  (left: Observation, right: Observation) =>
+                    left.sequence - right.sequence,
+                )
+                .map(observationWire),
+            };
+          }),
 
-        list_observations: Effect.fn("list_observations")(function* () {
-          const caller = yield* goalCaller();
-          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-            Effect.all({
-              observations: store.observationsForGoal(caller.goalId),
-              sequence: store.currentSequence,
-            }),
-          );
-          return {
-            goal_id: caller.goalId,
-            graph_sequence: read.sequence,
-            observations: [...read.observations]
-              .sort(
-                (left: Observation, right: Observation) =>
-                  left.sequence - right.sequence,
-              )
-              .map(observationWire),
-          };
+          list_open_questions: Effect.fn("list_open_questions")(function* () {
+            const caller = yield* goalCaller();
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  observations: store.observationsForGoal(caller.goalId),
+                  dimensions: store.dimensionsForGoal(caller.goalId),
+                  links: store.dimensionLinksForGoal(caller.goalId),
+                  schedules: store.dimensionSchedulesForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
+            );
+            return {
+              goal_id: caller.goalId,
+              graph_sequence: read.sequence,
+              // The briefing's own derivation, reused rather than reimplemented — the same
+              // join the planner's tool uses, for the same reason.
+              questions: openQuestionsOf(
+                read.observations,
+                read.dimensions,
+                read.links,
+                read.schedules,
+              ).map((question: OpenQuestion) => questionWire(question)),
+            };
+          }),
         }),
-
-        list_open_questions: Effect.fn("list_open_questions")(function* () {
-          const caller = yield* goalCaller();
-          const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-            Effect.all({
-              observations: store.observationsForGoal(caller.goalId),
-              dimensions: store.dimensionsForGoal(caller.goalId),
-              links: store.dimensionLinksForGoal(caller.goalId),
-              schedules: store.dimensionSchedulesForGoal(caller.goalId),
-              sequence: store.currentSequence,
-            }),
-          );
-          return {
-            goal_id: caller.goalId,
-            graph_sequence: read.sequence,
-            // The briefing's own derivation, reused rather than reimplemented — the same
-            // join the planner's tool uses, for the same reason.
-            questions: openQuestionsOf(
-              read.observations,
-              read.dimensions,
-              read.links,
-              read.schedules,
-            ).map((question: OpenQuestion) => questionWire(question)),
-          };
-        }),
-      }),
+        [
+          "steer_planner",
+          "wake_planner",
+          "send_planner_note",
+          "answer_planner_question",
+          "message_worker",
+          "request_worker_stop",
+        ],
+        (detail) => new GoalToolRefused({ reason: "task_unread", detail }),
+      ),
     );
   }),
 );

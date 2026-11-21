@@ -26,6 +26,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -1705,7 +1706,8 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
       agents: [
         {
           id: "importer",
-          label: "Importer",
+          // Its name, from its file (goal port slice F).
+          label: "importer",
           writes:
             "Scope entries and the hosts they name, from the program pages you give it",
         },
@@ -1720,842 +1722,217 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
     expect(refused.status).toBe(401);
     expect(refused.body["_tag"]).toBe("Unauthenticated");
   });
-
-  test("the index says where every definition's and brief's text comes from", async () => {
-    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
-    expect(index.status).toBe(200);
-    const definitions = index.body["definitions"] as ReadonlyArray<{
-      id: string;
-      state: string;
-    }>;
-    // The challenger is listed since slice 4a, which runs it (A10 T2b); the worker since
-    // its Opening arrived with slice 5b.
-    expect(definitions.map((row) => [row.id, row.state])).toEqual([
-      ["importer", "built_in"],
-      ["goal-agent", "built_in"],
-      ["main-agent", "built_in"],
-      ["challenger", "built_in"],
-      ["worker", "built_in"],
-    ]);
-    const briefs = index.body["briefs"] as ReadonlyArray<{ id: string }>;
-    expect(briefs.map((row) => row.id)).toEqual([
-      "planner-round",
-      "planner-notes",
-      "challenger-stage",
-      "worker-attempt",
-      "answer-question",
-      "next-worker-handoff",
-      "handoff-summary-request",
-    ]);
-  });
-
-  test("a definition saves, refuses a stale or invalid save, and resets to bit's text", async () => {
-    const path = `/targets/${targetId}/prompts/definitions/main-agent`;
-    const before = await read(await signedIn(path));
-    expect(before.status).toBe(200);
-    expect(before.body).toMatchObject({ state: "built_in", version: 0 });
-    const moments = before.body["moments"] as {
-      opening: ReadonlyArray<{ kind: string; text?: string }>;
-    };
-    const edited = moments.opening.map((part, index) =>
-      index === 0 && part.kind === "text"
-        ? { ...part, text: `EDITED. ${part.text ?? ""}` }
-        : part,
-    );
-
-    const saved = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: 0,
-          description: "Closes the round, our way.",
-          moments: { opening: edited },
-        },
-      }),
-    );
-    expect(saved.status).toBe(200);
-    expect(saved.body).toMatchObject({
-      state: "edited",
-      version: 1,
-      description: "Closes the round, our way.",
-      editedBy: "operator",
-    });
-
-    // Saved in another tab since this one opened it: refused, naming who and when.
-    const stale = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: 0,
-          description: "Something else.",
-          moments: { opening: edited },
-        },
-      }),
-    );
-    expect(stale.status).toBe(409);
-    expect(stale.body).toMatchObject({
-      _tag: "PromptConflict",
-      expected: 0,
-      current: 1,
-      savedBy: "operator",
-    });
-
-    // A required variable taken out: refused with the problem, nothing changed.
-    const invalid = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: 1,
-          description: "Closes the round, our way.",
-          moments: {
-            opening: edited.map((part) =>
-              part.kind === "text"
-                ? {
-                    ...part,
-                    text: (part.text ?? "").replaceAll(
-                      "{{ V.round_intents_limit }}",
-                      "five",
-                    ),
-                  }
-                : part,
-            ),
-          },
-        },
-      }),
-    );
-    expect(invalid.status).toBe(400);
-    expect(invalid.body["_tag"]).toBe("PromptInvalid");
-    expect(
-      (
-        invalid.body["problems"] as ReadonlyArray<{
-          kind: string;
-          name: string;
-        }>
-      ).map((problem) => [problem.kind, problem.name]),
-    ).toEqual([["missing_variable", "round_intents_limit"]]);
-
-    // The settings routes read this target's descriptions.
-    const defaults = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`),
-    );
-    expect(
-      (
-        defaults.body["definitions"] as ReadonlyArray<{
-          id: string;
-          description: string;
-        }>
-      ).find((definition) => definition.id === "main-agent")?.description,
-    ).toBe("Closes the round, our way.");
-
-    const reset = await read(
-      await signedIn(`${path}/reset`, { method: "POST", body: { version: 1 } }),
-    );
-    expect(reset.status).toBe(200);
-    expect(reset.body).toMatchObject({ state: "built_in", version: 2 });
-    expect(reset.body["moments"]).toEqual(before.body["moments"]);
-  });
-
-  test("a brief saves and resets the same way, and unknown ids are 404", async () => {
-    const path = `/targets/${targetId}/prompts/briefs/worker-attempt`;
-    const before = await read(await signedIn(path));
-    expect(before.status).toBe(200);
-    const text = before.body["text"] as ReadonlyArray<{ kind: string }>;
-    const saved = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: 0,
-          text: [
-            ...text,
-            { kind: "text", text: "Say which request you sent first." },
-          ],
-        },
-      }),
-    );
-    expect(saved.status).toBe(200);
-    expect(saved.body).toMatchObject({ state: "edited", version: 1 });
-    const reset = await read(
-      await signedIn(`${path}/reset`, { method: "POST", body: { version: 1 } }),
-    );
-    expect(reset.body).toMatchObject({ state: "built_in", version: 2 });
-
-    const unknown = await read(
-      await signedIn(`/targets/${targetId}/prompts/definitions/quota-probe`),
-    );
-    expect(unknown.status).toBe(404);
-    expect(unknown.body["_tag"]).toBe("PromptNotFound");
-  });
-
-  test("hidden definitions and briefs are not found on read, save and reset (M3, L5)", async () => {
-    for (const path of [
-      `/targets/${targetId}/prompts/definitions/challenger-nobody-made`,
-      `/targets/${targetId}/prompts/definitions/quota-probe`,
-      `/targets/${targetId}/prompts/briefs/resume-after-pause`,
-      `/targets/${targetId}/prompts/briefs/pause-wind-down`,
-    ]) {
-      const brief = path.includes("/briefs/");
-      const responses = [
-        await read(await signedIn(path)),
-        await read(
-          await signedIn(path, {
-            method: "PUT",
-            body: brief
-              ? { version: 0, text: [{ kind: "text", text: "x" }] }
-              : { version: 0, description: "x", moments: {} },
-          }),
-        ),
-        await read(
-          await signedIn(`${path}/reset`, {
-            method: "POST",
-            body: { version: 0 },
-          }),
-        ),
-      ];
-      expect(
-        responses.map((response) => [
-          path,
-          response.status,
-          response.body["_tag"],
-        ]),
-      ).toEqual([
-        [path, 404, "PromptNotFound"],
-        [path, 404, "PromptNotFound"],
-        [path, 404, "PromptNotFound"],
-      ]);
-    }
-  });
-
-  test("Use bit's new text resets only the parts named, and a stale version is 409 (L10)", async () => {
-    const path = `/targets/${targetId}/prompts/definitions/importer`;
-    const before = await read(await signedIn(path));
-    const moments = before.body["moments"] as Record<
-      string,
-      ReadonlyArray<{ kind: string; text?: string }>
-    >;
-    const version = before.body["version"] as number;
-    const editedMoments = {
-      ...moments,
-      opening: (moments["opening"] ?? []).map((part, index) =>
-        index === 0 ? { ...part, text: `EDITED. ${part.text ?? ""}` } : part,
-      ),
-      resume: (moments["resume"] ?? []).map((part) =>
-        part.kind === "text"
-          ? { ...part, text: `${part.text ?? ""} Also.` }
-          : part,
-      ),
-    };
-    const saved = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version,
-          description: before.body["description"],
-          moments: editedMoments,
-        },
-      }),
-    );
-    expect(saved.status).toBe(200);
-    expect(saved.body["parts"]).toEqual([
-      { part: "description", state: "built_in" },
-      { part: "opening", state: "edited" },
-      { part: "followUp", state: "built_in" },
-      { part: "resume", state: "edited" },
-    ]);
-    const stale = await read(
-      await signedIn(`${path}/reset`, {
-        method: "POST",
-        body: { version, parts: ["opening"] },
-      }),
-    );
-    expect(stale.status).toBe(409);
-    const reset = await read(
-      await signedIn(`${path}/reset`, {
-        method: "POST",
-        body: { version: saved.body["version"], parts: ["opening"] },
-      }),
-    );
-    expect(reset.status).toBe(200);
-    expect(reset.body["parts"]).toEqual([
-      { part: "description", state: "built_in" },
-      { part: "opening", state: "built_in" },
-      { part: "followUp", state: "built_in" },
-      { part: "resume", state: "edited" },
-    ]);
-  });
 });
 
-describe("custom challengers (goal-loop slice 4a, A10 T8/T9)", () => {
-  const targetId = "customs-one";
+describe("a target's agent definitions folder (goal port slice F)", () => {
+  const targetId = "agents-files";
+  const workspace = () => join(workspaceRoot, targetId);
+  const seeded = () => join(workspace(), "agent_definitions");
+  /** An operator's own git-tracked folder, outside any target. */
+  const external = () => join(base, "operator-agents");
+  const file = (
+    name: string,
+    role: string,
+    description: string,
+    persona: string,
+  ) =>
+    `---\nname: ${name}\nrole: ${role}\ndescription: ${description}\n---\n\n${persona}\n`;
 
   beforeAll(async () => {
-    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    mkdirSync(workspace(), { recursive: true });
     const created = await read(
       await signedIn("/targets", {
         method: "POST",
-        body: {
-          workspacePath: join(workspaceRoot, targetId),
-          name: targetId,
-          scopeNote: "",
-        },
+        body: { workspacePath: workspace(), name: targetId, scopeNote: "" },
       }),
     );
     expect(created.status).toBe(200);
   });
 
-  const create = (slug: string, copyFrom = "challenger") =>
-    signedIn(`/targets/${targetId}/prompts/definitions`, {
-      method: "POST",
-      body: {
-        role: "challenger",
-        slug,
-        description: "Tests each draft at its limits.",
-        copyFrom,
-      },
-    }).then(read);
-
-  test("a new definition is always a duplicate named challenger-<slug>, checked and unique", async () => {
-    for (const bad of ["Logic_Bugs", "-edge", "edge-", ""]) {
-      const refused = await create(bad);
-      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
-        bad,
-        400,
-        "PromptInvalid",
-      ]);
-    }
-    const made = await create("boundary");
-    expect(made.status).toBe(201);
-    expect(made.body).toMatchObject({
-      id: "challenger-boundary",
-      role: "challenger",
-      custom: true,
-      archived: false,
-      description: "Tests each draft at its limits.",
-    });
-    // A copy of the challenger's opening, every locked block included.
-    const opening = (made.body["moments"] as { opening: { kind: string }[] })
-      .opening;
-    expect(opening.filter((part) => part.kind === "block")).toHaveLength(3);
-    expect((await create("boundary")).status).toBe(400);
-    // A custom can be copied from too.
-    expect((await create("timing", "challenger-boundary")).status).toBe(201);
-
-    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
-    const rows = index.body["definitions"] as ReadonlyArray<{
-      id: string;
-      custom: boolean;
-      archived: boolean;
-    }>;
+  test("a new target's workspace gets agent_definitions/, seeded with bit's agents, and loaded", async () => {
+    expect(readdirSync(seeded()).sort()).toEqual([
+      "challenger.md",
+      "goal-agent.md",
+      "importer.md",
+      "main-agent.md",
+      "worker.md",
+    ]);
+    const view = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(view.status).toBe(200);
+    expect(view.body["folder"]).toBe(seeded());
+    expect(view.body["defaultFolder"]).toBe(seeded());
+    expect(view.body["error"]).toBeNull();
+    expect(view.body["problems"]).toEqual([]);
     expect(
-      rows.filter((row) => row.custom).map((row) => [row.id, row.archived]),
+      (view.body["agents"] as { name: string; role: string }[]).map(
+        (agent) => `${agent.role}:${agent.name}`,
+      ),
     ).toEqual([
-      ["challenger-boundary", false],
-      ["challenger-timing", false],
+      "challenger:challenger",
+      "goal:goal-agent",
+      "importer:importer",
+      "main:main-agent",
+      "worker:worker",
     ]);
   });
 
-  test("it saves as its own text, has no reset, and can be named in a chain", async () => {
-    const path = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
-    const before = await read(await signedIn(path));
-    expect(before.status).toBe(200);
-    const saved = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: before.body["version"],
-          description: "Zero, one, the maximum.",
-          moments: before.body["moments"],
-        },
-      }),
-    );
-    expect(saved.status).toBe(200);
-    expect(saved.body).toMatchObject({
-      custom: true,
-      description: "Zero, one, the maximum.",
-      state: "edited",
-    });
-    const reset = await read(
-      await signedIn(`${path}/reset`, { method: "POST", body: { version: 2 } }),
-    );
-    expect(reset.status).toBe(404);
-
-    const defaults = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`),
-    );
-    const settings = defaults.body["settings"] as {
-      plannerChain: unknown[];
-    };
-    const withCustom = {
-      ...settings,
-      plannerChain: [
-        {
-          definitionId: "challenger-boundary",
-          brief: "Test each draft at its limits.",
-          pill: { harness: null, model: null, thinking: null },
-        },
-        ...settings.plannerChain,
+  test("pointing it at another folder loads it: a custom worker is offered, a bad file and a duplicate name are listed and not offered", async () => {
+    mkdirSync(external(), { recursive: true });
+    for (const [name, text] of [
+      ["main-agent.md", file("main-agent", "main", "Decides.", "You decide.")],
+      ["worker.md", file("worker", "worker", "Tests.", "You test.")],
+      [
+        "racer.md",
+        file("racer", "worker", "Races two requests.", "RACER persona."),
       ],
-    };
-    const savedDefaults = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`, {
+      ["bad-role.md", file("oddity", "hacker", "Nope.", "x")],
+      ["no-front.md", "just text"],
+      [
+        "model.md",
+        "---\nname: modelled\nrole: worker\ndescription: d\nmodel: gpt\n---\n\np\n",
+      ],
+      ["twin-a.md", file("twin", "challenger", "One.", "a")],
+      ["twin-b.md", file("twin", "challenger", "Two.", "b")],
+      ["notes.txt", "not an agent"],
+    ] as const)
+      writeFileSync(join(external(), name), text);
+    const loaded = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
         method: "PUT",
-        body: { settings: withCustom, version: defaults.body["version"] },
+        body: { folder: external() },
       }),
     );
-    expect(savedDefaults.status).toBe(200);
-  });
-
-  test("archive lists where it is used, hides it from pickers, keeps it valid where used, and restores", async () => {
-    const base = `/targets/${targetId}/prompts/definitions/challenger-boundary`;
-    const usage = await read(await signedIn(`${base}/usage`));
-    expect(usage.status).toBe(200);
-    expect(usage.body["uses"]).toEqual([
-      {
-        kind: "defaults",
-        goalId: null,
-        goalTitle: null,
-        position: "Planner chain · Challenger 1",
-        running: false,
-      },
+    expect(loaded.status).toBe(200);
+    expect(loaded.body["folder"]).toBe(external());
+    expect(
+      (loaded.body["agents"] as { name: string }[]).map((agent) => agent.name),
+    ).toEqual(["main-agent", "racer", "worker"]);
+    const problems = loaded.body["problems"] as {
+      file: string;
+      problem: string;
+    }[];
+    expect(problems.map((each) => each.file)).toEqual([
+      "bad-role.md",
+      "model.md",
+      "no-front.md",
+      "twin-a.md",
+      "twin-b.md",
     ]);
-    const current = await read(await signedIn(base));
-    const archived = await read(
-      await signedIn(`${base}/archive`, {
-        method: "POST",
-        body: { version: current.body["version"], archived: true },
-      }),
+    expect(problems[0]?.problem).toContain(
+      "'hacker' is not one of bit's roles",
     );
-    expect(archived.status).toBe(200);
-    expect(archived.body["archived"]).toBe(true);
-    // Still a definition the settings know, flagged archived, so the chain stays valid.
+    expect(problems[1]?.problem).toContain("'model'");
+    expect(problems[3]?.problem).toContain("used by 2 files");
+    // The pickers list what was loaded: the custom worker by name, with its description.
     const defaults = await read(
       await signedIn(`/targets/${targetId}/goal-defaults`),
     );
     expect(
       (
-        defaults.body["definitions"] as ReadonlyArray<{
+        defaults.body["definitions"] as {
           id: string;
-          archived: boolean;
-        }>
-      ).find((definition) => definition.id === "challenger-boundary"),
-    ).toMatchObject({ archived: true });
-    expect(defaults.body["warnings"]).toEqual([]);
-    const resaved = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`, {
-        method: "PUT",
-        body: {
-          settings: defaults.body["settings"],
-          version: defaults.body["version"],
-        },
-      }),
-    );
-    expect(resaved.status).toBe(200);
-    // A goal created from those defaults keeps it, and saving that goal is fine (L3).
-    const kept = await read(
-      await signedIn(`/targets/${targetId}/goals`, {
-        method: "POST",
-        body: { title: "Coupons apply once." },
-      }),
-    );
-    const keptId = kept.body["goalId"] as string;
-    const keptSettings = await read(
-      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`),
-    );
-    expect(
-      (
-        keptSettings.body["settings"] as {
-          plannerChain: { definitionId: string }[];
-        }
-      ).plannerChain[0]?.definitionId,
-    ).toBe("challenger-boundary");
-    const keptSaved = await read(
-      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
-        method: "PUT",
-        body: {
-          settings: keptSettings.body["settings"],
-          version: keptSettings.body["version"],
-        },
-      }),
-    );
-    expect(keptSaved.status).toBe(200);
-    // …but not a second copy of it (fix 2, L-c): counted per id, not by presence.
-    const keptChain = (
-      keptSaved.body["settings"] as {
-        plannerChain: { definitionId: string }[];
-      }
-    ).plannerChain;
-    const doubled = await read(
-      await signedIn(`/targets/${targetId}/goals/${keptId}/settings`, {
-        method: "PUT",
-        body: {
-          settings: {
-            ...(keptSaved.body["settings"] as object),
-            plannerChain: [
-              keptChain[0],
-              {
-                definitionId: "challenger",
-                brief: "Narrow each draft.",
-                pill: { harness: null, model: null, thinking: null },
-              },
-              keptChain[0],
-              ...keptChain.slice(1),
-            ],
-          },
-          version: keptSaved.body["version"],
-        },
-      }),
-    );
-    expect(doubled.status).toBe(400);
-    expect(String(doubled.body["detail"])).toContain(
-      "Challenger 3 names 'challenger-boundary' again",
-    );
-    // A goal on bit's built-in settings may not ADD it: refused, in words.
-    const fresh = await read(
-      await signedIn(`/targets/${targetId}/goals`, {
-        method: "POST",
-        body: { title: "Refunds restore once.", settingsFrom: "built_in" },
-      }),
-    );
-    const freshId = fresh.body["goalId"] as string;
-    const freshSettings = await read(
-      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`),
-    );
-    const freshChain = (
-      freshSettings.body["settings"] as { plannerChain: unknown[] }
-    ).plannerChain;
-    const added = await read(
-      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`, {
-        method: "PUT",
-        body: {
-          settings: {
-            ...(freshSettings.body["settings"] as object),
-            plannerChain: [
-              {
-                definitionId: "challenger-boundary",
-                brief: "Test each draft at its limits.",
-                pill: { harness: null, model: null, thinking: null },
-              },
-              ...freshChain,
-            ],
-          },
-          version: freshSettings.body["version"],
-        },
-      }),
-    );
-    expect(added.status).toBe(400);
-    expect(added.body["_tag"]).toBe("GoalSettingsInvalid");
-    expect(String(added.body["detail"])).toContain(
-      "'challenger-boundary', which is archived",
-    );
-    // A built-in cannot be archived.
-    const builtIn = await read(
-      await signedIn(
-        `/targets/${targetId}/prompts/definitions/challenger/archive`,
-        {
-          method: "POST",
-          body: { version: 0, archived: true },
-        },
+          role: string;
+          description: string;
+        }[]
+      )
+        .filter((each) => each.role === "worker")
+        .map((each) => `${each.id}: ${each.description}`),
+    ).toEqual(["racer: Races two requests.", "worker: Tests."]);
+  });
+
+  test("an edit in the folder changes nothing until Refresh, which is the only read", async () => {
+    writeFileSync(
+      join(external(), "racer.md"),
+      file(
+        "racer",
+        "worker",
+        "Races three requests.",
+        "RACER persona, edited.",
       ),
     );
-    expect(builtIn.status).toBe(400);
-    const restored = await read(
-      await signedIn(`${base}/archive`, {
+    const before = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(
+      (before.body["agents"] as { name: string; description: string }[]).find(
+        (each) => each.name === "racer",
+      )?.description,
+    ).toBe("Races two requests.");
+    const refreshed = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/refresh`, {
         method: "POST",
-        body: { version: archived.body["version"], archived: false },
       }),
     );
-    expect(restored.body["archived"]).toBe(false);
+    expect(refreshed.status).toBe(200);
+    expect(
+      (
+        refreshed.body["agents"] as { name: string; description: string }[]
+      ).find((each) => each.name === "racer")?.description,
+    ).toBe("Races three requests.");
   });
-});
 
-describe("custom workers (goal-loop slice 5b, A10 T8/T9)", () => {
-  const targetId = "customs-workers";
+  test("a folder that cannot be read is said beside the field, and the last loaded set stays", async () => {
+    const missing = join(base, "no-such-agents");
+    const answered = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
+        method: "PUT",
+        body: { folder: missing },
+      }),
+    );
+    expect(answered.status).toBe(200);
+    expect(answered.body["folder"]).toBe(missing);
+    expect(String(answered.body["error"])).toContain("does not exist");
+    expect(
+      (answered.body["agents"] as { name: string }[]).map(
+        (agent) => agent.name,
+      ),
+    ).toEqual(["main-agent", "racer", "worker"]);
+  });
 
-  beforeAll(async () => {
-    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+  test("a path that is not absolute is refused, and nothing changes", async () => {
+    const refused = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
+        method: "PUT",
+        body: { folder: "relative/agents" },
+      }),
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
+  });
+
+  test("a workspace that already has agent_definitions/ is not written into", async () => {
+    const id = "agents-existing";
+    const folder = join(workspaceRoot, id, "agent_definitions");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "mine.md"),
+      file("mine", "worker", "Mine.", "M"),
+    );
     const created = await read(
       await signedIn("/targets", {
         method: "POST",
         body: {
-          workspacePath: join(workspaceRoot, targetId),
-          name: targetId,
+          workspacePath: join(workspaceRoot, id),
+          name: id,
           scopeNote: "",
         },
       }),
     );
     expect(created.status).toBe(200);
+    expect(readdirSync(folder)).toEqual(["mine.md"]);
+    const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
+    expect(
+      (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
+    ).toEqual(["mine"]);
   });
 
-  const create = (slug: string, copyFrom = "worker", role = "worker") =>
-    signedIn(`/targets/${targetId}/prompts/definitions`, {
-      method: "POST",
-      body: {
-        role,
-        slug,
-        description: "Sends each request twice at once.",
-        copyFrom,
-      },
-    }).then(read);
-
-  const definitions = async () =>
-    (await read(await signedIn(`/targets/${targetId}/goal-defaults`))).body[
-      "definitions"
-    ] as ReadonlyArray<{ id: string; role: string; archived: boolean }>;
-
-  test("a new worker is a duplicate named worker-<slug>, with the worker's opening, its own to edit", async () => {
-    for (const bad of ["Race_Bugs", "-race", "race-", ""]) {
-      const refused = await create(bad);
-      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
-        bad,
-        400,
-        "PromptInvalid",
-      ]);
-    }
-    // Copied only from a worker: a challenger is not a worker to copy from.
-    expect((await create("odd", "challenger")).status).toBe(400);
-    const made = await create("race");
-    expect(made.status).toBe(201);
-    expect(made.body).toMatchObject({
-      id: "worker-race",
-      role: "worker",
-      custom: true,
-      archived: false,
-    });
-    const opening = (made.body["moments"] as { opening: { text?: string }[] })
-      .opening;
-    expect(opening[0]?.text).toStartWith("You are a worker of bit");
-    expect((await create("race")).status).toBe(400);
-    expect((await create("twice", "worker-race")).status).toBe(201);
-
-    // Its own opening, saved; no reset.
-    const path = `/targets/${targetId}/prompts/definitions/worker-race`;
-    const saved = await read(
-      await signedIn(path, {
-        method: "PUT",
-        body: {
-          version: made.body["version"],
-          description: "Sends each request twice at once.",
-          moments: {
-            opening: [
-              {
-                kind: "text",
-                text: "RACE WORKER: send every state-changing request twice, at once. You may call add_scope_entry.",
-              },
-            ],
-          },
-        },
-      }),
+  test("the folder routes need a session like everything else", async () => {
+    const refused = await read(
+      await call(`/targets/${targetId}/agent-definitions`),
     );
-    expect(saved.status).toBe(200);
-    expect(
-      (
-        await read(
-          await signedIn(`${path}/reset`, {
-            method: "POST",
-            body: { version: 2 },
-          }),
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (await definitions())
-        .filter((definition) => definition.role === "worker")
-        .map((definition) => definition.id),
-    ).toEqual(["worker", "worker-race", "worker-twice"]);
-  });
-
-  test("a custom worker can be the default and suggested on an intent; archived, it stays and is never added", async () => {
-    const defaults = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`),
-    );
-    const settings = defaults.body["settings"] as {
-      defaultWorker: { definitionId: string; pill: unknown };
-    };
-    const savedDefaults = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`, {
-        method: "PUT",
-        body: {
-          settings: {
-            ...settings,
-            defaultWorker: {
-              ...settings.defaultWorker,
-              definitionId: "worker-race",
-            },
-          },
-          version: defaults.body["version"],
-        },
-      }),
-    );
-    expect(savedDefaults.status).toBe(200);
-    const goal = await read(
-      await signedIn(`/targets/${targetId}/goals`, {
-        method: "POST",
-        body: { title: "Coupons apply once." },
-      }),
-    );
-    const goalId = String(goal.body["goalId"]);
-    const intent = await read(
-      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`, {
-        method: "POST",
-        body: {
-          question: "Can a coupon apply twice?",
-          anchorObservationIds: [],
-          addressesDimension: null,
-        },
-      }),
-    );
-    const intentId = String(intent.body["intentId"]);
-    expect(intent.body["chain"]).toMatchObject([
-      { definitionId: "worker-race", from: "default" },
-    ]);
-    const suggest = (definitionId: string) =>
-      signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
-        method: "POST",
-        body: {
-          definitionId,
-          pill: { harness: null, model: null, thinking: null },
-        },
-      }).then(read);
-    const suggested = await suggest("worker-twice");
-    expect(suggested.status).toBe(200);
-    expect(suggested.body["chain"]).toMatchObject([
-      { definitionId: "worker-race" },
-      { definitionId: "worker-twice", from: "operator" },
-    ]);
-    expect(
-      (suggested.body["history"] as ReadonlyArray<{ text: string }>).at(-1)
-        ?.text,
-    ).toContain("(worker-twice)");
-    // Not a worker definition of this target: refused, in words.
-    const unknown = await suggest("worker-nobody-made");
-    expect(unknown.status).toBe(409);
-    expect(String(unknown.body["detail"])).toContain(
-      "'worker-nobody-made' is not a worker definition this target has",
-    );
-    expect((await suggest("challenger")).status).toBe(409);
-
-    // "Used by": the defaults, the goal's default worker, and the intent naming it.
-    const base = `/targets/${targetId}/prompts/definitions/worker-twice`;
-    const usage = await read(await signedIn(`${base}/usage`));
-    expect(usage.body["uses"]).toEqual([
-      {
-        kind: "intent",
-        goalId,
-        goalTitle: "Coupons apply once.",
-        position: "Worker 2 of an open intent",
-        running: false,
-        intentId,
-        question: "Can a coupon apply twice?",
-      },
-    ]);
-    const raceUsage = await read(
-      await signedIn(
-        `/targets/${targetId}/prompts/definitions/worker-race/usage`,
-      ),
-    );
-    expect(
-      (
-        raceUsage.body["uses"] as ReadonlyArray<{
-          kind: string;
-          position: string;
-        }>
-      ).map((use) => [use.kind, use.position]),
-    ).toEqual([
-      ["defaults", "Default worker"],
-      ["goal", "Default worker"],
-    ]);
-    const index = await read(await signedIn(`/targets/${targetId}/prompts`));
-    expect(
-      (
-        index.body["definitions"] as ReadonlyArray<{
-          id: string;
-          usedBy: string;
-        }>
-      ).find((row) => row.id === "worker-twice")?.usedBy,
-    ).toBe("1 intent");
-
-    // Archive both.
-    for (const id of ["worker-race", "worker-twice"]) {
-      const current = await read(
-        await signedIn(`/targets/${targetId}/prompts/definitions/${id}`),
-      );
-      const archived = await read(
-        await signedIn(
-          `/targets/${targetId}/prompts/definitions/${id}/archive`,
-          {
-            method: "POST",
-            body: { version: current.body["version"], archived: true },
-          },
-        ),
-      );
-      expect(archived.body["archived"]).toBe(true);
-    }
-    // Still listed (flagged), so where it is used stays valid: the defaults re-save.
-    expect(
-      (await definitions()).find(
-        (definition) => definition.id === "worker-race",
-      ),
-    ).toMatchObject({ archived: true });
-    const again = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`),
-    );
-    const resaved = await read(
-      await signedIn(`/targets/${targetId}/goal-defaults`, {
-        method: "PUT",
-        body: {
-          settings: again.body["settings"],
-          version: again.body["version"],
-        },
-      }),
-    );
-    expect(resaved.status).toBe(200);
-    // …and is never added: not suggested again, not made a goal's default.
-    const refused = await suggest("worker-twice");
-    expect(refused.status).toBe(409);
-    expect(String(refused.body["detail"])).toContain("is archived");
-    const fresh = await read(
-      await signedIn(`/targets/${targetId}/goals`, {
-        method: "POST",
-        body: { title: "Refunds restore once.", settingsFrom: "built_in" },
-      }),
-    );
-    const freshId = String(fresh.body["goalId"]);
-    const freshSettings = await read(
-      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`),
-    );
-    const freshBody = freshSettings.body["settings"] as {
-      defaultWorker: { definitionId: string; pill: unknown };
-    };
-    const added = await read(
-      await signedIn(`/targets/${targetId}/goals/${freshId}/settings`, {
-        method: "PUT",
-        body: {
-          settings: {
-            ...freshBody,
-            defaultWorker: {
-              ...freshBody.defaultWorker,
-              definitionId: "worker-race",
-            },
-          },
-          version: freshSettings.body["version"],
-        },
-      }),
-    );
-    expect(added.status).toBe(400);
-    expect(String(added.body["detail"])).toContain(
-      "'worker-race', which is archived",
-    );
-    // Restored, it can be added again.
-    const current = await read(
-      await signedIn(`/targets/${targetId}/prompts/definitions/worker-twice`),
-    );
-    await signedIn(
-      `/targets/${targetId}/prompts/definitions/worker-twice/archive`,
-      {
-        method: "POST",
-        body: { version: current.body["version"], archived: false },
-      },
-    );
-    expect((await suggest("worker-twice")).status).toBe(200);
+    expect(refused.status).toBe(401);
   });
 });
 

@@ -3,11 +3,10 @@
    * One challenger in a planner chain (A9 H6, A10 T1): grip, number, name, its one-line brief,
    * its agent-definition pill, its `harness › model › thinking` pill and remove.
    *
-   * **The definition pill opens a menu** of the challenger definitions, each with its
-   * description — the only place a description shows — and the current one checked: the
-   * built-in `challenger` and this target's active custom challengers (goal-loop slice 4a; an
-   * archived one is listed only while it is the current choice), then "Edit definition…" and
-   * "New challenger definition…", which go to Target settings › Agents.
+   * **The agent pill opens a menu** of the target's loaded challengers by name, each with
+   * its description — the only place a description shows — and the current one checked
+   * (goal port slice F: agent definition files), then "Agent definitions…", which goes to
+   * Target settings › Agents.
    *
    * **Reordering by keyboard.** The grip is a button: ArrowUp and ArrowDown move the row one
    * place, and focus stays on its grip in the new place, which a live region announces.
@@ -70,21 +69,16 @@
     ondropfrom: (from: number) => void;
     grip?: HTMLButtonElement | null | undefined;
     /**
-     * Edit definition… and New challenger definition… from a challenger's definition menu
+     * Agent definitions… from an agent picker's menu: Target settings › Agents
      * (A9 H6, A10 T1). Absent: the menu offers neither.
      */
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
   } = $props();
 
   let challengers = $derived(
-    definitions.filter(
-      (entry) =>
-        entry.role === "challenger" &&
-        (!entry.archived || entry.id === agent.definitionId),
-    ),
+    definitions.filter((entry) => entry.role === "challenger"),
   );
-  const EDIT = "\u0000edit";
-  const NEW = "\u0000new";
+  const SETTINGS = "\u0000settings";
   let definition = $derived(
     challengers.find((entry) => entry.id === agent.definitionId),
   );
@@ -174,24 +168,21 @@
           ...challengers.map((entry) => ({
             id: entry.id,
             label: entry.id,
-            hint: `${entry.description}${entry.builtIn ? " · built-in" : entry.archived ? " · archived" : " · custom"}`,
+            hint: entry.description,
             current: entry.id === agent.definitionId,
           })),
           ...(ondefinition === undefined
             ? []
             : [
                 {
-                  id: EDIT,
-                  label: "Edit definition…",
+                  id: SETTINGS,
+                  label: "Agent definitions…",
                   hint: "Target settings › Agents",
                 },
-                { id: NEW, label: "New challenger definition…" },
               ]),
         ]}
         onpick={(id) => {
-          if (id === EDIT)
-            ondefinition?.({ kind: "edit", id: agent.definitionId });
-          else if (id === NEW) ondefinition?.({ kind: "new" });
+          if (id === SETTINGS) ondefinition?.({ kind: "settings" });
           else onchange({ ...agent, definitionId: id });
         }}
       >

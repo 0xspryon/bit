@@ -46,16 +46,21 @@ describe("the registry", () => {
     expect(DEFAULT_AGENT_ID).toBe("importer");
   });
 
-  test("finds an agent by its id, and answers undefined for one it does not define", () => {
-    expect(agentById("importer")).toBe(IMPORTER_AGENT);
+  test("any agent name is an importer of the role's definition; whether it exists is the target's loaded set (goal port slice F)", () => {
+    expect(agentById("importer")?.id).toBe("importer");
+    expect(agentById("importer")?.prompt).toBe(IMPORTER_AGENT.prompt);
+    expect(agentById("careful-importer")?.authority).toBe(
+      IMPORTER_AGENT.authority,
+    );
+    // Not a name at all: refused here, before any file is asked.
     expect(agentById("retired_agent")).toBeUndefined();
     expect(agentById("")).toBeUndefined();
-    // An id is matched exactly: a row's spelling is not normalised into another agent.
+    // A name is matched exactly: a row's spelling is not normalised into another agent.
     expect(agentById("Importer")).toBeUndefined();
   });
 
-  test("an import session may run as the importer, and as nothing it does not define", () => {
-    expect(importSessionAgent("importer")).toBe(IMPORTER_AGENT);
+  test("an import session may run as an importer name, and as nothing that is not a name", () => {
+    expect(importSessionAgent("importer")?.authority.role).toBe("importer");
     expect(importSessionAgent("retired_agent")).toBeUndefined();
   });
 

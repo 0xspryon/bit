@@ -40,19 +40,10 @@ import {
 
 import { AgentsView } from "./agents";
 import {
-  AgentDefinitionDetail,
-  AgentDefinitionDraft,
-  DefinitionArchiveDraft,
-  DefinitionUsageView,
-  NewDefinitionDraft,
-  BriefDetail,
-  BriefDraft,
-  PromptConflict,
-  PromptInvalid,
-  PromptNotFound,
-  PromptResetDraft,
-  PromptsIndexView,
-} from "./prompts";
+  AgentFolderDraft,
+  AgentFolderInvalid,
+  AgentFolderView,
+} from "./agentFiles";
 import {
   ConversationModelDraft,
   ConversationModelRefused,
@@ -2252,158 +2243,37 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
-     * Target settings › Agents and › Briefs (A10 T2, T2b): every definition and brief this
-     * target can edit, with where each one's text comes from. Read-only.
+     * Target settings › Agents (goal port slice F): the folder this target reads its agent
+     * definition files from, the set it last loaded, and the files it refused. A read of
+     * what bit holds — the folder itself is read only by a Refresh or a new path.
      */
-    HttpApiEndpoint.get("prompts", "/targets/:targetId/prompts", {
+    HttpApiEndpoint.get("agentFolder", "/targets/:targetId/agent-definitions", {
       params: { targetId: Schema.String },
-      success: PromptsIndexView,
+      success: AgentFolderView,
       error: [TargetNotFound, TargetUnavailable],
     }),
-    /** One agent definition, as its editor reads it (A10 T3). */
-    HttpApiEndpoint.get(
-      "agentDefinition",
-      "/targets/:targetId/prompts/definitions/:definitionId",
-      {
-        params: { targetId: Schema.String, definitionId: Schema.String },
-        success: AgentDefinitionDetail,
-        error: [PromptNotFound, TargetNotFound, TargetUnavailable],
-      },
-    ),
-    /**
-     * Saves this target's text for one definition over the version the editor started from.
-     * Anything the checks flag refuses the save (`PromptInvalid`, A10 T7); a save over a later
-     * version is `PromptConflict`. The next message bit sends uses it, in running goals too.
-     */
+    /** Points this target at another folder and loads it at once, as Refresh does. */
     HttpApiEndpoint.put(
-      "saveAgentDefinition",
-      "/targets/:targetId/prompts/definitions/:definitionId",
-      {
-        params: { targetId: Schema.String, definitionId: Schema.String },
-        payload: AgentDefinitionDraft,
-        success: AgentDefinitionDetail,
-        error: [
-          PromptInvalid,
-          PromptConflict,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
-      },
-    ),
-    /**
-     * Reset to built-in, or Use bit's new text: overwrites this target's edit with bit's
-     * text. No version is kept. Guarded by the version like a save.
-     */
-    HttpApiEndpoint.post(
-      "resetAgentDefinition",
-      "/targets/:targetId/prompts/definitions/:definitionId/reset",
-      {
-        params: { targetId: Schema.String, definitionId: Schema.String },
-        payload: PromptResetDraft,
-        success: AgentDefinitionDetail,
-        error: [
-          PromptConflict,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
-      },
-    ),
-    /**
-     * New agent definition (A10 T9, goal-loop slice 4a): duplicates a challenger — the
-     * built-in or a custom — into a custom one named `challenger-<slug>`. The slug is a–z,
-     * 0–9 and hyphens with no leading or trailing hyphen, and unique (`PromptInvalid` names
-     * which check failed). `201` with its editor's view.
-     */
-    HttpApiEndpoint.post(
-      "createAgentDefinition",
-      "/targets/:targetId/prompts/definitions",
+      "setAgentFolder",
+      "/targets/:targetId/agent-definitions/folder",
       {
         params: { targetId: Schema.String },
-        payload: NewDefinitionDraft,
-        success: AgentDefinitionDetail.pipe(HttpApiSchema.status(201)),
-        error: [
-          PromptInvalid,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
+        payload: AgentFolderDraft,
+        success: AgentFolderView,
+        error: [AgentFolderInvalid, TargetNotFound, TargetUnavailable],
       },
     ),
     /**
-     * Archive or restore a custom definition (A10 T8). Archived: hidden from pickers and new
-     * chains, still running where it is already used. A built-in cannot be archived.
+     * Refresh: reads the folder again — the only read. A folder that cannot be read keeps the
+     * last loaded set and says why beside the field.
      */
     HttpApiEndpoint.post(
-      "archiveAgentDefinition",
-      "/targets/:targetId/prompts/definitions/:definitionId/archive",
+      "refreshAgents",
+      "/targets/:targetId/agent-definitions/refresh",
       {
-        params: { targetId: Schema.String, definitionId: Schema.String },
-        payload: DefinitionArchiveDraft,
-        success: AgentDefinitionDetail,
-        error: [
-          PromptInvalid,
-          PromptConflict,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
-      },
-    ),
-    /** Where a definition is used: Goal defaults' chain and each goal's (A10 T8's dialog). */
-    HttpApiEndpoint.get(
-      "agentDefinitionUsage",
-      "/targets/:targetId/prompts/definitions/:definitionId/usage",
-      {
-        params: { targetId: Schema.String, definitionId: Schema.String },
-        success: DefinitionUsageView,
-        error: [PromptNotFound, TargetNotFound, TargetUnavailable],
-      },
-    ),
-    /** One handoff brief, as its editor reads it (A10 T4). */
-    HttpApiEndpoint.get("brief", "/targets/:targetId/prompts/briefs/:briefId", {
-      // A string, not the literal set: an id bit does not send yet is a typed 404
-      // (`PromptNotFound`), not a decode failure.
-      params: { targetId: Schema.String, briefId: Schema.String },
-      success: BriefDetail,
-      error: [PromptNotFound, TargetNotFound, TargetUnavailable],
-    }),
-    /** Saves this target's text for one brief. See `saveAgentDefinition`. */
-    HttpApiEndpoint.put(
-      "saveBrief",
-      "/targets/:targetId/prompts/briefs/:briefId",
-      {
-        // A string, not the literal set: an id bit does not send yet is a typed 404
-        // (`PromptNotFound`), not a decode failure.
-        params: { targetId: Schema.String, briefId: Schema.String },
-        payload: BriefDraft,
-        success: BriefDetail,
-        error: [
-          PromptInvalid,
-          PromptConflict,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
-      },
-    ),
-    /** Overwrites this target's edit of one brief with bit's text. */
-    HttpApiEndpoint.post(
-      "resetBrief",
-      "/targets/:targetId/prompts/briefs/:briefId/reset",
-      {
-        // A string, not the literal set: an id bit does not send yet is a typed 404
-        // (`PromptNotFound`), not a decode failure.
-        params: { targetId: Schema.String, briefId: Schema.String },
-        payload: PromptResetDraft,
-        success: BriefDetail,
-        error: [
-          PromptConflict,
-          PromptNotFound,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
+        params: { targetId: Schema.String },
+        success: AgentFolderView,
+        error: [TargetNotFound, TargetUnavailable],
       },
     ),
     /** One goal's settings, with where they came from and what changed since. */

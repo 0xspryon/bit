@@ -153,7 +153,8 @@ import { sessionPermissions, type ImporterPromptInput } from "@bit/prompts";
 import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
-import { definitionText } from "../agent/promptTexts";
+import { agentNamed, definitionText } from "../agent/promptTexts";
+import { IMPORTER_DEFINITION_ID, systemPromptText } from "@bit/prompts";
 import { IMPORTER_AGENT, type AgentDefinition } from "../agent/registry";
 import {
   makeConversations,
@@ -263,6 +264,8 @@ interface ImportRow extends ConversationRow {
   readonly pages: readonly string[] | null;
   /** The agent the session runs as (`0002`). */
   readonly agentId: string;
+  /** The system prompt its session was opened with (`0016`, goal port slice F); null before. */
+  readonly systemPrompt: string | null;
 }
 
 /** What a message made citable, which an accepted message names. */
@@ -401,6 +404,11 @@ export interface ScopeImportRequest {
   readonly resume?:
     | { readonly sessionId: string; readonly directoryImportId: string }
     | undefined;
+  /**
+   * The system prompt the resumed session was opened with (goal port slice F), from its
+   * row; absent for a new session or one opened before agent files, which takes today's.
+   */
+  readonly systemPrompt?: string | undefined;
   /**
    * The operator's pick, when they touched the importer's picker: `ImportModelDraft` as it
    * arrived.
@@ -765,6 +773,7 @@ export class ScopeImporter extends Context.Service<
                   endedReason: row.endedReason,
                   latestId: row.latestImportId,
                   pages: row.pages,
+                  systemPrompt: row.systemPrompt,
                   agentId: row.agentId,
                 },
         );
@@ -885,7 +894,7 @@ export class ScopeImporter extends Context.Service<
               definitionText(
                 store,
                 entry.targetId,
-                entry.meta.agent.id,
+                IMPORTER_DEFINITION_ID,
                 "followUp",
               ),
             ).pipe(
@@ -1041,17 +1050,22 @@ export class ScopeImporter extends Context.Service<
         const texts = yield* Effect.result(
           withTargetStore(stores, request.targetId, (store) =>
             Effect.all({
+              // bit's text for the importer role, whichever importer agent it is.
               opening: definitionText(
                 store,
                 request.targetId,
-                agent.id,
+                IMPORTER_DEFINITION_ID,
                 "opening",
               ),
               resume: definitionText(
                 store,
                 request.targetId,
-                agent.id,
+                IMPORTER_DEFINITION_ID,
                 "resume",
+              ),
+              // Its persona, from the target's loaded set (goal port slice F).
+              persona: Effect.result(
+                agentNamed(store, request.targetId, agent.id, "importer"),
               ),
             }),
           ),
@@ -1063,6 +1077,26 @@ export class ScopeImporter extends Context.Service<
             detail: `this target's text for the importer could not be read (${texts.failure.message}), so no session was opened.${consequence}`,
           } as const;
         }
+        /*
+         * Its persona from the target's loaded set, as its system prompt (goal port slice F):
+         * the importer's task is the operator's conversation, so it has no bit_read_task. A
+         * resumed session is given the text it was opened with.
+         */
+        let systemPrompt: string;
+        if (request.systemPrompt !== undefined)
+          systemPrompt = request.systemPrompt;
+        else if (texts.success.persona._tag === "Failure") {
+          return {
+            _tag: "refused",
+            reason: "agent_unavailable",
+            detail: `${texts.success.persona.failure.message}${consequence}`,
+          } as const;
+        } else
+          systemPrompt = systemPromptText({
+            persona: texts.success.persona.success.persona,
+            protocol: "",
+            readsTask: false,
+          });
 
         /*
          * Bounded here rather than refused in the contract.
@@ -1223,6 +1257,7 @@ export class ScopeImporter extends Context.Service<
                 modelOptions: dispatchedOptions,
                 pages: given.pages,
                 agentId: agent.id,
+                systemPrompt,
               }),
             ).pipe(
               Effect.catch((failure) =>
@@ -1279,6 +1314,7 @@ export class ScopeImporter extends Context.Service<
             // Reading the program's pages is its job: on Claude Code, `WebFetch` is
             // pre-approved for it, whatever the operator's settings allow otherwise.
             fetchesPages: true,
+            systemPrompt,
             workspace: request.workspacePath ?? undefined,
             /*
              * The session now exists, and the index is told so (`0025`). Advisory like the
@@ -1510,6 +1546,10 @@ export class ScopeImporter extends Context.Service<
                   sessionId: decided.sessionId,
                   directoryImportId: decided.directoryImportId,
                 },
+                // The text it was opened with (goal port slice F), when the row has it.
+                ...(row.systemPrompt === null
+                  ? {}
+                  : { systemPrompt: row.systemPrompt }),
               }
             : {}),
           // The same harness the earlier session ran on, and the model it is on now — the

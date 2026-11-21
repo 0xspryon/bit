@@ -23,6 +23,7 @@
  * carries its own protocol metadata and a test that hand-rolled part of it would be
  * asserting against its own mistake.
  */
+import { seedTestAgents, testWorker } from "../agent/testAgents";
 import { derivedMessageId } from "../harness/messageId";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -538,6 +539,7 @@ describe("the tool surface matches the authority", () => {
       "list_open_questions",
       "read_attempt",
       "read_drafts",
+      "read_task",
       "record_round_disposition",
       "resolve_planner_note",
       "steer_attempt",
@@ -567,6 +569,7 @@ describe("the tool surface matches the authority", () => {
       "list_assets",
       "list_attempts",
       "read_attempt",
+      "read_task",
       "record_asset",
       "record_observation",
     ]);
@@ -1036,6 +1039,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "list_observations",
       "list_open_questions",
       "read_drafts",
+      "read_task",
       "save_draft",
     ]);
     for (const forbidden of [
@@ -2217,39 +2221,13 @@ describe.skipIf(!hasPi)("a worker on Pi (goal port P5)", () => {
 /* ── Custom workers (goal-loop slice 5b) ─────────────────────────────────────── */
 
 describe("the main agent names a worker definition", () => {
-  test("list_harnesses lists the active worker definitions; add_intent takes one, and refuses an archived or unknown one", async () => {
+  test("list_harnesses lists the target's loaded workers by name; add_intent takes one, and refuses one not loaded or of another role by name (goal port slice F)", async () => {
     await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
         Effect.gen(function* () {
-          const parts = (text: string) => ({
-            description: { value: text, basedOnRevision: null },
-            opening: {
-              value: [{ kind: "text" as const, text }],
-              basedOnRevision: null,
-            },
-            followUp: null,
-            resume: null,
-          });
-          yield* store.saveDefinitionEdit(
-            TARGET,
-            "worker-race",
-            "worker",
-            parts("Sends each request twice at once."),
-            0,
-          );
-          const old = yield* store.saveDefinitionEdit(
-            TARGET,
-            "worker-old",
-            "worker",
-            parts("An earlier race worker."),
-            0,
-          );
-          yield* store.setDefinitionArchived(
-            TARGET,
-            "worker-old",
-            true,
-            old.version,
-          );
+          yield* seedTestAgents(store, TARGET, [
+            testWorker("worker-race", "Sends each request twice at once."),
+          ]);
         }),
       ).pipe(Effect.orDie),
     );
@@ -2260,19 +2238,19 @@ describe("the main agent names a worker definition", () => {
         id: "worker",
         description:
           "Runs one intent against the target and records what it observed.",
-        built_in: true,
       },
       {
         id: "worker-race",
         description: "Sends each request twice at once.",
-        built_in: false,
       },
     ]);
 
     for (const [name, words] of [
-      ["worker-old", "is archived"],
-      ["worker-nobody-made", "is not a worker definition this target has"],
-      ["challenger", "is not a worker definition this target has"],
+      [
+        "worker-nobody-made",
+        "No agent 'worker-nobody-made' is in this target's loaded agent definitions",
+      ],
+      ["challenger", "is a challenger agent, not a worker"],
     ] as const) {
       const refused = await callPlanner(
         "add_intent",
