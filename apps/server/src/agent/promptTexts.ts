@@ -81,7 +81,7 @@ export const ROLE_DEFINITION: Record<PromptRole, string> = {
 export class AgentUnavailable extends Schema.TaggedError<AgentUnavailable>()(
   "AgentUnavailable",
   {
-    name: Schema.String,
+    agentName: Schema.String,
     role: Schema.String,
     detail: Schema.String,
   },
@@ -127,7 +127,7 @@ export const agentNamed = (
       ? Effect.succeed(agent)
       : Effect.fail(
           new AgentUnavailable({
-            name,
+            agentName: name,
             role,
             detail:
               problem ??
@@ -216,7 +216,7 @@ export const goalAgentOf = (store: Store, targetId: string) =>
       ? Effect.succeed(chosen)
       : Effect.fail(
           new AgentUnavailable({
-            name: ROLE_DEFINITION.goal,
+            agentName: ROLE_DEFINITION.goal,
             role: "goal",
             detail:
               goals.length === 0
