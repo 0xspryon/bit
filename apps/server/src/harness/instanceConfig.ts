@@ -72,8 +72,9 @@
  * - `modelLabels` (either driver): `{ "<model id>": "<label>" }`, what a screen shows for a
  *   model of the instance's catalogue whichever way that catalogue came — Claude Code's
  *   written-down list (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's discovered one,
- *   or `models`. It only labels: a model it names that the catalogue lacks is not added,
- *   and a `models` entry's own `label` wins. Nothing in code labels a model by name.
+ *   or `models`. It beats a name the driver reports (Pi names every model it lists), but a
+ *   `models` entry's own `label` wins. It only labels: a model it names that the catalogue
+ *   lacks is not added. Nothing in code labels a model by name.
  * - `memoryMax` (Pi): a cap on each session's systemd scope — Pi and everything it starts —
  *   in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
  *   A session over it is stopped whole and ends as a process death that says so
@@ -496,7 +497,10 @@ export const readInstanceConfig = (
 
 /**
  * An instance's catalogue with its `modelLabels` applied (goal port D1): each model the map
- * names gets that label unless it carries one of its own. Never adds or drops a model.
+ * names gets that label, over any name the driver reported for it — the instance file is the
+ * operator's word, and Pi names every model it lists (goal port G1, D1 review L1). A
+ * `models` entry's own `label` is not overridden: {@link modelLabelsOf} leaves those ids out
+ * of the map. Never adds or drops a model.
  */
 export const withModelLabels = <
   M extends { readonly id: string; readonly label?: string | undefined },
@@ -508,7 +512,26 @@ export const withModelLabels = <
     ? models
     : models.map((model) => {
         const label = labels[model.id];
-        return label === undefined || model.label !== undefined
-          ? model
-          : { ...model, label };
+        return label === undefined ? model : { ...model, label };
       });
+
+/**
+ * The `modelLabels` an instance applies over its catalogue: the file's map without the ids
+ * its own `models` list labels, since a `models` entry's `label` wins (goal port G1).
+ */
+export const modelLabelsOf = (config: {
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
+  readonly models?:
+    | readonly { readonly id: string; readonly label?: string | undefined }[]
+    | undefined;
+}): Readonly<Record<string, string>> | undefined => {
+  if (config.modelLabels === undefined) return undefined;
+  const own = new Set(
+    (config.models ?? [])
+      .filter((model) => model.label !== undefined)
+      .map((model) => model.id),
+  );
+  return Object.fromEntries(
+    Object.entries(config.modelLabels).filter(([id]) => !own.has(id)),
+  );
+};

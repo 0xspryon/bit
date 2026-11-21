@@ -10,6 +10,7 @@ import {
   decodeInstanceConfig,
   modelsWithoutSpelling,
   readInstanceConfig,
+  modelLabelsOf,
   withModelLabels,
   type FolderCheck,
   type InstanceConfigResult,
@@ -439,15 +440,34 @@ describe("model labels (goal port D1)", () => {
       { "claude-haiku-4-5": "Claude Haiku 4.5" },
       { "openai/gpt-5.6-luna": "Luna" },
     ]);
+    // A label the driver reported (Pi names every model it lists) loses to the file's
+    // (goal port G1, D1 review L1); a model the map does not name keeps its own.
     expect(
       withModelLabels(
-        [{ id: "claude-haiku-4-5" }, { id: "opus", label: "Own" }],
-        { "claude-haiku-4-5": "Claude Haiku 4.5", opus: "Other", gone: "X" },
+        [
+          { id: "claude-haiku-4-5" },
+          { id: "fake/fake-1", label: "Fake One" },
+          { id: "fake/fake-2", label: "Fake Two" },
+        ],
+        {
+          "claude-haiku-4-5": "Claude Haiku 4.5",
+          "fake/fake-1": "Scripted One",
+          gone: "X",
+        },
       ),
     ).toEqual([
       { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-      { id: "opus", label: "Own" },
+      { id: "fake/fake-1", label: "Scripted One" },
+      { id: "fake/fake-2", label: "Fake Two" },
     ]);
+    // A `models` entry's own label wins: its id is left out of the map applied.
+    expect(
+      modelLabelsOf({
+        models: [{ id: "opus", label: "Own" }, { id: "haiku" }],
+        modelLabels: { opus: "Other", haiku: "Haiku" },
+      }),
+    ).toEqual({ haiku: "Haiku" });
+    expect(modelLabelsOf({ models: undefined })).toBeUndefined();
   });
 
   test("a label that is not text is refused naming the field", () => {
