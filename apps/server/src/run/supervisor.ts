@@ -1590,6 +1590,13 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly harnessSessionId: string;
       readonly end: SupervisionEnd;
       readonly narrated: TerminalOutcome | undefined;
+      /**
+       * A planner round stopped it (slice 6c, goal port B1): `interrupted`, first-hand,
+       * whatever the session's last turn says — on Claude Code the stop message's Send now
+       * ends the running turn itself, and the turn the harness then reports on is the stop
+       * message's, not the work's.
+       */
+      readonly stoppedByPlanner?: boolean | undefined;
     },
   ) {
     const harness = yield* AgentHarness;
@@ -1598,11 +1605,14 @@ const make = Effect.fnUntraced(function* (options?: {
     );
     const harnessSaid =
       asked._tag === "Success" ? asked.success.outcome : undefined;
-    const status = settlementFor({
-      end: input.end,
-      narrated: input.narrated,
-      harness: harnessSaid,
-    });
+    const status: AttemptTerminalStatus =
+      input.stoppedByPlanner === true && input.end._tag === "stopped"
+        ? "interrupted"
+        : settlementFor({
+            end: input.end,
+            narrated: input.narrated,
+            harness: harnessSaid,
+          });
 
     const settlement = yield* Effect.result(
       store.settleAttempt(input.attemptId, status),
@@ -2162,6 +2172,8 @@ const make = Effect.fnUntraced(function* (options?: {
               harnessSessionId,
               end: ending,
               narrated: report.narrated,
+              stoppedByPlanner:
+                supervised.get(ids.attemptId)?.plannerStopping === true,
             });
             remember(ids.attemptId, settled);
             const waitingStop = settledAnswers.get(ids.attemptId);
@@ -2376,7 +2388,13 @@ const make = Effect.fnUntraced(function* (options?: {
             break;
           }
           const again = yield* entry.lock.withPermit(
-            Effect.sync(() => {
+            Effect.sync((): boolean | "plannerStop" => {
+              // A planner's stop holds this lock while its message goes in and its record is
+              // written, then interrupts this fiber (slice 6c, goal port B1). On Claude Code
+              // that message is a Send now, which itself ends the running turn: the turn's
+              // end is the stop's, so the run waits for the interrupt rather than settling
+              // as if the worker had finished.
+              if (entry.plannerStopping) return "plannerStop";
               if (entry.steered) {
                 entry.steered = false;
                 return true;
@@ -2385,6 +2403,7 @@ const make = Effect.fnUntraced(function* (options?: {
               return false;
             }),
           );
+          if (again === "plannerStop") return yield* Effect.never;
           if (!again) {
             ending = { _tag: "waited" };
             break;
