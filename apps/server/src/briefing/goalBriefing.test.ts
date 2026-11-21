@@ -745,6 +745,40 @@ describe("asset links in the goal briefing (goal port G1)", () => {
   });
 });
 
+describe("the untested-endpoints hint is bounded (goal port G1)", () => {
+  test("it names the oldest fifteen and counts the rest", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const worker = yield* seedIntent(store, "intent-1", "Coverage?");
+        for (let n = 1; n <= 17; n += 1)
+          yield* store.recordAsset(worker, {
+            operationId: `asset-${String(n)}`,
+            kind: "endpoint",
+            url: `http://shop.test:8080/api/item-${String(n).padStart(2, "0")}`,
+            method: "GET",
+            note: "listed",
+          });
+        return yield* buildGoalBriefing(GOAL);
+      }),
+    );
+    const gap = read.briefing.untestedEndpoints;
+    expect(gap?.inScope).toBe(17);
+    expect(gap?.shown).toHaveLength(15);
+    expect(gap?.more).toBe(2);
+    expect(read.rendered).toContain(
+      "## Untested known endpoints (17 of 17 in scope)",
+    );
+    expect(read.rendered).toContain("- … and 2 more");
+    expect(read.rendered).not.toContain("item-16");
+  });
+});
+
 describe("Running now", () => {
   test("a running attempt is listed with its worker, tool calls, records, last actions and steers", async () => {
     const rendered = await withGoal((store) =>
