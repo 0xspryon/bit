@@ -43,11 +43,27 @@
  * **A settled intent's older observations condense** (G2 fix 1, the operator, 2026-11-21).
  * Real workers word every claim differently, so superseding alone condensed nothing on real
  * data. An observation whose intent is finished (completed, closed by a planner, rejected)
- * and that was recorded before the goal's previous round ended — the boundary of
- * `since_last_round`, so the two never meet — loses `latest` and `unlinked`, **unless it is
- * positive**: a positive keeps its body. The precedence, strongest first: `since_last_round`;
- * `open_work` (a live intent anchors to it, or it is the unsuperseded raiser or addresser of
- * an open question); then the settled rule; then `latest` and `unlinked`.
+ * and that is not `since_last_round` loses `latest` and `unlinked`, **unless it is
+ * positive**: a positive keeps its body.
+ *
+ * **`since_last_round` is measured from the previous round's briefing** (G2 fix 2): what
+ * was recorded after that round's planner was briefed — while it ran, or since it ended — is
+ * `since_last_round`, so a planner has been shown every body the settled rule condenses.
+ *
+ * **An open question pins its raiser and addressers only while they matter** (the
+ * operator's "variant c", 2026-11-21, kept in G2 fix 2). The unsuperseded raiser and
+ * addressers of a question that is not `addressedWithEvidence` are `open_work` — except
+ * when the raiser is condensed by the settled rule (its intent finished, not
+ * `since_last_round`, not positive) and **no live intent** (proposed, open or claimed)
+ * declares the question's address. Then neither the raiser nor the question's addressers
+ * are pinned by it: each keeps only the reasons it has of its own, so a settled, older,
+ * non-positive addresser condenses with the raiser. A finished intent that once declared
+ * the address does not count — a question it took on and that came back open is the case
+ * this exists for. The question itself stays listed in full under Open questions, its
+ * raiser marked "condensed: read_observation(…)".
+ *
+ * The precedence, strongest first: `since_last_round`; `open_work` (a live intent anchors
+ * to it, or the question pin above); then the settled rule; then `latest` and `unlinked`.
  */
 import type {
   BriefedObservation,
@@ -88,11 +104,57 @@ const normalisedLabel = (label: string): string =>
   label.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 
 /**
- * The actor roles an observation was recorded under, as superseding compares them and its
- * line shows them: one label per actor — its account, or `anonymous` when it acted
- * unauthenticated, with `/role` when a role is recorded and differs from the account —
- * normalised, deduplicated and sorted, over every case. A summary-format observation has one
- * label: its `conditions.account`, the only actor field it carries.
+ * One actor as superseding compares it: its normalised account, `null` when it acted
+ * unauthenticated, and its normalised role, `null` when none is recorded or it is the
+ * account. Compared as a pair, never as its label: `alice/shopper` with no role and `alice`
+ * as `shopper` print alike and are two actors, and so are an anonymous caller and an
+ * account literally named `anonymous` (G2 review 2 nit).
+ */
+interface ActorRole {
+  readonly account: string | null;
+  readonly role: string | null;
+}
+
+/** The actor roles, normalised and deduplicated, or `undefined` when they are unknown. */
+const actorRoleSet = (
+  observation: Observation,
+): readonly ActorRole[] | undefined => {
+  const roles = new Map<string, ActorRole>();
+  const add = (role: ActorRole) =>
+    roles.set(JSON.stringify([role.account, role.role]), role);
+  if (observation._tag === "summary") {
+    const account = normalisedLabel(observation.conditions.account);
+    if (account === "") return undefined;
+    add({ account, role: null });
+  } else {
+    for (const testCase of observation.cases)
+      for (const actor of testCase.actors) {
+        const account =
+          actor.account === null ? null : normalisedLabel(actor.account);
+        const role = actor.role === null ? null : normalisedLabel(actor.role);
+        if (account === "" || role === "") return undefined;
+        // A role that only repeats the name adds nothing (`bob` as `bob`, an
+        // unauthenticated caller as `anonymous`).
+        add({
+          account,
+          role: role === (account ?? "anonymous") ? null : role,
+        });
+      }
+  }
+  return roles.size === 0
+    ? undefined
+    : [...roles.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([, role]) => role);
+};
+
+/**
+ * The actor roles an observation was recorded under, as its line shows them: one label per
+ * actor — its account, or `anonymous` when it acted unauthenticated, with `/role` when a role
+ * is recorded and differs from the account — normalised, deduplicated and sorted, over every
+ * case. A summary-format observation has one label: its `conditions.account`, the only actor
+ * field it carries. Superseding compares the actors themselves ({@link actorKey}), not these
+ * labels, which can coincide for two different actors.
  *
  * `undefined` when they are unknown: no actor at all, or one whose account or role reads as
  * nothing once normalised. Such an observation never supersedes and is never superseded.
@@ -100,24 +162,26 @@ const normalisedLabel = (label: string): string =>
 export const actorRoles = (
   observation: Observation,
 ): readonly string[] | undefined => {
-  const labels = new Set<string>();
-  if (observation._tag === "summary") {
-    const account = normalisedLabel(observation.conditions.account);
-    if (account === "") return undefined;
-    labels.add(account);
-  } else {
-    for (const testCase of observation.cases)
-      for (const actor of testCase.actors) {
-        const account =
-          actor.account === null ? "anonymous" : normalisedLabel(actor.account);
-        const role = actor.role === null ? null : normalisedLabel(actor.role);
-        if (account === "" || role === "") return undefined;
-        labels.add(
-          role === null || role === account ? account : `${account}/${role}`,
-        );
-      }
-  }
-  return labels.size === 0 ? undefined : [...labels].sort();
+  const roles = actorRoleSet(observation);
+  if (roles === undefined) return undefined;
+  const labels = new Set(
+    roles.map(({ account, role }) => {
+      const name = account ?? "anonymous";
+      return role === null ? name : `${name}/${role}`;
+    }),
+  );
+  return [...labels].sort();
+};
+
+/**
+ * The actors as superseding compares them: the normalised (account, role) pairs, in one
+ * unambiguous encoding. `undefined` when they are unknown.
+ */
+export const actorKey = (observation: Observation): string | undefined => {
+  const roles = actorRoleSet(observation);
+  return roles === undefined
+    ? undefined
+    : JSON.stringify(roles.map(({ account, role }) => [account, role]));
 };
 
 /** Actor roles on a one-liner: `as bob`, `anonymous`, `as admin+bob`, `actors unknown`. */
@@ -164,10 +228,10 @@ export const supersededBy = (
   const byClaim = new Map<string, Observation[]>();
   for (const observation of observations) {
     if ((observation.assets ?? []).length === 0) continue;
-    const actors = actorRoles(observation);
+    const actors = actorKey(observation);
     if (actors === undefined) continue;
-    // The NUL cannot occur in a normalised claim's text, so the two parts cannot run together.
-    const key = `${normalisedClaim(observation.testedClaim)}\u0000${actors.join("\u0000")}`;
+    // A JSON pair: neither part's text can run into the other's.
+    const key = JSON.stringify([normalisedClaim(observation.testedClaim), actors]);
     const group = byClaim.get(key) ?? [];
     group.push(observation);
     byClaim.set(key, group);
@@ -286,7 +350,10 @@ export const briefedObservations = (input: {
   readonly observations: readonly Observation[];
   readonly intents: readonly GoalBriefingIntent[];
   readonly openQuestions: readonly OpenQuestion[];
-  /** Observations recorded since the goal's previous round ended. */
+  /**
+   * Observations recorded since the goal's previous round's planner was briefed (G2 fix 2):
+   * the "what changed" block's own read.
+   */
   readonly sinceLastRound: ReadonlySet<string>;
 }): readonly BriefedObservation[] => {
   const superseded = supersededBy(input.observations);
@@ -300,20 +367,18 @@ export const briefedObservations = (input: {
     if (LIVE_INTENT.has(intent.status))
       for (const anchor of intent.anchoredTo) openWork.add(anchor);
   /*
-   * An open question pins its raiser's and addressers' bodies only while they are not
-   * superseded (operator, 2026-11-21). Real workers record an untested dimension on nearly
-   * every observation, so pinning every raiser condensed nothing; the question itself stays
-   * listed in full, and a superseded raiser is one `read_observation` away.
-   */
-  /*
-   * A settled intent's older, non-positive raiser is pinned only while a live intent
-   * addresses its question (operator, 2026-11-21, "variant c"): otherwise an untested
-   * dimension on nearly every real observation kept every settled raiser in full. The
-   * question itself stays listed; its raiser is one `read_observation` away.
+   * The question pin (see the module header): an open question pins its unsuperseded raiser
+   * and addressers — unless the raiser is one the settled rule condenses and no live intent
+   * declares the question's address (operator, 2026-11-21, "variant c"). Then the addressers
+   * are not pinned by it either. Real workers record an untested dimension on nearly every
+   * observation, so pinning every raiser kept every settled raiser in full; the question
+   * stays listed, and its raiser is one `read_observation` away.
    */
   const intentOf = new Map(
     input.observations.map((o) => [o.observationId, o.provenance.intentId]),
   );
+  // Live intents only: a finished intent that took the question on and left it open does
+  // not keep its raiser in full.
   const liveAddressed = new Set(
     input.intents
       .filter((intent) => LIVE_INTENT.has(intent.status))

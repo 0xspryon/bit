@@ -275,6 +275,46 @@ describe("superseding under actors (G2 fix 1)", () => {
     expect(supersededBy([shopper, admin]).size).toBe(0);
   });
 
+  test("actors compare as (account, role) pairs, not labels: an account named alice/shopper is not alice as shopper, and an account named anonymous is not an anonymous caller (G2 fix 2, review 2 nit)", () => {
+    const slashed = observation("Coupon reuse is refused", "negative", [COUPON], {
+      actors: [actor("alice/shopper")],
+    });
+    const roled = observation("Coupon reuse is refused", "negative", [COUPON], {
+      actors: [actor("alice", "shopper")],
+    });
+    const named = observation("Coupon reuse is refused", "negative", [COUPON], {
+      actors: [actor("anonymous")],
+    });
+    const unauthenticated = observation(
+      "Coupon reuse is refused",
+      "negative",
+      [COUPON],
+      { actors: [actor(null)] },
+    );
+    // The labels coincide, which is why they are not what is compared.
+    expect(actorRoles(slashed)).toEqual(actorRoles(roled));
+    expect(actorRoles(named)).toEqual(actorRoles(unauthenticated));
+    expect([...supersededBy([slashed, roled, named, unauthenticated])]).toEqual(
+      [],
+    );
+    // The same pair still supersedes, and a role that only says "anonymous" of an
+    // unauthenticated caller adds nothing.
+    const again = observation("Coupon reuse is refused", "negative", [COUPON], {
+      actors: [actor("Alice", "Shopper")],
+    });
+    const anonymousRole = observation(
+      "Coupon reuse is refused",
+      "negative",
+      [COUPON],
+      { actors: [actor(null, "anonymous")] },
+    );
+    const superseded = supersededBy([roled, again, unauthenticated, anonymousRole]);
+    expect(superseded.get(roled.observationId)).toBe(again.observationId);
+    expect(superseded.get(unauthenticated.observationId)).toBe(
+      anonymousRole.observationId,
+    );
+  });
+
   test("unknown actors neither supersede nor are superseded", () => {
     const known = observation(IDOR, "inconclusive", [ORDER]);
     const unknown = observation(IDOR, "negative", [ORDER], { actors: [] });
@@ -544,6 +584,79 @@ describe("a settled intent's older observations condense (G2 fix 1, the operator
       intents: [intent("done", "completed_negative")],
     });
     expect(fresh.get(raiser.observationId)?.length).toBeGreaterThan(0);
+  });
+
+  test("a finished intent that once addressed the question does not keep its raiser in full: the question came back open (variant c, G2 fix 2, V06)", () => {
+    const raiser = observation("Claim one", "negative", [CART], {
+      intentId: "done",
+    });
+    const asked = question(raiser);
+    const reasons = reasonsOf({
+      observations: [raiser],
+      intents: [
+        intent("done", "completed_negative"),
+        ...(
+          [
+            "completed_inconclusive",
+            "completed_negative",
+            "completed_positive",
+            "closed_by_planner",
+            "rejected",
+          ] as const
+        ).map((status) => ({
+          ...intent(`tried-${status}`, status),
+          addressesDimension: asked.address,
+        })),
+      ],
+      openQuestions: [asked],
+      sinceLastRound: new Set(),
+    });
+    expect(reasons.get(raiser.observationId)).toEqual([]);
+  });
+
+  test("when a settled raiser condenses, the question's settled, older, non-positive addressers condense with it; a live intent addressing it pins them all again (variant c, G2 fix 2, V07)", () => {
+    const raiser = observation("Claim one", "negative", [CART], {
+      intentId: "done",
+    });
+    const addresser = observation("Claim two", "inconclusive", [COUPON], {
+      intentId: "tried",
+    });
+    const asked: OpenQuestion = {
+      ...question(raiser),
+      status: "addressedInconclusive",
+      addressedBy: [
+        {
+          observationId: addresser.observationId,
+          sequence: addresser.sequence,
+          outcome: addresser.outcome,
+          includedInBriefing: true,
+        },
+      ],
+    } as OpenQuestion;
+    const base = {
+      observations: [raiser, addresser],
+      openQuestions: [asked],
+      sinceLastRound: new Set<string>(),
+    };
+    const idle = reasonsOf({
+      ...base,
+      intents: [
+        intent("done", "completed_negative"),
+        intent("tried", "completed_inconclusive"),
+      ],
+    });
+    expect(idle.get(raiser.observationId)).toEqual([]);
+    expect(idle.get(addresser.observationId)).toEqual([]);
+    const addressed = reasonsOf({
+      ...base,
+      intents: [
+        intent("done", "completed_negative"),
+        intent("tried", "completed_inconclusive"),
+        { ...intent("next", "open"), addressesDimension: asked.address },
+      ],
+    });
+    expect(addressed.get(raiser.observationId)).toEqual(["open_work"]);
+    expect(addressed.get(addresser.observationId)).toEqual(["open_work"]);
   });
 
   test("a settled intent's anchors are not open work (R07)", () => {

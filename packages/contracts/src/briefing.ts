@@ -234,21 +234,23 @@ export type RunningAttemptBrief = typeof RunningAttemptBrief.Type;
  * Why an observation's full record is printed in a goal briefing's Records section (goal
  * port G2, the operator's decisions of 2026-11-21). Any one is enough:
  *
- * - `since_last_round` — recorded since the goal's previous round ended: what changed.
+ * - `since_last_round` — recorded since the goal's previous round began (since its planner
+ *   was briefed, G2 fix 2): what changed, including what was recorded while it ran.
  * - `latest` — no later observation supersedes it: the latest on its assets for its claim
  *   under its actors (see {@link BriefedObservation.supersededBy}).
- * - `open_work` — an open intent anchors to it, or it raised or addressed an open question
- *   and is not superseded.
+ * - `open_work` — an open intent anchors to it, or it is the unsuperseded raiser or addresser
+ *   of a question that is not addressed with evidence — unless that question's raiser is
+ *   condensed by the settled rule below and no live intent declares its address (the
+ *   operator's "variant c"): then the question pins neither its raiser nor its addressers.
+ *   A finished intent that once declared the address does not count.
  * - `unlinked` — it links no asset, so the coverage index cannot name it under one.
  *
  * **A settled intent's older observations are condensed** (G2 fix 1, operator 2026-11-21):
  * when the observation's intent is finished — completed with any outcome, closed by a
- * planner, or rejected ({@link BriefedObservation.intentSettled}) — and it was recorded
- * before the goal's previous round ended (it is not `since_last_round`), neither `latest`
- * nor `unlinked` applies to it, **unless it is positive**: a positive observation keeps
- * the reasons it has. `since_last_round` and `open_work` still pin it — an observation a
- * live intent anchors to, or the unsuperseded raiser or addresser of an open question,
- * stays in full whatever its intent.
+ * planner, or rejected ({@link BriefedObservation.intentSettled}) — and it is not
+ * `since_last_round`, neither `latest` nor `unlinked` applies to it, **unless it is
+ * positive**: a positive observation keeps the reasons it has. `since_last_round` and
+ * `open_work` still pin it.
  *
  * None of them: the observation is **condensed** to its line in the coverage index, and
  * `read_observation` returns it in full.
@@ -273,13 +275,14 @@ export const BriefedObservation = Schema.Struct({
   /** Its tested claim on one line, cut with an ellipsis past a sentence's length. */
   claim: Schema.String,
   /**
-   * The actor roles it was recorded under, the set superseding compares (G2 fix 1): each
-   * actor's label — its account, or `anonymous` when unauthenticated, with `/role` when a
-   * role is recorded and differs from the account — Unicode-normalised (NFKC), case folded,
-   * whitespace collapsed, deduplicated and sorted, over every case. A summary-format
-   * observation has one label, its `conditions.account`. Empty when the record names no
-   * actor or an actor without a label: then its actors are unknown, and it neither
-   * supersedes nor is superseded.
+   * The actor roles it was recorded under (G2 fix 1): each actor's label — its account, or
+   * `anonymous` when unauthenticated, with `/role` when a role is recorded and differs from
+   * the account — Unicode-normalised (NFKC), case folded, whitespace collapsed,
+   * deduplicated and sorted, over every case. A summary-format observation has one label,
+   * its `conditions.account`. Empty when the record names no actor or an actor without a
+   * label: then its actors are unknown, and it neither supersedes nor is superseded.
+   * Superseding compares the same actors as (account, role) pairs, not these labels: an
+   * account named `alice/shopper` and `alice` as `shopper` print alike and differ (G2 fix 2).
    */
   actors: Schema.Array(Schema.String),
   /**
@@ -294,8 +297,8 @@ export const BriefedObservation = Schema.Struct({
   supersededBy: Schema.NullOr(Schema.String),
   /**
    * Whether its intent is finished — completed with any outcome, closed by a planner, or
-   * rejected — which condenses it once it is older than the previous round, unless it is
-   * positive (see {@link BriefingRecordReason}).
+   * rejected — which condenses it once it was recorded before the previous round began,
+   * unless it is positive (see {@link BriefingRecordReason}).
    */
   intentSettled: Schema.Boolean,
   /** Why its full record is in Records; empty when it is condensed to its line. */
