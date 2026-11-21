@@ -2663,13 +2663,15 @@ const make = Effect.fnUntraced(function* (options?: {
             start.handBackTo,
           );
         // The operator stopped this start (goal port D1, W1 review L1): the intent goes back
-        // to open paused, so Plan automatically does not start it again at once.
+        // to open paused, so Plan automatically does not start it again at once — also when
+        // the server's shutdown overtakes the release (G1 review L2, R04): `by` already tells
+        // an operator's stop from a shutdown's, so closing changes nothing here.
         const stopped = startStops.get(attemptId);
         return store.undoClaim(
           claim.intentId,
           attemptId,
           start.mode._tag === "new_run",
-          !closing && stopped?.by === "operator"
+          stopped?.by === "operator"
             ? { stopReason: stopped.reason }
             : undefined,
         );

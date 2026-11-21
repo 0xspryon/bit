@@ -4153,7 +4153,7 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
     }
   });
 
-  test("a start stopped in its opening prompt whose session end the server's shutdown overtakes does not pause its intent: the shutdown ended it (goal port G1, D1 review R04)", async () => {
+  test("a start the operator stopped in its opening prompt pauses its intent even when the server's shutdown overtakes its session end: the stop was the operator's (goal port G2, G1 review L2, R04)", async () => {
     const first = newWorld();
     const intentId = await seed(first, 0);
     // The opening prompt parks: the Stop lands while the start is supervised, not answered.
@@ -4189,12 +4189,15 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
       const events = await onStore(second, (store) =>
         store.intentEvents(intentId),
       );
-      expect(events.map((event) => event.kind)).not.toContain(
+      expect(events.map((event) => event.kind)).toContain(
         "intent.chain.paused",
       );
       expect((await intentOf(second, intentId))?.status).toBe("open");
+      // Open, but paused for the operator: the restarted loop does not start it again.
+      expect(
+        await onStore(second, (store) => store.dispatchableIntents("goal-1")),
+      ).toEqual([]);
       const [row] = await attemptsOf(second, intentId);
-      // The operator's stop was recorded before the server closed; only the pause was not.
       expect(row?.start_refusal).toBe(
         "stopped by the operator while it started",
       );
