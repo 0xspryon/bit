@@ -10,6 +10,9 @@
  * The one deliberate difference is the worker's: the brief adds the data rule after the
  * scope. Its golden file holds today's task with that one paragraph added, and
  * `worker-today.*.txt` holds today's task unchanged, so the test can say exactly what moved.
+ * The planner stages' golden files say, where they told the stage to read "the briefing and
+ * the drafts below", to read its task with `bit_read_task` (goal port slice F fix 1): the
+ * record reaches a stage through that tool now, not its first message.
  */
 import { describe, expect, test } from "bun:test";
 

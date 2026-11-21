@@ -157,15 +157,6 @@ const GoalSettingsFields = Schema.Struct({
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
 
-/** Whether a definition id names a challenger: the built-in, or a custom `challenger-…`. */
-export const isChallengerDefinition = (id: string): boolean =>
-  id === CHALLENGER_DEFINITION_ID ||
-  id.startsWith(`${CHALLENGER_DEFINITION_ID}-`);
-
-/** Whether a definition id names a worker: the built-in, or a custom `worker-…`. */
-export const isWorkerDefinition = (id: string): boolean =>
-  id === WORKER_DEFINITION_ID || id.startsWith(`${WORKER_DEFINITION_ID}-`);
-
 /**
  * One thing wrong with a settings record: where, and why, in the form's words.
  *
@@ -463,20 +454,13 @@ export const goalSettingsCheck = (
   const chain = settings.plannerChain;
   const last = chain.at(-1);
   /**
-   * An agent's role, from the target's loaded set when the check has it (goal port slice
-   * F: a name says nothing about a role), else from the built-in names a record made
-   * before files used — a shape check with no catalogue.
+   * An agent's role, from the target's loaded set (goal port slice F: a name says nothing
+   * about a role). With no catalogue — the form before the server's lists have loaded —
+   * no role is judged at all, and the server's check, which always has one, decides
+   * (slice F fix 1: a custom name was briefly flagged until then).
    */
   const roleOf = (id: string): AgentDefinitionView["role"] | undefined =>
-    catalogue === undefined
-      ? id === MAIN_AGENT_DEFINITION_ID
-        ? "main"
-        : isChallengerDefinition(id)
-          ? "challenger"
-          : isWorkerDefinition(id)
-            ? "worker"
-            : undefined
-      : catalogue.definitions.find((definition) => definition.id === id)?.role;
+    catalogue?.definitions.find((definition) => definition.id === id)?.role;
   const isMain = (id: string) =>
     roleOf(id) === "main" ||
     (catalogue !== undefined &&
@@ -484,7 +468,7 @@ export const goalSettingsCheck = (
       id === MAIN_AGENT_DEFINITION_ID);
   if (last === undefined) {
     add("plannerChain", "The planner chain needs its main agent.");
-  } else if (!isMain(last.definitionId)) {
+  } else if (catalogue !== undefined && !isMain(last.definitionId)) {
     add(
       "plannerChain",
       roleOf(last.definitionId) === undefined && catalogue !== undefined
@@ -517,12 +501,12 @@ export const goalSettingsCheck = (
     const at = `plannerChain.${String(index)}`;
     if (isMain(agent.definitionId)) return;
     const role = roleOf(agent.definitionId);
-    if (role === undefined) {
+    if (catalogue === undefined) {
+      // No roles are judged without the loaded set (`roleOf`).
+    } else if (role === undefined) {
       add(
         `${at}.definitionId`,
-        catalogue === undefined
-          ? `${name} names no challenger.`
-          : `${name} names ${quoted(agent.definitionId)}, which is not in this target's loaded agent definitions.`,
+        `${name} names ${quoted(agent.definitionId)}, which is not in this target's loaded agent definitions.`,
       );
     } else if (role !== "challenger") {
       add(
@@ -574,12 +558,12 @@ export const goalSettingsCheck = (
     }
   }
   const workerRole = roleOf(settings.defaultWorker.definitionId);
-  if (workerRole === undefined) {
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (workerRole === undefined) {
     add(
       "defaultWorker.definitionId",
-      catalogue === undefined
-        ? "The default worker names no worker."
-        : `The default worker names ${quoted(settings.defaultWorker.definitionId)}, which is not in this target's loaded agent definitions.`,
+      `The default worker names ${quoted(settings.defaultWorker.definitionId)}, which is not in this target's loaded agent definitions.`,
     );
   } else if (workerRole !== "worker") {
     add(

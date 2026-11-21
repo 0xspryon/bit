@@ -1,7 +1,7 @@
 /**
  * The planner chain's own rows (goal-loop slice 4a): a round's stages, the drafts its
  * challengers save and the suggestions they append. Merged into the target's
- * `ObservationStore` the way `promptStore.ts` is.
+ * `ObservationStore` as the other `*Store.ts` modules are.
  *
  * ## A round's chain is fixed when it opens
  *

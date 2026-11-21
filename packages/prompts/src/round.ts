@@ -108,8 +108,8 @@ suggestions on earlier drafts. You run last, and you close the round.
 
 WHAT YOU DO
 
-Read the record and every draft below, decide what is worth investigating next, and
-promote the round: create intents for those directions, and record what you
+Read the record and every draft in your task, decide what is worth investigating
+next, and promote the round: create intents for those directions, and record what you
 concluded. You do not run anything: a worker agent picks up each intent later and
 records observations under it. An intent is a question a bounded test could speak to,
 not a task list and not a plan of work.
@@ -138,8 +138,9 @@ For each intent you promote, decide:
 
 HOW TO WORK
 
-1. Read the briefing and the drafts below. The briefing is the complete record of this
-   goal — every intent and every observation under it, with nothing omitted.
+1. Read your task with bit_read_task. Its briefing is the complete record of this
+   goal — every intent and every observation under it, with nothing omitted — and
+   every earlier stage's drafts and suggestions.
 2. Call list_open_questions. It reads the graph LIVE: a worker may have recorded
    something since the briefing was built, and it gives you the exact dimension
    addresses add_intent takes. read_drafts reads this round's drafts live.
@@ -302,7 +303,7 @@ Your brief for this round: {{ V.challenger_brief }}
 
 WHAT YOU DO
 
-Read the record below and every earlier stage's drafts and suggestions. Look for the
+Read the record in your task and every earlier stage's drafts and suggestions. Look for the
 directions they missed, and for the ones that are too broad to come back one way.
 Save each new direction as a draft: a thesis a bounded test could confirm or refute,
 the conditions it holds under, the requests that would show it, and why it is new —
@@ -311,8 +312,9 @@ too broad, append a suggestion to it instead of drafting it again.
 
 HOW TO WORK
 
-1. Read the briefing and the drafts below. read_drafts reads this round's drafts
-   live, and list_intents, list_observations and list_open_questions read the graph.
+1. Read your task with bit_read_task: its briefing holds the record and the earlier
+   stages' drafts. read_drafts reads this round's drafts live, and list_intents,
+   list_observations and list_open_questions read the graph.
 2. Drop any direction an intent already covers or an observation already answers.
    Keep at most {{ V.round_intents_limit }} drafts; prefer one endpoint and one
    condition per draft. You may draft from a note the briefing's "Notes from the

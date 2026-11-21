@@ -394,6 +394,26 @@ describe("the one validator", () => {
     goalSettingsProblems(settings as GoalSettingsType, catalogue);
   const pathsOf = (settings: unknown, catalogue?: SettingsCatalogue) =>
     problemsOf(settings, catalogue).map((problem) => problem.path);
+  /**
+   * The loaded set roles are judged against — the built-ins and a custom challenger whose
+   * name has no role in it — on one harness the null pills resolve to.
+   */
+  const roles: SettingsCatalogue = {
+    definitions: [
+      ...BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      ...BUILT_IN_GOAL_AGENT_DEFINITIONS.filter(
+        (definition) => definition.role === "challenger",
+      ).map((definition) => ({ ...definition, id: "boundary" })),
+    ],
+    instances: [
+      {
+        instanceId: "opencode",
+        isDefault: true,
+        defaultModel: "openai/gpt-5.6-sol",
+        models: [{ id: "openai/gpt-5.6-sol" }],
+      },
+    ],
+  };
 
   test("the built-in record is valid, and a chain without its main agent last is not", () => {
     expect(problemsOf(builtInGoalSettings())).toEqual([]);
@@ -409,7 +429,9 @@ describe("the one validator", () => {
         },
       ],
     };
-    expect(pathsOf(reversed)).toContain("plannerChain");
+    expect(pathsOf(reversed, roles)).toContain("plannerChain");
+    // With no loaded set (the form before its lists load), no role is judged (fix 1).
+    expect(pathsOf(reversed)).not.toContain("plannerChain");
     expect(pathsOf({ ...base, plannerChain: [] })).toEqual(["plannerChain"]);
     expect(pathsOf({ ...base, intentsPerRound: 0 })).toEqual([
       "intentsPerRound",
@@ -447,17 +469,24 @@ describe("the one validator", () => {
     expect(problemsOf(chain(""))[0]?.message).toBe(
       "Challenger 1 needs a one-line brief.",
     );
-    expect(pathsOf(chain("x", "challenger-boundary"))).toEqual([]);
-    expect(pathsOf(chain("x", "worker"))).toEqual([
+    // A role is the loaded set's to say, never the name's (goal port slice F, fix 1).
+    expect(pathsOf(chain("x", "boundary"), roles)).toEqual([]);
+    expect(pathsOf(chain("x", "worker"), roles)).toEqual([
       "plannerChain.0.definitionId",
     ]);
     const base = builtInGoalSettings();
     expect(
-      pathsOf({
-        ...base,
-        defaultWorker: { ...base.defaultWorker, definitionId: "challenger" },
-      }),
+      pathsOf(
+        {
+          ...base,
+          defaultWorker: { ...base.defaultWorker, definitionId: "challenger" },
+        },
+        roles,
+      ),
     ).toEqual(["defaultWorker.definitionId"]);
+    // With no loaded set, a custom name such as `skeptic` is not flagged meanwhile.
+    expect(pathsOf(chain("x", "skeptic"))).toEqual([]);
+    expect(pathsOf(chain("x", "worker"))).toEqual([]);
   });
 
   test("against the catalogue: unknown definitions, harnesses, models and thinking levels are each named", () => {
