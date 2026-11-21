@@ -44,6 +44,8 @@ CREATE INDEX intents_addresses_dimension_idx ON intents(addresses_dimension)
 CREATE INDEX intents_goal_idx ON intents(goal_id)
 ## index intents_goal_status_idx (on intents)
 CREATE INDEX intents_goal_status_idx ON intents(goal_id, status)
+## index observation_assets_asset_idx (on observation_assets)
+CREATE INDEX observation_assets_asset_idx ON observation_assets(asset_id)
 ## index observation_dimension_links_dimension_idx (on observation_dimension_links)
 CREATE INDEX observation_dimension_links_dimension_idx ON observation_dimension_links(dimension_id)
 ## index observations_intent_idx (on observations)
@@ -122,6 +124,8 @@ CREATE TABLE import_sessions ( import_id TEXT PRIMARY KEY, target_id TEXT NOT NU
 CREATE TABLE intent_anchors ( intent_id TEXT NOT NULL REFERENCES intents(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (intent_id, observation_id), CHECK (position >= 0) )
 ## table intents (on intents)
 CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER)
+## table observation_assets (on observation_assets)
+CREATE TABLE observation_assets ( observation_id TEXT NOT NULL REFERENCES observations(id), asset_id TEXT NOT NULL REFERENCES assets(id), relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')), created_at INTEGER NOT NULL, PRIMARY KEY (observation_id, asset_id, relation) )
 ## table observation_dimension_links (on observation_dimension_links)
 CREATE TABLE observation_dimension_links ( observation_id TEXT NOT NULL REFERENCES observations(id), dimension_id TEXT NOT NULL REFERENCES observation_dimensions(id), address TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (observation_id, dimension_id) )
 ## table observation_dimensions (on observation_dimensions)
@@ -410,6 +414,11 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   suggested_workers TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   workers TEXT notnull=0 default=- pk=0
+## columns observation_assets
+  asset_id TEXT notnull=1 default=- pk=2
+  created_at INTEGER notnull=1 default=- pk=0
+  observation_id TEXT notnull=1 default=- pk=1
+  relation TEXT notnull=1 default=- pk=3
 ## columns observation_dimension_links
   address TEXT notnull=1 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
@@ -698,6 +707,11 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_intents_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk addresses_dimension -> observation_dimensions.id update=NO ACTION delete=NO ACTION match=NONE
+## structure observation_assets
+  index observation_assets_asset_idx unique=0 origin=c partial=0 cols=asset_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_observation_assets_1 unique=1 origin=pk partial=0 cols=observation_id/asc/BINARY/key|asset_id/asc/BINARY/key|relation/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk asset_id -> assets.id update=NO ACTION delete=NO ACTION match=NONE
+  fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure observation_dimension_links
   index observation_dimension_links_dimension_idx unique=0 origin=c partial=0 cols=dimension_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_observation_dimension_links_1 unique=1 origin=pk partial=0 cols=observation_id/asc/BINARY/key|dimension_id/asc/BINARY/key|rowid/asc/BINARY/incl

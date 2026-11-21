@@ -349,6 +349,7 @@ describe("a fresh database", () => {
       "import_sessions",
       "intent_anchors",
       "intents",
+      "observation_assets",
       "observation_dimension_links",
       "observation_dimensions",
       "observations",
@@ -635,6 +636,77 @@ describe("0018: per-attempt folders and a per-target cap (goal port W1)", () => 
     expect(read.attempts).toEqual([{ id: "a-old", folder: null }]);
     expect(read.settings).toEqual([]);
     expect(read.zero).toBe("Failure");
+  });
+});
+
+describe("0019: observation → asset edges (goal port G1)", () => {
+  /** The chain as it stood before `0019`: a database from goal port D1. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0019"),
+    ),
+  );
+
+  test("an earlier observation keeps no links (no backfill from its text); a link is one per observation, asset and relation, tested or used, to rows that exist", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        // Its setup names an endpoint as text, as every observation before G1 did.
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+            outcome, interpretation, limitations, untested_dimensions, recorded_at,
+            setup, cases)
+          VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+            'negative', 'i', '[]', '[]', 35, 'POST http://shop.test/cart/coupon', '[]')`;
+        yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+            method, path, first_seen_at)
+          VALUES ('as-1', 't', 'endpoint', 'POST http://shop.test:80/cart/coupon',
+            'shop.test', 80, 'http:', 'POST', '/cart/coupon', 20)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const links = yield* sql`SELECT * FROM observation_assets`;
+        const link = (observation: string, asset: string, relation: string) =>
+          Effect.result(
+            sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+                created_at)
+              VALUES (${observation}, ${asset}, ${relation}, 50)`,
+          );
+        const tested = yield* link("o-1", "as-1", "tested");
+        const used = yield* link("o-1", "as-1", "used");
+        const again = yield* link("o-1", "as-1", "tested");
+        const role = yield* link("o-1", "as-1", "admin");
+        const ghost = yield* link("o-1", "as-none", "tested");
+        const byAsset = yield* sql<{ detail: string }>`EXPLAIN QUERY PLAN
+          SELECT observation_id FROM observation_assets WHERE asset_id = 'as-1'`;
+        return {
+          links,
+          tested: tested._tag,
+          used: used._tag,
+          again: again._tag,
+          role: role._tag,
+          ghost: ghost._tag,
+          byAsset: byAsset.map((row) => row.detail).join(" "),
+        };
+      }),
+    );
+    expect(read.links).toEqual([]);
+    expect([read.tested, read.used]).toEqual(["Success", "Success"]);
+    expect(read.again).toBe("Failure");
+    expect(read.role).toBe("Failure");
+    // Foreign keys are on (`sqliteLayer`): a link to an asset that does not exist is refused.
+    expect(read.ghost).toBe("Failure");
+    expect(read.byAsset).toContain("observation_assets_asset_idx");
   });
 });
 
@@ -1098,6 +1170,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [16, "agent_files"],
       [17, "auto_loop"],
       [18, "attempt_folders"],
+      [19, "observation_assets"],
     ]);
     expect(read.goals).toEqual([
       {

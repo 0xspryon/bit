@@ -1953,6 +1953,42 @@ const attemptFolders = statements(
 );
 
 /**
+ * `0019`: **which assets an observation tested, and which it needed** (goal port G1,
+ * operator decision 2026-11-21).
+ *
+ * Before this an observation pointed to its intent and attempt only: the endpoint it tested
+ * lived as free text in `setup` and `cases`, and `asset_discoveries` says who *found* an
+ * asset, not who *tested* it. `observation_assets` is the edge between the two graphs:
+ *
+ * - `relation` — `tested`: the request the observation's tested claim is about; `used`: a
+ *   supporting call the test needed (a login, a token, a setup step). Not `role`, which
+ *   `assets`' commentary uses for who called an endpoint and deliberately keeps out of
+ *   identity: the same endpoint tested as two actors is one asset with one `tested` link.
+ * - The key is `(observation_id, asset_id, relation)`: one observation may test an endpoint
+ *   and use it too (two rows), and a duplicate in one call collapses onto one. Links are per
+ *   observation, not per case — a case's actions already name their endpoints as text.
+ * - Both sides are real foreign keys. The **same-target** rule (an observation links only
+ *   its own target's assets) needs a two-table join, so, like `intent_anchors`' same-goal
+ *   rule, it is checked in the write transaction with an instructive refusal.
+ * - Written only with the observation, in its transaction (`record_observation`'s `assets`),
+ *   so a link is as immutable as the observation it belongs to. There is **no backfill**:
+ *   an observation recorded before this has no links, and its text is not mined for any.
+ * - `observation_assets_asset_idx` is the asset side's axis: "which observations tested this
+ *   endpoint" (`list_assets`, the Assets view, the planner's untested-endpoints block). The
+ *   observation side is served by the primary key.
+ */
+const observationAssets = statements(
+  `CREATE TABLE observation_assets (
+     observation_id TEXT NOT NULL REFERENCES observations(id),
+     asset_id TEXT NOT NULL REFERENCES assets(id),
+     relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')),
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (observation_id, asset_id, relation)
+   )`,
+  `CREATE INDEX observation_assets_asset_idx ON observation_assets(asset_id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1989,6 +2025,7 @@ export const MIGRATIONS: Record<
   "0016_agent_files": agentFiles,
   "0017_auto_loop": autoLoop,
   "0018_attempt_folders": attemptFolders,
+  "0019_observation_assets": observationAssets,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
