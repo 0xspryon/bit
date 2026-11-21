@@ -1794,7 +1794,7 @@ describe("when a conversation may not be had", () => {
     expect(stateOf(GOAL)).toBe("running");
     // Every goal-agent session is marked as running with full permissions (slice 6b).
     expect(
-      outcome.listed.sessions.map((session) => session.fullPermissions),
+      outcome.listed.sessions.map((session) => session.fullAccess),
     ).toEqual([true, true]);
     // An ended session is not revived by a message.
     expect(outcome.again._tag).toBe("Failure");

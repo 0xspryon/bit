@@ -666,7 +666,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
     expect(chip?.textContent).toContain("openai/gpt-5.6-sol");
     // The name holds the pill's visible words (WCAG 2.5.3: label in name).
     expect(chip?.getAttribute("aria-label")).toBe(
-      "This session's harness, model and thinking: OpenCode › openai/gpt-5.6-sol › Default",
+      "This session's harness, model and thinking: OpenCode › openai/gpt-5.6-sol › Default (full access)",
     );
     // D3's caption beside it.
     expect(text()).toContain("OpenCode for this session · any of its models");

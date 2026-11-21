@@ -208,6 +208,7 @@
         {instances}
         disabled={!editable}
         warning={sameModelAs.length > 0}
+        role="challenger"
         label="{name} harness, model and thinking"
         subject={name}
         onchange={(next) => onchange({ ...agent, pill: next })}

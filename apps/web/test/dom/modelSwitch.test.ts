@@ -211,7 +211,7 @@ describe("U3: switching a started session's model", () => {
     // Staged, not sent: the chip behind still says the session's model.
     expect(fake.countOf("switchImporterModel")).toBe(0);
     // The pill: instance › model › thinking, the session's own, each by its name.
-    expect(said(sessionChip())).toBe(`OpenCode › ${SOL} › Default`);
+    expect(said(sessionChip())).toBe(`OpenCode › ${SOL} › Default full access`);
 
     // The chip follows the switch's answer, not a later reading of the list.
     const releaseList = fake.hold("importerSessions");
@@ -228,7 +228,7 @@ describe("U3: switching a started session's model", () => {
     ]);
     expect(picker()).toBeNull();
     expect(app.importer.current?.model).toBe(FIVE);
-    expect(said(sessionChip())).toBe(`OpenCode › ${FIVE}`);
+    expect(said(sessionChip())).toBe(`OpenCode › ${FIVE} full access`);
     // Between turns: the next message runs on it.
     expect(page()).toContain(`Now on ${FIVE}. Your next message runs on it.`);
     releaseList();

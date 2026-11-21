@@ -47,7 +47,7 @@ import {
 
 import type { PromptRole } from "@bit/contracts";
 
-import { runsWithFullPermissions } from "../harness/rolePermissions";
+import { runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
 
 /**
@@ -127,9 +127,10 @@ export interface AgentSessionSources {
    */
   readonly instanceRun?: ((instanceId: string) => boolean) | undefined;
   /**
-   * Which driver a harness instance this server configures is (`claude-code`, `opencode`),
-   * for the full-permissions mark (slice 6b). Absent, or `undefined` for an instance it does
-   * not configure: the role list's answer stands (`runsWithFullPermissions`).
+   * Which driver a harness instance this server configures is (`claude-code`, `pi`,
+   * `opencode`), for the full-access mark (slice 6b, goal port P8). Absent, or `undefined`
+   * for an instance it does not configure: Claude Code's row of the map stands
+   * (`runsWithFullAccess`).
    */
   readonly driverOf?: ((instanceId: string) => string | undefined) | undefined;
   readonly workers: {
@@ -216,8 +217,8 @@ export const unionAgentSessions = (
   const activity = sources.activity ?? (() => undefined);
   const waitingOn = sources.waiting ?? (() => undefined);
   const instanceRun = sources.instanceRun ?? (() => true);
-  const fullPermissions = (role: PromptRole, instanceId: string | null) =>
-    runsWithFullPermissions(
+  const fullAccess = (role: PromptRole, instanceId: string | null) =>
+    runsWithFullAccess(
       role,
       instanceId === null ? undefined : sources.driverOf?.(instanceId),
     );
@@ -243,7 +244,7 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(GOAL_AGENT_DEFINITION_ID),
       kind: "goal",
-      fullPermissions: fullPermissions("goal", goal.harnessInstanceId),
+      fullAccess: fullAccess("goal", goal.harnessInstanceId),
       key: `goal:${goalSessionId}`,
       goalSessionId,
       sessionId: goal.harnessSessionId,
@@ -330,7 +331,7 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(session.agentId ?? IMPORTER_DEFINITION_ID),
       kind: "importer",
-      fullPermissions: fullPermissions("importer", session.harnessInstanceId),
+      fullAccess: fullAccess("importer", session.harnessInstanceId),
       key: `importer:${session.latestImportId}`,
       sessionId: session.harnessSessionId,
       subject: "Scope import",
@@ -376,7 +377,7 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(WORKER_DEFINITION_ID),
       kind: "worker",
-      fullPermissions: fullPermissions("worker", attempt.harnessInstanceId),
+      fullAccess: fullAccess("worker", attempt.harnessInstanceId),
       key: `worker:${attempt.attemptId}`,
       sessionId: attempt.harnessSessionId,
       subject: attempt.question,
@@ -413,10 +414,7 @@ export const unionAgentSessions = (
       definition: definitionLabel(MAIN_AGENT_DEFINITION_ID),
       kind: "planner",
       // The lineage is the main agent's session; a challenger stage is not listed.
-      fullPermissions: fullPermissions(
-        "main",
-        round?.harnessInstanceId ?? null,
-      ),
+      fullAccess: fullAccess("main", round?.harnessInstanceId ?? null),
       key: `planner:${lineage.goalId}`,
       sessionId: lineage.harnessSessionId,
       subject: lineage.goalName,

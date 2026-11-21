@@ -106,38 +106,91 @@ export const ROLE_CALLER = {
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
- * What a role's session may do beyond its bit tools, on Claude Code — **the one place that
- * decides it** (goal-loop slice 6b, the operator's decision of 2026-11-07, confirmed
+ * What a role's session may do beyond its bit tools, **per harness driver — the one place
+ * that decides it** (goal-loop slice 6b, the operator's decision of 2026-11-07, confirmed
  * 2026-11-09: the goal loop runs on labs and CTFs only for now, and limits come later, once
- * the operator has watched what the agents do).
+ * the operator has watched what the agents do; goal port P8 for Pi).
  *
- * - `full` — every tool runs without asking (Claude Code's `bypassPermissions`). Workers
- *   (built-in and custom), the goal agent and the planner's main agent: they have to send
- *   requests to a target, write files and run long commands, and under `dontAsk` with the
- *   operator's settings they could only read.
+ * - `full` — every tool runs without asking. The UI marks it "full access" (one mark, one
+ *   word, on sessions and on pills).
  * - `preapproved` — only what the operator's own Claude Code settings allow, plus the role's
  *   bit tools (and `WebFetch` for the importer); anything else is refused without a prompt
- *   (`dontAsk`). Challengers and the importer keep this.
- *
- * What `full` does not loosen, measured on the CLI of SDK 0.3.310
- * (`apps/server/src/spike/bypassProbe.ts`): the operator's settings deny rules and their
- * `PreToolUse` hooks still refuse a call; the session still reaches only its own role's bit
- * tools, over a credential minted for that session and revoked when it ends.
- *
- * **OpenCode is not changed by this**: bit writes no `permission` config there, so every
- * role's OpenCode session already runs whatever the operator's `opencode.json` allows (by
- * default, everything).
+ *   (`dontAsk`).
  */
 export type RolePermissions = "full" | "preapproved";
 
-/** Each role's {@link RolePermissions}. Pinned by a test: change it on purpose. */
+/** The harness drivers the map names; the same spellings as an instance's `driver`. */
+export type PermissionDriver = "claude-code" | "pi" | "opencode";
+
+/**
+ * Each role's {@link RolePermissions} on each driver. Pinned by a test: change it on purpose.
+ *
+ * - **Claude Code** (every instance, each with its own `CLAUDE_CONFIG_DIR` and settings):
+ *   workers (built-in and custom), the goal agent and the planner's main agent run
+ *   `bypassPermissions` — they have to send requests to a target, write files and run long
+ *   commands, and under `dontAsk` with the operator's settings they could only read.
+ *   Challengers and the importer keep `dontAsk` with their pre-approved set. What `full`
+ *   does not loosen, measured on the CLI of SDK 0.3.310 (`apps/server/src/spike/
+ *   bypassProbe.ts`): the instance's settings deny rules and `PreToolUse` hooks still refuse
+ *   a call; the session still reaches only its own role's bit tools, over a credential
+ *   minted for that session and revoked when it ends.
+ * - **Pi** has no permission gate (D5): its bash, edit and write tools always run, for every
+ *   role. The map says so rather than pretending a challenger or the importer is limited
+ *   there; its bit tools are still only the role's (the extension's credential).
+ * - **OpenCode**: bit writes no `permission` config, so every role runs whatever the
+ *   operator's `opencode.json` allows (by default, everything).
+ */
 export const ROLE_PERMISSIONS = {
-  importer: "preapproved",
-  goal: "full",
-  main: "full",
-  worker: "full",
-  challenger: "preapproved",
-} as const satisfies Record<PromptRole, RolePermissions>;
+  "claude-code": {
+    importer: "preapproved",
+    goal: "full",
+    main: "full",
+    worker: "full",
+    challenger: "preapproved",
+  },
+  pi: {
+    importer: "full",
+    goal: "full",
+    main: "full",
+    worker: "full",
+    challenger: "full",
+  },
+  opencode: {
+    importer: "full",
+    goal: "full",
+    main: "full",
+    worker: "full",
+    challenger: "full",
+  },
+} as const satisfies Record<
+  PermissionDriver,
+  Record<PromptRole, RolePermissions>
+>;
+
+/**
+ * What a role's session is handed at `createSession`: its Claude Code entry, since Claude
+ * Code is the only driver with a permission mode for bit to set. Pi and OpenCode ignore it;
+ * what they run with is their own row of {@link ROLE_PERMISSIONS}.
+ */
+export const sessionPermissions = (role: PromptRole): RolePermissions =>
+  ROLE_PERMISSIONS["claude-code"][role];
+
+/**
+ * Whether a role's session runs with full access on a driver: what the "full access" mark
+ * says, on a session row and on a pill. A driver the map does not name (an instance this
+ * server no longer configures) reads as Claude Code's row — the one that limits anything.
+ */
+export const runsWithFullAccess = (
+  role: PromptRole,
+  driver: string | undefined,
+): boolean =>
+  (driver !== undefined && Object.hasOwn(ROLE_PERMISSIONS, driver)
+    ? ROLE_PERMISSIONS[driver as PermissionDriver]
+    : ROLE_PERMISSIONS["claude-code"])[role] === "full";
+
+/** What the "full access" mark says on hover, wherever it is drawn. */
+export const FULL_ACCESS_TITLE =
+  "Full access: this agent runs any tool without asking — shell commands, file edits and writes, requests to any host. On Claude Code your own deny rules and hooks still apply; Pi has no permission gate at all.";
 
 /** What the browser shows of a role. */
 export interface RoleSpec {

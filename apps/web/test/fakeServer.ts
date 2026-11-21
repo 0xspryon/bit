@@ -275,7 +275,7 @@ export const agentSessionView = (
   resumable: false,
   group: over.state === "live" ? "idle" : "day:2023-11-14",
   definition: "Goal agent",
-  fullPermissions: false,
+  fullAccess: false,
   ...over,
 });
 

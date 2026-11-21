@@ -150,7 +150,8 @@ export const INTENT_STATUS_FILTER: readonly IntentStatus[] = [
  * One worker as its pill reads, in the words every other pill on this server uses (goal port
  * P5): the instance's name, the model's label and the level's — a `null` harness is the first
  * configured instance (D4), and an instance this server no longer configures is named
- * "(not configured)" (D3). `instance › model › thinking`, with " (full access)" on Pi (D5).
+ * "(not configured)" (D3). `instance › model › thinking`, with " (full access)" where a worker
+ * runs with it there (D5, slice 6b: every Pi worker, and a Claude Code one under bypass).
  */
 export const pillWords = (
   pill: {
@@ -160,7 +161,9 @@ export const pillWords = (
   },
   harnesses: readonly HarnessInstanceView[],
 ): string =>
-  pillText(resolvePill(catalogueSpelling(pill, harnesses), harnesses));
+  pillText(
+    resolvePill(catalogueSpelling(pill, harnesses), harnesses, "worker"),
+  );
 
 /**
  * A pill whose model an attempt recorded as provenance — the bare model, without the
@@ -453,7 +456,7 @@ export const workersText = (
 ): string =>
   workers
     .map((worker) => {
-      const where = pillText(resolvePill(worker.pill, harnesses));
+      const where = pillText(resolvePill(worker.pill, harnesses, "worker"));
       return worker.from === "default"
         ? `${where} (the default worker)`
         : worker.from === "operator"

@@ -323,11 +323,10 @@ export const GoalSessionView = Schema.Struct({
   /** Critical actions of this session waiting on the operator. */
   pendingCritical: Schema.Int,
   /**
-   * Whether it runs with full permissions (goal-loop slice 6b): every goal-agent session on
-   * Claude Code or OpenCode, unless its harness is no longer configured and the role list
-   * says otherwise. See `AgentSessionView.fullPermissions`.
+   * Whether it runs with full access (goal-loop slice 6b, goal port P8): every goal-agent
+   * session, on any harness. See `AgentSessionView.fullAccess`.
    */
-  fullPermissions: Schema.Boolean,
+  fullAccess: Schema.Boolean,
 });
 export type GoalSessionView = typeof GoalSessionView.Type;
 

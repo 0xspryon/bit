@@ -6,7 +6,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { HarnessInstanceView, ModelPill } from "@bit/contracts";
+import type {
+  HarnessInstanceView,
+  ModelPill,
+  PromptRole,
+} from "@bit/contracts";
+import { FULL_ACCESS_TITLE } from "@bit/prompts";
 
 import ModelPillPicker from "../../src/lib/components/ModelPillPicker.svelte";
 import { click, mountInto, settle, type Mounted } from "./dom";
@@ -88,11 +93,16 @@ const INSTANCES: readonly HarnessInstanceView[] = [
   },
 ];
 
-const mount = (value: ModelPill, changes: ModelPill[] = []) => {
+const mount = (
+  value: ModelPill,
+  changes: ModelPill[] = [],
+  role: PromptRole = "challenger",
+) => {
   mounted.push(
     mountInto(ModelPillPicker, {
       value,
       instances: INSTANCES,
+      role,
       onchange: (next: ModelPill) => changes.push(next),
       label: "Goal agent harness, model and thinking",
     }),
@@ -116,6 +126,24 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       expect(chip.textContent).not.toContain("sonnet");
   });
 
+  test("one mark from one map: a Claude Code goal agent's or worker's pill is full access, a challenger's on the same instance is not (goal port P8)", () => {
+    const pill = { harness: "cc-zai", model: "opus", thinking: null };
+    for (const role of ["goal", "worker", "main"] as const) {
+      const chip = mount(pill, [], role);
+      expect(
+        said(
+          chip.closest(".pill-picker")?.querySelector(":scope > .full-access"),
+        ),
+      ).toBe("full access");
+      expect(chip.getAttribute("aria-label")).toContain("(full access)");
+    }
+    const challenger = mount(pill, [], "challenger");
+    expect(
+      challenger.closest(".pill-picker")?.querySelector(".full-access"),
+    ).toBeNull();
+    expect(challenger.getAttribute("aria-label")).not.toContain("full access");
+  });
+
   test("Pi's levels by their labels, and the full-access mark in its words and its name", () => {
     const chip = mount({
       harness: "pi-zai",
@@ -125,14 +153,14 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     // The mark is beside the chip, not in it (P1 review, M1), and still in its name.
     expect(said(chip)).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum");
     expect(
-      said(chip.closest(".pill-picker")?.querySelector(":scope > .access")),
+      said(
+        chip.closest(".pill-picker")?.querySelector(":scope > .full-access"),
+      ),
     ).toBe("full access");
     expect(chip.getAttribute("aria-label")).toBe(
       "Goal agent harness, model and thinking: Pi · z.ai › GLM-5.3 Flash › Maximum (full access)",
     );
-    expect(chip.title).toContain(
-      "Full access: this harness has no permission gate",
-    );
+    expect(chip.title).toContain(FULL_ACCESS_TITLE);
   });
 
   test("the server's default is the first configured instance, named in the title (D4)", () => {

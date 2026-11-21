@@ -107,10 +107,12 @@ describe("a settings pill read through this server's instances", () => {
     const stock = resolvePill(
       { harness: "claude-code", model: null, thinking: "high" },
       INSTANCES,
+      "challenger",
     );
     const zai = resolvePill(
       { harness: "cc-zai", model: "opus", thinking: "high" },
       INSTANCES,
+      "challenger",
     );
     expect(pillText(stock)).toBe("Claude Code › claude-haiku-4-5 › High");
     expect(pillText(zai)).toBe("Claude Code · z.ai › GLM-5.3 › High");
@@ -120,6 +122,7 @@ describe("a settings pill read through this server's instances", () => {
     const resolved = resolvePill(
       { harness: "cc-zai", model: "sonnet", thinking: null },
       INSTANCES,
+      "challenger",
     );
     expect(resolved.model).toBe("sonnet");
     expect(resolved.modelName).toBe("glm-5.3-flash");
@@ -134,12 +137,14 @@ describe("a settings pill read through this server's instances", () => {
         resolvePill(
           { harness: "pi-zai", model: null, thinking: "max" },
           INSTANCES,
+          "challenger",
         ),
       ),
     ).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum (full access)");
     const atDefault = resolvePill(
       { harness: "pi-zai", model: "zai/glm-5.3-flash", thinking: null },
       INSTANCES,
+      "challenger",
     );
     expect(atDefault.thinkingLabel).toBe("Pi's default");
     expect(atDefault.fullAccess).toBe(true);
@@ -149,6 +154,7 @@ describe("a settings pill read through this server's instances", () => {
         resolvePill(
           { harness: "pi-zai", model: "zai/glm-unlisted", thinking: null },
           INSTANCES,
+          "challenger",
         ),
       ),
     ).toBe("Pi · z.ai › Unlisted (full access)");
@@ -159,6 +165,7 @@ describe("a settings pill read through this server's instances", () => {
     const resolved = resolvePill(
       { harness: null, model: null, thinking: null },
       INSTANCES,
+      "challenger",
     );
     expect(resolved.instance?.instanceId).toBe("claude-code");
     expect(pillText(resolved)).toBe("Claude Code › claude-haiku-4-5 › Default");
@@ -168,6 +175,7 @@ describe("a settings pill read through this server's instances", () => {
     const resolved = resolvePill(
       { harness: "gone", model: "x/y", thinking: "high" },
       INSTANCES,
+      "challenger",
     );
     expect(resolved.instance).toBeUndefined();
     expect(resolved.fullAccess).toBe(false);
@@ -185,11 +193,32 @@ describe("a chat composer's thinking segment", () => {
   });
 });
 
-describe("full access (D5)", () => {
-  test("Pi is marked; Claude Code and OpenCode are not", () => {
-    expect(isFullAccess(PI)).toBe(true);
-    expect(isFullAccess(ZAI)).toBe(false);
-    expect(isFullAccess({ driver: "opencode" })).toBe(false);
-    expect(isFullAccess(undefined)).toBe(false);
+describe("full access (D5, slice 6b: one mark from one map)", () => {
+  test("every role on Pi is marked; on Claude Code the workers, the goal agent and the main agent, not a challenger or the importer; nothing on no instance", () => {
+    for (const role of [
+      "importer",
+      "goal",
+      "main",
+      "worker",
+      "challenger",
+    ] as const)
+      expect(isFullAccess(PI, role)).toBe(true);
+    expect(isFullAccess(ZAI, "worker")).toBe(true);
+    expect(isFullAccess(ZAI, "goal")).toBe(true);
+    expect(isFullAccess(ZAI, "main")).toBe(true);
+    expect(isFullAccess(ZAI, "challenger")).toBe(false);
+    expect(isFullAccess(ZAI, "importer")).toBe(false);
+    expect(isFullAccess({ driver: "opencode" }, "challenger")).toBe(true);
+    expect(isFullAccess(undefined, "worker")).toBe(false);
+  });
+
+  test("a Claude Code worker's pill says full access; a challenger's on the same instance does not", () => {
+    const pill = { harness: "cc-zai", model: "opus", thinking: "high" };
+    expect(pillText(resolvePill(pill, INSTANCES, "worker"))).toBe(
+      "Claude Code · z.ai › GLM-5.3 › High (full access)",
+    );
+    expect(pillText(resolvePill(pill, INSTANCES, "challenger"))).toBe(
+      "Claude Code · z.ai › GLM-5.3 › High",
+    );
   });
 });

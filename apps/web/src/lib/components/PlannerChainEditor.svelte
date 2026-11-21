@@ -70,7 +70,8 @@
   /** For each agent, the names of the others on the model it resolves to here. */
   let sameModel = $derived.by(() => {
     const shared = sameModelIndices(chain, (pill) => {
-      const resolved = resolvePill(pill, instances);
+      // Only the model is compared; the role decides nothing here.
+      const resolved = resolvePill(pill, instances, "main");
       // With no model resolvable here, only an identical record is "the same". A model id
       // is the same model only on the same instance: `sonnet` on a z.ai instance is not
       // the Anthropic one (goal port, H1).
@@ -179,6 +180,7 @@
             {instances}
             disabled={!editable}
             warning={(sameModel.at(-1) ?? []).length > 0}
+            role="main"
             label="Main agent harness, model and thinking"
             subject="The main agent"
             onchange={(next) =>

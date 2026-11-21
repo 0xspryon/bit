@@ -228,12 +228,14 @@ export const AgentSessionView = Schema.Struct({
    */
   definition: Schema.String,
   /**
-   * Whether the session runs with full permissions: every tool without asking (goal-loop
-   * slice 6b). A Claude Code session of a worker, the goal agent or the planner's main
-   * agent; and any OpenCode session, which bit gives no permission config. The list marks
-   * it so the operator sees which agents can do anything.
+   * Whether the session runs with full access: every tool without asking (goal-loop slice
+   * 6b, goal port P8). A Claude Code session of a worker, the goal agent or the planner's
+   * main agent; every Pi session, which has no permission gate (D5); and any OpenCode
+   * session, which bit gives no permission config. `@bit/prompts`' `runsWithFullAccess`
+   * decides it from the one map. The list marks it so the operator sees which agents can
+   * do anything.
    */
-  fullPermissions: Schema.Boolean,
+  fullAccess: Schema.Boolean,
 });
 export type AgentSessionView = typeof AgentSessionView.Type;
 

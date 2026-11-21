@@ -35,6 +35,7 @@
    * feature with its own provenance questions.
    */
   import { modelDisplayName } from "@bit/contracts";
+  import FullAccessMark from "./FullAccessMark.svelte";
   import HarnessChoice from "./HarnessChoice.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
   import { IconAngleDown } from "../icons";
@@ -79,7 +80,7 @@
       (worker.harness === null && worker.model === null)
     )
       return undefined;
-    return resolvePill(worker, app.harnesses);
+    return resolvePill(worker, app.harnesses, "worker");
   });
 
   /**
@@ -133,11 +134,7 @@
         <span class="trigger-thinking mono">{shown.thinkingLabel}</span>
       {/if}
       {#if shown.fullAccess}
-        <span
-          class="trigger-access"
-          title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
-          >full access</span
-        >
+        <FullAccessMark />
       {/if}
     {:else if active !== undefined}
       <!--
@@ -154,12 +151,8 @@
         <span class="trigger-sep" aria-hidden="true">›</span>
         <span class="trigger-thinking mono">{thinking}</span>
       {/if}
-      {#if isFullAccess(active)}
-        <span
-          class="trigger-access"
-          title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
-          >full access</span
-        >
+      {#if isFullAccess(active, "worker")}
+        <FullAccessMark />
       {/if}
     {:else}
       <span class="trigger-model">No harness</span>
@@ -190,6 +183,7 @@
       <HarnessChoice
         instances={app.harnesses}
         {active}
+        role="worker"
         model={app.effectiveModel}
         bind:query={app.modelQuery}
         onPickInstance={(instanceId) => app.pickInstance(instanceId)}
@@ -270,16 +264,6 @@
     color: var(--text-muted);
   }
   /* D5: Pi has no permission gate. */
-  .trigger-access {
-    flex: none;
-    padding: 0 5px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font: 500 10px/16px var(--font-sans);
-    white-space: nowrap;
-  }
   .trigger-sep {
     flex: none;
     color: var(--icon-muted);

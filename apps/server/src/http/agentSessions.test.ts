@@ -717,14 +717,16 @@ describe("a page of the list", () => {
   });
 });
 
-describe("the full-permissions mark (slice 6b)", () => {
-  test("Claude Code marks the roles the role list makes full; OpenCode marks every session; an unconfigured instance falls back to the role list", () => {
+describe("the full-access mark (slice 6b, goal port P8)", () => {
+  test("Claude Code marks the roles the map makes full; Pi and OpenCode mark every session; an unconfigured instance falls back to Claude Code's row", () => {
     const driverOf = (id: string) =>
       id === "claude-code"
         ? "claude-code"
         : id === "opencode"
           ? "opencode"
-          : undefined;
+          : id === "pi-main"
+            ? "pi"
+            : undefined;
     const rows = unionAgentSessions(
       sources({
         driverOf,
@@ -736,6 +738,7 @@ describe("the full-permissions mark (slice 6b)", () => {
             harnessInstanceId: "claude-code",
           },
           { ...IMPORTER, latestImportId: "oc", harnessInstanceId: "opencode" },
+          { ...IMPORTER, latestImportId: "pi", harnessInstanceId: "pi-main" },
           { ...IMPORTER, latestImportId: "gone", harnessInstanceId: "old" },
         ],
         workers: {
@@ -764,10 +767,11 @@ describe("the full-permissions mark (slice 6b)", () => {
         ],
       }),
     ).rows;
-    expect(rows.map((r) => [r.kind, r.subjectId, r.fullPermissions])).toEqual([
+    expect(rows.map((r) => [r.kind, r.subjectId, r.fullAccess])).toEqual([
       ["goal", "goal_1", true],
       ["importer", "cc", false],
       ["importer", "oc", true],
+      ["importer", "pi", true],
       ["importer", "gone", false],
       ["worker", "w-cc", true],
       ["worker", "w-none", true],

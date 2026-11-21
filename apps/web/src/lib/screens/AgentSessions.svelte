@@ -61,8 +61,8 @@
     type AgentSessionView,
   } from "@bit/contracts";
 
+  import FullAccessMark from "../components/FullAccessMark.svelte";
   import {
-    FULL_PERMISSIONS_TITLE,
     doingLine,
     groupLabel,
     harnessOf,
@@ -302,12 +302,11 @@
         ? AGENT_SESSION_AGENT_LABEL[session.kind]
         : session.definition}
     </span>
-    {#if session.fullPermissions}
-      <!-- Goal-loop slice 6b: this agent may run any tool without asking. Under the
-           agent's name, so the session's name and breadcrumb keep their room at 1024. -->
-      <span class="full-permissions" title={FULL_PERMISSIONS_TITLE}
-        >Full permissions</span
-      >
+    {#if session.fullAccess}
+      <!-- The one full-access mark (slice 6b, D5): this agent may run any tool without
+           asking. Under the agent's name, so the session's name and breadcrumb keep their
+           room at 1024. -->
+      <span class="access-slot"><FullAccessMark /></span>
     {/if}
   </span>
   <span class="model mono" title={session.model ?? "model not recorded"}
@@ -1032,14 +1031,8 @@
   .row.go:focus-visible .time {
     display: none;
   }
-  .full-permissions {
-    padding: 0 6px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    color: var(--state-fg-warning);
-    font-size: 10px;
-    line-height: 15px;
-    white-space: nowrap;
+  .access-slot {
+    display: flex;
   }
   .stranded {
     flex: none;

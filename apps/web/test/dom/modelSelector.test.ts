@@ -23,6 +23,7 @@ describe("the model selector, alone", () => {
     const picked: string[] = [];
     mounted.push(
       mountInto(ModelSelector, {
+        role: "challenger",
         instances,
         active: first,
         model: first.defaultModel,
@@ -107,6 +108,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
   const mountOn = (active: typeof stock) =>
     mounted.push(
       mountInto(ModelSelector, {
+        role: "challenger",
         instances: [stock, zai],
         active,
         model: active.defaultModel,
@@ -140,7 +142,7 @@ describe("two Claude Code instances (harness instances, slice 1)", () => {
       "GLM-5.3 Flash",
     );
     expect(chip?.textContent).not.toContain("sonnet");
-    expect(chip?.querySelector(".access")).toBeNull();
+    expect(chip?.querySelector(".full-access")).toBeNull();
   });
 
   test("a row says the provider's name beside the label, and alone where there is no label (follow-ups A)", async () => {
@@ -218,6 +220,7 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
   const open = async (active: typeof stock | typeof pi) => {
     mounted.push(
       mountInto(ModelSelector, {
+        role: "challenger",
         instances: [stock, pi],
         active,
         model: active.defaultModel,
@@ -226,7 +229,6 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
         selections: [],
         dropped: [],
         harness: active.displayName,
-        namesHarness: true,
         onPickInstance: () => undefined,
         onPickModel: () => undefined,
         onPickOption: () => undefined,

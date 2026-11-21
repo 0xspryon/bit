@@ -17,6 +17,7 @@
     HarnessModelView,
     ModelOptionDescriptor,
     ModelOptionSelection,
+    PromptRole,
   } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
@@ -31,6 +32,7 @@
   let {
     instances,
     active,
+    role,
     model,
     modelView,
     descriptors,
@@ -63,6 +65,8 @@
     instances: readonly HarnessInstanceView[];
     /** The instance whose models are listed. */
     active: HarnessInstanceView | undefined;
+    /** Whose session it picks for: what decides the full-access mark. */
+    role: PromptRole;
     /** The model picked (or staged). */
     model: string;
     modelView: HarnessModelView | undefined;
@@ -152,7 +156,7 @@
     model={chipModelId}
     modelLabel={chipModelLabel}
     thinking={chipThinkingLabel}
-    fullAccess={isFullAccess(chipInstance)}
+    fullAccess={isFullAccess(chipInstance, role)}
     accessMark={chipAccessMark}
     warning={chipWarning}
     expanded={open}
@@ -176,6 +180,7 @@
       <HarnessChoice
         {instances}
         {active}
+        {role}
         {model}
         bind:query
         {onPickInstance}

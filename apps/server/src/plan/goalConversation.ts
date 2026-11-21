@@ -122,7 +122,7 @@ import {
   type CheckedModelSwitch,
 } from "../harness/modelSwitch";
 import { HarnessResolver } from "../harness/resolver";
-import { runsWithFullPermissions } from "../harness/rolePermissions";
+import { runsWithFullAccess } from "@bit/prompts";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
 import {
   roleDirectoryMatcher,
@@ -138,7 +138,7 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
-  ROLE_PERMISSIONS,
+  sessionPermissions,
   goalOpeningMessage,
   goalResumeMessage,
 } from "@bit/prompts";
@@ -613,7 +613,7 @@ const sessionView = (
   lastActiveAt: row.lastActiveAt,
   endedAt: row.endedAt ?? null,
   pendingCritical,
-  fullPermissions: runsWithFullPermissions("goal", driver),
+  fullAccess: runsWithFullAccess("goal", driver),
 });
 
 /**
@@ -628,7 +628,7 @@ const listSessions = (
   ) =>
     | Effect.Effect<{ readonly running: boolean; readonly waiting: boolean }>
     | undefined,
-  /** Which driver an instance is, for the full-permissions mark; see `rolePermissions.ts`. */
+  /** Which driver an instance is, for the full-access mark; see `runsWithFullAccess`. */
   driverOf: (instanceId: string) => string | undefined,
 ): Effect.Effect<GoalSessionsView> =>
   stores.open(input.targetId).pipe(
@@ -738,7 +738,7 @@ const make = Effect.fnUntraced(function* () {
       // registration rather than of a filter.
       endpoint: (urls) => urls.goalMcp,
       // Full permissions (slice 6b): the role list's one map decides.
-      permissions: ROLE_PERMISSIONS.goal,
+      permissions: sessionPermissions("goal"),
       issue: (input) =>
         credentials.issueWithoutExpiry({
           // A goal agent, said rather than implied: the registry takes a tagged binding,

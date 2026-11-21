@@ -1,11 +1,16 @@
-/** The role list's permission map (goal-loop slice 6b). */
+/** The role list's permission map, per harness (goal-loop slice 6b, goal port P8). */
 import { describe, expect, test } from "bun:test";
 
-import { ROLE_PERMISSIONS, ROLES } from "./index";
+import {
+  ROLE_PERMISSIONS,
+  ROLES,
+  runsWithFullAccess,
+  sessionPermissions,
+} from "./index";
 
-describe("each role's permissions", () => {
-  test("workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had", () => {
-    expect(ROLE_PERMISSIONS).toEqual({
+describe("each role's permissions, per harness", () => {
+  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had", () => {
+    expect(ROLE_PERMISSIONS["claude-code"]).toEqual({
       importer: "preapproved",
       goal: "full",
       main: "full",
@@ -14,9 +19,45 @@ describe("each role's permissions", () => {
     });
   });
 
-  test("every role in the list has an entry", () => {
-    expect(Object.keys(ROLE_PERMISSIONS).sort()).toEqual(
-      ROLES.map((role) => role.id).sort(),
-    );
+  test("on Pi, which has no permission gate, every role is full access, and so on OpenCode, which bit gives no permission config", () => {
+    for (const driver of ["pi", "opencode"] as const)
+      expect(ROLE_PERMISSIONS[driver]).toEqual({
+        importer: "full",
+        goal: "full",
+        main: "full",
+        worker: "full",
+        challenger: "full",
+      });
+  });
+
+  test("every role in the list has an entry on every driver, and there are exactly three drivers", () => {
+    expect(Object.keys(ROLE_PERMISSIONS).sort()).toEqual([
+      "claude-code",
+      "opencode",
+      "pi",
+    ]);
+    for (const row of Object.values(ROLE_PERMISSIONS))
+      expect(Object.keys(row).sort()).toEqual(
+        ROLES.map((role) => role.id).sort(),
+      );
+  });
+
+  test("a session is handed Claude Code's entry, the only driver that reads it", () => {
+    for (const role of ROLES)
+      expect(sessionPermissions(role.id)).toBe(
+        ROLE_PERMISSIONS["claude-code"][role.id],
+      );
+  });
+
+  test("the full-access mark follows the driver's row; an unknown driver reads as Claude Code's", () => {
+    expect(runsWithFullAccess("challenger", "claude-code")).toBe(false);
+    expect(runsWithFullAccess("importer", "claude-code")).toBe(false);
+    expect(runsWithFullAccess("worker", "claude-code")).toBe(true);
+    expect(runsWithFullAccess("challenger", "pi")).toBe(true);
+    expect(runsWithFullAccess("importer", "pi")).toBe(true);
+    expect(runsWithFullAccess("importer", "opencode")).toBe(true);
+    expect(runsWithFullAccess("challenger", undefined)).toBe(false);
+    expect(runsWithFullAccess("goal", undefined)).toBe(true);
+    expect(runsWithFullAccess("challenger", "toString")).toBe(false);
   });
 });

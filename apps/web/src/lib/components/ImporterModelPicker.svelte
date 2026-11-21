@@ -318,6 +318,7 @@
   <ModelSelector
     instances={app.harnesses}
     active={app.importInstance}
+    role="importer"
     model={app.effectiveImportModel}
     modelView={app.importModelView}
     descriptors={app.importModelDescriptors}
@@ -345,6 +346,7 @@
   <ModelSelector
     instances={app.harnesses}
     active={stagedInstance}
+    role="importer"
     model={stagedModel}
     modelView={stagedModelView}
     descriptors={stagedDescriptors}
@@ -372,7 +374,7 @@
     {model}
     modelLabel={modelName}
     thinking={sessionThinking}
-    fullAccess={isFullAccess(sessionInstance)}
+    fullAccess={isFullAccess(sessionInstance, "importer")}
     title="The model this session ran on. Changing harness starts a new session; it never moves this one."
   />
 {/if}

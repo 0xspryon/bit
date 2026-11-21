@@ -230,7 +230,8 @@ export const stageModel = (
   harnesses: readonly HarnessInstanceView[] = [],
 ): string => {
   const ran = stage.ran;
-  if (ran === null) return pillText(resolvePill(stage.requested, harnesses));
+  if (ran === null)
+    return pillText(resolvePill(stage.requested, harnesses, stage.kind));
   const models = harnesses.find(
     (entry) => entry.instanceId === ran.instanceId,
   )?.models;
@@ -244,6 +245,7 @@ export const stageModel = (
     resolvePill(
       { harness: ran.instanceId, model, thinking: ran.thinking },
       harnesses,
+      stage.kind,
     ),
   );
 };

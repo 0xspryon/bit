@@ -348,6 +348,7 @@
             value={draft.goalAgent}
             {instances}
             disabled={!editable}
+            role="goal"
             label="Goal agent harness, model and thinking"
             subject="The goal agent"
             onchange={(next) => edit({ goalAgent: next })}
@@ -436,6 +437,7 @@
           value={draft.defaultWorker.pill}
           {instances}
           disabled={!editable}
+          role="worker"
           label="Default worker harness, model and thinking"
           subject="A worker"
           onchange={(next) =>

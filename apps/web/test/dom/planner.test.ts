@@ -296,7 +296,7 @@ describe("the Planner tab (A9 H3, H3b)", () => {
       // level label (goal port P3).
       "Challenger 1 challenger Pi › GPT-5.6 Luna › Pi's default (full access) · done",
       "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Pi's default (full access) · skipped after a failure",
-      "Main agent main-agent Claude Code › Claude Opus 5 › High · done",
+      "Main agent main-agent Claude Code › Claude Opus 5 › High (full access) · done",
     ]);
     // The main agent is selected by default (the last stage, none running).
     expect(text(document.querySelector(".marker") ?? document)).toBe(

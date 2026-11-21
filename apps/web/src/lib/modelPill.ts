@@ -19,19 +19,21 @@ import {
   type ModelOptionDescriptor,
   type ModelOptionSelection,
   type ModelPill,
+  type PromptRole,
 } from "@bit/contracts";
-
-/** The driver whose agents run with no permission gate: bash, edit and write always run. */
-const FULL_ACCESS_DRIVERS: readonly string[] = ["pi"];
+import { runsWithFullAccess } from "@bit/prompts";
 
 /**
- * Whether an instance's agents run with full access (D5): Pi has no permission gate, so a
- * pill or a picker row on it carries a mark. Driver-based, like 6b's role marker.
+ * Whether a role's agents run with full access on an instance (goal port P8, from D5 and
+ * slice 6b): every role on Pi, which has no permission gate; on Claude Code the workers, the
+ * goal agent and the main agent, which run `bypassPermissions`. `@bit/prompts`' one map
+ * decides; a pill or a harness row for that role carries the one "full access" mark.
  */
 export const isFullAccess = (
   instance: Pick<HarnessInstanceView, "driver"> | undefined,
+  role: PromptRole,
 ): boolean =>
-  instance !== undefined && FULL_ACCESS_DRIVERS.includes(instance.driver);
+  instance !== undefined && runsWithFullAccess(role, instance.driver);
 
 /**
  * The model's thinking option: the one select descriptor a model offers today, Claude Code's
@@ -73,7 +75,7 @@ export interface ResolvedPill {
   readonly thinking: string | undefined;
   /** The thinking segment as shown: the level's label ("High", "Pi's default"). */
   readonly thinkingLabel: string | undefined;
-  /** The instance runs its agents with no permission gate (D5). */
+  /** The pill's role runs with full access on its instance ({@link isFullAccess}). */
   readonly fullAccess: boolean;
 }
 
@@ -85,10 +87,11 @@ export const defaultInstance = (
   instances: readonly HarnessInstanceView[],
 ): HarnessInstanceView | undefined => defaultPillInstance(instances);
 
-/** Reads a stored pill through this server's catalogue and defaults. */
+/** Reads a stored pill of a role through this server's catalogue and defaults. */
 export const resolvePill = (
   pill: ModelPill,
   instances: readonly HarnessInstanceView[],
+  role: PromptRole,
 ): ResolvedPill => {
   const instance =
     pill.harness === null
@@ -120,7 +123,7 @@ export const resolvePill = (
     descriptors,
     thinking: shown?.value ?? pill.thinking ?? undefined,
     thinkingLabel: shown?.label ?? pill.thinking ?? undefined,
-    fullAccess: isFullAccess(instance),
+    fullAccess: isFullAccess(instance, role),
   };
 };
 

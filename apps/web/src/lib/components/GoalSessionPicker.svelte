@@ -15,7 +15,7 @@
 
   import ConfirmAction from "./ConfirmAction.svelte";
   import { IconAngleDown, IconPlus } from "../icons";
-  import { FULL_PERMISSIONS_TITLE } from "../agentSessions";
+  import FullAccessMark from "./FullAccessMark.svelte";
   import { composing } from "../composing";
   import { sessionName, sessionStateLabel, sessionWhen } from "../goalFormat";
   import type { App } from "../app.svelte";
@@ -172,11 +172,9 @@
             >
               <span class="line">
                 <span class="name">{sessionName(session, sessions)}</span>
-                {#if session.fullPermissions}
-                  <!-- Goal-loop slice 6b: this agent may run any tool without asking. -->
-                  <span class="full-permissions" title={FULL_PERMISSIONS_TITLE}
-                    >Full permissions</span
-                  >
+                {#if session.fullAccess}
+                  <!-- The one full-access mark (slice 6b, D5): any tool without asking. -->
+                  <FullAccessMark />
                 {/if}
               </span>
               <span class={["state", `is-${session.state}`]}>
@@ -383,15 +381,6 @@
     gap: 8px;
     min-width: 0;
     max-width: 100%;
-  }
-  .full-permissions {
-    flex: none;
-    padding: 0 6px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    color: var(--state-fg-warning);
-    font: 500 11px/16px var(--font-sans);
-    white-space: nowrap;
   }
   .row .name {
     overflow: hidden;

@@ -119,6 +119,7 @@
             <ModelPillPicker
               value={app.intentDialogPill}
               instances={app.harnesses}
+              role="worker"
               label="The suggested worker: harness, model and thinking"
               subject="This worker"
               disabled={app.intentDialogBusy}

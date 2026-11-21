@@ -54,12 +54,14 @@
   import { IconSearch } from "../icons";
   import { composing } from "../composing";
   import { isFullAccess } from "../modelPill";
-  import type { HarnessInstanceView } from "@bit/contracts";
+  import FullAccessMark from "./FullAccessMark.svelte";
+  import type { HarnessInstanceView, PromptRole } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
   let {
     instances,
     active,
+    role,
     model,
     query = $bindable(""),
     onPickInstance,
@@ -73,6 +75,8 @@
     instances: readonly HarnessInstanceView[];
     /** The instance whose models are listed: the caller's own resolution of "which". */
     active: HarnessInstanceView | undefined;
+    /** Whose session it picks for: what decides each row's full-access mark. */
+    role: PromptRole;
     /** The model id a run or an import would use, resolved through the caller's defaults. */
     model: string;
     /** What the model list is filtered by. Owned by the caller so it survives a close. */
@@ -240,13 +244,9 @@
           <span class="rail-meta mono">
             {instance.ready ? instance.version : "unusable"}
           </span>
-          {#if isFullAccess(instance)}
-            <!-- D5 of the goal port: Pi has no permission gate. -->
-            <span
-              class="rail-access"
-              title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
-              >full access</span
-            >
+          {#if isFullAccess(instance, role)}
+            <!-- The one full-access mark (goal port P8): D5's Pi, slice 6b's bypass roles. -->
+            <span class="rail-access"><FullAccessMark /></span>
           {/if}
           {#if instance.ready && instance.notice !== undefined}
             <!--
@@ -485,14 +485,8 @@
     line-height: var(--lh-compact);
   }
   .rail-access {
+    display: flex;
     align-self: flex-start;
-    padding: 0 5px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font-size: 10px;
-    line-height: 16px;
   }
   .rail-note {
     color: var(--state-fg-warning);

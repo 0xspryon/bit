@@ -16,22 +16,28 @@
    * model's; picking the model's `default` stores `null`.
    *
    * Everything is said by its name (instance, model label, level label), never an id or an
-   * alias; a Pi pill carries the "full access" mark (D5).
+   * alias; a pill whose role runs with full access on its instance carries the one "full
+   * access" mark (D5, slice 6b: every Pi pill, and a Claude Code worker's, goal agent's or
+   * main agent's).
    */
   import {
     MODEL_OPTION_DEFAULT_CHOICE,
     catalogueEntryOf,
     type HarnessInstanceView,
     type ModelPill,
+    type PromptRole,
   } from "@bit/contracts";
+  import { FULL_ACCESS_TITLE } from "@bit/prompts";
 
   import { resolvePill, thinkingDescriptor } from "../modelPill";
+  import FullAccessMark from "./FullAccessMark.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelSelector from "./ModelSelector.svelte";
 
   let {
     value,
     instances,
+    role,
     onchange,
     label,
     disabled = false,
@@ -40,6 +46,8 @@
   }: {
     value: ModelPill;
     instances: readonly HarnessInstanceView[];
+    /** Whose pill it is: what decides the full-access mark on its instance. */
+    role: PromptRole;
     onchange: (next: ModelPill) => void;
     /** The pill's accessible name: "Main agent: harness, model and thinking". */
     label: string;
@@ -54,7 +62,7 @@
   let query = $state("");
   let trigger = $state<HTMLButtonElement | null>(null);
 
-  let resolved = $derived(resolvePill(value, instances));
+  let resolved = $derived(resolvePill(value, instances, role));
   let modelView = $derived(
     catalogueEntryOf(resolved.instance?.models, resolved.model),
   );
@@ -80,11 +88,7 @@
         : value.thinking === null
           ? `Thinking: the model's default (${resolved.thinkingLabel})`
           : `Thinking: ${resolved.thinkingLabel}`,
-      ...(resolved.fullAccess
-        ? [
-            "Full access: this harness has no permission gate, so the agent's shell, edit and write tools always run",
-          ]
-        : []),
+      ...(resolved.fullAccess ? [FULL_ACCESS_TITLE] : []),
     ].join(" · "),
   );
 </script>
@@ -106,6 +110,7 @@
     <ModelSelector
       {instances}
       active={resolved.instance}
+      {role}
       model={resolved.model}
       {modelView}
       descriptors={resolved.descriptors}
@@ -154,11 +159,7 @@
       mark in the chip left the model's name a few pixels. It wraps under the chip when the
       row is narrower than both.
     -->
-    <span
-      class="access"
-      title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
-      >full access</span
-    >
+    <FullAccessMark />
   {/if}
 </span>
 
@@ -169,16 +170,5 @@
     align-items: center;
     gap: 4px 6px;
     min-width: 0;
-  }
-  /* D5's mark, as `ModelChip` draws it inside a chip. */
-  .access {
-    flex: none;
-    padding: 0 5px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font: 500 10px/16px var(--font-sans);
-    white-space: nowrap;
   }
 </style>

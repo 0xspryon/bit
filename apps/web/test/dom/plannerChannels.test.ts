@@ -657,7 +657,7 @@ describe("the goal chat (H2e)", () => {
       lastActiveAt: 150,
       endedAt: null,
       pendingCritical: 0,
-      fullPermissions: true,
+      fullAccess: true,
     });
     fake.onGoalSessions = (_b, _t, goalId) =>
       ok({ goalId, sessions: [listed(answered), listed("gas_other")] });

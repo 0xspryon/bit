@@ -29,7 +29,7 @@ const session = (over: Partial<GoalSessionView>): GoalSessionView => ({
   lastActiveAt: 150,
   endedAt: null,
   pendingCritical: 0,
-  fullPermissions: false,
+  fullAccess: false,
   ...over,
 });
 
@@ -60,19 +60,19 @@ const picker = (sessions: GoalSessionView[]) => {
 };
 
 describe("the goal's session picker (slice 6b)", () => {
-  test("a session with full permissions is marked in its row, with what that means on hover; one without is not", () => {
+  test("a session with full access is marked in its row, with what that means on hover; one without is not", () => {
     const target = picker([
-      session({ goalSessionId: "gas_2", fullPermissions: true }),
-      session({ goalSessionId: "goal_1", fullPermissions: false }),
+      session({ goalSessionId: "gas_2", fullAccess: true }),
+      session({ goalSessionId: "goal_1", fullAccess: false }),
     ]);
     const rows = [...target.querySelectorAll("li.entry")].map((row) =>
       (row.textContent ?? "").replace(/\s+/g, " "),
     );
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toContain("Full permissions");
-    expect(rows[1]).not.toContain("Full permissions");
+    expect(rows[0]).toContain("full access");
+    expect(rows[1]).not.toContain("full access");
     expect(
-      target.querySelector(".full-permissions")?.getAttribute("title"),
+      target.querySelector("span.full-access")?.getAttribute("title"),
     ).toContain("runs any tool without asking");
   });
 });

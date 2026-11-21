@@ -404,16 +404,16 @@ describe("the Agent sessions list", () => {
     expect(rows[1]).not.toContain("no longer configured");
   });
 
-  test("a session that runs with full permissions says so, with what that means on hover; one that does not, does not (slice 6b)", async () => {
-    await openList([{ ...WORKER, fullPermissions: true }, IMPORTER]);
+  test("a session that runs with full access says so, with what that means on hover; one that does not, does not (slice 6b, goal port P8: one mark, one word)", async () => {
+    await openList([{ ...WORKER, fullAccess: true }, IMPORTER]);
     const rows = rowTexts();
-    expect(rows[0]).toContain("Full permissions");
-    expect(rows[1]).not.toContain("Full permissions");
-    const mark = document.querySelector(".full-permissions");
+    expect(rows[0]).toContain("full access");
+    expect(rows[1]).not.toContain("full access");
+    const mark = document.querySelector("span.full-access");
     expect(mark?.getAttribute("title")).toContain(
       "runs any tool without asking",
     );
-    expect(document.querySelectorAll(".full-permissions")).toHaveLength(1);
+    expect(document.querySelectorAll("span.full-access")).toHaveLength(1);
   });
 
   test("does not call a harness gone before the harness listing has arrived", async () => {

@@ -109,7 +109,7 @@ import {
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
-  ROLE_PERMISSIONS,
+  sessionPermissions,
   renderDrafts,
   renderScopeBlock,
   stageMessage,
@@ -1028,7 +1028,7 @@ const make = Effect.fnUntraced(function* (options?: {
           sessionId,
           // The main agent runs with full permissions and a challenger does not (slice
           // 6b): the stage's role decides, through the role list's one map.
-          permissions: ROLE_PERMISSIONS[plan.kind],
+          permissions: sessionPermissions(plan.kind),
           ...(thinking.options === undefined
             ? {}
             : { options: thinking.options }),

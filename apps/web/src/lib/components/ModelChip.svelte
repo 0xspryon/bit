@@ -11,13 +11,16 @@
    *   name for it. `""` reads "No model".
    * - **Thinking** is the chosen level's label ("High", "Pi's default"), when the model
    *   offers one. A model with no such option shows two segments.
-   * - **Full access** marks an instance whose agents have no permission gate (Pi: bash, edit
-   *   and write always run; decision D5 of the goal port).
+   * - **Full access** marks a pill whose role runs any tool without asking on its instance
+   *   (the one mark, goal port P8: every role on Pi, which has no permission gate, D5; on
+   *   Claude Code a worker, the goal agent or the main agent, slice 6b). The caller decides
+   *   it from `@bit/prompts`' one map (`isFullAccess`).
    *
    * Two kinds: a **button** that opens a picker (`expanded`, `onclick`), and a **held** chip
    * for a model that cannot be changed from here.
    */
   import { IconAngleDown } from "../icons";
+  import FullAccessMark from "./FullAccessMark.svelte";
 
   /** How much of a long model name stays readable when the pill is squeezed. */
   const MODEL_MIN_CHARACTERS = 16;
@@ -52,7 +55,7 @@
     modelLabel?: string | undefined;
     /** The thinking level's label, when the model offers one: the third segment. */
     thinking?: string | undefined;
-    /** The instance runs its agents with no permission gate (D5). */
+    /** The pill's role runs with full access on its instance (`isFullAccess`). */
     fullAccess?: boolean;
     /**
      * Where the full-access mark is drawn: in the chip, or by the caller beside it (a
@@ -117,11 +120,7 @@
     <span class="thinking" style:min-width={thinkingMinWidth}>{thinking}</span>
   {/if}
   {#if fullAccess && accessMark === "inside"}
-    <span
-      class="access"
-      title="Full access: this harness has no permission gate, so its agents' shell, edit and write tools always run."
-      >full access</span
-    >
+    <FullAccessMark shrink />
   {/if}
 {/snippet}
 
@@ -223,24 +222,6 @@
     min-width: 3ch;
     overflow: hidden;
     color: var(--text-muted);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /*
-   * D5: Pi has no permission gate. Small, and in warning colours, never hidden: squeezed,
-   * it ellipses to "full…" but keeps its box.
-   */
-  .access {
-    flex: 0 1 auto;
-    min-width: 4.5em;
-    overflow: hidden;
-    padding: 0 5px;
-    box-sizing: border-box;
-    border: 1px solid var(--state-border-warning);
-    border-radius: var(--radius-sm);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font: 500 10px/16px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
