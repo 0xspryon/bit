@@ -1687,6 +1687,11 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
    * answer is told only when taken). Off where a stopping server loses it from the queue.
    */
   let takes = true;
+  /**
+   * When set, a send into a goal-agent session hangs until it is released, as a Pi goal
+   * agent whose process stopped answering does (goal port P8, P7 review L1).
+   */
+  let hangSends: Deferred.Deferred<void> | undefined;
   const unused = () => Effect.die(new Error("not used by these tests"));
   /** The goal conversations, as far as critical actions use them: two held sessions. */
   const conversations = Layer.succeed(
@@ -1698,6 +1703,7 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
             goalSessionId: input.goalSessionId ?? "",
             text: input.text,
           });
+          if (hangSends !== undefined) yield* Deferred.await(hangSends);
           if (takes && input.onTaken !== undefined) yield* input.onTaken;
           return {
             targetId: input.targetId,
@@ -3150,6 +3156,70 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
         ).map((row) => row.actionId),
       ).toEqual([dormant.success.action.actionId]);
     } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Approve once is answered when the worker has the message, not when the goal agent is told: a hung goal-agent session is told in the background, and told only once it takes the answer (goal port P8, P7 review L1)", async () => {
+    told.length = 0;
+    const world = newWorld();
+    const service = await lasting(world);
+    const hang = Effect.runSync(Deferred.make<void>());
+    try {
+      const intentId = await seed(world, 0);
+      await sessions(world);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const asked = await ask(world, {
+        session: "gas_one",
+        attemptId: started.attemptId,
+        operationId: "hung-tell-1",
+      });
+      if (asked._tag !== "Success") throw new Error("not asked");
+      const actionId = asked.success.action.actionId;
+      hangSends = hang;
+      // The goal agent's send never returns while the hang holds; the answer still does.
+      const approved = await Promise.race([
+        service.run((actions) =>
+          actions.answer({
+            targetId: TARGET,
+            goalId: "goal-1",
+            actionId,
+            answers: { [CRITICAL_FIELD_KEY]: [APPROVE_ONCE] },
+          }),
+        ),
+        new Promise<"hung">((resolve) =>
+          setTimeout(() => resolve("hung"), 2_000),
+        ),
+      ]);
+      expect(approved !== "hung" && approved._tag).toBe("Success");
+      // The worker has it and the row says so, before the goal agent is told.
+      expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(1);
+      expect((await actionOf(world, actionId))?.state).toBe("approved");
+      expect((await actionOf(world, actionId))?.outcome).toBe("delivered");
+      // The tell is on its way (the send started) but not taken: untold.
+      await until(
+        async () => told.at(-1)?.text ?? "",
+        (text) => text.includes('kind="critical-action-answer"'),
+      );
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.criticalActionsUntold("gas_one"),
+          )
+        ).map((row) => row.actionId),
+      ).toEqual([actionId]);
+      // The session takes it: told, by the background send.
+      await Effect.runPromise(Deferred.succeed(hang, undefined));
+      await until(
+        () => onStore(world, (store) => store.criticalActionsUntold("gas_one")),
+        (rows) => rows.length === 0,
+      );
+    } finally {
+      hangSends = undefined;
+      await Effect.runPromise(Deferred.succeed(hang, undefined));
+      await service.runtime.dispose();
       await world.runtime.dispose();
     }
   });

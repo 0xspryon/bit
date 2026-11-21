@@ -315,6 +315,14 @@ const keyedLocks = () => {
     );
 };
 
+/**
+ * How long an answer waits for its goal-agent session to be told before answering the
+ * operator anyway (goal port P8, P7 review L1). A held Claude Code session queues bit's
+ * answer in milliseconds and an idle one on Pi takes it as fast; only a hung harness runs
+ * past this, and then the session is told in the background.
+ */
+const TELL_GRACE = "1 second";
+
 const make = Effect.fnUntraced(function* () {
   const stores = yield* TargetStores;
   const supervisor = yield* RunSupervisor;
@@ -480,8 +488,52 @@ const make = Effect.fnUntraced(function* () {
    * session this process holds** (fix 1). A dormant or closed session is never reopened by
    * bit on its own: the answer is dropped, and the action's row (its state and outcome, and
    * the `intent.critical_action.settled` event) is the record of it.
+   *
+   * **Never holding the operator's answer for long** (goal port P8, P7 review L1): every
+   * caller has already recorded the outcome and done the worker's part, so the answer waits
+   * at most {@link TELL_GRACE} for the goal agent's harness. A Pi goal agent that hung held
+   * an Approve for the whole control timeout (~30 s) although the worker had the message at
+   * once. The send runs in this service's scope either way, bounded by its driver's control
+   * timeout, and one still going after the grace is logged as told in the background and
+   * logged again when it ends. "Told" keeps its meaning: it is marked when the session takes
+   * the message (or when the message opened it), never when this returns, and a server that
+   * stops before then leaves it untold, so the resume note names it.
    */
   const tell = (
+    action: StoredCriticalAction,
+    answer: Parameters<typeof tellNow>[1],
+    markTold = true,
+  ) =>
+    Effect.gen(function* () {
+      const started = Date.now();
+      const telling = yield* Effect.forkIn(
+        tellNow(action, answer, markTold),
+        serviceScope,
+      );
+      const within = yield* Fiber.await(telling).pipe(
+        Effect.timeoutOption(TELL_GRACE),
+      );
+      if (Option.isSome(within)) return;
+      yield* Effect.logInfo(
+        "a critical action's goal-agent session did not take bit's answer at once; the operator is answered and the session is told in the background",
+        { actionId: action.actionId, goalSessionId: action.goalSessionId },
+      );
+      yield* Effect.forkIn(
+        Effect.flatMap(Fiber.await(telling), () =>
+          Effect.logInfo(
+            "the background telling of a critical action's answer ended",
+            {
+              actionId: action.actionId,
+              goalSessionId: action.goalSessionId,
+              tookMs: Date.now() - started,
+            },
+          ),
+        ),
+        serviceScope,
+      );
+    });
+
+  const tellNow = (
     action: StoredCriticalAction,
     answer:
       | {
@@ -1046,7 +1098,9 @@ const make = Effect.fnUntraced(function* () {
               { actionId: claimed.actionId, outcome },
             );
             yield* closed(done, "answered");
-            yield* tell(
+            // A server stopping cannot tell in the background: its scope is closing. Told
+            // inline then, as before, and never marked told (the queue may lose it).
+            yield* (Cause.hasInterrupts(exit.cause) ? tellNow : tell)(
               done,
               {
                 outcome: "answered",
