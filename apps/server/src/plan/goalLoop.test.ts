@@ -781,6 +781,38 @@ describe("automatic dispatch (6c decision 3)", () => {
   });
 });
 
+describe("a start the operator stopped (goal port G1, D1 review M1)", () => {
+  test("a loop-made start the operator stopped is not recorded as a refusal: the intent is paused, and the loop never says it tries again", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 2,
+        intents: [
+          { intentId: "int-1", status: "open", createdAt: 1 },
+          { intentId: "int-2", status: "open", createdAt: 2 },
+        ],
+      }),
+    });
+    // The operator pressed Stop while the loop's start of int-1 was still starting.
+    world.startScript.set("int-1", {
+      _tag: "refuse",
+      reason: "stopped",
+      detail: "stopped by the operator while it started",
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        // The check carried on to the next intent, and recorded nothing for int-1.
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "int-1",
+          "int-2",
+        ]);
+        expect(world.refusals).toEqual([]);
+      }),
+    );
+  });
+});
+
 /* ── The target's cap and the checks (goal port W1, B1 review L2/L3) ────────── */
 
 /** A run of the world ends, as the run supervisor announces it: its intent is done. */

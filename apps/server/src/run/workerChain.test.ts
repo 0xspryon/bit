@@ -4110,6 +4110,91 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
     }
   });
 
+  test("a loop-made start the operator stopped asks for a check too, and pauses its intent like an operator-made one (goal port G1, D1 review R05)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = Deferred.makeUnsafe<void>();
+      const starting = world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(
+            s.start({ ...input(world, intentId), startedAutomatically: true }),
+          ),
+        ),
+      );
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      const rows = await attemptsOf(world, intentId);
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(rows[0]?.id ?? "", "not now")),
+        ),
+      );
+      expect(stopped._tag).toBe("Success");
+      const answer = await starting;
+      expect(answer._tag).toBe("Failure");
+      if (answer._tag === "Failure")
+        expect(answer.failure.reason).toBe("stopped");
+      await Bun.sleep(20);
+      expect(world.heard.filter((each) => each._tag === "placeFreed")).toEqual([
+        { _tag: "placeFreed", targetId: TARGET, goalId: "goal-1", intentId },
+      ]);
+      expect(
+        await onStore(world, (store) => store.dispatchableIntents("goal-1")),
+      ).toEqual([]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a start stopped in its opening prompt whose session end the server's shutdown overtakes does not pause its intent: the shutdown ended it (goal port G1, D1 review R04)", async () => {
+    const first = newWorld();
+    const intentId = await seed(first, 0);
+    // The opening prompt parks: the Stop lands while the start is supervised, not answered.
+    const promptPark = Deferred.makeUnsafe<void>();
+    first.fake.knobs.promptParked = Deferred.makeUnsafe<void>();
+    first.fake.knobs.parkPromptKind = "worker-attempt";
+    first.fake.knobs.parkPrompt = promptPark;
+    const starting = startsIn(first, intentId).catch(() => undefined);
+    await Effect.runPromise(Deferred.await(first.fake.knobs.promptParked));
+    const rows = await attemptsOf(first, intentId);
+    // Its session end parks, so the server closes while the stopped start is releasing.
+    const endPark = Deferred.makeUnsafe<void>();
+    first.fake.knobs.endParked = Deferred.makeUnsafe<void>();
+    first.fake.knobs.parkEnd = endPark;
+    const stopping = first.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        Effect.result(s.stop(rows[0]?.id ?? "", "closing time")),
+      ),
+    ).catch(() => undefined);
+    await Effect.runPromise(Deferred.await(first.fake.knobs.endParked));
+    const closing = first.runtime.dispose();
+    await Bun.sleep(20);
+    await Effect.runPromise(Deferred.succeed(endPark, undefined));
+    await Effect.runPromise(Deferred.succeed(promptPark, undefined));
+    await closing;
+    await stopping;
+    await starting;
+
+    const second = newWorld(first.base);
+    try {
+      const events = await onStore(second, (store) =>
+        store.intentEvents(intentId),
+      );
+      expect(events.map((event) => event.kind)).not.toContain(
+        "intent.chain.paused",
+      );
+      expect((await intentOf(second, intentId))?.status).toBe("open");
+      const [row] = await attemptsOf(second, intentId);
+      // The operator's stop was recorded before the server closed; only the pause was not.
+      expect(row?.start_refusal).toBe(
+        "stopped by the operator while it started",
+      );
+    } finally {
+      await second.runtime.dispose();
+    }
+  });
+
   test("a failed start asks for a check when the operator made it, never when the loop did: a start that keeps failing must not ask for its own retry (goal port D1, W1 review L1)", async () => {
     const world = newWorld();
     try {

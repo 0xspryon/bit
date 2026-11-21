@@ -485,6 +485,20 @@ export class GoalLoop extends Context.Service<
               // The target filled meanwhile (an operator's Run): the intent only waits, and
               // the end of a run asks for the next check.
               if (refusal.reason === "target_at_capacity") return;
+              // Claimed meanwhile (an operator's Run), or stopped by the operator while it
+              // started (goal port G1, D1 review M1): nothing to record. A stopped start
+              // paused its intent, and the loop never restarts a paused intent, so a
+              // "could not start it … tries again" record would be false.
+              if (
+                refusal.reason === "intent_not_open" ||
+                refusal.reason === "stopped"
+              ) {
+                yield* Effect.logInfo(
+                  "the goal loop's start of an intent did not go ahead",
+                  { targetId, goalId, intentId, reason: refusal.reason },
+                );
+                continue;
+              }
               yield* Effect.logInfo(
                 "the goal loop could not start an intent; it tries again on its next check",
                 {
@@ -495,8 +509,6 @@ export class GoalLoop extends Context.Service<
                   detail: refusal.detail,
                 },
               );
-              // Claimed meanwhile (an operator's Run): nothing to record.
-              if (refusal.reason === "intent_not_open") continue;
               yield* recordRefusal({
                 targetId,
                 goalId,
