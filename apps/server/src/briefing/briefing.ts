@@ -631,13 +631,54 @@ export const renderOpenQuestions = (
       // different things in the two places: work is out, or work was out and came back
       // with nothing. A declaration that is neither is not a state this derives.
       for (const schedule of question.scheduledBy) {
-        lines.push(
-          `  ${schedule.attemptsOpen ? "work is out" : "was taken on"} under intent ${schedule.intentId}` +
-            ` (${String(schedule.attemptsTotal)} attempt${schedule.attemptsTotal === 1 ? "" : "s"}` +
-            `${schedule.attemptsOpen ? ", not settled" : ", all settled with no answer recorded"}): ${schedule.question}`,
-        );
+        lines.push(`  ${scheduleLine(schedule)}`);
       }
     }
+  }
+  return lines;
+};
+
+/** One intent that declared it addresses a question, as Open questions words it. */
+const scheduleLine = (schedule: OpenQuestion["scheduledBy"][number]): string =>
+  `${schedule.attemptsOpen ? "work is out" : "was taken on"} under intent ${schedule.intentId}` +
+  ` (${String(schedule.attemptsTotal)} attempt${schedule.attemptsTotal === 1 ? "" : "s"}` +
+  `${schedule.attemptsOpen ? ", not settled" : ", all settled with no answer recorded"}): ${schedule.question}`;
+
+/**
+ * The untested dimensions one observation raised, each with its address and where it stands
+ * now — its Open questions heading, who addressed it and which intents took it on — for
+ * `read_observation` (goal port G2 fix 2, G2 review 2 L3).
+ *
+ * {@link observationBody} leaves them out on purpose: they are forward work, and a
+ * briefing lists them once, under Open questions. But a condensed observation is read on
+ * its own, and a record that stops at its limitations reads as one that raised nothing — a
+ * goal agent told the operator exactly that. So the read appends them, and says "none" only
+ * when there are none.
+ */
+export const raisedDimensionLines = (
+  observationId: string,
+  questions: readonly OpenQuestion[],
+): readonly string[] => {
+  const raised = questions.filter(
+    (question) => question.raisedBy.observationId === observationId,
+  );
+  if (raised.length === 0) return [`- untested dimensions it raised: none`];
+  const headings = new Map(
+    STATUS_HEADINGS.map(([status, heading]) => [status, heading] as const),
+  );
+  const lines = [
+    `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+  ];
+  for (const question of raised) {
+    lines.push(
+      `  - [${question.address}] ${question.dimension} — ${headings.get(question.status) ?? question.status}`,
+    );
+    for (const addresser of question.addressedBy)
+      lines.push(
+        `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})`,
+      );
+    for (const schedule of question.scheduledBy)
+      lines.push(`    ${scheduleLine(schedule)}`);
   }
   return lines;
 };

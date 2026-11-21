@@ -83,7 +83,7 @@ import {
   announce,
 } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
-import { openQuestionsOf } from "../briefing/briefing";
+import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
 import { observationRecord } from "../briefing/goalBriefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -616,14 +616,36 @@ export const ReadObservationArgs = Schema.Struct({
   }),
 });
 
+export const PlannerQuestionWire = Schema.Struct({
+  /** What `add_intent`'s `addresses_dimension` takes, verbatim. */
+  address: Schema.String,
+  /** The sentence the worker wrote. */
+  dimension: Schema.String,
+  status: FollowUpStatus,
+  /** The observation that recorded it as untested. */
+  raised_by_observation_id: Schema.String,
+  /** Later observations that explicitly named this address, oldest first. */
+  addressed_by_observation_ids: Schema.Array(Schema.String),
+  /** Intents that declared they address it, oldest first. */
+  scheduled_by_intent_ids: Schema.Array(Schema.String),
+  /** True while any work on a scheduling intent could still produce an answer. */
+  work_still_out: Schema.Boolean,
+});
+
 export const ReadObservationOutcome = Schema.Struct({
   goal_id: Schema.String,
   observation_id: Schema.String,
   intent_id: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
-  /** The full record, exactly as the briefing's Records section prints one. */
+  /**
+   * The full record, exactly as the briefing's Records section prints one, followed by the
+   * untested dimensions it raised, each with its address and where it stands now (goal
+   * port G2 fix 2) — or a line saying it raised none.
+   */
   record: Schema.String,
+  /** The untested dimensions it raised, as `list_open_questions` gives them. */
+  untested_dimensions: Schema.Array(PlannerQuestionWire),
 });
 
 /**
@@ -636,7 +658,9 @@ export const ReadObservation = Tool.make("read_observation", {
   description: [
     "One observation of the goal you are working on, in full: its claim, outcome, the",
     "assets it linked, every case with its actors and ordered actions, the worker's",
-    "interpretation and its limitations — exactly as the briefing's Records prints one.",
+    "interpretation and its limitations — exactly as the briefing's Records prints one —",
+    "then the untested dimensions it raised, each with its address and where it stands",
+    "now (who addressed it, which intents took it on).",
     "",
     "The briefing names every observation of the goal, but prints the full record only of",
     "the ones the round needs; the rest are condensed to their line in the coverage index.",
@@ -658,20 +682,34 @@ export const readGoalObservation = (
   goalId: string,
   observationId: string,
 ) =>
-  Effect.map(store.observationsForGoal(goalId), (observations) => {
+  Effect.gen(function* () {
+    const observations = yield* store.observationsForGoal(goalId);
     const found = observations.find(
       (observation) => observation.observationId === observationId,
     );
-    return found === undefined
-      ? undefined
-      : {
-          goal_id: goalId,
-          observation_id: found.observationId,
-          intent_id: found.provenance.intentId,
-          sequence: found.sequence,
-          outcome: found.outcome,
-          record: observationRecord(found).join("\n"),
-        };
+    if (found === undefined) return undefined;
+    // The goal's whole frontier, by the briefing's own derivation: a question's state is a
+    // join over every observation, link and schedule of the goal, not this one's rows.
+    const questions = openQuestionsOf(
+      observations,
+      yield* store.dimensionsForGoal(goalId),
+      yield* store.dimensionLinksForGoal(goalId),
+      yield* store.dimensionSchedulesForGoal(goalId),
+    );
+    return {
+      goal_id: goalId,
+      observation_id: found.observationId,
+      intent_id: found.provenance.intentId,
+      sequence: found.sequence,
+      outcome: found.outcome,
+      record: [
+        ...observationRecord(found),
+        ...raisedDimensionLines(found.observationId, questions),
+      ].join("\n"),
+      untested_dimensions: questions
+        .filter((question) => question.raisedBy.observationId === observationId)
+        .map(questionWire),
+    };
   });
 
 /** The refusal for an id that is not one of the goal's observations. */
@@ -681,22 +719,6 @@ export const unknownObservation = (observationId: string, goalId: string) =>
     detail: `'${observationId}' is not an observation of goal ${goalId}; nothing was read. The briefing and list_observations name this goal's observations.`,
     duplicate_of: null,
   });
-
-export const PlannerQuestionWire = Schema.Struct({
-  /** What `add_intent`'s `addresses_dimension` takes, verbatim. */
-  address: Schema.String,
-  /** The sentence the worker wrote. */
-  dimension: Schema.String,
-  status: FollowUpStatus,
-  /** The observation that recorded it as untested. */
-  raised_by_observation_id: Schema.String,
-  /** Later observations that explicitly named this address, oldest first. */
-  addressed_by_observation_ids: Schema.Array(Schema.String),
-  /** Intents that declared they address it, oldest first. */
-  scheduled_by_intent_ids: Schema.Array(Schema.String),
-  /** True while any work on a scheduling intent could still produce an answer. */
-  work_still_out: Schema.Boolean,
-});
 
 export const ListOpenQuestionsOutcome = Schema.Struct({
   goal_id: Schema.String,

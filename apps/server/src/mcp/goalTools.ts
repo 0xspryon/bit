@@ -781,8 +781,10 @@ export const ReadObservation = Tool.make("read_observation", {
   description: [
     "One observation of this goal in full: its claim, outcome, the assets it linked,",
     "every case with its actors and ordered actions, the worker's interpretation and its",
-    "limitations — exactly as the briefing's Records prints one. The briefing condenses",
-    "some observations to their line; read one here before you quote it to the operator.",
+    "limitations — exactly as the briefing's Records prints one — then the untested",
+    "dimensions it raised, each with its address and where it stands now. The briefing",
+    "condenses some observations to their line; read one here before you quote it to the",
+    "operator.",
     "Only this goal's observations can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,

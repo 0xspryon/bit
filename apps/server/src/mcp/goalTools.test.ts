@@ -1149,6 +1149,16 @@ describe("what the agent can read", () => {
     expect(String(mine.data["record"])).toContain(
       `### ${observationId} (sequence`,
     );
+    // Then the dimensions it raised, addressed and where they stand (G2 fix 2, L3): a goal
+    // agent reading it never sees a record that seems to have raised nothing.
+    const dimensions = mine.data["untested_dimensions"] as Array<
+      Record<string, unknown>
+    >;
+    expect(dimensions.length).toBeGreaterThan(0);
+    for (const dimension of dimensions)
+      expect(String(mine.data["record"])).toContain(
+        `  - [${String(dimension["address"])}] ${String(dimension["dimension"])} — `,
+      );
     const other = await callGoal(
       "read_observation",
       { observation_id: observationId },

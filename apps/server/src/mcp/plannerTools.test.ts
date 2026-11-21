@@ -804,6 +804,22 @@ describe("the graph reads", () => {
     expect(record).toContain("- assets tested: POST http://127.0.0.1:9/login");
     expect(record).toContain("case case-saturate:");
     expect(record).toContain("- worker interpretation (not established fact):");
+    // The untested dimensions it raised, with their addresses and state, after the record
+    // (G2 fix 2, G2 review 2 L3): the read of a condensed raiser is complete.
+    const frontier = await callPlanner("list_open_questions", {});
+    const raised = (
+      frontier.data["questions"] as Array<Record<string, unknown>>
+    ).filter((question) => question["raised_by_observation_id"] === observationId);
+    expect(raised.length).toBeGreaterThan(0);
+    expect(outcome.data["untested_dimensions"]).toEqual(raised);
+    expect(record).toContain(
+      `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+    );
+    for (const question of raised)
+      expect(record).toContain(
+        `  - [${String(question["address"])}] ${String(question["dimension"])} — `,
+      );
+    expect(record).not.toContain("untested dimensions it raised: none");
   });
 
   test("read_observation refuses another goal's observation exactly as it refuses an unknown id, naming nothing of it (goal port G2)", async () => {
@@ -2006,7 +2022,11 @@ describe.skipIf(!hasPi)(
                   tool: "bit_read_attempt",
                   args: { attempt_id: ATTEMPT.attemptId },
                 },
-                { text: "read both" },
+                {
+                  tool: "bit_read_observation",
+                  args: { observation_id: observationId },
+                },
+                { text: "read all three" },
               ]),
             }),
           ),
@@ -2033,7 +2053,14 @@ describe.skipIf(!hasPi)(
           .join("\n");
         expect(results).toContain(ATTEMPT.attemptId);
         expect(results).toContain('"intent_id"');
-        expect(results).not.toMatch(/unauthori[sz]ed|401/i);
+        // A refusal is the extension's "HTTP 401"; the record's own text names 401s.
+        expect(results).not.toMatch(/unauthori[sz]ed|HTTP 401/i);
+        // read_observation through Pi's own tool path: the record, then the dimensions it
+        // raised with their addresses (G2 fix 2, G2 review 2 L3).
+        expect(results).toContain(`### ${observationId} (sequence`);
+        expect(results).toContain("untested dimensions it raised (");
+        expect(results).toContain(`[${observationId}#`);
+        expect(results).toContain('"untested_dimensions"');
 
         // The picker's End session: this session's grants revoked, the other's kept.
         await runtime.runPromise(
