@@ -1310,6 +1310,7 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         conversations,
         targetId: target.targetId,
         workspace: engagement.workspacePath ?? WORKSPACE_ROOT,
+        targetFolder: engagement.workspacePath !== undefined,
         title: `bit: ${engagement.name}`,
       });
 
@@ -1410,6 +1411,7 @@ const resumeWorkerChains = Effect.gen(function* () {
       .map((row) => ({
         targetId: row.targetId,
         workspace: row.workspacePath ?? WORKSPACE_ROOT,
+        targetFolder: row.workspacePath !== undefined,
         title: `bit: ${row.name}`,
       })),
   );

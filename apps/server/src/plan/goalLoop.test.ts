@@ -9,8 +9,13 @@
  *   recorded once and retried on the next check — never in a loop.
  * - Dispatch: never past "Run at most", a claimed intent (a handoff summary in progress)
  *   counts, only dispatchable intents start, oldest first, two racing checks never start
- *   two, a refused start recorded once and retried on the next check, a busy folder ends a
- *   check, nothing before `begin` (the startup sweep).
+ *   two, a refused start recorded once and retried on the next check, nothing before
+ *   `begin` (the startup sweep).
+ * - The target's "Run at most (whole target)" (goal port W1): held across goals, oldest first
+ *   across them, a run's end re-checks every goal of the target (B1 review L2), a start the
+ *   target filled meanwhile ends the check unrecorded, checks in fibers of their own that
+ *   neither a heartbeat's round nor a slow start can cut or hold up (B1 review L3), and a
+ *   check asked for while one runs makes it run again.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -40,6 +45,8 @@ interface FakeIntent {
   status: "open" | "claimed" | "proposed" | "rejected" | "closed_by_planner";
   /** Left open by its own chain: waits for the operator's Resume, never for the loop. */
   leftOpenByChain?: boolean;
+  /** When it was added, across the target's goals; its place in its goal's list if unset. */
+  createdAt?: number;
 }
 
 interface FakeGoal {
@@ -58,8 +65,16 @@ type StartScript =
       readonly detail: string;
     };
 
-/** One world: a target with goals, and recorders for everything the loop calls. */
-const makeWorld = (goals: Record<string, FakeGoal>) => {
+/**
+ * One world: a target with goals, and recorders for everything the loop calls. `targetMax` is
+ * the target's "Run at most (whole target)" (goal port W1); a world that does not test it
+ * leaves it out of the way.
+ */
+const makeWorld = (
+  goals: Record<string, FakeGoal>,
+  options: { targetMax?: number } = {},
+) => {
+  const limit = { maxConcurrent: options.targetMax ?? 20 };
   const opened: RoundRequest[] = [];
   const started: RunInput[] = [];
   const refusals: {
@@ -111,7 +126,7 @@ const makeWorld = (goals: Record<string, FakeGoal>) => {
           )
           .map((intent, index) => ({
             intentId: intent.intentId,
-            createdAt: index,
+            createdAt: intent.createdAt ?? index,
           })),
       ),
     runningGoals: () =>
@@ -119,6 +134,19 @@ const makeWorld = (goals: Record<string, FakeGoal>) => {
         Object.entries(goals)
           .filter(([, goal]) => goal.status === "running")
           .map(([goalId]) => goalId),
+      ),
+    targetRunLimit: () =>
+      Effect.sync(() => ({
+        maxConcurrent: limit.maxConcurrent,
+        updatedAt: null,
+      })),
+    claimedIntents: () =>
+      Effect.sync(() =>
+        Object.entries(goals).flatMap(([goalId, goal]) =>
+          goal.intents
+            .filter((intent) => intent.status === "claimed")
+            .map((intent) => ({ intentId: intent.intentId, goalId })),
+        ),
       ),
     recordLoopRefusal: (input: {
       readonly goalId: string;
@@ -257,6 +285,7 @@ const makeWorld = (goals: Record<string, FakeGoal>) => {
 
   return {
     goals,
+    limit,
     opened,
     started,
     refusals,
@@ -724,7 +753,7 @@ describe("automatic dispatch (6c decision 3)", () => {
     );
   });
 
-  test("a busy folder ends the check: no other start would find it free", async () => {
+  test("a start refused because the target filled meanwhile ends the check unrecorded: the intent only waits (goal port W1)", async () => {
     const world = makeWorld({
       g1: goal({
         maxConcurrent: 3,
@@ -734,16 +763,244 @@ describe("automatic dispatch (6c decision 3)", () => {
         ],
       }),
     });
+    // An operator's Run took the target's last place between the check and this start.
     world.startScript.set("int-1", {
       _tag: "refuse",
-      reason: "workspace_busy",
-      detail: "attempt att-9 is already running in /work/shop",
+      reason: "target_at_capacity",
+      detail:
+        "target 'shop' runs at most 1 attempt at once across its goals, and 1 is running: attempt att-9",
     });
     await withLoop(world, ({ loop }) =>
       Effect.gen(function* () {
         yield* loop.begin;
         yield* settle;
         expect(world.started.map((each) => each.intentId)).toEqual(["int-1"]);
+        expect(world.refusals).toEqual([]);
+      }),
+    );
+  });
+});
+
+/* ── The target's cap and the checks (goal port W1, B1 review L2/L3) ────────── */
+
+/** A run of the world ends, as the run supervisor announces it: its intent is done. */
+const runEnds = (world: World, intentId: string): LoopSignal => {
+  const index = world.active.findIndex((run) => run.intentId === intentId);
+  const run = world.active[index];
+  if (run === undefined) throw new Error(`no run of ${intentId}`);
+  world.active.splice(index, 1);
+  for (const each of Object.values(world.goals))
+    for (const intent of each.intents)
+      if (intent.intentId === intentId) intent.status = "rejected";
+  return {
+    _tag: "runEnded",
+    targetId: TARGET,
+    goalId: run.goalId,
+    intentId,
+  };
+};
+
+describe("Run at most (whole target) and the dispatch checks (goal port W1)", () => {
+  test("the target's cap holds across its goals, oldest intent first across them", async () => {
+    const world = makeWorld(
+      {
+        g1: goal({
+          maxConcurrent: 2,
+          intents: [
+            { intentId: "a1", status: "open", createdAt: 10 },
+            { intentId: "a2", status: "open", createdAt: 30 },
+          ],
+        }),
+        g2: goal({
+          maxConcurrent: 2,
+          intents: [{ intentId: "b1", status: "open", createdAt: 20 }],
+        }),
+      },
+      { targetMax: 2 },
+    );
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "a1",
+          "b1",
+        ]);
+        // Each start says whether the folder is the target's own (attempt folders inside).
+        expect(world.started.map((each) => each.targetFolder)).toEqual([
+          true,
+          true,
+        ]);
+        yield* signal(runEnds(world, "b1"));
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "a1",
+          "b1",
+          "a2",
+        ]);
+      }),
+    );
+  });
+
+  test("when a run of one goal ends, another goal's waiting intent starts at once, not at its heartbeat (B1 review L2)", async () => {
+    const world = makeWorld(
+      {
+        g1: goal({
+          intents: [{ intentId: "a1", status: "open", createdAt: 1 }],
+        }),
+        g2: goal({
+          intents: [{ intentId: "b1", status: "open", createdAt: 2 }],
+        }),
+      },
+      { targetMax: 1 },
+    );
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.started.map((each) => each.intentId)).toEqual(["a1"]);
+        // g1's run ends: g2 has the room now, and nothing waits for g2's own signal.
+        yield* signal(runEnds(world, "a1"));
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "a1",
+          "b1",
+        ]);
+      }),
+    );
+  });
+
+  test("a heartbeat's check is not cut by the round that heartbeat starts (B1 review L3)", async () => {
+    const world = makeWorld({ g1: goal({ maxConcurrent: 2 }) });
+    const gate = Deferred.makeUnsafe<void>();
+    await withLoop(world, ({ loop, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        // Open since startup, and no signal said so: only the heartbeat finds it.
+        world.goals["g1"]?.intents.push({ intentId: "int-a", status: "open" });
+        world.startScript.set("int-a", { _tag: "run", gate });
+        yield* advance(HEARTBEAT);
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-a"]);
+        // Its start is slow; meanwhile the heartbeat's round opens and re-arms the heartbeat.
+        yield* advance(DEBOUNCE);
+        expect(world.opened).toHaveLength(1);
+        yield* Deferred.succeed(gate, undefined);
+        yield* settle;
+        expect(world.active.map((run) => run.intentId)).toEqual(["int-a"]);
+      }),
+    );
+  });
+
+  test("a round's end checks off the signal fiber: a slow start holds no other signal (B1 review L3)", async () => {
+    const world = makeWorld({
+      g1: goal({ maxConcurrent: 2 }),
+      g2: goal(),
+    });
+    const gate = Deferred.makeUnsafe<void>();
+    await withLoop(world, ({ loop, signal, endRound, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        world.running.push({ roundId: "rnd-op", goalId: "g1" });
+        world.goals["g1"]?.intents.push({ intentId: "int-a", status: "open" });
+        world.startScript.set("int-a", { _tag: "run", gate });
+        // g1's round ends; its check parks in int-a's start.
+        yield* endRound("g1");
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-a"]);
+        // g2's intent completes meanwhile: its round still starts.
+        yield* signal(completed("g2", "int-x"));
+        yield* advance(DEBOUNCE);
+        expect(world.opened.map((each) => each.goalId)).toEqual(["g2"]);
+        yield* Deferred.succeed(gate, undefined);
+        yield* settle;
+      }),
+    );
+  });
+
+  test("a check asked for while one runs makes it run once more: a change it read too early is not missed", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 3,
+        intents: [{ intentId: "int-a", status: "open" }],
+      }),
+    });
+    const gate = Deferred.makeUnsafe<void>();
+    world.startScript.set("int-a", { _tag: "run", gate });
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-a"]);
+        // An intent opens while the check is in int-a's start: it read the list before.
+        world.goals["g1"]?.intents.push({ intentId: "int-b", status: "open" });
+        yield* signal({
+          _tag: "intentOpened",
+          targetId: TARGET,
+          goalId: "g1",
+          intentId: "int-b",
+        });
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-a"]);
+        yield* Deferred.succeed(gate, undefined);
+        yield* settle;
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "int-a",
+          "int-b",
+        ]);
+      }),
+    );
+  });
+});
+
+/* ── Triggers the B1 review found untested ──────────────────────────────────── */
+
+describe("triggers kept and dropped (goal port W1, B1 review test gaps)", () => {
+  test("triggers whose round lost the race to an operator's Plan next are kept, and start one round after it", async () => {
+    const world = makeWorld({ g1: goal() });
+    await withLoop(world, ({ loop, signal, endRound, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        // The operator's Plan next opens a round between the loop's check and its open.
+        world.refuseRounds({
+          reason: "goal_busy",
+          detail: "a round of this goal is already running",
+        });
+        yield* signal(completed("g1", "int-a"));
+        yield* advance(DEBOUNCE);
+        expect(world.opened).toHaveLength(1);
+        world.refuseRounds(undefined);
+        world.running.push({ roundId: "rnd-op", goalId: "g1" });
+        yield* endRound("g1");
+        yield* advance(DEBOUNCE);
+        expect(world.opened).toHaveLength(2);
+        expect(world.opened[1]?.trigger).toEqual({
+          startedBy: "intent_completed",
+          intentIds: ["int-a"],
+        });
+        // Not recorded as a refusal: nothing was refused but the timing.
+        expect(world.refusals).toEqual([]);
+      }),
+    );
+  });
+
+  test("a trigger that arrives while the goal is paused is dropped, not carried into its next round", async () => {
+    const world = makeWorld({ g1: goal() });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        const g1 = world.goals["g1"];
+        if (g1 === undefined) throw new Error("no goal");
+        g1.status = "paused";
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* signal(completed("g1", "int-a"));
+        yield* advance(DEBOUNCE * 3);
+        expect(world.opened).toHaveLength(0);
+        g1.status = "running";
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* advance(HEARTBEAT + DEBOUNCE);
+        expect(world.opened).toHaveLength(1);
+        expect(world.opened[0]?.trigger).toEqual({
+          startedBy: "heartbeat",
+          intentIds: [],
+        });
       }),
     );
   });

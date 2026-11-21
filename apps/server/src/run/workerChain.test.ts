@@ -16,7 +16,7 @@ import {
 } from "../agent/testAgents";
 import { builtInGoalSettings, RunRefused } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -111,6 +111,8 @@ interface FakeSession {
   toolCalls: string[];
   /** What `createSession` was handed as its system prompt (goal port slice F). */
   systemPrompt: string | undefined;
+  /** What `createSession` was handed as its directory: its cwd (goal port W1). */
+  directory: string | undefined;
 }
 
 const entry = (
@@ -192,6 +194,7 @@ const fakeHarness = () => {
       summaryHangs: false,
       toolCalls: [],
       systemPrompt: undefined,
+      directory: undefined,
     };
     sessions.set(id, made);
     return made;
@@ -209,6 +212,7 @@ const fakeHarness = () => {
         const make = Effect.sync(() => {
           const id = input.sessionId ?? "ses_unnamed";
           session(id).systemPrompt = input.systemPrompt;
+          session(id).directory = input.directory;
           created.push(id);
           return { id };
         });
@@ -888,6 +892,28 @@ describe("an intent's workers run one after another", () => {
       expect(handoff).toContain("tried GET /a, saw 200.");
       expect(handoff).toContain("GET /coupons/SAVE10");
       expect(handoff).toContain("read_attempt");
+      // Each worker in a folder of its own, made on disk and its session's cwd; the handoff
+      // names the folder of the worker before (goal port W1). Worker 2 took worker 1's place
+      // under the target's "Run at most (whole target)" (1): it was not refused.
+      const folderOf = (id: string) => join(world.workspace, "attempts", id);
+      expect([first?.folder, second?.folder]).toEqual([
+        folderOf(first!.id),
+        folderOf(second!.id),
+      ]);
+      expect(existsSync(folderOf(first!.id))).toBe(true);
+      expect(existsSync(folderOf(second!.id))).toBe(true);
+      expect(world.fake.session(started.harnessSessionId).directory).toBe(
+        folderOf(first!.id),
+      );
+      expect(
+        world.fake.session(second!.harness_session_id ?? "").directory,
+      ).toBe(folderOf(second!.id));
+      expect(handoff).toContain(
+        `- Your own folder, your working directory: ${folderOf(second!.id)}`,
+      );
+      expect(handoff).toContain(
+        `- The worker before you worked in ${folderOf(first!.id)}:`,
+      );
       // Worker 1's session was ended once its summary was taken.
       expect(world.fake.ended).toContain(started.harnessSessionId);
       // The intent stays claimed between the two workers, held by worker 2 now.
@@ -1163,7 +1189,8 @@ describe("a planner's stop_attempt cut off mid-request still stops the attempt (
         return {
           // The stop queues behind the steer's permit.
           parked: () => Bun.sleep(50),
-          release: () => Effect.runPromise(Deferred.succeed(park, undefined)),
+          release: () =>
+            Effect.runPromise(Effect.asVoid(Deferred.succeed(park, undefined))),
         };
       },
     },
@@ -1177,7 +1204,8 @@ describe("a planner's stop_attempt cut off mid-request still stops the attempt (
         return {
           parked: () =>
             Effect.runPromise(Deferred.await(world.fake.knobs.promptParked)),
-          release: () => Effect.runPromise(Deferred.succeed(park, undefined)),
+          release: () =>
+            Effect.runPromise(Effect.asVoid(Deferred.succeed(park, undefined))),
         };
       },
     },
@@ -1367,8 +1395,8 @@ const inHandoff = (world: World, attemptId: string) =>
     (row) => row?.handoff_state === "pending",
   );
 
-describe("the handoff keeps the folder and can be stopped (fix 1, H1)", () => {
-  test("a second run in the same folder during the summary is refused workspace_busy, and the attempt is still listed", async () => {
+describe("the handoff keeps its place under the target's cap and can be stopped (fix 1, H1; goal port W1)", () => {
+  test("a second run of the target during the summary is refused target_at_capacity, naming the attempt, which is still listed", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 1);
@@ -1386,9 +1414,13 @@ describe("the handoff keeps the folder and can be stopped (fix 1, H1)", () => {
         ),
       );
       expect(refused._tag).toBe("Failure");
+      // A handoff summary counts against "Run at most (whole target)", default 1.
       expect((refused as { failure: { reason: string } }).failure.reason).toBe(
-        "workspace_busy",
+        "target_at_capacity",
       );
+      expect(
+        (refused as { failure: { detail: string } }).failure.detail,
+      ).toContain(started.attemptId);
       const running = await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.running),
       );
@@ -1400,7 +1432,7 @@ describe("the handoff keeps the folder and can be stopped (fix 1, H1)", () => {
     }
   });
 
-  test("Stop during the summary ends the session, records the summary missing and pauses the chain; the folder is free after", async () => {
+  test("Stop during the summary ends the session, records the summary missing and pauses the chain; its place is free after", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 1);
@@ -1427,7 +1459,7 @@ describe("the handoff keeps the folder and can be stopped (fix 1, H1)", () => {
       expect(intent?.status).toBe("open");
       // No second worker: a stop does not advance the chain.
       expect(await attemptsOf(world, intentId)).toHaveLength(1);
-      // And the folder is free.
+      // And its place under the target's cap is free.
       const next = await world.run(
         Effect.flatMap(RunSupervisor, (s) =>
           Effect.result(s.start(input(world, other))),
@@ -3553,9 +3585,9 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
   });
 });
 
-describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
+describe("a start that fails after it was forked (fix 2, M-1)", () => {
   for (const where of ["failCreate", "failRegister"] as const) {
-    test(`${where === "failCreate" ? "session create" : "the MCP registration"}: the row settles failed, the folder is freed, a later run starts`, async () => {
+    test(`${where === "failCreate" ? "session create" : "the MCP registration"}: the row settles failed, its place under the target's cap is given back, a later run starts`, async () => {
       const world = newWorld();
       try {
         const intentId = await seed(world, 0);
@@ -3576,7 +3608,7 @@ describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
         expect(
           await world.run(Effect.flatMap(RunSupervisor, (s) => s.running)),
         ).toEqual([]);
-        // The folder is free: the next run in it starts, without a restart.
+        // Its place is free: the next run of the target starts, without a restart.
         world.fake.knobs[where] = false;
         const next = await world.run(
           Effect.flatMap(RunSupervisor, (s) =>
@@ -3590,7 +3622,7 @@ describe("a start that fails after its folder is claimed (fix 2, M-1)", () => {
     });
   }
 
-  test("harness_unreachable for the next worker pauses the chain: open, no outcome, the harness named, the folder free", async () => {
+  test("harness_unreachable for the next worker pauses the chain: open, no outcome, the harness named, its place free", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 1);
@@ -3897,8 +3929,8 @@ const startsIn = async (world: World, intentId: string) =>
     ),
   );
 
-describe("every exit of a start frees its folder (fix 3, F1)", () => {
-  test("Stop during a start (parked in session create): the start is stopped, the row settled, the folder free, the answer truthful", async () => {
+describe("every exit of a start gives its place back (fix 3, F1; goal port W1)", () => {
+  test("Stop during a start (parked in session create): the start is stopped, the row settled, its place free, the answer truthful", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 0);
@@ -3943,7 +3975,7 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
     }
   });
 
-  test("Stop during a start is answered once settled, revoked and given back; the folder is freed only after the session is ended (5a review 4, L3)", async () => {
+  test("Stop during a start is answered once settled, revoked and given back; it keeps its place under the target's cap until its session is ended (5a review 4, L3)", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 0);
@@ -3978,18 +4010,15 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
         ["interrupted", "too slow", "stopped by the operator while it started"],
       ]);
       expect((await intentOf(world, intentId))?.status).toBe("open");
-      // The folder is still held: the half-created session is not ended yet.
+      // Its place under "Run at most (whole target)" (1) is still taken: the half-created
+      // session is not ended yet, and its process may still act on the target.
       const busy = await startsIn(world, other);
       expect(busy._tag).toBe("Failure");
       if (busy._tag === "Failure") {
-        expect(busy.failure.reason).toBe("workspace_busy");
-        // Said as a release still finishing, never as a run to stop (slice 5b fix 1, L1).
-        expect(busy.failure.detail).toContain(
-          "was stopped and is still releasing its folder",
-        );
-        expect(busy.failure.detail).not.toContain("already running");
+        expect(busy.failure.reason).toBe("target_at_capacity");
+        expect(busy.failure.detail).toContain(rows[0]?.id ?? "?");
       }
-      // The release completes: session ended, then the folder free.
+      // The release completes: session ended, then the place free.
       await Effect.runPromise(Deferred.succeed(endPark, undefined));
       const answer = await starting;
       expect(answer._tag).toBe("Failure");
@@ -4000,7 +4029,7 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
     }
   });
 
-  test("a defect in session create: the row settles failed naming it, and the folder is free", async () => {
+  test("a defect in session create: the row settles failed naming it, and its place is free", async () => {
     const world = newWorld();
     try {
       const intentId = await seed(world, 0);
@@ -4023,7 +4052,7 @@ describe("every exit of a start frees its folder (fix 3, F1)", () => {
   });
 
   for (const which of ["worker 2", "worker 1"] as const) {
-    test(`in a chain, Stop ${which} while worker 2 starts: the chain pauses, worker 1's summary stays, the folder is free`, async () => {
+    test(`in a chain, Stop ${which} while worker 2 starts: the chain pauses, worker 1's summary stays, its place is free`, async () => {
       const world = newWorld();
       try {
         const intentId = await seed(world, 1);

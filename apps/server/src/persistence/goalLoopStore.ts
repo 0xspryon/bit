@@ -29,6 +29,8 @@
 import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { DEFAULT_TARGET_CONCURRENT } from "@bit/contracts";
+
 import { DatabaseError, asDatabaseError } from "./sql";
 
 type AppendEvent = (input: {
@@ -205,6 +207,59 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     );
     return rows.map((row) => row.id);
   });
+
+  /**
+   * The target's "Run at most (whole target)" (goal port W1): its saved value, or the
+   * default when it saved none.
+   */
+  const targetRunLimit = Effect.fn("ObservationStore.targetRunLimit")(
+    function* (targetId: string) {
+      const rows = yield* query(
+        sql<{
+          max_concurrent: number;
+          updated_at: number;
+        }>`SELECT max_concurrent, updated_at FROM target_settings
+          WHERE target_id = ${targetId}`,
+      );
+      const row = rows[0];
+      return row === undefined
+        ? { maxConcurrent: DEFAULT_TARGET_CONCURRENT, updatedAt: null }
+        : {
+            maxConcurrent: Number(row.max_concurrent),
+            updatedAt: Number(row.updated_at),
+          };
+    },
+  );
+
+  /** Saves the target's "Run at most (whole target)": a whole number, checked by the caller. */
+  const saveTargetRunLimit = Effect.fn("ObservationStore.saveTargetRunLimit")(
+    function* (targetId: string, maxConcurrent: number) {
+      const at = yield* Clock.currentTimeMillis;
+      yield* sql`INSERT INTO target_settings (target_id, max_concurrent, updated_at)
+          VALUES (${targetId}, ${maxConcurrent}, ${at})
+          ON CONFLICT(target_id) DO UPDATE
+            SET max_concurrent = excluded.max_concurrent,
+                updated_at = excluded.updated_at`.pipe(
+        Effect.mapError(dbFailure("transaction")),
+      );
+      return { maxConcurrent, updatedAt: at };
+    },
+  );
+
+  /**
+   * Every intent of the target its chain holds (`claimed`), with its goal (goal port W1):
+   * what the loop counts against "Run at most (whole target)" besides the attempts this
+   * process holds. One read.
+   */
+  const claimedIntents = Effect.fn("ObservationStore.claimedIntents")(
+    function* () {
+      const rows = yield* query(
+        sql<{ id: string; goal_id: string }>`SELECT id, goal_id FROM intents
+          WHERE status = 'claimed' ORDER BY created_at, id`,
+      );
+      return rows.map((row) => ({ intentId: row.id, goalId: row.goal_id }));
+    },
+  );
 
   /** A planner stop recorded under one derived message id, if any: a retry's answer. */
   const plannerStopByMessageId = Effect.fn(
@@ -514,6 +569,9 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
   return {
     recordLoopRefusal,
     pendingLoopRoundRefusal,
+    targetRunLimit,
+    saveTargetRunLimit,
+    claimedIntents,
     dispatchableIntents,
     workInFlight,
     runningGoals,

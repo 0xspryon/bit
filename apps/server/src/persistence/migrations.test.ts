@@ -365,6 +365,7 @@ describe("a fresh database", () => {
       "round_steers",
       "scope_entries",
       "sequence_cursor",
+      "target_settings",
     ]);
   });
 
@@ -590,6 +591,50 @@ describe("0017: the loop runs by itself (goal-loop's 0014_auto_loop, goal port B
     expect(read.rounds).toEqual([
       { started_by: null, started_for: null, nothing_new_in_flight: 0 },
     ]);
+  });
+});
+
+describe("0018: per-attempt folders and a per-target cap (goal port W1)", () => {
+  /** The chain as it stood before `0018`: a database from goal port C1. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0018"),
+    ),
+  );
+
+  test("earlier attempts keep no folder (they ran in the target's folder), and no target has a saved cap", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-old', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const attempts = yield* sql<{
+          id: string;
+          folder: string | null;
+        }>`SELECT id, folder FROM attempts`;
+        const settings = yield* sql`SELECT * FROM target_settings`;
+        // A cap below one is refused by the table itself.
+        const zero = yield* Effect.result(
+          sql`INSERT INTO target_settings (target_id, max_concurrent, updated_at)
+            VALUES ('t', 0, 1)`,
+        );
+        return { attempts, settings, zero: zero._tag };
+      }),
+    );
+    expect(read.attempts).toEqual([{ id: "a-old", folder: null }]);
+    expect(read.settings).toEqual([]);
+    expect(read.zero).toBe("Failure");
   });
 });
 
@@ -1052,6 +1097,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [15, "critical_action_told"],
       [16, "agent_files"],
       [17, "auto_loop"],
+      [18, "attempt_folders"],
     ]);
     expect(read.goals).toEqual([
       {

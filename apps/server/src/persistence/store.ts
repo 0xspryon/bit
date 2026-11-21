@@ -801,6 +801,12 @@ export interface SeedInput {
   readonly definitionId?: string | undefined;
   /** The goal loop started it by itself (goal-loop slice 6c, automatic dispatch). */
   readonly startedAutomatically?: boolean | undefined;
+  /**
+   * The attempt's own working folder, `<workspace>/attempts/<attempt-id>/` (goal port W1,
+   * migration 0018); absent for a target without a folder of its own, which runs in the
+   * server's workspace root as before.
+   */
+  readonly folder?: string | undefined;
 }
 
 /**
@@ -833,6 +839,8 @@ export interface ReplacementInput {
   readonly harnessSessionId: string | null;
   /** The definition it runs as; absent: the predecessor's (slice 5b, fix 1). */
   readonly definitionId?: string | undefined;
+  /** Its own working folder (goal port W1), as {@link SeedInput.folder}. */
+  readonly folder?: string | undefined;
 }
 
 /**
@@ -1899,6 +1907,12 @@ const AttemptRow = Schema.Struct({
   stop_message: Schema.NullOr(Schema.String),
   stop_round_id: Schema.NullOr(Schema.String),
   stop_message_id: Schema.NullOr(Schema.String),
+  /**
+   * The attempt's own working folder (goal port W1, migration 0018): the session's cwd,
+   * `<workspace>/attempts/<attempt-id>/`. Null before W1, and for a target without a folder
+   * of its own, whose attempts run in the server's workspace root.
+   */
+  folder: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2476,7 +2490,7 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
-              started_automatically)
+              started_automatically, folder)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -2485,7 +2499,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     'running', ${now}, 0,
                     ${input.chain?.run ?? null}, ${input.chain?.index ?? null},
                     ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
-                    ${definitionId}, ${input.startedAutomatically === true ? 1 : 0})
+                    ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
+                    ${input.folder ?? null})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -6364,7 +6379,7 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
-              chain_run, chain_index, worker, definition_id)
+              chain_run, chain_index, worker, definition_id, folder)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -6373,7 +6388,7 @@ const makeStore = Effect.fnUntraced(function* () {
                     'running', ${now}, 0,
                     ${input.replacesAttemptId},
                     ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker},
-                    ${replacementDefinition})`.pipe(
+                    ${replacementDefinition}, ${input.folder ?? null})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this

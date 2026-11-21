@@ -38,7 +38,10 @@ describe("the heartbeat openings (goal port W1, B1 review nit)", () => {
       expect(opening).not.toContain("since its last round");
     }
     expect(
-      roundOpeningSection("supervision", { whatChanged: nothing, runningCount: 2 }),
+      roundOpeningSection("supervision", {
+        whatChanged: nothing,
+        runningCount: 2,
+      }),
     ).toContain("2 worker\nattempt(s) of this goal are in flight");
   });
 });

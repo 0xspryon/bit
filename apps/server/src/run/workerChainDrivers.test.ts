@@ -1827,10 +1827,10 @@ describe.skipIf(!hasPi)(
   },
 );
 
-/* ── The folder after a Stop during the opening prompt (goal port P6) ─────────── */
+/* ── A Stop during the opening prompt (goal port P6; W1: a place, not a folder) ─── */
 
 describe.skipIf(!hasPi)(
-  "the folder of a start stopped during its opening prompt (goal port P6, P5 review F1/F2/F5)",
+  "a start stopped during its opening prompt (goal port P6, P5 review F1/F2/F5; W1)",
   () => {
     const deferred = () => {
       let resolve: () => void = () => undefined;
@@ -1841,7 +1841,7 @@ describe.skipIf(!hasPi)(
     };
 
     for (const on of ["pi", "cc"] as const) {
-      test(`on ${on === "pi" ? "Pi" : "Claude Code"}: stays held while the stopped session is ended, is free after, and the attempt reads as a start that could not start`, async () => {
+      test(`on ${on === "pi" ? "Pi" : "Claude Code"}: keeps its place under the target's cap while the stopped session is ended, gives it back after, and the attempt reads as a start that could not start`, async () => {
         const inPrompt = deferred();
         const opening = deferred();
         const inEnd = deferred();
@@ -1902,12 +1902,13 @@ describe.skipIf(!hasPi)(
               ),
             ),
           );
-          // The stopped start's session is being ended: its folder is not yet free.
+          // The stopped start's session is being ended: its place under "Run at most (whole
+          // target)" (1) is not yet given back — its process may still act on the target.
           await inEnd.promise;
           const whileEnding = await runNext();
           expect(whileEnding._tag).toBe("Failure");
           if (whileEnding._tag === "Failure")
-            expect(whileEnding.failure.reason).toBe("workspace_busy");
+            expect(whileEnding.failure.reason).toBe("target_at_capacity");
           ending.resolve();
           opening.resolve();
           expect((await stopping)._tag).toBe("Success");
@@ -1916,7 +1917,7 @@ describe.skipIf(!hasPi)(
           if (answer._tag === "Failure")
             expect(answer.failure.reason).toBe("stopped");
 
-          // The session ended, the folder is free: the next intent's run is accepted.
+          // The session ended, its place is free: the next intent's run is accepted.
           const after = await runNext();
           expect(after._tag).toBe("Success");
 
@@ -2139,8 +2140,8 @@ describe.skipIf(!hasPi)(
         );
         release();
         expect((await starting)._tag).toBe("Failure");
-        // Both the finalizer's interrupt and the backstop's end died: the folder is freed
-        // all the same, so a Run of another intent in it is accepted.
+        // Both the finalizer's interrupt and the backstop's end died: its place is given back
+        // all the same, so a Run of another intent is accepted.
         const next = await until(
           () =>
             world.run(
@@ -2150,7 +2151,7 @@ describe.skipIf(!hasPi)(
             ),
           (result) =>
             result._tag === "Success" ||
-            result.failure.reason !== "workspace_busy",
+            result.failure.reason !== "target_at_capacity",
           10_000,
         );
         expect(next._tag).toBe("Success");
@@ -2162,10 +2163,10 @@ describe.skipIf(!hasPi)(
   },
 );
 
-/* ── An end that hangs (goal port slice F, P8 review F2) ───────────────────── */
+/* ── An end that hangs (goal port slice F, P8 review F2; W1) ───────────────── */
 
 describe.skipIf(!hasPi)(
-  "a worker session whose end hangs: its process is killed before its folder is freed (goal port slice F, P8 review F2)",
+  "a worker session whose end hangs: its process is killed before its place is given back (goal port slice F, P8 review F2; W1)",
   () => {
     /** Starts a Pi worker that runs a long command, Stops it, and answers what was left. */
     const stopWhileRunning = async (options: {
@@ -2212,7 +2213,7 @@ describe.skipIf(!hasPi)(
             Effect.result(supervisor.stop(started.attemptId, "stop it")),
           ),
         );
-        /** Whether another intent's Run is let into the folder, and when Pi was gone. */
+        /** Whether another intent's Run is accepted, and whether Pi was gone by then. */
         let goneAtAccept: boolean | undefined;
         const next = await until(
           async () => {
@@ -2226,7 +2227,7 @@ describe.skipIf(!hasPi)(
           },
           (result) =>
             result._tag === "Success" ||
-            result.failure.reason !== "workspace_busy",
+            result.failure.reason !== "target_at_capacity",
           // The supervisor's bounded end (5 s here), then its force stop.
           options.forceSurvives === undefined ? 20_000 : 9_000,
         ).catch(() => undefined);
@@ -2236,16 +2237,18 @@ describe.skipIf(!hasPi)(
       }
     };
 
-    test("on Pi: the hung end runs out, the process is killed, and only then is the folder freed", async () => {
+    test("on Pi: the hung end runs out, the process is killed, and only then is its place given back", async () => {
       const outcome = await stopWhileRunning({});
       expect(outcome.next?._tag).toBe("Success");
       expect(outcome.goneAtAccept).toBe(true);
     }, 60_000);
 
-    test("on Pi: a process the force stop cannot confirm gone keeps the folder held", async () => {
+    test("on Pi: a process the force stop cannot confirm gone is logged, and its place is given back all the same (W1: no folder to hold)", async () => {
+      // Until W1 such an attempt held the target's folder for the process's life. Each
+      // attempt now has its own folder, and Stop/End stay bounded: the place goes back
+      // once the bounded end and force stop have run, and the survivor is logged.
       const outcome = await stopWhileRunning({ forceSurvives: "pi" });
-      // Still refused as busy when the wait ran out.
-      expect(outcome.next).toBeUndefined();
+      expect(outcome.next?._tag).toBe("Success");
     }, 60_000);
   },
 );
@@ -2255,7 +2258,7 @@ describe.skipIf(!hasPi)(
 describe.skipIf(!hasPi)(
   "a Pi worker whose process dies mid-run (goal port P5)",
   () => {
-    test("the attempt settles without advancing the chain, the intent is open to Resume, and the folder is free", async () => {
+    test("the attempt settles without advancing the chain, the intent is open to Resume, and its place is free", async () => {
       const world = await newWorld({});
       try {
         const intentId = await seed(
@@ -2292,8 +2295,8 @@ describe.skipIf(!hasPi)(
           (row) => row?.status === "open",
         );
         expect(intent?.status).toBe("open");
-        // The folder is free: a run of another intent in the same folder is not refused
-        // workspace_busy. It is answered at once, whatever it is.
+        // Its place is free: a run of another intent is not refused target_at_capacity. It
+        // is answered at once, whatever it is.
         const other = await onStore(world, (store) =>
           store.addIntent(
             { callerScope: `${TARGET}/operator`, targetId: TARGET },

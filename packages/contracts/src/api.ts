@@ -61,6 +61,8 @@ import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
 import {
   BriefingCeilingView,
   GoalDefaultsView,
+  TargetRunLimitDraft,
+  TargetRunLimitView,
   SettingsProblem,
   GoalPinDraft,
   GoalSettingsDraft,
@@ -896,8 +898,8 @@ export type RunStopped = typeof RunStopped.Type;
  * - `target_unavailable` — that target's own database could not be opened. The same
  *   condition {@link TargetUnavailable} describes, reached from the write side.
  * - `harness_not_ready` — the instance the run named is not configured on this server, or
- *   is configured and would not start. Nothing at all was written: not a folder claim, not
- *   a row. The operator picks a different harness, or installs the one they picked.
+ *   is configured and would not start. Nothing at all was written: not a row, not an
+ *   attempt folder. The operator picks a different harness, or installs the one they picked.
  * - `harness_unreachable` — the harness did not answer while the run was being set up.
  *   Nothing was prompted; if an attempt row was written it is left for the startup sweep.
  * - `store_unavailable` — the target's database could not be written to.
@@ -920,20 +922,18 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
       "no_harness",
       "target_unavailable",
       /**
-       * Another run is already going in this engagement's folder.
-       *
-       * **Refused rather than queued, and refused rather than permitted**, because two
-       * workers in one directory share every file the other writes, and on a harness that
-       * registers an MCP server per *directory* each worker would see the
-       * other's `bit-<attemptId>` server and a call through the wrong one would record an
-       * observation under an attempt that never made it. Provenance is the thing this
-       * system exists to get right, so a path that can silently misattribute a write is
-       * worse than one that refuses.
-       *
-       * Two workers cooperating on one engagement is later work. Until the MCP
-       * registration is per attempt, this is the honest answer.
+       * **Historical** (goal port W1): another run held this engagement's folder. The
+       * one-worker-per-folder rule existed for OpenCode's per-folder MCP registration and the
+       * removed policy gate; each attempt now works in a folder of its own and nothing
+       * produces this reason. Kept so refusals stored before W1 still decode.
        */
       "workspace_busy",
+      /**
+       * The target already runs as many attempts as its "Run at most (whole target)" allows
+       * (goal port W1), across all its goals. The detail names the running attempts. A chain's
+       * next worker is never refused it: it takes its finishing worker's place.
+       */
+      "target_at_capacity",
       /**
        * The harness instance this run named is not one this server can give it.
        *
@@ -967,7 +967,8 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
       "goal_not_active",
       /**
        * The operator stopped the attempt while it was still starting (slice 5a fix 3, F1):
-       * its row, if one was written, is settled `interrupted` and its folder is free.
+       * its row, if one was written, is settled `interrupted` and its place under the
+       * target's "Run at most (whole target)" is given back.
        */
       "stopped",
       /**
@@ -2240,6 +2241,16 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         ],
       },
     ),
+    /**
+     * Saves the target's "Run at most (whole target)" (goal port W1): how many attempts of
+     * all its goals run at once. Takes effect at the next start; nothing running is stopped.
+     */
+    HttpApiEndpoint.put("saveTargetRunLimit", "/targets/:targetId/run-limit", {
+      params: { targetId: Schema.String },
+      payload: TargetRunLimitDraft,
+      success: TargetRunLimitView,
+      error: [GoalSettingsInvalid, TargetNotFound, TargetUnavailable],
+    }),
     /**
      * Target settings › Agents (goal port slice F): the folder this target reads its agent
      * definition files from, the set it last loaded, and the files it refused. A read of

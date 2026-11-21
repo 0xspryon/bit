@@ -203,8 +203,8 @@ export class WorkerStopping extends Context.Service<
  * - `roundStarted` / `roundEnded` — any round of a goal, however it started: a round
  *   running holds the loop's triggers, and the heartbeat re-arms from a round's end.
  * - `intentCompleted` — an intent reached an outcome: a round trigger.
- * - `runEnded` — a run that started has let its folder go (its chain moved on, paused or
- *   ended): a dispatch check.
+ * - `runEnded` — a run that started has ended and its chain step let it go (its chain
+ *   moved on, paused or ended): a dispatch check of every goal of its target (goal port W1).
  * - `intentOpened` — an intent became open (promotion, approval, reopen): a dispatch check.
  * - `goalChanged` — a goal's settings or status changed: re-arm and check.
  */

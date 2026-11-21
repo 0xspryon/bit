@@ -1932,6 +1932,27 @@ const autoLoop = statements(
 );
 
 /**
+ * `0018`: **per-attempt folders and a per-target cap** (goal port W1, operator decision
+ * 2026-11-21: the one-worker-per-folder rule is gone).
+ *
+ * - `attempts.folder`: the attempt's own working folder, `<workspace>/attempts/<id>/`, which
+ *   its session ran in. Null on every attempt before (they ran in the target's folder
+ *   itself) and on a target without a folder of its own. Recorded rather than derived: a
+ *   target's folder can be moved, and the folder an attempt ran in is a fact about it.
+ * - `target_settings`: one row per target, `max_concurrent` = "Run at most (whole target)",
+ *   how many attempts of all the target's goals may run at once. No row means the default,
+ *   1 — what the folder rule allowed before, so no target starts running more by itself.
+ */
+const attemptFolders = statements(
+  `ALTER TABLE attempts ADD COLUMN folder TEXT`,
+  `CREATE TABLE target_settings (
+     target_id TEXT PRIMARY KEY,
+     max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1),
+     updated_at INTEGER NOT NULL
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1967,6 +1988,7 @@ export const MIGRATIONS: Record<
   "0015_critical_action_told": criticalActionTold,
   "0016_agent_files": agentFiles,
   "0017_auto_loop": autoLoop,
+  "0018_attempt_folders": attemptFolders,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

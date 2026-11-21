@@ -96,6 +96,9 @@ import {
   type RunningAttempt,
   type RunStopped,
 } from "@bit/contracts";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
 import {
   Cause,
   Context,
@@ -328,13 +331,22 @@ export interface RunInput {
    */
   readonly intentId: string;
   /**
-   * The directory the harness session runs in.
+   * The target's folder: the engagement's own, which the operator picked when the target
+   * was registered, or the server's workspace root for a target without one.
    *
-   * The engagement's own folder, which the operator picked when the target was
-   * registered. Per session rather than per harness instance, which is what lets one
-   * instance drive two targets in two folders.
+   * **Each attempt works in a folder of its own inside it** (goal port W1):
+   * `<workspace>/attempts/<attempt-id>/`, made when the attempt starts, recorded on its row,
+   * and never deleted by bit. The session's cwd is that folder; the target's folder stays
+   * readable and writable to it as the shared place. Per session rather than per harness
+   * instance, which is what lets one instance drive two targets in two folders.
    */
   readonly workspace: string;
+  /**
+   * Whether {@link workspace} is the target's own folder (the default). `false` for a target
+   * registered without one, whose attempts run in the server's workspace root itself, as
+   * before W1: bit makes no folders in a root it was not given for this target.
+   */
+  readonly targetFolder?: boolean | undefined;
   /**
    * Which configured harness to run on: the operator's explicit pick, else the intent's
    * *suggestion*, else the server's default.
@@ -507,6 +519,11 @@ interface Dispatch extends RunInput {
    * about what one attempt did.
    */
   readonly replaces?: string | undefined;
+  /**
+   * The attempt's own folder, `<workspace>/attempts/<attempt-id>/` (goal port W1): its
+   * session's cwd. Absent for a target without a folder of its own: it runs in `workspace`.
+   */
+  readonly folder?: string | undefined;
   /** The goal's objective. Advisory prose; never enforcement (§4). */
   readonly goal: string;
   /** The intent's question. */
@@ -556,11 +573,8 @@ const SETTLEMENT_MEMORY = 64;
  * a run it is supervising is exactly {@link RunningAttempt}, and a second declaration of
  * those fields would be a place for the two to drift.
  *
- * The one addition is `workspace`, which is **not** on the contract and should not be. It
- * is here because {@link workspaceClaim} needs to answer "is anything already running in
- * that directory" from this map, and because publishing the server's filesystem layout to
- * a browser would be telling it something it has no use for. {@link RunSupervisor.running}
- * projects it back off.
+ * The one addition is `workspace`, which is **not** on the contract: the target's folder,
+ * kept for the run's own chain step. {@link RunSupervisor.running} projects it back off.
  */
 interface Supervised extends RunningAttempt {
   readonly workspace: string;
@@ -612,6 +626,8 @@ export interface ContinueAttemptInput {
   readonly replacesAttemptId: string;
   /** See {@link RunInput.workspace}. */
   readonly workspace: string;
+  /** See {@link RunInput.targetFolder}. */
+  readonly targetFolder?: boolean | undefined;
   /** See {@link RunInput.title}. */
   readonly title: string;
   /**
@@ -629,6 +645,8 @@ export interface ContinueAttemptInput {
 export interface Placement {
   readonly workspace: string;
   readonly title: string;
+  /** See {@link RunInput.targetFolder}. */
+  readonly targetFolder?: boolean | undefined;
 }
 
 /** What Resume in another worker… needs (goal-loop slice 5a). */
@@ -744,9 +762,10 @@ export class RunSupervisor extends Context.Service<
       input: AttemptStopInput,
     ) => Effect.Effect<AttemptStopped, AttemptStopRefused>;
     /**
-     * Every attempt this process holds for a goal, from its start until its chain lets the
-     * folder go (goal-loop slice 6c): what automatic dispatch counts against "Run at most".
-     * A starting attempt counts, and so does one writing its handoff summary.
+     * Every attempt this process holds, from its start until its chain step has let it go
+     * (goal-loop slice 6c): what automatic dispatch counts against each goal's "Run at most"
+     * and the target's "Run at most (whole target)" (goal port W1). A starting attempt
+     * counts, and so does one writing its handoff summary.
      */
     readonly active: Effect.Effect<readonly ActiveRun[]>;
   }
@@ -945,6 +964,13 @@ const refuse = (
         reason: "target_unavailable",
         detail: error.message ?? "that target's database could not be opened",
       });
+    // The attempt's own folder could not be made (goal port W1): the target's folder is the
+    // problem, said with the path; nothing was written.
+    case "FolderUnavailable":
+      return new RunRefused({
+        reason: "target_unavailable",
+        detail: `${error.message ?? "the attempt's folder could not be made"}; nothing was started`,
+      });
     case "HarnessTransportError":
     case "HarnessDecodeError":
       return new RunRefused({
@@ -1005,8 +1031,8 @@ const make = Effect.fnUntraced(function* (options?: {
   /**
    * The only thing in this file that knows there is more than one harness.
    *
-   * It is read here and used in exactly one place — {@link start}, before a workspace is
-   * claimed — and the harness it answers with is provided to the run's body. Nothing else
+   * It is read here and used in exactly one place — {@link start}, before the run is
+   * forked — and the harness it answers with is provided to the run's body. Nothing else
    * below can reach it, which is what keeps every step of a run written against a single
    * {@link AgentHarness} it cannot branch on.
    */
@@ -1094,14 +1120,9 @@ const make = Effect.fnUntraced(function* (options?: {
   /**
    * A Stop on a start that is still starting (5a review 4, L3): answered once its row is
    * settled, its credential revoked and its claim given back, rather than once its session
-   * is ended and its folder freed, which follow in the run's own fiber.
+   * is ended, which follows in the run's own fiber.
    */
   const stopAnswers = new Map<string, Deferred.Deferred<void>>();
-  /**
-   * Starts that never ran and are settled, but still hold their folder while their session
-   * is ended (5a review 4, L3): a Run refused meanwhile says so (slice 5b fix 1, L1).
-   */
-  const releasing = new Set<string>();
   const startStops = new Map<
     string,
     | { readonly by: "operator"; readonly reason: string | null }
@@ -1138,121 +1159,87 @@ const make = Effect.fnUntraced(function* (options?: {
     string,
     { readonly ref: SessionRef; readonly harness: AgentHarness["Service"] }
   >();
-  /**
-   * The engagement folders runs are in flight in, so a second one can be refused.
-   *
-   * ## Why a directory can hold only one run at a time
-   *
-   * **On a harness whose MCP registration is per directory**, two attempts in one folder
-   * each register `bit-<attemptId>` into it and **both workers see both servers**. A tool call through
-   * the wrong one writes under the wrong attempt's credential: an observation attributed
-   * to an attempt that never made it. Provenance is the thing this system exists to get
-   * right, so a path that can silently misattribute a write is worse than one that
-   * refuses.
-   *
-   * **One rule, both harnesses, deliberately.** Claude Code's MCP registration *is* per
-   * session — `claudeCodeClient.ts` has a test proving one session's registration is not
-   * reachable from another's — and Pi's bit tools are per process, so neither driver has
-   * the hazard today and the refusal could be dropped. It is not: two workers in one folder also share every file the other
-   * writes, and one rule is less to reason about. (Until 2026-11-06 the policy gate's
-   * per-workspace audit path was a second reason on both harnesses.)
-   *
-   * Two workers cooperating on one engagement is later work. Until the MCP registration
-   * is per attempt, refusing is the honest answer.
-   *
-   * ## Keyed by workspace, and claimed before anything is forked
-   *
-   * **By workspace, not by target.** The hazard is the shared directory. A target's
-   * workspace comes from its registry row, so same target implies same workspace — but a
-   * target registered without a folder falls back to the picker root, and two of those
-   * would collide while being different targets. Keying on the directory covers both; the
-   * refusal still names the target holding it, because that is what an operator
-   * recognises.
-   *
-   * **By what is actually running**, which is this map, rather than by rows saying
-   * `running`: a row left behind by a process that died has no worker in that folder, and
-   * refusing on its account would make a crash permanently block an engagement. The
-   * startup sweep is what settles those.
-   *
-   * **Claimed in `start`, synchronously, before the fiber is forked.** Checking
-   * `supervised` would be a race: a supervisor registers itself *inside* the forked fiber,
-   * so two starts arriving in the same tick would both look, both see nothing and both
-   * proceed. `Effect.sync` does not yield, so the check and the claim below are one
-   * indivisible step.
-   *
-   * Path comparison is textual. Two registry rows naming one directory by different paths
-   * — through a symlink, say — would not collide here. Registration already refuses a
-   * folder that is some other target's, and `realpath`ing on every start would be
-   * filesystem work on the request path to close a case the registry has already closed.
+  /*
+   * Until goal port W1 a target's folder held one run at a time (`workspace_busy`): OpenCode
+   * registered bit's MCP endpoint per folder and the removed policy gate audited per folder,
+   * so two attempts in one folder could be mixed up. A Claude Code session gets its own MCP
+   * server and bearer, and a Pi process its own extension and credential, so they cannot:
+   * each attempt now works in a folder of its own (`attempts/<attempt-id>/`) and what a
+   * target runs at once is its "Run at most (whole target)", below.
    */
-  const claimedWorkspaces = new Map<
-    string,
-    { readonly attemptId: string; readonly targetId: string }
-  >();
 
   /**
-   * Claims a workspace for one attempt, or reports who already holds it.
-   *
-   * Returns `undefined` on success. Releasing is {@link releaseWorkspace}, which the
-   * supervisor's own finalizer calls on every exit.
+   * The attempts of a target this process holds, one per intent (goal port W1): what "Run at
+   * most (whole target)" counts. An attempt counts from its start until its chain step lets
+   * it go, so a handoff summary counts; a chain's next worker is the same intent, so it
+   * takes its finishing worker's place rather than a second one. `exceptIntent` is the
+   * intent being started, which never counts against itself.
    */
-  const workspaceClaim = (
-    workspace: string,
-    claim: { readonly attemptId: string; readonly targetId: string },
-    /**
-     * The chain attempt handing the folder on to its next worker (fix 1, H1): the claim
-     * passes from it to the new attempt without the folder ever being free in between.
-     */
-    inheritFrom?: string | undefined,
+  const targetHolders = (
+    targetId: string,
+    exceptIntent: string,
+  ): readonly {
+    readonly attemptId: string;
+    readonly goalId: string;
+    readonly intentId: string;
+  }[] => {
+    const byIntent = new Map<
+      string,
+      { attemptId: string; goalId: string; intentId: string }
+    >();
+    for (const held of supervised.values())
+      if (held.targetId === targetId && held.intentId !== exceptIntent)
+        byIntent.set(held.intentId, {
+          attemptId: held.attemptId,
+          goalId: held.goalId,
+          intentId: held.intentId,
+        });
+    for (const [attemptId, starting] of startingRuns)
+      if (
+        starting.targetId === targetId &&
+        starting.intentId !== exceptIntent &&
+        !byIntent.has(starting.intentId)
+      )
+        byIntent.set(starting.intentId, {
+          attemptId,
+          goalId: starting.goalId,
+          intentId: starting.intentId,
+        });
+    return [...byIntent.values()];
+  };
+
+  /**
+   * Takes a place under the target's "Run at most (whole target)" for one starting attempt,
+   * or answers the refusal naming what runs (goal port W1). Synchronous, so the check and the
+   * place taken are one step: two starts in the same tick cannot both see room for one.
+   */
+  const takeTargetPlace = (
+    input: { readonly targetId: string; readonly intentId: string },
+    ids: { readonly attemptId: string; readonly goalId: string },
+    cap: number,
   ): Effect.Effect<RunRefused | undefined> =>
     Effect.sync(() => {
-      const held = claimedWorkspaces.get(workspace);
-      if (
-        held !== undefined &&
-        (inheritFrom === undefined || held.attemptId !== inheritFrom)
-      ) {
-        // A start that never ran, settled and answered, still ending its half-created
-        // session before it frees the folder (5a review 4, L3): said as that, not as a run
-        // to stop (slice 5b fix 1, L1).
-        if (releasing.has(held.attemptId))
-          return new RunRefused({
-            reason: "workspace_busy",
-            detail: `attempt ${held.attemptId} was stopped and is still releasing its folder ${workspace} (target '${held.targetId}'): its half-started session is being ended. Try again in a moment.`,
-          });
+      const holders = targetHolders(input.targetId, input.intentId);
+      if (holders.length >= cap) {
+        const named = holders
+          .map(
+            (held) =>
+              `attempt ${held.attemptId} (intent ${held.intentId}, goal ${held.goalId})`,
+          )
+          .join(", ");
         return new RunRefused({
-          reason: "workspace_busy",
-          detail: `attempt ${held.attemptId} is already running in ${workspace} (target '${held.targetId}'). Only one run at a time may use an engagement's folder: a second worker there would share every file the first writes. Stop that run, or wait for it to settle, and start this one after.`,
+          reason: "target_at_capacity",
+          detail: `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and ${String(holders.length)} ${holders.length === 1 ? "is" : "are"} running: ${named}. Wait for one to end or stop it, or raise "Run at most (whole target)" in Target settings; nothing was started.`,
         });
       }
-      claimedWorkspaces.set(workspace, claim);
+      startingRuns.set(ids.attemptId, {
+        targetId: input.targetId,
+        goalId: ids.goalId,
+        intentId: input.intentId,
+      });
       return undefined;
     });
 
-  /** Gives a workspace back. Idempotent, and safe to call for a claim we never made. */
-  /**
-   * Attempts whose session's process could not be confirmed gone, even by force (goal port
-   * slice F, P8 review F2). Their folder is never freed by this process: a second run beside
-   * an agent that may still be running in it is what the claim exists to prevent.
-   */
-  const unkilled = new Set<string>();
-  const releaseWorkspace = (
-    workspace: string,
-    attemptId: string,
-  ): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      if (unkilled.has(attemptId)) {
-        return Effect.logError(
-          "a folder stays held: the attempt's process may still be running in it",
-          { attemptId, workspace },
-        );
-      }
-      // Only our own claim: a release that fired late must not hand away a folder a
-      // *later* run has since claimed.
-      if (claimedWorkspaces.get(workspace)?.attemptId === attemptId) {
-        claimedWorkspaces.delete(workspace);
-      }
-      return Effect.void;
-    });
   /**
    * What each run settled to, written by the supervisor's finalizer.
    *
@@ -1333,6 +1320,25 @@ const make = Effect.fnUntraced(function* (options?: {
      * last commit that had it.
      */
 
+    /*
+     * The attempt's own folder (goal port W1), made before its row is written — filesystem
+     * work, outside any transaction — so a folder that cannot be made refuses the start with
+     * nothing recorded. Never deleted by bit: what the worker left there is the operator's.
+     */
+    const cwd = input.folder ?? input.workspace;
+    if (input.folder !== undefined) {
+      const folder = input.folder;
+      yield* Effect.try({
+        try: () => {
+          mkdirSync(folder, { recursive: true });
+        },
+        catch: (cause) => ({
+          _tag: "FolderUnavailable" as const,
+          message: `the attempt's folder ${folder} could not be made: ${cause instanceof Error ? cause.message : String(cause)}`,
+        }),
+      });
+    }
+
     // Minted by the harness, in the harness's own format: the Claude Agent SDK requires a
     // UUID. It is not ours to invent, and the
     // decision to mint one *before* the row is written is what closes the window below.
@@ -1395,6 +1401,7 @@ const make = Effect.fnUntraced(function* (options?: {
             chain: input.chain,
             definitionId: input.definitionId,
             startedAutomatically: input.startedAutomatically === true,
+            folder: input.folder,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1411,12 +1418,13 @@ const make = Effect.fnUntraced(function* (options?: {
             modelOptions: modelOptions ?? null,
             harnessSessionId,
             definitionId: input.definitionId,
+            folder: input.folder,
           });
 
     const session = yield* harness.createSession({
       title: input.title,
       model,
-      directory: input.workspace,
+      directory: cwd,
       sessionId: harnessSessionId,
       /*
        * A worker session stays open after its turn (goal-loop slice 5a): when the attempt
@@ -1514,7 +1522,7 @@ const make = Effect.fnUntraced(function* (options?: {
             `Bearer ${Redacted.value(credential.token)}`,
           ),
         },
-        directory: input.workspace,
+        directory: cwd,
       }),
       () =>
         harness.unregisterMcpServer(session.id, serverName).pipe(
@@ -1677,10 +1685,9 @@ const make = Effect.fnUntraced(function* (options?: {
           { attemptId: row.id, detail: String(ended.cause) },
         );
         /*
-         * The end failed or ran out of time, so its process may still be running in the
-         * folder (goal port slice F, P8 review F2). It is killed outright — Pi's scope,
-         * Claude Code's CLI group — and waited for, bounded. Only a process known gone lets
-         * the folder go: one that may still run keeps it held ({@link releaseWorkspace}).
+         * The end failed or ran out of time, so its process may still be running (goal
+         * port slice F, P8 review F2). It is killed outright — Pi's scope, Claude Code's CLI
+         * group — and waited for, bounded, and what became of it is logged.
          */
         const forced = yield* Effect.result(
           Effect.timeout(
@@ -1691,14 +1698,13 @@ const make = Effect.fnUntraced(function* (options?: {
         );
         const outcome = forced._tag === "Success" ? forced.success : "survived";
         if (outcome === "survived") {
-          unkilled.add(row.id);
           yield* Effect.logError(
-            "a worker session's process could not be confirmed gone after SIGKILL; its folder stays held so no other run starts beside it",
+            "a worker session's process could not be confirmed gone after SIGKILL; it may still be running in its attempt's folder",
             { attemptId: row.id },
           );
         } else {
           yield* Effect.logInfo(
-            "a worker session that would not end was stopped by force; its folder can be freed",
+            "a worker session that would not end was stopped by force",
             { attemptId: row.id, outcome },
           );
         }
@@ -1913,6 +1919,7 @@ const make = Effect.fnUntraced(function* (options?: {
     return {
       attemptId: attempt.id,
       attemptNumber: number === 0 ? attempts.length : number,
+      folder: attempt.folder,
       worker: attempt.chain_index === null ? null : attempt.chain_index + 1,
       outcome: handoffOutcomeOf(attempt, outcomes),
       // A planner's stop (slice 6c): its message to the stopped worker is the next one's
@@ -1932,10 +1939,10 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 
   /**
-   * A start that failed after its folder was claimed (fix 2, M-1): the folder goes back,
-   * and an attempt row it wrote is settled `failed` with why it could not start, its grants
-   * revoked — never left `running` for nothing to supervise. Runs before the start is
-   * answered, so the caller (the operator, or the chain) reads a settled row.
+   * A start that failed after it was forked (fix 2, M-1): an attempt row it wrote is settled
+   * `failed` with why it could not start, its grants revoked — never left `running` for
+   * nothing to supervise. Runs before the start is answered, so the caller (the operator, or
+   * the chain) reads a settled row.
    */
   const abandonUnstarted = (
     input: Dispatch,
@@ -1954,11 +1961,9 @@ const make = Effect.fnUntraced(function* (options?: {
       /*
        * In two halves (5a review 4, L3). First what a Stop on this start is answered after:
        * the credential revoked, the row settled with the operator's reason, and the claim
-       * given back. Then the slow tidy-up — ending the session (10 s per harness ask), then
-       * freeing the folder — in this same fiber, which is the run's supervised one in the
-       * process's fiber map: it always completes, and a failure is logged, never thrown. The
-       * folder is freed only once the session is ended, so no other run starts in it while
-       * the half-created session could still act there.
+       * given back. Then the slow tidy-up — ending the session (10 s per harness ask) — in
+       * this same fiber, which is the run's supervised one in the process's fiber map: it
+       * always completes, and a failure is logged, never thrown.
        */
       const grants = yield* credentials
         .revokeAttempt(ids.attemptId)
@@ -2002,14 +2007,12 @@ const make = Effect.fnUntraced(function* (options?: {
         status: end.status,
         grants: typeof grants === "number" ? grants : 0,
       });
-      releasing.add(ids.attemptId);
       yield* releaseClaim;
       // A Stop on this start is answered now: settled, revoked, the claim back (L3).
       const waiting = stopAnswers.get(ids.attemptId);
       if (waiting !== undefined) yield* Deferred.succeed(waiting, undefined);
 
-      // A session it may already have opened is ended: nothing was prompted into it. Then,
-      // and only then, the folder.
+      // A session it may already have opened is ended: nothing was prompted into it.
       if (row !== undefined)
         yield* endAttemptSession(row).pipe(
           Effect.catchCause((cause) =>
@@ -2019,8 +2022,6 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
           ),
         );
-      yield* releaseWorkspace(input.workspace, ids.attemptId);
-      releasing.delete(ids.attemptId);
       yield* Effect.logWarning("a run could not start", {
         attemptId: ids.attemptId,
         reason: end.reason,
@@ -2052,7 +2053,7 @@ const make = Effect.fnUntraced(function* (options?: {
         why,
         refusal: new RunRefused({
           reason: closing ? "store_unavailable" : "stopped",
-          detail: `${why}; nothing was prompted, and its folder is free`,
+          detail: `${why}; nothing was prompted`,
         }),
       };
     }
@@ -2067,7 +2068,7 @@ const make = Effect.fnUntraced(function* (options?: {
       why: `a defect while it started: ${defect}`,
       refusal: new RunRefused({
         reason: "store_unavailable",
-        detail: `the start failed on a defect (${defect}); nothing was prompted, and its folder is free`,
+        detail: `the start failed on a defect (${defect}); nothing was prompted`,
       }),
     };
   };
@@ -2099,20 +2100,16 @@ const make = Effect.fnUntraced(function* (options?: {
     let started = false;
     // Whether the chain step began in this fiber's main flow (see below).
     let chained = false;
-    // Why a start that was supervised but never prompted ended, for its answer.
+    // Why a start that was supervised but never prompted ended, for its answer. (Its place
+    // in `startingRuns` was taken by `begin`, with its place under the target's cap.)
     let startRefusal: RunRefused | undefined;
-    startingRuns.set(ids.attemptId, {
-      targetId: input.targetId,
-      goalId: ids.goalId,
-      intentId: ids.intentId,
-    });
     return Effect.scoped(
       Effect.gen(function* () {
         /*
          * Every exit of the start half that is not a success — a typed refusal, the
          * operator's stop (an interrupt), a defect — runs the same cleanup, uninterruptibly,
-         * before the start is answered (fix 3, F1): the folder is freed, the grants are
-         * revoked, a session it opened is ended, its row is settled, and the claim goes back.
+         * before the start is answered (fix 3, F1): the grants are revoked, a session it
+         * opened is ended, its row is settled, and the claim goes back.
          */
         const opened = yield* Effect.result(
           startHalf(input, ids).pipe(
@@ -2130,6 +2127,9 @@ const make = Effect.fnUntraced(function* (options?: {
                   },
                   releaseClaim,
                 );
+                // Its place under the target's cap goes back before it is answered (goal
+                // port W1): a Run made the moment "stopped" goes out finds the room.
+                startingRuns.delete(ids.attemptId);
                 yield* Deferred.fail(gate, end.refusal);
               });
             }),
@@ -2146,11 +2146,10 @@ const make = Effect.fnUntraced(function* (options?: {
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            // A run that started keeps its folder, its entry here and its activity until
-            // its chain step has taken the handoff summary and ended the session (fix 1,
-            // H1): released at the very end of this fiber, below. One that never started
-            // gives its entry and activity back now, and its folder only once the session
-            // it opened is ended (goal port P6, P5 review F1), below.
+            // A run that started keeps its entry here — its place under the target's cap —
+            // and its activity until its chain step has taken the handoff summary and ended
+            // the session (fix 1, H1): released at the very end of this fiber, below. One
+            // that never started gives its entry and activity back now.
             if (!started) {
               supervised.delete(ids.attemptId);
               yield* activity.end(ids.attemptId);
@@ -2209,9 +2208,7 @@ const make = Effect.fnUntraced(function* (options?: {
                * opening prompt is what starts the Pi process, in a scope of its own, and on
                * Claude Code it starts the CLI — a stop that landed while it was being taken
                * left that process running with nothing to end it until the intent reached
-               * an outcome. Then the folder is freed — only then (P5 review F1: freed
-               * first, another worker was accepted in it while the stopped CLI still ran) —
-               * then the claim goes back, then the start is answered.
+               * an outcome. Then the claim goes back, then the start is answered.
                */
               if (ending._tag === "stopped") {
                 const stopped = startStops.get(ids.attemptId);
@@ -2233,15 +2230,14 @@ const make = Effect.fnUntraced(function* (options?: {
                     ),
                   );
               }
-              releasing.add(ids.attemptId);
               yield* endAttemptSession({
                 id: ids.attemptId,
                 harness_session_id: harnessSessionId,
                 harness_instance_id: resolved.instance.instanceId,
               });
-              yield* releaseWorkspace(input.workspace, ids.attemptId);
-              releasing.delete(ids.attemptId);
               yield* releaseClaim;
+              // Its place goes back before it is answered (goal port W1), as above.
+              startingRuns.delete(ids.attemptId);
               yield* Deferred.fail(
                 gate,
                 startRefusal ??
@@ -2249,7 +2245,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     reason: closing ? "store_unavailable" : "stopped",
                     detail: closing
                       ? "the server stopped while it started"
-                      : "stopped by the operator while it started; its folder is free",
+                      : "stopped by the operator while it started",
                   }),
               );
             }
@@ -2268,44 +2264,24 @@ const make = Effect.fnUntraced(function* (options?: {
               );
             }
           }).pipe(
-            // A start that never ran frees its folder above, after its session; this is
-            // only for a finalizer cut short by a defect, which must not wedge the folder.
-            // It ends the session first, as above (goal port P7, P6 review N1): a stopped
-            // CLI or Pi process still held must not outlive the folder it ran in. A
-            // session the finalizer already ended has left `sessionRefs`, and is not
-            // asked twice. The folder is freed once that end has settled either way: an
-            // end that dies too is logged, never left to wedge the folder (goal port P8,
-            // P7 review L3).
+            // A finalizer cut short by a defect still ends the session of a start that never
+            // ran (goal port P7, P6 review N1): a stopped CLI or Pi process must not outlive
+            // its attempt. A session the finalizer already ended has left `sessionRefs`, and
+            // is not asked twice; an end that dies too is logged (goal port P8, P7 review L3).
             Effect.ensuring(
               Effect.suspend(() =>
-                started
+                started || !sessionRefs.has(ids.attemptId)
                   ? Effect.void
-                  : Effect.ensuring(
-                      sessionRefs.has(ids.attemptId)
-                        ? endAttemptSession({
-                            id: ids.attemptId,
-                            harness_session_id: harnessSessionId,
-                            harness_instance_id: resolved.instance.instanceId,
-                          }).pipe(
-                            Effect.catchCause((cause) =>
-                              Effect.andThen(
-                                // Not known to be gone: the folder stays held (slice F, F2).
-                                Effect.sync(() => {
-                                  unkilled.add(ids.attemptId);
-                                }),
-                                Effect.logError(
-                                  "ending a stopped start's session died; its process may still run, so its folder stays held",
-                                  { attemptId: ids.attemptId, cause },
-                                ),
-                              ),
-                            ),
-                          )
-                        : Effect.void,
-                      Effect.andThen(
-                        releaseWorkspace(input.workspace, ids.attemptId),
-                        Effect.sync(() => {
-                          releasing.delete(ids.attemptId);
-                        }),
+                  : endAttemptSession({
+                      id: ids.attemptId,
+                      harness_session_id: harnessSessionId,
+                      harness_instance_id: resolved.instance.instanceId,
+                    }).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logError(
+                          "ending a stopped start's session died; its process may still run",
+                          { attemptId: ids.attemptId, cause },
+                        ),
                       ),
                     ),
               ),
@@ -2365,7 +2341,7 @@ const make = Effect.fnUntraced(function* (options?: {
         );
         if (prompted._tag === "Failure") {
           // Settled by the finalizer as before: `uncertain`, since a prompt lost in transport
-          // may have reached the harness; the folder, the entry and the claim go back there
+          // may have reached the harness; the entry and the claim go back there
           // too, before the start is answered.
           ending = { _tag: "startFailed" };
           startRefusal = refuse(prompted.failure);
@@ -2458,9 +2434,9 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
       /*
        * The chain's next step, in this fiber, once the attempt has settled and its
-       * authority is revoked (fix 1, H1). The fiber — and with it the folder claim, the
-       * entry in `running` and Stop worker… — lasts until the step has taken the handoff
-       * summary and ended the session, so no other run can use the folder meanwhile.
+       * authority is revoked (fix 1, H1). The fiber — and with it the place under the
+       * target's "Run at most (whole target)", the entry in `running` and Stop worker… —
+       * lasts until the step has taken the handoff summary and ended the session.
        * Interruptible: a Stop during the summary pauses the chain ({@link pauseAfterStop}).
        * Not while this layer closes: a shutdown's settlements are driven on by the next
        * start's sweep, from their stored position.
@@ -2474,7 +2450,11 @@ const make = Effect.fnUntraced(function* (options?: {
               chainStep(
                 input.targetId,
                 ids.intentId,
-                { workspace: input.workspace, title: input.title },
+                {
+                  workspace: input.workspace,
+                  title: input.title,
+                  targetFolder: input.targetFolder,
+                },
                 () => supervised.get(ids.attemptId)?.stopRequested === true,
               ),
             )
@@ -2505,7 +2485,11 @@ const make = Effect.fnUntraced(function* (options?: {
                   chainStep(
                     input.targetId,
                     ids.intentId,
-                    { workspace: input.workspace, title: input.title },
+                    {
+                      workspace: input.workspace,
+                      title: input.title,
+                      targetFolder: input.targetFolder,
+                    },
                     () => supervised.get(ids.attemptId)?.stopRequested === true,
                   ),
                 )
@@ -2520,12 +2504,10 @@ const make = Effect.fnUntraced(function* (options?: {
             : Effect.void,
         ),
       ),
-      // Last: the folder, the entry and the activity of a run that started. Every path of
-      // its chain step that hands the intent on has ended its session by then (checked in
-      // goal port P6 for P5 review F1); the steps that return early find an intent no
-      // longer claimed by this attempt, which a claimed intent cannot become while it runs,
-      // or an attempt outside any chain — a continued pre-5a attempt no fresh data has.
-      // Then the goal loop hears that a run let its folder go (slice 6c): a dispatch check.
+      // Last: the entry — its place under the target's cap — and the activity of a run that
+      // started. Every path of its chain step that hands the intent on has ended its session
+      // by then (checked in goal port P6 for P5 review F1). Then the goal loop hears that a
+      // run ended (slice 6c): a dispatch check of every goal of its target (goal port W1).
       // Only a run that started says so, so a refused start is retried on the next check
       // rather than in a loop.
       Effect.ensuring(
@@ -2536,10 +2518,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   supervised.delete(ids.attemptId);
                 }),
                 Effect.andThen(
-                  Effect.andThen(
-                    activity.end(ids.attemptId),
-                    releaseWorkspace(input.workspace, ids.attemptId),
-                  ),
+                  activity.end(ids.attemptId),
                   closing
                     ? Effect.void
                     : announce(signals, {
@@ -2583,8 +2562,6 @@ const make = Effect.fnUntraced(function* (options?: {
        * other than its own (slice 5b). Absent: the chain worker's.
        */
       readonly definitionId?: string | undefined;
-      /** The chain attempt whose folder claim this one takes over (fix 1, H1). */
-      readonly inheritWorkspaceFrom?: string | undefined;
       /**
        * The chain attempt the claim goes back to if this start is refused (fix 3, F2): a
        * chain's next worker that cannot start hands the claim straight back, so the intent
@@ -2660,6 +2637,8 @@ const make = Effect.fnUntraced(function* (options?: {
                     : "next-worker-handoff",
                 ),
                 scope: Effect.result(store.targetScope(input.targetId)),
+                // "Run at most (whole target)" (goal port W1).
+                runLimit: store.targetRunLimit(input.targetId),
                 drafts: Effect.orElseSucceed(
                   store.draftConditionsForIntent(claim.intentId),
                   () => [] as readonly { readonly conditions: string }[],
@@ -2669,7 +2648,8 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
         if (read._tag === "Failure") return yield* refuse(read.failure);
-        const { intent, settings, template, scope, drafts } = read.success;
+        const { intent, settings, template, scope, drafts, runLimit } =
+          read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
             reason: "intent_not_found",
@@ -2776,6 +2756,20 @@ const make = Effect.fnUntraced(function* (options?: {
             ? undefined
             : renderScopeBlock({ scope: scope.success, audience: "worker" });
 
+        // Its own folder inside the target's (goal port W1), or none for a target without a
+        // folder of its own, which runs in the server's workspace root as before.
+        const folder =
+          input.targetFolder === false
+            ? undefined
+            : attemptFolderOf(input.workspace, attemptId);
+        const folders =
+          folder === undefined
+            ? undefined
+            : {
+                own: folder,
+                shared: input.workspace,
+                previous: start.handoff?.folder ?? undefined,
+              };
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
@@ -2785,6 +2779,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 scopeBlock,
                 continuationNote: start.continuation?.note,
                 earlierAttempts: claim.earlierAttempts,
+                folders,
               })
             : handoffBriefText(template, {
                 thesis: claim.question,
@@ -2799,6 +2794,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 summaryMissing: start.handoff.summaryMissing,
                 lastRequests: start.handoff.lastRequests,
                 scopeBlock,
+                folders,
               });
         const task = taskReadyMessage(
           start.handoff === undefined ? "worker-attempt" : "worker-handoff",
@@ -2811,6 +2807,7 @@ const make = Effect.fnUntraced(function* (options?: {
 
         const dispatch: Dispatch = {
           ...input,
+          folder,
           model: choice.model,
           modelOptions,
           goal: claim.goal,
@@ -2837,12 +2834,15 @@ const make = Effect.fnUntraced(function* (options?: {
           workerId,
         };
 
-        const busy = yield* workspaceClaim(
-          input.workspace,
-          { attemptId, targetId: input.targetId },
-          start.inheritWorkspaceFrom,
+        // A place under the target's "Run at most (whole target)" (goal port W1), taken in
+        // the same step as the check. A chain's next worker is the same intent: it takes its
+        // finishing worker's place and is never refused.
+        const full = yield* takeTargetPlace(
+          input,
+          { attemptId, goalId: claim.goalId },
+          runLimit.maxConcurrent,
         );
-        if (busy !== undefined) return yield* busy;
+        if (full !== undefined) return yield* full;
 
         const gate = yield* Deferred.make<RunStarted, RunRefused>();
         const fiber = fork(
@@ -2879,10 +2879,7 @@ const make = Effect.fnUntraced(function* (options?: {
               done
                 ? Deferred.await(gate)
                 : Effect.andThen(
-                    Effect.andThen(
-                      releaseWorkspace(input.workspace, attemptId),
-                      releaseClaim,
-                    ),
+                    releaseClaim,
                     Effect.fail(
                       new RunRefused({
                         reason: "store_unavailable",
@@ -3260,12 +3257,12 @@ const make = Effect.fnUntraced(function* (options?: {
             intentId: intent.intentId,
             workspace: next.placement.workspace,
             title: next.placement.title,
+            targetFolder: next.placement.targetFolder,
           },
           {
             mode,
             handoff: next.handoff,
             resumedFrom: next.resumedFrom ?? undefined,
-            inheritWorkspaceFrom: next.heldBy,
             handBackTo: next.heldBy,
           },
         ),
@@ -3273,7 +3270,7 @@ const make = Effect.fnUntraced(function* (options?: {
       if (started._tag === "Success") return;
       const refusal = started.failure;
       if (!isWorkersOwnFailure(refusal)) {
-        // Nothing about this worker: the folder, the goal, the server. The chain pauses —
+        // Nothing about this worker: the goal, the server. The chain pauses —
         // never an outcome on the workers that did run (fix 1, H2).
         yield* pauseChain(store, intent, refusal, {
           index,
@@ -3323,17 +3320,15 @@ const make = Effect.fnUntraced(function* (options?: {
     const goalStatus = goal?.status ?? "running";
     const ended = goalStatus !== "running" && goalStatus !== "paused";
     const why =
-      refusal.reason === "workspace_busy"
-        ? "the folder is busy with another run, so the next worker could not start"
-        : refusal.reason === "goal_not_active"
-          ? ended
-            ? "the goal ended"
-            : "the goal is paused"
-          : refusal.reason === "stopped"
-            ? `stopped by the operator while worker ${String((worker?.index ?? 0) + 1)} started`
-            : refusal.reason === "harness_unreachable"
-              ? `the harness ${worker?.harness ?? "this server's default"} could not be reached, so worker ${String((worker?.index ?? 0) + 1)} could not start (${refusal.detail})`
-              : `the next worker could not start: ${refusal.detail}`;
+      refusal.reason === "goal_not_active"
+        ? ended
+          ? "the goal ended"
+          : "the goal is paused"
+        : refusal.reason === "stopped"
+          ? `stopped by the operator while worker ${String((worker?.index ?? 0) + 1)} started`
+          : refusal.reason === "harness_unreachable"
+            ? `the harness ${worker?.harness ?? "this server's default"} could not be reached, so worker ${String((worker?.index ?? 0) + 1)} could not start (${refusal.detail})`
+            : `the next worker could not start: ${refusal.detail}`;
     yield* Effect.logInfo("a worker chain paused", {
       intentId: intent.intentId,
       reason: refusal.reason,
@@ -3617,6 +3612,7 @@ const make = Effect.fnUntraced(function* (options?: {
           targetId: input.targetId,
           intentId: attempt.intent_id,
           workspace: input.workspace,
+          targetFolder: input.targetFolder,
           title: input.title,
         },
         {
@@ -3689,6 +3685,7 @@ const make = Effect.fnUntraced(function* (options?: {
           targetId: input.targetId,
           intentId: input.intentId,
           workspace: input.workspace,
+          targetFolder: input.targetFolder,
           title: input.title,
         },
         {
@@ -3996,10 +3993,10 @@ const make = Effect.fnUntraced(function* (options?: {
       );
     }
     // Still starting, not yet supervised (fix 3, F1): the interrupt stops the start, whose
-    // cleanup settles the row and frees the folder before the fiber ends. The Stop is
-    // answered once the row is settled, the credential revoked and the claim given back
-    // (5a review 4, L3); ending the session and freeing the folder go on in the run's own
-    // fiber — or, if the start got past its cleanup, once the fiber is done, as before.
+    // cleanup settles the row before the fiber ends. The Stop is answered once the row is
+    // settled, the credential revoked and the claim given back (5a review 4, L3); ending
+    // the session goes on in the run's own fiber — or, if the start got past its cleanup,
+    // once the fiber is done, as before.
     const starting = startingRuns.get(attemptId);
     if (held === undefined && starting !== undefined) {
       const answered = Deferred.makeUnsafe<void>();
@@ -4270,6 +4267,8 @@ export const HANDOFF_SUMMARY_TIMEOUT: Duration.Input = "5 minutes";
 interface HandoffSource {
   readonly attemptId: string;
   readonly attemptNumber: number;
+  /** The folder it worked in (goal port W1); null before W1 or without a target folder. */
+  readonly folder: string | null;
   /** The finishing attempt's chain worker, from 1; `null` outside a chain. */
   readonly worker: number | null;
   readonly outcome: HandoffAttemptOutcome;
@@ -4311,9 +4310,16 @@ const failureOf = (
 /**
  * Whether a refused start is the worker's own failure, which skips it (fix 1, H2; fix 2,
  * M-1): its harness instance is not configured here or did not come up. Everything else
- * pauses the chain — the folder, the goal, the server, and a harness that did not answer
+ * pauses the chain — the goal, the server, and a harness that did not answer
  * (`harness_unreachable`), which is an outage every worker on that instance would hit, not
  * this worker's result.
  */
 export const isWorkersOwnFailure = (refusal: RunRefused): boolean =>
   refusal.reason === "harness_not_ready";
+
+/**
+ * An attempt's own folder inside its target's (goal port W1): `<workspace>/attempts/<id>`.
+ * One place builds it, so the brief, the row and the session's cwd cannot disagree.
+ */
+export const attemptFolderOf = (workspace: string, attemptId: string): string =>
+  join(workspace, "attempts", attemptId);

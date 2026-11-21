@@ -25,6 +25,8 @@ import { Schema } from "effect";
  * - `output_format` — what the app reads back: for a planner round, the disposition.
  * - `continuation` — a worker continuing an interrupted attempt: what that attempt did.
  * - `directive` — a planner round opened to carry out a goal agent's instruction.
+ * - `folders` — a worker's own folder, the target's shared folder and the rule for other
+ *   attempts' folders (goal port W1).
  */
 export const PROMPT_BLOCK_IDS = [
   "scope",
@@ -32,6 +34,7 @@ export const PROMPT_BLOCK_IDS = [
   "output_format",
   "continuation",
   "directive",
+  "folders",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;

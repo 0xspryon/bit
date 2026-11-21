@@ -50,6 +50,17 @@ export const MIN_INTENTS_PER_ROUND = 1;
 export const MAX_INTENTS_PER_ROUND = 50;
 export const MIN_CONCURRENT = 1;
 export const MAX_CONCURRENT = 20;
+/**
+ * "Run at most (whole target)" when a target saved none (goal port W1): attempts of all the
+ * target's goals at once. One, as the one-worker-per-folder rule it replaces allowed.
+ */
+export const DEFAULT_TARGET_CONCURRENT = 1;
+
+/** Why a "Run at most (whole target)" value cannot be saved, or `undefined` when it can. */
+export const targetConcurrentProblem = (value: number): string | undefined =>
+  Number.isInteger(value) && value >= MIN_CONCURRENT && value <= MAX_CONCURRENT
+    ? undefined
+    : `Run at most (whole target) is a whole number from ${String(MIN_CONCURRENT)} to ${String(MAX_CONCURRENT)}.`;
 /** "End as not met after N rounds": at least one. */
 export const MIN_NOT_MET_ROUNDS = 1;
 export const MAX_NOT_MET_ROUNDS = 20;
@@ -891,6 +902,11 @@ export const GoalDefaultsView = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
   /** The built-in record, for "Reset to built-in defaults". */
   builtIn: GoalSettings,
+  /**
+   * "Run at most (whole target)" (goal port W1): how many attempts of all this target's
+   * goals run at once, beside each goal's own "Run at most". Saved on its own route.
+   */
+  targetMaxConcurrent: Schema.Int,
   /** The definitions a record can name. */
   definitions: Schema.Array(AgentDefinitionView),
   /**
@@ -915,8 +931,25 @@ export const GoalSettingsView = Schema.Struct({
   definitions: Schema.Array(AgentDefinitionView),
   /** See {@link GoalDefaultsView.warnings}. The goal agent is not checked here (H6). */
   warnings: Schema.Array(SettingsProblem),
+  /** The target's "Run at most (whole target)" (goal port W1), said beside the goal's own. */
+  targetMaxConcurrent: Schema.Int,
 });
 export type GoalSettingsView = typeof GoalSettingsView.Type;
+
+/** A target's "Run at most (whole target)" (goal port W1), as Target settings reads it. */
+export const TargetRunLimitView = Schema.Struct({
+  targetId: Schema.String,
+  maxConcurrent: Schema.Int,
+  /** When it was last saved; null while the target uses the default. */
+  updatedAt: Schema.NullOr(EpochMillis),
+});
+export type TargetRunLimitView = typeof TargetRunLimitView.Type;
+
+/** A save of a target's "Run at most (whole target)". */
+export const TargetRunLimitDraft = Schema.Struct({
+  maxConcurrent: Schema.Finite,
+});
+export type TargetRunLimitDraft = typeof TargetRunLimitDraft.Type;
 
 /** A save of a settings record, guarded by the version the editor started from. */
 export const GoalSettingsDraft = Schema.Struct({

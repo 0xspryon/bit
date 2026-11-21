@@ -95,7 +95,7 @@ CREATE TABLE attempt_recoveries ( attempt_id TEXT NOT NULL REFERENCES attempts(i
 ## table attempt_steers (on attempt_steers)
 CREATE TABLE attempt_steers ( message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT NOT NULL CHECK (length(message) > 0), delivered_at INTEGER NOT NULL, UNIQUE (attempt_id, round_id) )
 ## table attempts (on attempts)
-CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT)
+CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT, folder TEXT)
 ## table command_receipts (on command_receipts)
 CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL, operation TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table conversation_turns (on conversation_turns)
@@ -154,6 +154,8 @@ CREATE TABLE round_steers ( message_id TEXT PRIMARY KEY, round_id TEXT NOT NULL 
 CREATE TABLE scope_entries ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, effect TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, UNIQUE (target_id, effect, kind, value), CHECK (effect IN ('in', 'out')), CHECK (kind IN ('subtree', 'host', 'cidr')), CHECK (source IN ('operator', 'imported')), CHECK (length(value) > 0) )
 ## table sequence_cursor (on sequence_cursor)
 CREATE TABLE sequence_cursor ( name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0 )
+## table target_settings (on target_settings)
+CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1), updated_at INTEGER NOT NULL )
 ## trigger events_are_append_only (on events)
 CREATE TRIGGER events_are_append_only BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only: a recorded event is never deleted'); END
 ## trigger events_are_immutable (on events)
@@ -242,6 +244,7 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   definition_id TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   failure TEXT notnull=0 default=- pk=0
+  folder TEXT notnull=0 default=- pk=0
   handoff_reason TEXT notnull=0 default=- pk=0
   handoff_state TEXT notnull=0 default=- pk=0
   handoff_summary TEXT notnull=0 default=- pk=0
@@ -594,6 +597,10 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## columns sequence_cursor
   name TEXT notnull=0 default=- pk=1
   value INTEGER notnull=1 default=0 pk=0
+## columns target_settings
+  max_concurrent INTEGER notnull=1 default=- pk=0
+  target_id TEXT notnull=0 default=- pk=1
+  updated_at INTEGER notnull=1 default=- pk=0
 ## structure agent_sets
   index sqlite_autoindex_agent_sets_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure asset_discoveries
@@ -765,3 +772,5 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_scope_entries_2 unique=1 origin=u partial=0 cols=target_id/asc/BINARY/key|effect/asc/BINARY/key|kind/asc/BINARY/key|value/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure sequence_cursor
   index sqlite_autoindex_sequence_cursor_1 unique=1 origin=pk partial=0 cols=name/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure target_settings
+  index sqlite_autoindex_target_settings_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl

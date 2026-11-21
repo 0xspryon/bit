@@ -27,6 +27,8 @@ export const continuationDelivery = (deps: {
   readonly targetId: string;
   /** The target's workspace, where a continued attempt runs. */
   readonly workspace: string;
+  /** Whether it is the target's own folder (goal port W1): `RunInput.targetFolder`. */
+  readonly targetFolder?: boolean | undefined;
   /** The continued attempt's title. */
   readonly title: string;
 }) =>
@@ -45,6 +47,7 @@ export const continuationDelivery = (deps: {
             targetId: deps.targetId,
             replacesAttemptId: subject.attemptId,
             workspace: deps.workspace,
+            targetFolder: deps.targetFolder,
             title: deps.title,
             note: input.instruction,
           }),

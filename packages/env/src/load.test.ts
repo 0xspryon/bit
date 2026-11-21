@@ -253,9 +253,7 @@ describe("a malformed variable stops startup", () => {
       "('opencode' is not). OpenCode was removed from bit: name claude-code here, or configure Pi through HARNESS_INSTANCES; what ran on OpenCode stays readable. Fix the value",
     );
     // A typo is not called removed.
-    expect(refusal({ HARNESS: "claude-cod" }).message).not.toContain(
-      "removed",
-    );
+    expect(refusal({ HARNESS: "claude-cod" }).message).not.toContain("removed");
   });
 
   test("every malformed variable is reported at once", () => {

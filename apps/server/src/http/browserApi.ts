@@ -49,6 +49,7 @@ import {
   GoalSettingsConflict,
   GoalSettingsInvalid,
   builtInGoalSettings,
+  targetConcurrentProblem,
   type GoalDefaultsView,
   type GoalSettingsView,
   ImporterConversationDraft,
@@ -685,8 +686,11 @@ const goalDefaultsView = (
   targetId: string,
   saved: StoredGoalDefaults | undefined,
   catalogue: SettingsCatalogue,
+  /** The target's "Run at most (whole target)" (goal port W1). */
+  targetMaxConcurrent: number,
 ): GoalDefaultsView => ({
   targetId,
+  targetMaxConcurrent,
   settings: saved?.settings ?? builtInGoalSettings(),
   version: saved?.version ?? 0,
   updatedAt: saved?.updatedAt ?? null,
@@ -709,8 +713,11 @@ const goalSettingsView = (
   stored: StoredGoalSettings,
   defaultsVersion: number,
   catalogue: SettingsCatalogue,
+  /** The target's "Run at most (whole target)" (goal port W1). */
+  targetMaxConcurrent: number,
 ): GoalSettingsView => ({
   goalId: stored.goalId,
+  targetMaxConcurrent,
   settings: stored.settings,
   version: stored.version,
   origin: stored.origin,
@@ -1390,6 +1397,14 @@ const fleetHandlers = HttpApiBuilder.group(
           instances: harnessViews(),
         })),
       );
+    /** The target's "Run at most (whole target)" (goal port W1), for the settings views. */
+    const targetMaxOf = (targetId: string): Effect.Effect<number> =>
+      withTargetStore(stores, targetId, (store) =>
+        store.targetRunLimit(targetId),
+      ).pipe(
+        Effect.orDie,
+        Effect.map((limit) => limit.maxConcurrent),
+      );
     /** Approve or reopen, as the operator, answered with the intent as it now stands. */
     const operatorIntentMove = (
       params: { readonly targetId: string; readonly intentId: string },
@@ -1907,11 +1922,11 @@ const fleetHandlers = HttpApiBuilder.group(
        * in the server's own scope owning the rest. This handler has no part in how the
        * run ends.
        *
-       * **One run per engagement folder.** A second concurrent start against a folder a
-       * run is already in is refused `workspace_busy`. The guard is in the supervisor
-       * rather than here, because it has to hold for every caller and because it must key
-       * off what is actually running rather than off rows saying so; the reasoning is on
-       * `RunSupervisor`'s `claimedWorkspaces`.
+       * **"Run at most (whole target)".** A start past the target's cap is refused
+       * `target_at_capacity`, naming what runs (goal port W1). The guard is in the
+       * supervisor rather than here, because it has to hold for every caller and because it
+       * keys off what is actually running rather than off rows saying so. Each attempt works
+       * in a folder of its own inside the target's, so two of them never share a cwd.
        *
        * **The harness and the model are the operator's now, and both are optional.**
        * Passed through verbatim rather than validated here: whether an instance can be run
@@ -1926,6 +1941,8 @@ const fleetHandlers = HttpApiBuilder.group(
         const started = yield* supervisor.start({
           targetId: row.targetId,
           workspace: row.workspacePath ?? config.workspaceRoot,
+          // A target without a folder runs in the root itself, as before (goal port W1).
+          targetFolder: row.workspacePath !== undefined,
           // The intent to claim. Everything the run is *about* — the prompt, the goal, the
           // question — comes from that intent, which is why none of them is below.
           intentId: payload.intentId,
@@ -2990,6 +3007,7 @@ const fleetHandlers = HttpApiBuilder.group(
           row.targetId,
           saved,
           yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
         );
       }),
 
@@ -3030,7 +3048,46 @@ const fleetHandlers = HttpApiBuilder.group(
           row.targetId,
           saved,
           yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
         );
+      }),
+
+      /**
+       * Saves the target's "Run at most (whole target)" (goal port W1). Nothing running is
+       * stopped: the next start counts against it. Every goal of the target is told its
+       * settings changed, so the loop checks for work that now has room.
+       */
+      saveTargetRunLimit: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const problem = targetConcurrentProblem(payload.maxConcurrent);
+        if (problem !== undefined) {
+          return yield* new GoalSettingsInvalid({
+            record: "target",
+            problems: [{ path: "maxConcurrent", message: problem }],
+            detail: problem,
+          });
+        }
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const limit = yield* store.saveTargetRunLimit(
+              row.targetId,
+              payload.maxConcurrent,
+            );
+            const goals = yield* store.runningGoals();
+            return { limit, goals };
+          }),
+        ).pipe(Effect.orDie);
+        for (const goalId of saved.goals)
+          yield* announce(signals, {
+            _tag: "goalChanged",
+            targetId: row.targetId,
+            goalId,
+          });
+        return {
+          targetId: row.targetId,
+          maxConcurrent: saved.limit.maxConcurrent,
+          updatedAt: saved.limit.updatedAt,
+        };
       }),
 
       /** One goal's settings, where they came from and what changed since. */
@@ -3050,6 +3107,7 @@ const fleetHandlers = HttpApiBuilder.group(
           read.goal,
           read.defaultsVersion,
           yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
         );
       }),
 
@@ -3092,6 +3150,7 @@ const fleetHandlers = HttpApiBuilder.group(
           read.goal,
           read.defaultsVersion,
           yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
         );
       }),
 
@@ -3129,6 +3188,7 @@ const fleetHandlers = HttpApiBuilder.group(
           read.goal,
           read.defaultsVersion,
           yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
         );
       }),
 
@@ -3170,11 +3230,13 @@ const fleetHandlers = HttpApiBuilder.group(
             saved.goal,
             saved.defaults.version,
             yield* settingsCatalogue(row.targetId),
+            yield* targetMaxOf(row.targetId),
           ),
           defaults: goalDefaultsView(
             row.targetId,
             saved.defaults,
             yield* settingsCatalogue(row.targetId),
+            yield* targetMaxOf(row.targetId),
           ),
         };
       }),
@@ -3732,6 +3794,7 @@ const fleetHandlers = HttpApiBuilder.group(
           workerIndex: payload.workerIndex,
           definitionId: payload.definitionId,
           workspace: row.workspacePath ?? config.workspaceRoot,
+          targetFolder: row.workspacePath !== undefined,
           title: `bit: ${row.name}`,
         });
       }),

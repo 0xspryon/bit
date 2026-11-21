@@ -168,6 +168,8 @@ interface Recorder {
   readonly sessionPermissions: (string | undefined)[];
   /** The `systemPrompt` each `createSession` was handed (goal port slice F). */
   readonly systemPrompts: (string | undefined)[];
+  /** The directory each `createSession` was handed: its cwd (goal port W1). */
+  readonly directories: (string | undefined)[];
 }
 
 const transport = (operation: string, detail: string) =>
@@ -246,6 +248,7 @@ const fakeClient = (
           recorder.sessionOptions.push(input.options);
           recorder.sessionPermissions.push(input.permissions);
           recorder.systemPrompts.push(input.systemPrompt);
+          recorder.directories.push(input.directory);
           return { id };
         }),
       prompt: (sessionId, text) =>
@@ -313,6 +316,7 @@ const emptyRecorder = (): Recorder => ({
   sessionOptions: [],
   sessionPermissions: [],
   systemPrompts: [],
+  directories: [],
 });
 
 /** What a worker reads through bit_read_task: its task's briefing (goal port slice F). */
@@ -463,9 +467,9 @@ const readAfterShutdown = (root: string, targetId: string) => {
 /**
  * One run's input, with a scratch workspace of its own.
  *
- * The workspace is real and per-target because a run claims its folder, and two tests
- * sharing one would refuse each other. (Until 2026-11-06 starting a run also installed
- * the policy gate into it.) `afterEach` removes the whole temp root.
+ * The workspace is real and per-target because each attempt makes its own folder inside it
+ * (goal port W1). (Until 2026-11-06 starting a run also installed the policy gate into
+ * it.) `afterEach` removes the whole temp root.
  */
 const draft = (
   root: string,
@@ -2322,9 +2326,16 @@ describe("one supervisor, two harnesses", () => {
         // And the attempt is pinned to the instance that ran it.
         expect(started.instanceId).toBe(STUB_INSTANCE.instanceId);
 
-        // Nothing of bit's in the operator's folder: no policy plugin, no hook, no
-        // settings file. The harness runs on the operator's own configuration.
-        expect(readdirSync(input.workspace)).toEqual([]);
+        // Nothing of bit's in the operator's folder but the attempt's own folder, empty: no
+        // policy plugin, no hook, no settings file. The harness runs on the operator's own
+        // configuration, with that folder as its cwd (goal port W1).
+        expect(readdirSync(input.workspace)).toEqual(["attempts"]);
+        const folder = join(input.workspace, "attempts", started.attemptId);
+        expect(readdirSync(join(input.workspace, "attempts"))).toEqual([
+          started.attemptId,
+        ]);
+        expect(readdirSync(folder)).toEqual([]);
+        expect(recorder.directories).toEqual([folder]);
 
         // Settlement, from the harness's own answer.
         await runtime.runPromise(release(started.harnessSessionId));
@@ -2525,12 +2536,10 @@ describe("one supervisor, two harnesses", () => {
     );
   });
 
-  test("a second concurrent run in the same folder is refused, not queued", async () => {
-    // Nothing else enforces one run at a time: slice A detached runs so they outlive the
-    // request, and neither the route nor `start` had a guard. Two workers in one folder can
-    // share every file the other writes, and on a harness that registers its MCP endpoint
-    // per folder each worker would see the other's. Provenance is the thing
-    // this system exists to get right, so this refuses.
+  test("a second concurrent run past the target's Run at most is refused by name, not queued; under it each runs in its own folder (goal port W1)", async () => {
+    // Until W1 one run at a time could use a target's folder (OpenCode's per-folder MCP
+    // registration). Now each attempt has a folder of its own and the target's "Run at most
+    // (whole target)" — 1 until saved — is what refuses a second one.
     const targetId = "target-busy";
     const recorder = emptyRecorder();
     const { scriptFor, release, held } = scripts({
@@ -2557,7 +2566,7 @@ describe("one supervisor, two harnesses", () => {
         ).pipe(Effect.orDie),
       );
 
-      // A different intent in the same folder: the first intent is claimed, and a second
+      // A different intent of the same target: the first intent is claimed, and a second
       // run of *it* would be refused for that reason, which is not what this test is about.
       const other = await runtime.runPromise(
         draft(root, targetId, "probe something else").pipe(Effect.orDie),
@@ -2571,15 +2580,21 @@ describe("one supervisor, two harnesses", () => {
       );
       expect(second._tag).toBe("Failure");
       if (second._tag === "Failure") {
-        expect(second.failure.reason).toBe("workspace_busy");
-        // Names the run holding it and the folder, so an operator reads why rather than
+        expect(second.failure.reason).toBe("target_at_capacity");
+        // Names the running attempt and the cap, so an operator reads why rather than
         // guessing.
         expect(second.failure.detail).toContain(first.attemptId);
-        expect(second.failure.detail).toContain(input.workspace);
+        expect(second.failure.detail).toContain(input.intentId);
+        expect(second.failure.detail).toContain(
+          "runs at most 1 attempt at once across its goals",
+        );
       }
-      // Nothing of the second run exists: no session created, nothing prompted.
+      // Nothing of the second run exists: no session created, nothing prompted, no folder.
       expect(recorder.created).toHaveLength(1);
       expect(recorder.prompts).toHaveLength(1);
+      expect(readdirSync(join(input.workspace, "attempts"))).toEqual([
+        first.attemptId,
+      ]);
       // And the refused run gave its intent back: a start that refuses after the claim was
       // taken must not leave the intent `claimed` by an attempt that never existed.
       const refusedIntent = await runtime.runPromise(
@@ -2592,9 +2607,54 @@ describe("one supervisor, two harnesses", () => {
       expect(refusedIntent?.status).toBe("open");
       expect(refusedIntent?.claimedByAttemptId).toBeNull();
 
-      // Keyed on what is *running*, so settling the first frees the folder. It settles
+      // Raised to two, the same start runs beside the first, in a folder of its own.
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.saveTargetRunLimit(targetId, 2),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const beside = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(other),
+        ).pipe(Effect.orDie),
+      );
+      expect(recorder.directories).toEqual([
+        join(input.workspace, "attempts", first.attemptId),
+        join(input.workspace, "attempts", beside.attemptId),
+      ]);
+      const rowsNow = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.all([
+              store.loadAttempt(first.attemptId, targetId),
+              store.loadAttempt(beside.attemptId, targetId),
+            ]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      expect(rowsNow.map((row) => row?.folder)).toEqual([
+        join(input.workspace, "attempts", first.attemptId),
+        join(input.workspace, "attempts", beside.attemptId),
+      ]);
+      await runtime.runPromise(release(beside.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, beside.attemptId),
+        ),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.saveTargetRunLimit(targetId, 1),
+          ),
+        ).pipe(Effect.orDie),
+      );
+
+      // Keyed on what is *running*, so settling the first frees its place. It settles
       // `succeeded` having recorded nothing, which returns its intent to `open` rather than
-      // answering it, so the third run can take the same intent again.
+      // answering it, so the next run can take the same intent again.
       await runtime.runPromise(release(first.harnessSessionId));
       await runtime.runPromise(
         Effect.flatMap(RunSupervisor, (supervisor) =>
@@ -2617,15 +2677,15 @@ describe("one supervisor, two harnesses", () => {
       await runtime.dispose();
     }
 
-    // Two attempt rows, not three: the refused start wrote nothing at all.
+    // Three attempt rows, not four: the refused start wrote nothing at all.
     const rows = readAfterShutdown(root, targetId);
-    expect(rows.attempts).toHaveLength(2);
+    expect(rows.attempts).toHaveLength(3);
   });
 
-  test("a different folder is not blocked by a run in another one", async () => {
-    // The claim is on the directory, not on the process: one engagement being worked on
-    // must not stop another. This is the case a guard keyed on "any run at all" would get
-    // wrong.
+  test("another target is not blocked by a run in this one", async () => {
+    // "Run at most (whole target)" is per target, not per process: one engagement being
+    // worked on must not stop another. This is the case a guard keyed on "any run at all"
+    // would get wrong.
     const recorder = emptyRecorder();
     const { scriptFor, release, held } = scripts({
       narration: [],
@@ -3707,8 +3767,22 @@ describe("running an existing intent", () => {
     expect([...recorder.prompts]).toEqual([
       `${observed.run.harnessSessionId}:${taskReadyMessage("worker-attempt")}`,
     ]);
+    // With where it works (goal port W1): its own folder inside the target's.
     expect(observed.briefing).toBe(
-      workerBriefText(WORKER_BRIEF, { question: "does login rate-limit?" }),
+      workerBriefText(WORKER_BRIEF, {
+        question: "does login rate-limit?",
+        folders: {
+          own: join(
+            observed.input.workspace,
+            "attempts",
+            observed.run.attemptId,
+          ),
+          shared: observed.input.workspace,
+        },
+      }),
+    );
+    expect(observed.briefing).toContain(
+      `- Your own folder, your working directory: ${join(observed.input.workspace, "attempts", observed.run.attemptId)}`,
     );
     // Held by the attempt that is running it, and counted.
     expect(observed.intent?.status).toBe("claimed");

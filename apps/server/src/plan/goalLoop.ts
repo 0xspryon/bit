@@ -30,16 +30,21 @@
  * worker exactly as Run this intent would — through {@link RunSupervisor.start}, so the
  * worker is resolved as P5/P6 resolve it (the intent's suggestion over the goal's default
  * worker, a named instance or the first configured one) and a down or removed instance is
- * refused by name, never moved elsewhere. At most "Run at most" intents of the goal are in
- * flight at once: an intent counts from its claim until its chain lets it go, so a handoff
- * summary counts. Oldest first. A refused start is recorded on the intent (once while its
- * sentence does not change) and retried on the next dispatch check; a busy folder ends the
- * check, since every other start would meet the same folder.
+ * refused by name, never moved elsewhere. Two caps hold at once: at most the goal's "Run at
+ * most" of its intents, and at most the target's "Run at most (whole target)" across all its
+ * goals (goal port W1). An intent counts from its claim until its chain lets it go, so a
+ * handoff summary counts. Oldest first across the target's goals. A refused start is recorded
+ * on the intent (once while its sentence does not change) and retried on the next check; a
+ * start refused because the target filled meanwhile (`target_at_capacity`, an operator's Run)
+ * ends the check unrecorded: the intent is only waiting.
  *
- * A check runs when an intent becomes open, when a run lets its folder go, when an intent
- * completes, when the goal's settings or status change, on the heartbeat, and once after
- * the startup sweep. Checks of one goal run one at a time, so two racing checks never start
- * two attempts past the limit.
+ * **A check is per target** (goal port W1, B1 review L2): it walks every goal of the target,
+ * since they share its cap. It runs when an intent becomes open, when a run of the target
+ * ends, when an intent completes, when a goal's settings or status or the target's cap
+ * change, on a heartbeat, when a round ends, and once after the startup sweep. Each runs in a
+ * fiber of its own in the loop's scope — never inline in a heartbeat or a signal's fiber
+ * (B1 review L3) — and one target's checks never overlap: a check asked for while one runs
+ * makes that one run once more, so two racing checks never start two attempts past a cap.
  *
  * ## Restart
  *
@@ -55,7 +60,7 @@
  * session that has read its task learns of that only from its gate's refusal, or with the
  * next message bit sends it anyway (`agent/sessionTasks.ts`).
  */
-import { Context, Effect, FiberMap, Layer, PubSub, Semaphore } from "effect";
+import { Context, Effect, FiberMap, Layer, PubSub } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
@@ -140,18 +145,15 @@ export class GoalLoop extends Context.Service<
         const heartbeats = yield* FiberMap.make<string, void, never>();
         const debounces = yield* FiberMap.make<string, void, never>();
         const pending = new Map<string, Pending>();
-        const dispatchLocks = new Map<string, Semaphore.Semaphore>();
+        /**
+         * The target whose dispatch check is running, and whether another was asked for
+         * meanwhile (goal port W1): one runner per target, which runs once more for every
+         * request that landed while it ran.
+         */
+        const checks = new Map<string, { again: boolean }>();
         /** The last refusal recorded per round key or intent: recorded again only if it changed. */
         const lastRefusal = new Map<string, string>();
         let begun = false;
-
-        const dispatchLock = (key: string): Semaphore.Semaphore => {
-          const held = dispatchLocks.get(key);
-          if (held !== undefined) return held;
-          const made = Semaphore.makeUnsafe(1);
-          dispatchLocks.set(key, made);
-          return made;
-        };
 
         /** Whether the goal may plan and run by itself now, and its "Run at most". */
         const goalState = (targetId: string, goalId: string) =>
@@ -225,8 +227,10 @@ export class GoalLoop extends Context.Service<
 
         /**
          * Arms (or re-arms) one goal's heartbeat from now: a fiber that, every interval,
-         * adds a heartbeat trigger and runs a dispatch check. Re-arming replaces it, which
-         * is how "measured from the round's end" holds.
+         * adds a heartbeat trigger and asks for a dispatch check of the goal's target. The
+         * check runs in a fiber of its own (B1 review L3): the round this heartbeat starts
+         * re-arms — interrupts — this fiber about two seconds later. Re-arming replaces it,
+         * which is how "measured from the round's end" holds.
          */
         const arm = (targetId: string, goalId: string) =>
           Effect.asVoid(
@@ -238,7 +242,7 @@ export class GoalLoop extends Context.Service<
                   Effect.sleep(heartbeatMs),
                   Effect.andThen(
                     trigger(targetId, goalId, { heartbeat: true }),
-                    checkDispatch(targetId, goalId),
+                    requestCheck(targetId),
                   ),
                 ),
               ),
@@ -371,111 +375,181 @@ export class GoalLoop extends Context.Service<
 
         /* ── Dispatch ───────────────────────────────────────────────────────── */
 
-        /** The intents of the goal in flight: claimed in the store, or held by this process. */
-        const inFlight = (targetId: string, goalId: string) =>
+        /**
+         * The intents of the target in flight, per goal and in all: claimed in the store, or
+         * held by this process (a start, a run, a handoff summary).
+         */
+        const inFlight = (targetId: string) =>
           Effect.gen(function* () {
             const claimed = yield* Effect.scoped(
               Effect.flatMap(stores.open(targetId), (store) =>
-                store.intentsForGoal(goalId),
+                store.claimedIntents(),
               ),
             );
-            const ids = new Set(
-              claimed
-                .filter((intent) => intent.status === "claimed")
-                .map((intent) => intent.intentId),
-            );
+            const byGoal = new Map<string, Set<string>>();
+            const all = new Set<string>();
+            const add = (goalId: string, intentId: string) => {
+              all.add(intentId);
+              const held = byGoal.get(goalId) ?? new Set<string>();
+              held.add(intentId);
+              byGoal.set(goalId, held);
+            };
+            for (const intent of claimed) add(intent.goalId, intent.intentId);
             for (const run of yield* runs.active)
-              if (run.targetId === targetId && run.goalId === goalId)
-                ids.add(run.intentId);
-            return ids;
+              if (run.targetId === targetId) add(run.goalId, run.intentId);
+            return { byGoal, all };
           });
 
         /**
-         * One dispatch check: starts the goal's oldest waiting intents until "Run at most" are
-         * in flight. One check per goal at a time.
+         * One dispatch check of a target: starts the oldest waiting intents of its goals
+         * until a goal's "Run at most" or the target's "Run at most (whole target)" is
+         * reached.
          */
-        const checkDispatch = (
-          targetId: string,
-          goalId: string,
-        ): Effect.Effect<void> =>
-          dispatchLock(goalKey(targetId, goalId))
-            .withPermit(
-              Effect.gen(function* () {
-                if (!begun) return;
-                const state = yield* goalState(targetId, goalId);
-                if (!state.eligible) return;
-                const busy = yield* inFlight(targetId, goalId);
-                let slots = state.maxConcurrent - busy.size;
-                if (slots <= 0) return;
-                const waiting = yield* Effect.scoped(
-                  Effect.flatMap(stores.open(targetId), (store) =>
-                    store.dispatchableIntents(goalId),
-                  ),
-                );
-                const row = yield* fleet.target(targetId);
-                if (row === undefined) return;
-                for (const { intentId } of waiting) {
-                  if (slots <= 0) return;
-                  if (busy.has(intentId)) continue;
-                  const started = yield* Effect.result(
-                    runs.start({
-                      targetId,
-                      intentId,
-                      workspace:
-                        row.workspacePath ?? options?.workspaceRoot ?? "",
-                      title: `bit: ${row.name}`,
-                      startedAutomatically: true,
-                    }),
-                  );
-                  if (started._tag === "Success") {
-                    slots -= 1;
-                    busy.add(intentId);
-                    lastRefusal.delete(`intent:${targetId}/${intentId}`);
-                    yield* Effect.logInfo(
-                      "the goal loop started an intent's first worker",
-                      {
-                        targetId,
-                        goalId,
-                        intentId,
-                        attemptId: started.success.attemptId,
-                      },
-                    );
-                    continue;
-                  }
-                  const refusal = started.failure;
-                  yield* Effect.logInfo(
-                    "the goal loop could not start an intent; it tries again on its next check",
-                    {
-                      targetId,
-                      goalId,
-                      intentId,
-                      reason: refusal.reason,
-                      detail: refusal.detail,
-                    },
-                  );
-                  // Claimed meanwhile (an operator's Run): nothing to record.
-                  if (refusal.reason === "intent_not_open") continue;
-                  yield* recordRefusal({
-                    targetId,
-                    goalId,
-                    intentId,
-                    reason: refusal.reason,
-                    detail: refusal.detail,
-                  });
-                  // Every other start would meet the same folder.
-                  if (refusal.reason === "workspace_busy") return;
-                }
-              }),
-            )
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logError("a goal loop dispatch check failed", {
-                  targetId,
-                  goalId,
-                  cause,
+        const checkTarget = (targetId: string): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            if (!begun) return;
+            const row = yield* fleet.target(targetId);
+            if (row === undefined || row.archivedAt !== undefined) return;
+            const read = yield* Effect.scoped(
+              Effect.flatMap(stores.open(targetId), (store) =>
+                Effect.all({
+                  goals: store.runningGoals(),
+                  limit: store.targetRunLimit(targetId),
                 }),
               ),
             );
+            const caps = new Map<string, number>();
+            for (const goalId of read.goals) {
+              const state = yield* goalState(targetId, goalId);
+              if (state.eligible) caps.set(goalId, state.maxConcurrent);
+            }
+            if (caps.size === 0) return;
+            const busy = yield* inFlight(targetId);
+            let targetSlots = read.limit.maxConcurrent - busy.all.size;
+            if (targetSlots <= 0) return;
+            const goalSlots = new Map<string, number>();
+            const waiting: {
+              readonly goalId: string;
+              readonly intentId: string;
+              readonly createdAt: number;
+            }[] = [];
+            for (const [goalId, cap] of caps) {
+              const slots = cap - (busy.byGoal.get(goalId)?.size ?? 0);
+              goalSlots.set(goalId, slots);
+              if (slots <= 0) continue;
+              const intents = yield* Effect.scoped(
+                Effect.flatMap(stores.open(targetId), (store) =>
+                  store.dispatchableIntents(goalId),
+                ),
+              );
+              for (const intent of intents) waiting.push({ goalId, ...intent });
+            }
+            // Oldest first across the target's goals: they share its cap.
+            waiting.sort(
+              (a, b) =>
+                a.createdAt - b.createdAt ||
+                a.intentId.localeCompare(b.intentId),
+            );
+            for (const { goalId, intentId } of waiting) {
+              if (targetSlots <= 0) return;
+              if ((goalSlots.get(goalId) ?? 0) <= 0) continue;
+              if (busy.all.has(intentId)) continue;
+              const started = yield* Effect.result(
+                runs.start({
+                  targetId,
+                  intentId,
+                  workspace: row.workspacePath ?? options?.workspaceRoot ?? "",
+                  targetFolder: row.workspacePath !== undefined,
+                  title: `bit: ${row.name}`,
+                  startedAutomatically: true,
+                }),
+              );
+              if (started._tag === "Success") {
+                targetSlots -= 1;
+                goalSlots.set(goalId, (goalSlots.get(goalId) ?? 0) - 1);
+                busy.all.add(intentId);
+                lastRefusal.delete(`intent:${targetId}/${intentId}`);
+                yield* Effect.logInfo(
+                  "the goal loop started an intent's first worker",
+                  {
+                    targetId,
+                    goalId,
+                    intentId,
+                    attemptId: started.success.attemptId,
+                  },
+                );
+                continue;
+              }
+              const refusal = started.failure;
+              // The target filled meanwhile (an operator's Run): the intent only waits, and
+              // the end of a run asks for the next check.
+              if (refusal.reason === "target_at_capacity") return;
+              yield* Effect.logInfo(
+                "the goal loop could not start an intent; it tries again on its next check",
+                {
+                  targetId,
+                  goalId,
+                  intentId,
+                  reason: refusal.reason,
+                  detail: refusal.detail,
+                },
+              );
+              // Claimed meanwhile (an operator's Run): nothing to record.
+              if (refusal.reason === "intent_not_open") continue;
+              yield* recordRefusal({
+                targetId,
+                goalId,
+                intentId,
+                reason: refusal.reason,
+                detail: refusal.detail,
+              });
+            }
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("a goal loop dispatch check failed", {
+                targetId,
+                cause,
+              }),
+            ),
+          );
+
+        /**
+         * Asks for a dispatch check of a target, in a fiber of its own in the loop's scope
+         * (B1 review L3): never inline in a heartbeat or a signal's fiber. One runner per
+         * target; a request while it runs makes it run once more, so a change it may have
+         * read too early is never missed.
+         */
+        const requestCheck = (targetId: string): Effect.Effect<void> =>
+          Effect.suspend(() => {
+            const held = checks.get(targetId);
+            if (held !== undefined) {
+              held.again = true;
+              return Effect.void;
+            }
+            const entry = { again: false };
+            checks.set(targetId, entry);
+            const runner = Effect.gen(function* () {
+              for (;;) {
+                yield* checkTarget(targetId);
+                const more = yield* Effect.sync(() => {
+                  if (!entry.again) {
+                    checks.delete(targetId);
+                    return false;
+                  }
+                  entry.again = false;
+                  return true;
+                });
+                if (!more) return;
+              }
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (checks.get(targetId) === entry) checks.delete(targetId);
+                }),
+              ),
+            );
+            return Effect.asVoid(Effect.forkIn(runner, layerScope));
+          });
 
         /* ── Signals ────────────────────────────────────────────────────────── */
 
@@ -513,29 +587,25 @@ export class GoalLoop extends Context.Service<
                 yield* arm(targetId, goalId);
                 if (pending.has(goalKey(targetId, goalId)))
                   yield* schedule(targetId, goalId);
-                yield* checkDispatch(targetId, goalId);
+                // Off the signal fiber (B1 review L3), like every other signal's check.
+                yield* requestCheck(targetId);
               });
             case "intentCompleted":
               return Effect.andThen(
                 trigger(targetId, goalId, { intentId: signal.intentId }),
-                forkDispatch(targetId, goalId),
+                requestCheck(targetId),
               );
+            // A run of the target ended: every goal of it may have room now (B1 review L2).
             case "runEnded":
             case "intentOpened":
-              return forkDispatch(targetId, goalId);
+              return requestCheck(targetId);
             case "goalChanged":
               return Effect.andThen(
                 reconsider(targetId, goalId),
-                forkDispatch(targetId, goalId),
+                requestCheck(targetId),
               );
           }
         };
-
-        /** A dispatch check off the signal fiber, so a slow start holds no other signal. */
-        const forkDispatch = (targetId: string, goalId: string) =>
-          Effect.asVoid(
-            Effect.forkIn(checkDispatch(targetId, goalId), layerScope),
-          );
 
         const begin = Effect.gen(function* () {
           if (begun) return;
@@ -551,15 +621,17 @@ export class GoalLoop extends Context.Service<
                 store.runningGoals(),
               ),
             ).pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+            let eligible = 0;
             for (const goalId of running) {
               const state = yield* goalState(row.targetId, goalId);
               if (!state.eligible) continue;
-              goals += 1;
+              eligible += 1;
               // Re-armed from startup (decision 1): the last round's end died with the
               // process that saw it.
               yield* arm(row.targetId, goalId);
-              yield* forkDispatch(row.targetId, goalId);
             }
+            goals += eligible;
+            if (eligible > 0) yield* requestCheck(row.targetId);
           }
           yield* Effect.logInfo(
             "the goal loop is running: heartbeats armed from startup",
