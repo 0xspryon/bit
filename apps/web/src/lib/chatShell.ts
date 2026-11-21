@@ -303,7 +303,7 @@ export interface ChatSession<Subject extends ThreadTurn = ThreadTurn> {
    * pill reads "Stop all" and asks this instead of {@link stop} — the session's sub-agents,
    * then its turn and background work — with the same elapsed clock and the same stopping
    * state. Offered even with no turn running, since a sub-agent can outlive the turn that
-   * started it (an OpenCode background child is no harness "background work"). Absent, or
+   * started it (a background sub-agent is not always harness "background work"). Absent, or
    * `running: 0`: Stop is as it was. Needs {@link stop}: a chat that cannot stop cannot stop
    * all.
    */

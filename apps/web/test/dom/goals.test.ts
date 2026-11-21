@@ -47,7 +47,7 @@ const harness = (instanceId: string, displayName: string, model: string) => ({
   version: "1.0.0",
   ready: true,
   auth: "authenticated" as const,
-  isDefault: instanceId === "opencode",
+  isDefault: instanceId === "pi",
   defaultModel: model,
   models: [
     {
@@ -132,8 +132,8 @@ const open = async (
   options: {
     readonly goal?: string;
     readonly tab?: GoalTab;
-    /** OpenCode configured but down: not ready, its catalogue a placeholder. */
-    readonly openCodeDown?: boolean;
+    /** Pi configured but down: not ready, its catalogue a placeholder. */
+    readonly piDown?: boolean;
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
@@ -142,14 +142,14 @@ const open = async (
     ok(goals.find((each) => each.goalId === goalId) ?? goalView({ goalId }));
   fake.onHarnesses = () =>
     ok([
-      options.openCodeDown === true
+      options.piDown === true
         ? {
-            ...harness("opencode", "OpenCode", "anthropic/claude-opus-5"),
+            ...harness("pi", "Pi", "anthropic/claude-opus-5"),
             ready: false,
             catalogueKnown: false,
             models: [{ id: "anthropic/claude-opus-5" }],
           }
-        : harness("opencode", "OpenCode", "anthropic/claude-opus-5"),
+        : harness("pi", "Pi", "anthropic/claude-opus-5"),
       harness("claude-code", "Claude Code", "claude-sonnet-5"),
     ]);
   const app = new App(fake, new FakeCountdown());
@@ -743,7 +743,7 @@ const withChallenger = (model: string | null): GoalSettings => ({
     {
       definitionId: CHALLENGER_DEFINITION_ID,
       brief: "Look for a second checkout that reuses the coupon.",
-      pill: { harness: "opencode", model, thinking: null },
+      pill: { harness: "pi", model, thinking: null },
     },
     ...builtInGoalSettings().plannerChain,
   ],
@@ -1064,17 +1064,17 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
   });
 
   test("a pill on a harness that is down shows a warning beside its row and does not hold Save", async () => {
-    const result = await open([COUPON], { openCodeDown: true });
+    const result = await open([COUPON], { piDown: true });
     result.fake.onGoalSettings = (_b, _t, goalId) =>
       ok(
         goalSettingsView({
           goalId,
-          // What the server answers for this record while OpenCode is down.
+          // What the server answers for this record while Pi is down.
           warnings: [
             {
               path: "plannerChain.0.pill",
               message:
-                "OpenCode is not available right now; this choice is kept and checked again when it is.",
+                "Pi is not available right now; this choice is kept and checked again when it is.",
             },
           ],
           settings: {
@@ -1084,7 +1084,7 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
                 definitionId: CHALLENGER_DEFINITION_ID,
                 brief: "Race two checkouts.",
                 pill: {
-                  harness: "opencode",
+                  harness: "pi",
                   model: "anthropic/claude-opus-5",
                   thinking: "high",
                 },
@@ -1097,7 +1097,7 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
     result.app.openGoal("goal_coupon", "settings");
     await settle();
     expect(text(document.querySelector(".chain .row") ?? document)).toContain(
-      "OpenCode is not available right now; this choice is kept and checked again when it is.",
+      "Pi is not available right now; this choice is kept and checked again when it is.",
     );
     document
       .querySelector<HTMLInputElement>("#settings-plan-automatically")
@@ -1269,16 +1269,16 @@ describe("fix round 3: row action failures, per-row busy, one source of warnings
             {
               path: "defaultWorker.pill",
               message:
-                "OpenCode is not available right now; this choice is kept and checked again when it is.",
+                "Pi is not available right now; this choice is kept and checked again when it is.",
             },
           ],
         }),
       );
     result.app.openGoal("goal_coupon", "settings");
     await settle();
-    // The browser's own harness list says OpenCode is ready; the server knows better.
+    // The browser's own harness list says Pi is ready; the server knows better.
     expect(text()).toContain(
-      "OpenCode is not available right now; this choice is kept and checked again when it is.",
+      "Pi is not available right now; this choice is kept and checked again when it is.",
     );
   });
 
@@ -1321,7 +1321,7 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
           'button[aria-label^="Goal agent harness, model and thinking"]',
         ) ?? document,
       ),
-    ).toBe("OpenCode › anthropic/claude-opus-5 › Default");
+    ).toBe("Pi › anthropic/claude-opus-5 › Default");
     expect(text()).toContain("Goal agent");
     expect(text()).toContain("Reset to built-in defaults");
     expect(text(document.querySelector(".titlebar") ?? document)).toContain(

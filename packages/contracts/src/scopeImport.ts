@@ -283,7 +283,7 @@ export type ImporterSessionEndReason = ConversationEndReason;
  * screen's "last session" strip read it: {@link conversationSessionFields}, the import a
  * message goes to, and what the session wrote.
  *
- * OpenCode keeps the `bit scope importer: <target>` a session was opened under as its title,
+ * Pi keeps the `bit scope importer: <target>` a session was opened under as its title,
  * which the server answers as a null `title` (a name this server gave it, not one it earned).
  */
 export const ImporterSessionView = Schema.Struct({

@@ -395,7 +395,7 @@ describe("D3: streaming", () => {
     // the harness is the session's, its models are not.
     expect(composer().disabled).toBe(false);
     expect(text()).not.toContain("pinned while the session is running");
-    expect(text()).toContain("OpenCode for this session · any of its models");
+    expect(text()).toContain("Pi for this session · any of its models");
     expect(
       document.querySelector(
         `button[aria-label^="This session's harness, model and thinking"]`,
@@ -584,7 +584,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
       '[role="dialog"][aria-label="Choose a harness and model"]',
     );
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain("OpenCode");
+    expect(dialog?.textContent).toContain("Pi");
     expect(dialog?.textContent).toContain("Claude Code");
     expect(
       dialog?.querySelector('input[placeholder="Filter models"]'),
@@ -619,15 +619,15 @@ describe("D6: the model chip is the picker the operator already has", () => {
     // D6's third column: the descriptor's label and its harness id, every choice, the
     // default marked, and the sentence about what is sent.
     expect(dialog?.textContent).toContain("Thinking");
-    expect(dialog?.textContent).toContain("variant");
+    expect(dialog?.textContent).toContain("thinkingLevel");
     const rows = [
       ...(dialog?.querySelectorAll<HTMLButtonElement>(".option-row") ?? []),
     ];
     expect(
       rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim()),
     ).toEqual([
-      "Default default",
-      "None",
+      "Pi's default default",
+      "Off",
       "Low",
       "Medium",
       "High",
@@ -644,7 +644,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
     await settle();
 
     expect(app.pickedImportModelOptions).toEqual([
-      { id: "variant", value: "high" },
+      { id: "thinkingLevel", value: "high" },
     ]);
     expect(high.getAttribute("aria-pressed")).toBe("true");
     // A run's options are a different store: the importer's pick does not touch them.
@@ -666,10 +666,10 @@ describe("D6: the model chip is the picker the operator already has", () => {
     expect(chip?.textContent).toContain("openai/gpt-5.6-sol");
     // The name holds the pill's visible words (WCAG 2.5.3: label in name).
     expect(chip?.getAttribute("aria-label")).toBe(
-      "This session's harness, model and thinking: OpenCode › openai/gpt-5.6-sol › Default (full access)",
+      "This session's harness, model and thinking: Pi › openai/gpt-5.6-sol › Pi's default (full access)",
     );
     // D3's caption beside it.
-    expect(text()).toContain("OpenCode for this session · any of its models");
+    expect(text()).toContain("Pi for this session · any of its models");
   });
 });
 

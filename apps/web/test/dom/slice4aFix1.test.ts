@@ -70,9 +70,9 @@ const stage = (over: Partial<RoundStageView>): RoundStageView => ({
   kind: "challenger",
   definitionId: "challenger",
   brief: "Narrow each draft.",
-  requested: { harness: "opencode", model: "gpt-6.1-terra", thinking: null },
+  requested: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
   ran: {
-    instanceId: "opencode",
+    instanceId: "pi",
     providerId: "openai",
     modelId: "gpt-6.1-terra",
     thinking: null,

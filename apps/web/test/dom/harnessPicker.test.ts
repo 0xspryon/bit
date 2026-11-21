@@ -56,7 +56,7 @@ describe("the run composer's picker", () => {
     await show("run-picker");
 
     const open = dialog();
-    expect(open.textContent).toContain("OpenCode");
+    expect(open.textContent).toContain("Pi");
     expect(open.textContent).toContain("Claude Code");
     expect(open.querySelectorAll(".model-row")).toHaveLength(7);
     // The composer's own pinning sentence, in attempts' words.

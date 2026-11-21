@@ -78,9 +78,9 @@ const show = async (id: string): Promise<App> => {
 };
 
 const harness = {
-  instanceId: "opencode",
-  driver: "opencode" as const,
-  displayName: "OpenCode",
+  instanceId: "pi",
+  driver: "pi" as const,
+  displayName: "Pi",
   version: "1.0.0",
   ready: true,
   auth: "authenticated" as const,

@@ -209,7 +209,7 @@ export class GoalConversationRefused extends Schema.TaggedError<GoalConversation
  *   second of the first message.
  * - `forgotten` — the harness no longer holds the session, or cannot be asked about it.
  *   **A note, never an error**: Claude Code deletes transcripts after about thirty days
- *   and an OpenCode session dies with its server, so for a goal last opened weeks ago
+ *   and Pi's session files are deleted by the operator, so for a goal last opened weeks ago
  *   this is the expected answer.
  * - `none` — the harness still knows the session and holds nothing under it. The
  *   conversation really produced nothing.

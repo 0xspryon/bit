@@ -1106,7 +1106,7 @@ describe("intents", () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
     app.openIntentDialog({ kind: "suggest", intentId: "intent-a" });
     app.intentDialogPill = {
-      harness: "opencode",
+      harness: "pi",
       model: "zai/glm-5",
       thinking: "high",
     };
@@ -1115,7 +1115,7 @@ describe("intents", () => {
     const sent = fake.calls.find((call) => call.method === "suggestWorker");
     expect(sent?.args[3]).toEqual({
       definitionId: "worker",
-      pill: { harness: "opencode", model: "zai/glm-5", thinking: "high" },
+      pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
       why: "A third model.",
     });
     expect(app.intents[0]?.chain.map((worker) => worker.from)).toEqual([
@@ -1202,7 +1202,7 @@ describe("intents", () => {
       ok(
         runStarted({
           attemptId: "attempt-7",
-          instanceId: "opencode",
+          instanceId: "pi",
           instanceFallback: {
             requested: "claude-code",
             reason: "claude-code is configured but would not start",
@@ -1214,7 +1214,7 @@ describe("intents", () => {
     expect(app.runFallback).toEqual({
       requested: "claude-code",
       reason: "claude-code is configured but would not start",
-      ranOn: "opencode",
+      ranOn: "pi",
     });
     // And a run that needed no fallback says nothing.
     app.chooseRun("intent-a");
@@ -3384,7 +3384,7 @@ describe("the goal conversation", () => {
               replayItem(0, "turn.operator", "ok"),
               replayItem(1, "turn.reply", "done"),
             ],
-            note: "From OpenCode, which may delete it.",
+            note: "From Pi, which may delete it.",
           }),
         );
       fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3438,7 +3438,7 @@ describe("the goal conversation", () => {
           // The answer agrees with what is about to be typed, which is what makes a
           // text-only cancellation fire.
           items: [replayItem(0, "turn.operator", "ok")],
-          note: "From OpenCode, which may delete it.",
+          note: "From Pi, which may delete it.",
         }),
       );
     fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3527,7 +3527,7 @@ describe("the goal conversation", () => {
           // An "ok" from earlier in the history, which is what a text-only cancellation
           // fires on.
           items: [replayItem(0, "turn.operator", "ok")],
-          note: "From OpenCode, which may delete it.",
+          note: "From Pi, which may delete it.",
         }),
       );
     fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3821,7 +3821,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             state: "needs_attention",
             live: true,
             harnessSessionId: "ses_2",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "m",
             openedAt: 200,
             lastActiveAt: 300,
@@ -3836,7 +3836,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             state: "idle",
             live: false,
             harnessSessionId: "ses_1",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "m",
             openedAt: 100,
             lastActiveAt: 150,
@@ -4311,7 +4311,7 @@ describe("A6 U5: partial blocks on the live feed", () => {
     ]);
   });
 
-  test("on OpenCode a thought and its reply are one call: the reply does not drop the thought", async () => {
+  test("a thought and its reply on one call: the reply does not drop the thought", async () => {
     const { app, fake } = await watching();
     fake.watch.send(
       partial("activity:1", "ses:msg_1:reasoning:0", "Thinking it over"),

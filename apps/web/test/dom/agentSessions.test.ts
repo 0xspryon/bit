@@ -47,7 +47,7 @@ const text = (): string =>
 
 const harness = (instanceId: string, displayName: string) => ({
   instanceId,
-  driver: "opencode" as const,
+  driver: "pi" as const,
   displayName,
   version: "1.0.0",
   ready: true,
@@ -67,7 +67,7 @@ const IMPORTER = agentSessionView({
   sessionId: "ses_import_1",
   subject: "Scope import",
   subjectId: "imp_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   startedAt: 1_700_000_200_000,
   state: "live",
@@ -93,7 +93,7 @@ const WORKER = agentSessionView({
   sessionId: "ses_worker_1",
   subject: "Does /invoices accept another tenant id?",
   subjectId: "att_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "anthropic/sonnet-5",
   startedAt: 1_700_000_100_000,
   state: "ended",
@@ -110,10 +110,7 @@ const openList = async (
   const fake = new FakeServer();
   fake.onAgentSessions = () => ok(agentSessionsPage(sessions, over));
   fake.onHarnesses = () =>
-    ok([
-      harness("claude-code", "Claude Code"),
-      harness("opencode", "OpenCode"),
-    ]);
+    ok([harness("claude-code", "Claude Code"), harness("pi", "Pi")]);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();

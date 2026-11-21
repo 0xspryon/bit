@@ -10,7 +10,7 @@
  * importer is a program page's words. So what it produces is treated as untrusted too and
  * passes {@link sanitizeDiagramSvg} before it is in the document: anything that could
  * navigate, run script or fetch from elsewhere is removed even if the renderer let it
- * through. OpenCode skips this pass; T3 Code has it, and this is the same configuration
+ * through. T3 Code has this pass, and this is the same configuration
  * plus one hook.
  */
 import DOMPurify, { type WindowLike } from "dompurify";

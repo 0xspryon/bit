@@ -16,7 +16,6 @@ import {
   bareToolName,
   bitMcpServerName,
   claudeCodeToolName,
-  openCodeToolName,
   type LiveItem,
   type LiveUsage,
   type PlanRoundView,
@@ -75,7 +74,7 @@ const round = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   budget: 5,
   intentsAdded: 0,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   startedAtSequence: 4,
@@ -159,9 +158,8 @@ const SERVER = bitMcpServerName(ROUND);
 /**
  * One call to one of *our* tools, named the way a driver names it.
  *
- * `driver` picks between the two observed wire forms — `mcp__<server>__<tool>` for Claude
- * Code, read out of a live round's DOM, and `<server>.<tool>` for OpenCode, recorded from
- * the harness's own refusal message in DECISIONS.md §24.2 Q1. **Neither the namespaced name
+ * The wire form is `mcp__<server>__<tool>`, Claude Code's, read out of a live round's
+ * DOM. **Neither the namespaced name
  * nor the reduced one is written by hand**: the first comes from the constructors and the
  * second from `bareToolName`, the very function `run/liveTranscript.ts` calls to produce
  * `LiveItem.toolName`.
@@ -169,13 +167,9 @@ const SERVER = bitMcpServerName(ROUND);
 const call = (
   callId: string,
   bare = "add_intent",
-  driver: "claude-code" | "opencode" = "claude-code",
   input = `{"question":"can the limiter be bypassed?"}`,
 ) => {
-  const wire =
-    driver === "opencode"
-      ? openCodeToolName(SERVER, bare)
-      : claudeCodeToolName(SERVER, bare);
+  const wire = claudeCodeToolName(SERVER, bare);
   return activity({
     kind: "tool.call",
     tool: wire,
@@ -279,31 +273,26 @@ describe("the tool name the merge rule has to match", () => {
    * matched nothing against a real round — every write rendered twice, no write state was
    * ever computed, and `unresolved` was unreachable — and the suite could not catch it
    * because it fabricated the bare name in both fields. These cases build the name the way
-   * the system does and assert the rule fires on both drivers' forms.
+   * the system does and assert the rule fires on it.
    */
 
-  test("the fixtures carry the namespaced name a driver really sends", () => {
+  test("the fixtures carry the namespaced name the driver really sends", () => {
     const claude = call("call-1");
-    const opencode = call("call-2", "add_intent", "opencode");
-    // Not `add_intent`: the round id is in the name, and the two drivers differ.
+    // Not `add_intent`: the round id is in the name.
     expect(claude.tool).toBe(`mcp__bit-${ROUND}__add_intent`);
-    expect(opencode.tool).toBe(`bit-${ROUND}.add_intent`);
     expect(claude.tool).not.toBe(claude.toolName);
     // And the reduced field is what the rule matches on, produced by the same function the
     // server calls.
     expect(claude.toolName).toBe("add_intent");
-    expect(opencode.toolName).toBe("add_intent");
   });
 
-  test("the rule fires on both drivers' forms, and `tool` alone would match neither", () => {
-    for (const driver of ["claude-code", "opencode"] as const) {
-      const view = chat({
-        items: [call("call-1", "add_intent", driver), record({})],
-      });
-      const rows = view.groups[0]?.rows ?? [];
-      expect(rows.length).toBe(1);
-      expect(rows[0]?.write).toBe("recorded");
-    }
+  test("the rule fires on the driver's form, and `tool` alone would not match", () => {
+    const view = chat({
+      items: [call("call-1", "add_intent"), record({})],
+    });
+    const rows = view.groups[0]?.rows ?? [];
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.write).toBe("recorded");
   });
 
   test("a harness's own tool is not namespaced and is not a write", () => {
@@ -333,7 +322,6 @@ describe("the one-line domain summary", () => {
         call(
           "call-1",
           "record_round_disposition",
-          "claude-code",
           `{"disposition":"objective_met","rationale":"the limiter is bypassable"}`,
         ),
       ],
@@ -509,7 +497,7 @@ describe("the goal conversation", () => {
     live: true,
     source: "harness",
     ephemeral: true,
-    note: "From OpenCode, which may delete it.",
+    note: "From Pi, which may delete it.",
     items: [],
     truncated: false,
     omittedBlank: 0,
@@ -799,13 +787,9 @@ describe("the goal conversation", () => {
     const goalCall = (
       bare: string,
       callId: string,
-      driver: "claude-code" | "opencode" = "claude-code",
       input: string | null = null,
     ): LiveItem => {
-      const wire =
-        driver === "opencode"
-          ? openCodeToolName(GOAL_SERVER, bare)
-          : claudeCodeToolName(GOAL_SERVER, bare);
+      const wire = claudeCodeToolName(GOAL_SERVER, bare);
       return activity({
         kind: "tool.call",
         // The goal agent's narration is published under the goal subject, so a goal id and
@@ -916,20 +900,6 @@ describe("the goal conversation", () => {
       expect(rows[0]?.write).toBe("recorded");
     });
 
-    test("both wire forms reduce, so neither driver renders twice", () => {
-      // The OpenCode form as well as Claude Code's, because the reduction is what the merge
-      // rule is keyed on and a table keyed on the raw name matched neither.
-      const view = built({
-        items: [
-          goalCall("end_goal", "toolu_end", "opencode"),
-          goalRecord("goal.ended", "this goal was ended: met"),
-        ],
-        conversation: conversation(),
-      });
-      expect(view.groups[0]?.rows).toHaveLength(1);
-      expect(view.groups[0]?.rows[0]?.write).toBe("recorded");
-    });
-
     test("a wake is not a write here, because its record never reaches this chat", () => {
       /*
        * The decision, asserted rather than left to fall out of an absent table entry.
@@ -1017,8 +987,7 @@ describe("the goal conversation", () => {
  *
  * 1. **The numerator is one model call.** Both drivers publish running totals that re-count
  *    the cached prefix per call, so a meter built from those reads four to five times high
- *    (DECISIONS.md §24.4: 65 838 against 13 753 on OpenCode, 90 784 against 23 179 on
- *    Claude Code). The fixture below carries both figures so a regression to the easy one
+ *    (DECISIONS.md §24.4: 90 784 against 23 179 on Claude Code). The fixture below carries both figures so a regression to the easy one
  *    fails here.
  * 2. **No limit, no percentage.** Ruling 3. An honest "14,870 tokens" beats a fabricated
  *    "7%".
@@ -1115,8 +1084,8 @@ describe("the context meter", () => {
     /*
      * The number the meter would otherwise imply does not exist.
      *
-     * bit's default model: OpenCode rewrites the session at 231 200 tokens, which is 58 %
-     * of the 400 000 the bar is drawn against. So a bar with no mark on it tells an
+     * a model whose harness rewrites the session at 231 200 tokens, 58 % of the 400 000
+     * the bar is drawn against. So a bar with no mark on it tells an
      * operator that nothing happens until it reads full, and the thing they would actually
      * act on arrives a little past halfway.
      */
@@ -1268,7 +1237,7 @@ describe("U4: consecutive tool calls fold into one line", () => {
   });
 
   test("a run of question calls says how many were asked, on every harness's tool (Pi's too)", () => {
-    for (const tool of ["AskUserQuestion", "question", "ask_user_question"]) {
+    for (const tool of ["AskUserQuestion", "ask_user_question"]) {
       const [run] = threadEntries(
         rowsFor(
           [
@@ -1354,7 +1323,7 @@ describe("U4: a turn footer's facts", () => {
   });
 
   test("a turn holding an item whose end the harness did not keep has no end, so no length", () => {
-    // A6 U4 review: an OpenCode message never marked completed is replayed at its start.
+    // A6 U4 review: a message the harness never marked completed is replayed at its start.
     const rows = rowsFor(
       [
         activity({ body: "a", at: AT + 1_000 }),
@@ -1366,7 +1335,7 @@ describe("U4: a turn footer's facts", () => {
   });
 
   test("a harness note live never draws does not stretch the turn; its error does end it", () => {
-    // OpenCode stores a `system` entry when the next turn starts, before that turn's message.
+    // A harness that stores a `system` entry when the next turn starts, before that turn's message.
     const rows = rowsFor(
       [
         activity({ body: "a", at: AT + 4_000 }),

@@ -80,7 +80,7 @@ export const callsLabel = (calls: number | null): string =>
  * `failed at 0m 58s` for a failed one, `stopped at …` for a stopped one.
  *
  * A stopped one with no end time stopped when its session's harness went — a Claude Code
- * CLI that went with an earlier server, an OpenCode child cut off by its server's shutdown —
+ * CLI that went with an earlier server —
  * and the harness kept no time for it, so it says so (A7-S review 2) rather than a bare
  * `stopped`.
  */

@@ -48,7 +48,7 @@ afterEach(() => {
 const SOL = "openai/gpt-5.6-sol";
 const FIVE = "openai/gpt-5.5";
 const FOOTER =
-  "This session stays on OpenCode — picking another harness opens a new one. The model and thinking level inside it can change at any time, including mid-run.";
+  "This session stays on Pi — picking another harness opens a new one. The model and thinking level inside it can change at any time, including mid-run.";
 
 const said = (element: Element | null | undefined): string =>
   (element?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -162,9 +162,7 @@ describe("D6: the modal's footer", () => {
     const actions = [...panel.querySelectorAll(".foot-button")].map(said);
     expect(actions).toEqual(["Cancel", "Use for this session"]);
     // The session's own harness and model are what it opens on.
-    expect(said(panel.querySelector(".rail-row.selected"))).toContain(
-      "OpenCode",
-    );
+    expect(said(panel.querySelector(".rail-row.selected"))).toContain("Pi");
     expect(said(panel.querySelector(".model-row.selected"))).toBe(
       `${SOL} default`,
     );
@@ -211,7 +209,7 @@ describe("U3: switching a started session's model", () => {
     // Staged, not sent: the chip behind still says the session's model.
     expect(fake.countOf("switchImporterModel")).toBe(0);
     // The pill: instance › model › thinking, the session's own, each by its name.
-    expect(said(sessionChip())).toBe(`OpenCode › ${SOL} › Default full access`);
+    expect(said(sessionChip())).toBe(`Pi › ${SOL} › Pi's default full access`);
 
     // The chip follows the switch's answer, not a later reading of the list.
     const releaseList = fake.hold("importerSessions");
@@ -228,7 +226,7 @@ describe("U3: switching a started session's model", () => {
     ]);
     expect(picker()).toBeNull();
     expect(app.importer.current?.model).toBe(FIVE);
-    expect(said(sessionChip())).toBe(`OpenCode › ${FIVE} full access`);
+    expect(said(sessionChip())).toBe(`Pi › ${FIVE} full access`);
     // Between turns: the next message runs on it.
     expect(page()).toContain(`Now on ${FIVE}. Your next message runs on it.`);
     releaseList();
@@ -248,7 +246,7 @@ describe("U3: switching a started session's model", () => {
     );
     expect(call?.args[3]).toEqual({
       model: SOL,
-      modelOptions: [{ id: "variant", value: "high" }],
+      modelOptions: [{ id: "thinkingLevel", value: "high" }],
     });
     expect(page()).toContain(`Now on ${SOL} (Thinking: High).`);
   });
@@ -273,7 +271,7 @@ describe("U3: switching a started session's model", () => {
     fake.onSwitchImporterModel = (_url, _target, importId, draft) =>
       ok({
         conversationId: importId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         model: draft.model,
         modelOptions: [],
         droppedModelOptionIds: [],
@@ -296,10 +294,10 @@ describe("U3: switching a started session's model", () => {
     fake.onSwitchImporterModel = (_url, _target, importId, draft) =>
       ok({
         conversationId: importId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         model: draft.model,
         modelOptions: [],
-        droppedModelOptionIds: ["variant"],
+        droppedModelOptionIds: ["thinkingLevel"],
         applied: "live",
         changed: true,
       });
@@ -310,7 +308,7 @@ describe("U3: switching a started session's model", () => {
     await settle();
 
     expect(page()).toContain(
-      `${SOL} does not offer variant, so that setting was not sent.`,
+      `${SOL} does not offer thinkingLevel, so that setting was not sent.`,
     );
   });
 
@@ -494,7 +492,7 @@ describe("U3: a refused switch", () => {
       ["harness_unreachable", "the harness did not clearly answer."],
       [
         "model_unavailable",
-        "'openai/gpt-5.5' is not in the catalogue of OpenCode (harness instance 'opencode'), the harness import imp_1 is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.",
+        "'openai/gpt-5.5' is not in the catalogue of Pi (harness instance 'pi'), the harness import imp_1 is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.",
       ],
       ["store_unavailable", "import imp_1's record could not be written."],
     ] as const;
@@ -523,7 +521,7 @@ describe("U3: another harness is a new session", () => {
     await settle();
     const panel = picker();
     expect(said(panel?.querySelector(".foot-note"))).toBe(
-      "This session stays on OpenCode. Claude Code is another harness, so this opens a new session on it and leaves this one as it is.",
+      "This session stays on Pi. Claude Code is another harness, so this opens a new session on it and leaves this one as it is.",
     );
     expect(said(panel?.querySelector(".model-row.selected"))).toBe(
       "claude-sonnet-5 default",
@@ -577,7 +575,7 @@ describe("U3: another harness is a new session", () => {
     )?.args[2];
     expect(draft).toEqual({
       text: "Read https://hackerone.com/acme",
-      importModel: { modelOptions: [{ id: "variant", value: "high" }] },
+      importModel: { modelOptions: [{ id: "thinkingLevel", value: "high" }] },
     });
   });
 });
@@ -682,7 +680,7 @@ describe("D3: the caption beside the model chip", () => {
   test("a started session says its harness is fixed and its models are not", async () => {
     await openOn();
     const caption = [...document.querySelectorAll(".strip .hint")].map(said);
-    expect(caption).toEqual(["OpenCode for this session · any of its models"]);
+    expect(caption).toEqual(["Pi for this session · any of its models"]);
   });
 
   test("a new session has none: its harness is still open", async () => {
@@ -716,7 +714,7 @@ describe("D3: the caption beside the model chip", () => {
     mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
     await settle();
 
-    expect(page()).toContain("OpenCode for this session · any of its models");
+    expect(page()).toContain("Pi for this session · any of its models");
     await openPicker();
     click(inPicker(FIVE));
     await settle();
@@ -975,7 +973,7 @@ describe("U3 review: a switch in flight is its own session's", () => {
     await settle();
     expect(sessionChip().classList.contains("switching")).toBe(false);
     expect(page()).not.toContain("Switching to");
-    expect(page()).toContain("OpenCode for this session · any of its models");
+    expect(page()).toContain("Pi for this session · any of its models");
 
     await openPicker();
     click(inPicker("openai/gpt-5.6-terra"));
@@ -1193,7 +1191,7 @@ describe("U3 review: the keyboard and the footer", () => {
         document.getElementById(other.getAttribute("aria-describedby") ?? ""),
       ),
     ).toBe(
-      "This session stays on OpenCode. Claude Code is another harness, so this opens a new session on it and leaves this one as it is.",
+      "This session stays on Pi. Claude Code is another harness, so this opens a new session on it and leaves this one as it is.",
     );
   });
 
@@ -1238,7 +1236,7 @@ describe("U3 review: D6's frame and D3's caption", () => {
     await openOn();
     const caption = document.querySelector(".strip .hint");
     expect(caption?.getAttribute("title")).toBe(
-      "OpenCode for this session · any of its models",
+      "Pi for this session · any of its models",
     );
   });
 });

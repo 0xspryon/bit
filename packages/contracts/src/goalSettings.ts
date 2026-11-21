@@ -67,7 +67,7 @@ export const DEFAULT_NOT_MET_ROUNDS = 2;
  * another provider because the first is down; a run on it is refused instead.
  *
  * `thinking` is the value of the model's one reasoning option (`effort` on Claude Code,
- * `thinkingLevel` on Pi, `variant` on OpenCode): `low`, `high`, `max`, or whatever levels
+ * `thinkingLevel` on Pi): `low`, `high`, `max`, or whatever levels
  * that model offers. Stored as the harness's own id, never a display label, and never the
  * `default` choice: "the model's default" is `null`, one spelling ({@link normalizedPill}).
  */
@@ -185,7 +185,7 @@ export interface SettingsCatalogue {
   /** In configuration order: the first is what a `null` harness runs on (D4). */
   readonly instances: readonly {
     readonly instanceId: string;
-    /** For the warning's words: "OpenCode is not available right now…". */
+    /** For the warning's words: "Pi is not available right now…". */
     readonly displayName?: string | undefined;
     readonly isDefault: boolean;
     /** Not ready: its listing is a placeholder, so its models are not known right now. */

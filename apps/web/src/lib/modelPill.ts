@@ -37,7 +37,7 @@ export const isFullAccess = (
 
 /**
  * The model's thinking option: the one select descriptor a model offers today, Claude Code's
- * `effort`, Pi's `thinkingLevel` or OpenCode's `variant`. `undefined` for a model that offers
+ * `effort` or Pi's `thinkingLevel`. `undefined` for a model that offers
  * none, which then shows a two-part pill.
  */
 export const thinkingDescriptor = (

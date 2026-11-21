@@ -329,7 +329,7 @@ const todaySession = (now: number, stage: Stage): ImporterSession => {
       id: "ses_today",
       startedAt,
       model: IMPORTER_MODEL,
-      harness: "OpenCode",
+      harness: "Pi",
       history: NO_HISTORY,
       items,
       working: true,
@@ -453,7 +453,7 @@ const todaySession = (now: number, stage: Stage): ImporterSession => {
     // D5's names, as a harness would title them after the first turn (S9).
     ...(stage === "complete" ? { title: "Full policy sweep" } : {}),
     model: IMPORTER_MODEL,
-    harness: "OpenCode",
+    harness: "Pi",
     history: NO_HISTORY,
     items:
       stage === "records-only"
@@ -510,7 +510,7 @@ export const mockAwaitingSession = (now: number): ImporterSession => {
     id: "ses_awaiting",
     startedAt: now - 20_000,
     model: IMPORTER_MODEL,
-    harness: "OpenCode",
+    harness: "Pi",
     history: NO_HISTORY,
     items: [
       f.operator(
@@ -533,7 +533,7 @@ export const mockNewSession = (
   id,
   startedAt: now,
   model: IMPORTER_MODEL,
-  harness: "OpenCode",
+  harness: "Pi",
   history: NO_HISTORY,
   items: [],
   working: false,
@@ -624,7 +624,7 @@ export const mockForgottenSession = (now: number): ImporterSession => {
     // No title: the harness swept the session, and its name went with it (S9's first
     // constraint). The row is named by its date instead.
     model: "openai/gpt-5.5",
-    harness: "OpenCode",
+    harness: "Pi",
     history: {
       source: "forgotten",
       note: "The harness no longer has this session, so what was said in it is gone. What it recorded is below, and on the Assets page.",
@@ -674,7 +674,7 @@ export const mockImporterIndex = (now: number): ImporterSessionView[] => [
   },
   {
     sessionId: "ses_indexed_wrote",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi",
     model: "openai/gpt-5.5",
     openedAt: now - 12 * DAY,
     title: null,
@@ -696,28 +696,28 @@ export const mockImporterIndex = (now: number): ImporterSessionView[] => [
  */
 export const mockHarnesses = (): HarnessInstanceView[] => [
   {
-    instanceId: "opencode",
-    driver: "opencode",
-    displayName: "OpenCode",
-    version: "2.1.2",
+    instanceId: "pi",
+    driver: "pi",
+    displayName: "Pi",
+    version: "1.5.2",
     ready: true,
     auth: "authenticated",
     isDefault: true,
     defaultModel: IMPORTER_MODEL,
     models: [
-      // The `variant` descriptor `openCodeClient.ts` builds for a reasoning model: a Default
-      // row first, then the effort ladder under its labels. So the chip's Reasoning column
-      // has something to show while there is no server to ask.
+      // The thinking descriptor `piThinking.ts` builds for a reasoning model: "Pi's default"
+      // first, then the levels Pi offers for it. So the chip's Reasoning column has
+      // something to show while there is no server to ask.
       {
         id: "openai/gpt-5.6-sol",
         optionDescriptors: [
           {
-            id: "variant",
+            id: "thinkingLevel",
             label: "Thinking",
             type: "select",
             options: [
-              { id: "default", label: "Default", isDefault: true },
-              { id: "none", label: "None" },
+              { id: "default", label: "Pi's default", isDefault: true },
+              { id: "off", label: "Off" },
               { id: "low", label: "Low" },
               { id: "medium", label: "Medium" },
               { id: "high", label: "High" },
@@ -750,10 +750,10 @@ export const mockHarnesses = (): HarnessInstanceView[] => [
 
 /** What the server would say an import runs on, resolved against `mockHarnesses`. */
 export const mockImporterModel = (): ImporterModelView => ({
-  instanceId: "opencode",
+  instanceId: "pi",
   model: IMPORTER_MODEL,
   origin: "preferred",
-  detail: `OpenCode offers ${IMPORTER_MODEL}`,
+  detail: `Pi offers ${IMPORTER_MODEL}`,
 });
 
 /**

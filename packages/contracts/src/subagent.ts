@@ -3,7 +3,7 @@
  * card and the sub-agents panel draw.
  *
  * Each harness has its own sub-agent tool and its own way of saying how one goes, and this is
- * what both map onto:
+ * what they map onto (Pi has no sub-agents of its own):
  *
  * - **Claude Code** — the `Agent` tool (formerly `Task`). A sub-agent is a CLI *task*
  *   (`task_type: local_agent`): `system/task_started` names its task id and whether it runs in
@@ -11,10 +11,6 @@
  *   one-line phrase for it ("Running List files", "Reading notes.txt") and its tool-call
  *   count, and its own frames are forwarded with `parent_tool_use_id` set. On a replay its
  *   transcript is `<session>/subagents/agent-<id>.jsonl`, read with `getSubagentMessages`.
- * - **OpenCode 2.2.5** — the `subagent` tool, which runs a **child session** (`parentID`). The
- *   parent's `session.tool.progress` names the child at once; the child's own events (tool
- *   calls, text, its execution's end) arrive on the same event stream under its id, and its
- *   messages read back like any session's.
  *
  * Measured live in A7-S Step 0 (the plan records it). Everything here is **built by the
  * server from what the harness said**; the page computes nothing about a sub-agent's work.
@@ -58,8 +54,7 @@ export type SubagentStatus = typeof SubagentStatus.Type;
  * Whether a running sub-agent can be stopped on its own, as this server knows it now.
  *
  * - `own` — it can: `POST …/subagents/:callId/stop`. A Claude Code **background** sub-agent
- *   (`stopTask` on its task), and any OpenCode sub-agent (its child session is interrupted;
- *   measured for foreground and background alike).
+ *   (`stopTask` on its task).
  * - `with_turn` — it runs inside the agent's turn, and only the turn's Stop is offered for
  *   it: a Claude Code **foreground** sub-agent (decided by the operator, A7-S; see the
  *   `V2(chat):` note at the Claude Code driver's `subagentStop` for what was measured).

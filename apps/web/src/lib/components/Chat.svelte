@@ -103,7 +103,7 @@
      * A turn's footer, rendered by the caller and placed here: under the group's last
      * piece of the agent's prose ({@link lastProse}), inside that row.
      *
-     * OpenCode's arrangement, and the importer's (S3): no label above what the agent says —
+     * The importer's arrangement (S3): no label above what the agent says —
      * the operator's bubble being on the other side is what says who spoke — and the facts
      * a label carried, the model, in a quiet line under the finished reply instead. The
      * caller decides what it says and **whether it says anything yet**, because only the
@@ -947,7 +947,7 @@
    * says it, and the column's spacing does the rest.
    *
    * There is no header over the reply and so no indent under one. The agent's prose starts
-   * at the column's left edge and the operator's bubble ends at its right, as in OpenCode:
+   * at the column's left edge and the operator's bubble ends at its right:
    * which side a line is on is what says who spoke, and an offset measured from an avatar
    * that is no longer drawn would be a margin with nothing to line up with.
    */

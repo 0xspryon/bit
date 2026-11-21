@@ -755,7 +755,7 @@ export const RunDraft = Schema.Struct({
   /**
    * Which model, inside that instance. Absent means the instance's default.
    *
-   * Meaningful only against an instance: `gpt-5.6-sol` is a name OpenCode's catalogue
+   * Meaningful only against an instance: `openai/gpt-5.6-luna` is a name Pi's catalogue
    * gives and `claude-sonnet-5` is one Claude Code's does, and neither resolves without
    * knowing which harness was asked. Not validated against the instance's listed models —
    * that list is what the picker *offers*, and whether a model can run is the harness's
@@ -765,8 +765,8 @@ export const RunDraft = Schema.Struct({
   /**
    * What was chosen *of* that model: reasoning depth, and whatever else a model offers.
    *
-   * Each entry names an option by the harness's own id — `variant` on OpenCode, `effort`
-   * on Claude Code — and carries one value. `@bit/contracts`'s `modelOption.ts` holds the
+   * Each entry names an option by the harness's own id — `effort` on Claude Code,
+   * `thinkingLevel` on Pi — and carries one value. `@bit/contracts`'s `modelOption.ts` holds the
    * shapes and the resolution rules, and both this field's producer and its consumer use
    * them, so a browser cannot normalise a value differently from the server that runs it.
    *
@@ -801,20 +801,20 @@ export const RunStarted = Schema.Struct({
    * Which configured harness ran it — one account or configuration of one agent harness.
    *
    * The identity everything routes by, and what the attempt row is pinned to: changing
-   * harness is a new attempt, not a retarget. The *driver* (`opencode`, `claude-code`) is
+   * harness is a new attempt, not a retarget. The *driver* (`claude-code`, `pi`) is
    * deliberately not here and is not stored either; it is derived from this id against the
    * server's current configuration, so a reconfigured instance cannot leave two copies of
    * the same fact disagreeing.
    *
    * A stock single-account installation reports the driver's own slug here, which is why
-   * this reads as `opencode` or `claude-code` today.
+   * this reads as `claude-code` for the stock instance today.
    */
   instanceId: Schema.String,
   /**
    * The *model's* provider and the model, inside that instance.
    *
-   * Not the harness: OpenCode can route Anthropic models too, so `anthropic` here does not
-   * mean Claude Code ran it. `instanceId` is the field that says which harness did.
+   * Not the harness: more than one harness can route Anthropic models, so `anthropic` here
+   * does not mean Claude Code ran it. `instanceId` is the field that says which harness did.
    */
   providerId: Schema.String,
   modelId: Schema.String,
@@ -890,7 +890,7 @@ export type RunStopped = typeof RunStopped.Type;
  * with all of them — shows the sentence next to the compose box — and the reasons differ
  * only in what an operator does next:
  *
- * - `no_harness` — this server has no `opencode` to run a worker in. It still serves
+ * - `no_harness` — this server has no harness to run a worker in. It still serves
  *   everything else, which is why this is a refused request rather than a server that
  *   would not boot.
  * - `target_unavailable` — that target's own database could not be opened. The same
@@ -923,8 +923,8 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * Another run is already going in this engagement's folder.
        *
        * **Refused rather than queued, and refused rather than permitted**, because two
-       * workers in one directory can misattribute each other's writes. OpenCode registers
-       * an MCP server per *directory*, so each worker would see the
+       * workers in one directory share every file the other writes, and on a harness that
+       * registers an MCP server per *directory* each worker would see the
        * other's `bit-<attemptId>` server and a call through the wrong one would record an
        * observation under an attempt that never made it. Provenance is the thing this
        * system exists to get right, so a path that can silently misattribute a write is
@@ -1256,13 +1256,12 @@ export class IntentRefused extends Schema.TaggedError<IntentRefused>()(
  * travels is the stronger answer plus its reason.
  *
  * **The consequence is the rule: an unusable instance stays listed.** A picker that dropped
- * a harness the operator had configured would answer "why is OpenCode missing?" with
+ * a harness the operator had configured would answer "why is Pi missing?" with
  * silence. So an instance that will not start is here, not offered, and says what it said.
  *
  * ## What `ready` can honestly mean
  *
- * **Not "authenticated".** `opencode serve` starts with no provider credentials and only
- * fails at prompt time; the Claude Agent SDK's `accountInfo()` needs a live session. So
+ * **Not "authenticated".** Pi fails only at prompt time on a stale provider login; the Claude Agent SDK's `accountInfo()` needs a live session. So
  * `auth` is `unknown` on every instance today and folding it into `ready` would make every
  * working installation read as broken. `ready` means the server built the harness and is
  * holding it: the binary is there, the version floor is met, and a run can be handed over.
@@ -1276,7 +1275,7 @@ export const HarnessInstanceView = Schema.Struct({
   /** What a run names, and what an attempt row is pinned to. */
   instanceId: Schema.String,
   /**
-   * Which implementation this is a configuration of: `opencode`, `claude-code`.
+   * Which implementation this is a configuration of: `claude-code`, `pi`.
    *
    * Shown, never routed by. It is re-derived from the instance against this server's
    * current configuration and is deliberately not stored against a run (migration `0014`),
@@ -1320,8 +1319,8 @@ export const HarnessInstanceView = Schema.Struct({
    *
    * Each entry carries its own `optionDescriptors`: what that model can be asked for
    * beyond itself. They are per *model* rather than per instance because that is where
-   * they come from — OpenCode reports a variant list per model and two models of one
-   * provider genuinely differ — see `modelOption.ts`.
+   * they come from — a harness reports options per model and two models of one provider
+   * genuinely differ — see `modelOption.ts`.
    */
   models: Schema.Array(HarnessModelView),
   /**
@@ -1377,8 +1376,8 @@ export type TranscriptEntry = typeof TranscriptEntry.Type;
  * One attempt's transcript, with what asking for it found attached.
  *
  * **The harness is the only source, and it deletes.** Claude Code removes its local
- * transcripts after `cleanupPeriodDays` — 30 by default — and an OpenCode session lives in
- * a server process that restarts. This application keeps no copy, so for any old attempt
+ * transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session files
+ * until they are deleted. This application keeps no copy, so for any old attempt
  * the transcript is simply gone and that is the ordinary end of every attempt. {@link
  * ephemeral} is the field that keeps a screen from presenting what is shown as permanent.
  *
@@ -1762,8 +1761,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      *
      * `callId` is the calling tool call's id ({@link SubagentView.callId}). Only a sub-agent
      * whose view says `stop: "own"` can be stopped this way: a Claude Code background
-     * sub-agent (its task is stopped; the CLI then opens a turn to tell the agent), or an
-     * OpenCode one (its child session is interrupted; the agent is told by the harness).
+     * sub-agent (its task is stopped; the CLI then opens a turn to tell the agent).
      * One that runs inside the turn, has ended, or this server cannot reach is
      * {@link SubagentStopRefused}. Applied to the import holding the session now, as a Stop
      * is; an id this target does not hold is a `404`.
@@ -1887,7 +1885,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      *
      * `breakdown=1` asks for the categories too, which on Claude Code costs a token count
      * per category (about a second, measured): the chat asks for them when the operator
-     * opens the meter. OpenCode gives no breakdown either way. Answered for the import
+     * opens the meter. Pi gives no breakdown either way. Answered for the import
      * holding the session now, as {@link importerActivity} is. A read: a harness that
      * cannot answer is reported as a reading with nothing measured, not refused. An id this
      * target does not hold is a `404`.
@@ -1905,8 +1903,8 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * One importer session's conversation, replayed from the harness (S6).
      *
-     * **Oldest first and all of them**, which is what `AgentHarness.messages` promises after
-     * the `openCodeClient` fix (`order: "asc"`, following the cursor): a conversation is read
+     * **Oldest first and all of them**, which is what `AgentHarness.messages` promises: a
+     * conversation is read
      * to pick up where it left off, and a replay that started at the newest would hand an
      * operator the end of a thread with no beginning. `truncated` says when the answer
      * stopped short, and it stops short of the **oldest**.

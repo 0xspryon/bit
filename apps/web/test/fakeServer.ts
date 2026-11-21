@@ -34,7 +34,6 @@ import {
   builtInGoalSettings,
   goalGlance,
   claudeCodeToolName,
-  openCodeToolName,
 } from "@bit/contracts";
 import { BUILT_IN_AGENTS } from "@bit/prompts";
 import type {
@@ -195,8 +194,8 @@ export const scopeImportView = (
   targetId: "acme-corp",
   status: "running",
   detail: null,
-  harnessInstanceId: "opencode",
-  model: "opencode/glm-5.3-flash-free",
+  harnessInstanceId: "pi",
+  model: "zai/glm-5.3-flash",
   links: [],
   droppedLinks: 0,
   calls: [],
@@ -210,10 +209,10 @@ export const scopeImportView = (
 export const importerModelView = (
   over: Partial<ImporterModelView> = {},
 ): ImporterModelView => ({
-  instanceId: "opencode",
-  model: "opencode/glm-5.3-flash-free",
+  instanceId: "pi",
+  model: "zai/glm-5.3-flash",
   origin: "preferred",
-  detail: "OpenCode offers opencode/glm-5.3-flash-free",
+  detail: "Pi offers zai/glm-5.3-flash",
   ...over,
 });
 
@@ -227,7 +226,7 @@ export const importerSessionView = (
   over: Partial<ImporterSessionView> = {},
 ): ImporterSessionView => ({
   sessionId: "ses_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   openedAt: AT,
   title: null,
@@ -249,7 +248,7 @@ export const agentSessionView = (
   sessionId: "ses_goal_1",
   subject: "Find auth bypasses",
   subjectId: "goal_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: null,
   startedAt: AT,
   state: "dormant",
@@ -308,7 +307,7 @@ export const importerTurnAccepted = (
   targetId: "acme-corp",
   importId: "imp_1",
   harnessSessionId: "ses_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   conversation: "continued",
   note: "",
@@ -560,7 +559,7 @@ export const planRoundView = (
   budget: 5,
   intentsAdded: 2,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   startedAtSequence: 4,
@@ -608,7 +607,7 @@ export const roundNarration = (
   harnessSessionId: "ses_1",
   source: "harness",
   ephemeral: true,
-  note: "From OpenCode, which may delete it: this build does not store a round's narration.",
+  note: "From Pi, which may delete it: this build does not store a round's narration.",
   items: [
     replayItem(0, "turn.reply", "Two dimensions have no work out.", {
       roundId: "rnd_1",
@@ -659,7 +658,7 @@ export const goalTurnAccepted = (
   goalId: "goal_1",
   goalSessionId: "goal_1",
   harnessSessionId: "ses_goal_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   conversation: "opened",
@@ -681,7 +680,7 @@ export const planRoundStarted = (
   startedAtSequence: 4,
   briefingChars: 1_200,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   promptChars: 3_400,
@@ -925,34 +924,28 @@ export const liveActivity = (over: Partial<LiveItem> = {}): LiveItem =>
  *
  * **The reason this helper exists is a shipped bug.** The planner chat's merge rule is keyed
  * on `add_intent`, and against a real round it matched nothing: a planner's tools arrive over
- * MCP, so the name on the wire is `mcp__bit-<roundId>__add_intent` under Claude Code and
- * `bit-<roundId>.add_intent` under OpenCode. Two test suites fabricated the bare name in both
+ * MCP, so the name on the wire is `mcp__bit-<roundId>__add_intent` under Claude Code. Two
+ * test suites fabricated the bare name in both
  * fields and therefore asserted the implementation against a tool-name space the server never
  * produces — so neither could have caught it.
  *
  * So nothing here is typed by hand. The wire name is built by `@bit/contracts`'
- * {@link claudeCodeToolName} / {@link openCodeToolName}, and the reduced name by
+ * {@link claudeCodeToolName}, and the reduced name by
  * {@link bareToolName} — the very function `run/liveTranscript.ts` calls. A fixture built
  * from the same module as the reducer cannot drift from it, and a change to either naming
  * breaks the reducer and the fixture together instead of silently only the reducer.
  *
- * `driver` defaults to Claude Code because that is the form the reviewer read out of a live
- * round's DOM; `"opencode"` emits the form DECISIONS.md §24.2 Q1 recorded from OpenCode's own
- * refusal message.
+ * The form is Claude Code's, read out of a live round's DOM.
  */
 export const livePlannerCall = (
   bare: string,
   options: {
     readonly roundId: string;
-    readonly driver?: "claude-code" | "opencode";
     readonly over?: Partial<LiveItem>;
   },
 ): LiveItem => {
   const server = bitMcpServerName(options.roundId);
-  const wire =
-    (options.driver ?? "claude-code") === "opencode"
-      ? openCodeToolName(server, bare)
-      : claudeCodeToolName(server, bare);
+  const wire = claudeCodeToolName(server, bare);
   return liveActivity({
     kind: "tool.call",
     attemptId: null,
@@ -986,15 +979,11 @@ export const liveGoalAgentCall = (
   bare: string,
   options: {
     readonly goalId: string;
-    readonly driver?: "claude-code" | "opencode";
     readonly over?: Partial<LiveItem>;
   },
 ): LiveItem => {
   const server = bitMcpServerName(options.goalId);
-  const wire =
-    (options.driver ?? "claude-code") === "opencode"
-      ? openCodeToolName(server, bare)
-      : claudeCodeToolName(server, bare);
+  const wire = claudeCodeToolName(server, bare);
   return liveActivity({
     kind: "tool.call",
     attemptId: null,
@@ -1412,7 +1401,7 @@ export class FakeServer implements ServerClient {
       intentId,
       goalId: "goal_1",
       harnessSessionId: "ses_resumed",
-      instanceId: "opencode",
+      instanceId: "pi",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       startedAt: AT + 2,
@@ -1609,8 +1598,8 @@ export class FakeServer implements ServerClient {
     ok({
       scopeImport: {
         importId: "imp_1",
-        harnessInstanceId: "opencode",
-        model: "opencode/glm-5.3-flash-free",
+        harnessInstanceId: "pi",
+        model: "zai/glm-5.3-flash",
       },
       importDetail: null,
     });
@@ -1634,7 +1623,7 @@ export class FakeServer implements ServerClient {
   ) => Answer<"switchImporterModel"> = (_baseUrl, _targetId, importId, draft) =>
     ok({
       conversationId: importId,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi",
       model: draft.model,
       modelOptions: [...(draft.modelOptions ?? [])],
       droppedModelOptionIds: [],
@@ -1661,7 +1650,7 @@ export class FakeServer implements ServerClient {
   ) => Answer<"importerContext"> = (_baseUrl, _targetId, importId) =>
     ok({
       conversationId: importId,
-      model: "opencode/big-pickle",
+      model: "zai/glm-5.3",
       used: null,
       usedModel: null,
       window: null,
@@ -1749,7 +1738,7 @@ export class FakeServer implements ServerClient {
       goalId,
       goalSessionId: "gas_answer",
       harnessSessionId: "ses_goal",
-      instanceId: "opencode",
+      instanceId: "pi",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       conversation: "continued",

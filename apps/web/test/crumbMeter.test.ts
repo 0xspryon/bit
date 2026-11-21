@@ -377,16 +377,11 @@ describe("one model, whatever the spelling (U9 review 2)", () => {
       true,
     );
     expect(modelKey("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
-    // OpenCode's provider/model is compared whole.
-    expect(
-      sameModel(
-        "zai-coding-plan/glm-5.3-flash",
-        "zai-coding-plan/glm-5.3-flash",
-      ),
-    ).toBe(true);
-    expect(
-      sameModel("zai-coding-plan/glm-5.3-flash", "opencode/glm-5.3-flash-free"),
-    ).toBe(false);
+    // Pi's provider/model is compared whole.
+    expect(sameModel("zai/glm-5.3-flash", "zai/glm-5.3-flash")).toBe(true);
+    expect(sameModel("zai/glm-5.3-flash", "openrouter/glm-5.3-flash")).toBe(
+      false,
+    );
   });
 
   test("different models, and a model nobody stated, are not one", () => {

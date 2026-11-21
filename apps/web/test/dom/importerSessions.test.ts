@@ -99,7 +99,7 @@ const strip = (): Element | null =>
 const harness = (
   instanceId: string,
   displayName: string,
-  driver: string = "opencode",
+  driver: string = "pi",
 ) => ({
   instanceId,
   driver,
@@ -146,10 +146,7 @@ const openScope = async (
   // The harnesses the sessions above ran on are ones this server runs: a session from one it
   // does not is its own describe, below.
   fake.onHarnesses = () =>
-    ok([
-      harness("claude-code", "Claude Code"),
-      harness("opencode", "OpenCode"),
-    ]);
+    ok([harness("claude-code", "Claude Code"), harness("pi", "Pi")]);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -532,7 +529,7 @@ const continueOn = async (
         targetId,
         importId,
         harnessSessionId: listed?.sessionId ?? "ses_unknown",
-        harnessInstanceId: listed?.harnessInstanceId ?? "opencode",
+        harnessInstanceId: listed?.harnessInstanceId ?? "pi",
         model: listed?.model ?? "m",
       }),
     );
@@ -2256,7 +2253,7 @@ describe("the Stop pill (A6 F5)", () => {
   });
 
   test("a Stop that leaves a message held keeps saying so after the conversation is idle", async () => {
-    // OpenCode holds the follow-up for the next message: that stays true after the turn.
+    // Pi holds the follow-up for the next message: that stays true after the turn.
     const { app, fake } = await working();
     const said =
       "Stopped the turn. The message you sent while it ran has not been answered.";
@@ -2545,73 +2542,6 @@ describe("A6 U6: Stop when the server says something runs, and Send now", () => 
     );
   });
 
-  test("on OpenCode, Send now says it is read once the message in flight ends, not that it cuts in (A6 U6 review)", async () => {
-    // GLM finished a 77 s reply in full before it read a Send now: no step inside a message.
-    const sessions = SESSIONS.map((each) =>
-      each.importId === "imp_newest"
-        ? { ...each, harnessInstanceId: "opencode" }
-        : each,
-    );
-    const { app, fake } = await continueOn(sessions, [
-      harness("opencode", "OpenCode", "opencode"),
-    ]);
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    await settle();
-    typeInto(composer(), "Read the policy");
-    await settle();
-    composer().focus();
-    press("Enter");
-    await settle();
-    activity(fake, { turn: "running", background: false });
-    await firePolls(app);
-    expect(app.importer.current?.working).toBe(true);
-
-    fake.onSendImporterMessage = (_baseUrl, targetId, importId) =>
-      ok(
-        importerTurnAccepted({
-          targetId,
-          importId,
-          harnessSessionId: "ses_newest",
-          harnessInstanceId: "opencode",
-          model: "anthropic/claude-newest",
-          messageId: "msg_now",
-        }),
-      );
-    typeInto(composer(), "Skip the blog");
-    await settle();
-    const now = sendNowButton();
-    if (now === null) throw new Error("no Send now while a turn runs");
-    expect(now.title).toBe(sendNowButtonTitle("message_end"));
-    click(now);
-    await settle();
-    const page = document.querySelector(".importer")?.textContent ?? "";
-    expect(page).toContain(sendingNowNote("message_end"));
-    // Nothing on screen claims the reply in flight is cut short.
-    expect(page).not.toContain(sendingNowNote("next_step"));
-    expect(page).not.toContain("is dropped");
-
-    const messageId = app.importer.current?.items.at(-1)?.messageIds?.[0];
-    if (messageId === undefined) throw new Error("no message id");
-    fake.watch.send(
-      liveActivity({
-        id: "activity:30",
-        attemptId: null,
-        importId: "imp_newest",
-        kind: "turn.taken",
-        headline: "",
-        tool: null,
-        toolName: null,
-        input: null,
-        callId: null,
-        messageIds: [messageId],
-      }),
-    );
-    await settle();
-    expect(
-      document.querySelector(".importer .queued-mark")?.getAttribute("title"),
-    ).toBe(sentNowTitle("message_end"));
-  });
-
   test("on Pi, Send now says it is read once the message and its tool calls finish (harness instances, slice 2)", async () => {
     const sessions = SESSIONS.map((each) =>
       each.importId === "imp_newest"
@@ -2651,7 +2581,6 @@ describe("A6 U6: Stop when the server says something runs, and Send now", () => 
     const page = document.querySelector(".importer")?.textContent ?? "";
     expect(page).toContain(sendingNowNote("step_end"));
     expect(page).not.toContain("is dropped");
-    expect(page).not.toContain("on OpenCode");
   });
 
   test("a turn's Stop that stopped the background work beside it takes the pill away at once, with no 'Stop background work' in between (A6 U6 review)", async () => {

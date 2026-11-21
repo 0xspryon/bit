@@ -188,7 +188,7 @@ const catalogueSpelling = <
     : pill;
 };
 
-/** A model id without its provider prefix: `opencode/glm-5` and `glm-5` are one model. */
+/** A model id without its provider prefix: `zai/glm-5` and `glm-5` are one model. */
 const bareModel = (model: string | null): string | null =>
   model === null ? null : model.slice(model.indexOf("/") + 1);
 

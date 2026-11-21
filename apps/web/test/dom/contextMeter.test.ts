@@ -1,7 +1,7 @@
 /**
  * The crumb bar's context meter on the importer page (A6 U9, D3), as the operator meets it:
  * a labelled button with a ring and a count, a popover with what fills the window — Claude
- * Code's categories, or OpenCode's line saying it gives none — that Escape closes with focus
+ * Code's categories, or Pi's line saying it gives none — that Escape closes with focus
  * back on the button, and readings asked on opening, after a turn and after a model switch.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -46,10 +46,10 @@ const panel = (): HTMLElement | null =>
     '[role="dialog"][aria-label="What fills the context window"]',
   );
 
-const harnessOf = (driver: "claude-code" | "opencode") => ({
+const harnessOf = (driver: "claude-code" | "pi") => ({
   instanceId: driver,
   driver,
-  displayName: driver === "opencode" ? "OpenCode" : "Claude Code",
+  displayName: driver === "pi" ? "Pi" : "Claude Code",
   version: "1.0.0",
   ready: true,
   auth: "authenticated" as const,
@@ -106,7 +106,7 @@ const claudeReading =
 /** A real target's importer page on `session`, its context answered by `answer`. */
 const openOn = async (
   session: ImporterSessionView,
-  driver: "claude-code" | "opencode",
+  driver: "claude-code" | "pi",
   answer: (breakdown: boolean) => ConversationContext,
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
@@ -139,7 +139,7 @@ describe("the crumb bar's context meter (A6 U9)", () => {
     const fake = new FakeServer();
     fake.onScope = () => ok(emptyScope());
     fake.onImporterSessions = () => ok({ sessions: [] });
-    fake.onHarnesses = () => ok([harnessOf("opencode")]);
+    fake.onHarnesses = () => ok([harnessOf("pi")]);
     const app = new App(fake, new FakeCountdown());
     app.password = "correct-horse";
     await app.connect();
@@ -204,8 +204,8 @@ describe("the crumb bar's context meter (A6 U9)", () => {
     expect(meterButton().getAttribute("aria-expanded")).toBe("false");
   });
 
-  test("OpenCode: tokens and window only, with the line saying it gives no breakdown; a click elsewhere closes it", async () => {
-    await openOn(importerSessionView(), "opencode", () => ({
+  test("Pi: tokens and window only, with the line saying it gives no breakdown; a click elsewhere closes it", async () => {
+    await openOn(importerSessionView(), "pi", () => ({
       conversationId: "imp_1",
       model: "openai/gpt-5.6-sol",
       used: 13_765,
@@ -221,7 +221,7 @@ describe("the crumb bar's context meter (A6 U9)", () => {
     expect(open?.querySelectorAll(".row").length).toBe(0);
     expect(said(open)).toContain("13,765 of 400,000 tokens · 3%");
     expect(said(open)).toContain(
-      "OpenCode reports the tokens of each model call and the model's window, but gives no breakdown of what fills it.",
+      "Pi reports the tokens of each model call and the model's window, but gives no breakdown of what fills it.",
     );
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await settle();

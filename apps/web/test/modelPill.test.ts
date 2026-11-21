@@ -208,7 +208,8 @@ describe("full access (D5, slice 6b: one mark from one map)", () => {
     expect(isFullAccess(ZAI, "main")).toBe(true);
     expect(isFullAccess(ZAI, "challenger")).toBe(false);
     expect(isFullAccess(ZAI, "importer")).toBe(false);
-    expect(isFullAccess({ driver: "opencode" }, "challenger")).toBe(true);
+    // A driver this build no longer has reads as Claude Code's row (goal port C1).
+    expect(isFullAccess({ driver: "opencode" }, "challenger")).toBe(false);
     expect(isFullAccess(undefined, "worker")).toBe(false);
   });
 

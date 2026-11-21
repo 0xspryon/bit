@@ -304,9 +304,8 @@ export const LIVE_ITEM_KINDS = [
    * as the account of a run would be quoting a draft as a result, which is why it is
    * rendered collapsed and labelled as what it is.
    *
-   * Both drivers can fill it: Claude Code's `thinking` content blocks and OpenCode's
-   * `session.reasoning.ended` (which carries the whole block's text, exactly as
-   * `session.text.ended` does for a reply). The text is in {@link LiveItem.body}. An empty
+   * Both drivers can fill it: Claude Code's `thinking` content blocks and Pi's thinking
+   * blocks, each carried whole as a reply is. The text is in {@link LiveItem.body}. An empty
    * block — Claude Code emits `{ type: "thinking", thinking: "" }` when the provider
    * returns no readable reasoning, observed in DECISIONS.md §24.4's probe — produces no
    * item at all rather than an empty one.
@@ -327,7 +326,7 @@ export const LIVE_ITEM_KINDS = [
   /**
    * Something the harness holds for a session that is neither the agent's reply, thinking
    * or tool use nor the operator's words (A6 F10), named in {@link LiveItem.headline} by the
-   * harness's own word: an OpenCode `shell` or `synthetic` entry, a steer a planner round
+   * harness's own word: a harness's own `shell` or `synthetic` entry, a steer a planner round
    * was sent (`user`), or an `error` the harness recorded on a turn (`outcome` `failed`) —
    * or its process exiting, which {@link LiveItem.processExit} marks.
    * Replay only, except `error`, which is live too (A6 U4): a turn the harness ended with
@@ -366,7 +365,7 @@ export const LIVE_ITEM_KINDS = [
    * the operator). One state of it: several items share one {@link LiveItem.callId} — the
    * calling tool call's — as it starts and ends, and a reader keeps the newest per call and
    * draws **one entry** where the first arrived. Live and replayed alike: both drivers
-   * narrate their sub-agent tool (Claude Code's `Agent`, OpenCode's `subagent`) as this
+   * narrate their sub-agent tool (Claude Code's `Agent`) as this
    * and the sub-agent's own thinking, tool calls and replies as nothing.
    *
    * - `headline`: its type as the calling agent asked for it (`general-purpose`,
@@ -530,8 +529,7 @@ export const LiveItem = Schema.Struct({
    * The tool a `tool.*` or `action.*` item is about, **as the harness named it**.
    *
    * Verbatim, which means namespaced: a tool from an MCP server this application registered
-   * arrives as `mcp__bit-<id>__add_intent` under Claude Code and `bit-<id>.add_intent` under
-   * OpenCode. That is the string to show a reader who is matching it against a harness's own
+   * arrives as `mcp__bit-<id>__add_intent` under Claude Code. That is the string to show a reader who is matching it against a harness's own
    * log, and it is the wrong string to match on in code — see {@link LiveItem.toolName}.
    */
   tool: Schema.NullOr(Schema.String),
@@ -590,8 +588,8 @@ export const LiveItem = Schema.Struct({
    *
    * **Its presence does not mean the block streamed.** A replayed block carries the key its
    * stream used whether or not anything streamed it: Claude Code's replay gives every text
-   * and thinking block one, from its call's id and its index in that call, and OpenCode's
-   * from its message id and its ordinal in its channel. It is absent only where the driver
+   * and thinking block one, from its call's id and its index in that call, and Pi's its
+   * own. It is absent only where the driver
    * could not name the block — an entry with no call or message id, or one whose words came
    * as plain text rather than as blocks.
    *
@@ -605,7 +603,7 @@ export const LiveItem = Schema.Struct({
    * and different on any other call's. Opaque, like `blockId`: compare it, never parse it.
    *
    * Set by the server from what the harness names the call by (A6 U5 review): Claude Code's
-   * `message.id`, OpenCode's `assistantMessageID`, under the harness session. Two rules need
+   * `message.id`, or the driver's own id for the call, under the harness session. Two rules need
    * "the same call" and could otherwise only get it by reading into `blockId`: a thought is
    * no longer being written once a reply of its own call has started (GLM closes its
    * reasoning only at the step's end), and a block of a newer call ends an older call's
@@ -625,8 +623,7 @@ export const LiveItem = Schema.Struct({
    * names, rather than the session's current model, which a switch moves (D6).
    *
    * Claude Code's `message.model` (a dated id, `claude-haiku-4-5-20251001`), live and
-   * replayed; OpenCode's `provider/model` of the assistant message, replayed, and live from
-   * the step that opened it. Absent wherever the harness did not say: a tool result, an
+   * replayed; Pi's `provider/model` of the assistant message, live and replayed. Absent wherever the harness did not say: a tool result, an
    * operator turn, a record, a block streamed before its step's model was seen.
    */
   model: Schema.optionalKey(Schema.String),
@@ -663,7 +660,7 @@ export const LiveItem = Schema.Struct({
    * Code dequeues every steer waiting behind a turn at once, names them all on one frame,
    * and stores them as **one** user entry — their words joined by a line break — under the
    * last one's uuid. So one take, and one replayed message, can be several of ours, and a
-   * chat draws them as one turn. OpenCode takes them one at a time: always one id there.
+   * chat draws them as one turn.
    *
    * Absent on every other item — including a replayed message the server cannot name, such
    * as an opening prompt — and an optional key so older frames still decode.
@@ -671,9 +668,9 @@ export const LiveItem = Schema.Struct({
   messageIds: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * `true` on a **replayed** item whose `at` is when the harness began the entry it came
-   * from, and nothing says when that entry ended (A6 U4 review). OpenCode stores times per
-   * message, so every part of a message shares one; a replay stamps a finished message's
-   * parts with its `time.completed`, which is what a live item's `at` approximates — and a
+   * from, and nothing says when that entry ended (A6 U4 review). A harness that stores times
+   * per message has every part of a message share one; a replay stamps a finished message's
+   * parts with its completion time, which is what a live item's `at` approximates — and a
    * message the harness never marked completed gets its start and this flag. A turn footer
    * measures no length from a turn holding one, rather than a wrong one. Absent everywhere
    * else, and an optional key so older frames still decode.
@@ -793,15 +790,13 @@ export type LiveCursor = typeof LiveCursor.Type;
  * ## The one thing that is easy to get wrong here, stated once and loudly
  *
  * **Every figure either driver publishes most readily is a *spend total*, and a meter fed
- * from one reads four to five times too high.** DECISIONS.md §24.4 measured it on both:
- * OpenCode's `session.usage.updated` summed to 65 838 against a real context of 13 753,
- * and Claude Code's `result.usage` to 90 784 against 23 179. The cause is the same on each
+ * from one reads four to five times too high.** DECISIONS.md §24.4 measured it: Claude
+ * Code's `result.usage` summed to 90 784 against a real context of 23 179. The cause
  * — the cached prefix is re-counted on every call, which is the right way to bill and the
  * wrong way to measure fullness.
  *
  * So the numerator here is **per model call**, and these are the fields it is never taken
- * from: OpenCode's `session.usage.updated`, `session.tokens` and `GET /api/session/:id`;
- * Claude Code's `result.usage`, `modelUsage` and `total_cost_usd`; and
+ * from: Claude Code's `result.usage`, `modelUsage` and `total_cost_usd`; and
  * `SessionStatus.tokens`, which is the *session* total on one driver and the *last turn's*
  * on the other and therefore is not even one wrong thing consistently.
  *
@@ -822,7 +817,7 @@ export const LiveUsage = Schema.Struct({
   /**
    * The harness's own id for the model call this measures.
    *
-   * OpenCode's `assistantMessageID` from `session.step.ended`; Claude Code's `message.id`.
+   * Claude Code's `message.id`; the driver's own id for the call elsewhere.
    * The de-duplication key — see this struct's header — and not an identity for the frame,
    * which has none and needs none: a frame that arrived twice would replace itself with
    * itself.
@@ -831,13 +826,13 @@ export const LiveUsage = Schema.Struct({
   /**
    * Tokens sent to the model on this call: uncached input, cache reads and cache writes.
    *
-   * Exact on both drivers and the bulk of the meter. The three parts are disjoint — on
-   * OpenCode `input` is the *uncached* remainder and `cache.read` the cached prefix — so
-   * this is a sum and not a maximum.
+   * Exact on both drivers and the bulk of the meter. The three parts are disjoint — the
+   * uncached remainder, the cached prefix read and the cache written — so this is a sum and
+   * not a maximum.
    *
-   * Cache read and cache write are deliberately not separate fields: `cache.write` was a
-   * constant 0 on the OpenCode provider measured, so a reader could not tell "nothing was
-   * written" from "this provider does not report writes", and the seam's rule is that a
+   * Cache read and cache write are deliberately not separate fields: a provider can report
+   * a constant 0 for writes, so a reader could not tell "nothing was written" from "this
+   * provider does not report writes", and the seam's rule is that a
    * field exists only where both drivers can fill it with the same meaning.
    */
   promptTokens: Schema.Int,
@@ -851,15 +846,14 @@ export const LiveUsage = Schema.Struct({
    * thousands, which is worth saying rather than rounding away.
    *
    * "Thinking included" is what makes it mean the same thing on both drivers, and it takes
-   * opposite work on each: OpenCode reports `reasoning` *beside* `output`, so they are
-   * added, while Claude Code's `output_tokens_details.thinking_tokens` is already inside
-   * `output_tokens`.
+   * work on each: Claude Code's `output_tokens_details.thinking_tokens` is already inside
+   * `output_tokens`, and a driver whose provider reports reasoning beside output adds it.
    */
   outputTokens: Schema.NullOr(Schema.Int),
   /**
    * The model's context window, when this driver has stated it by now, else `null`.
    *
-   * Optional because it genuinely is: OpenCode has it in the catalogue before anything runs
+   * Optional because it genuinely is: Pi has it in the catalogue before anything runs
    * (`HarnessModelView.contextLimit`), and Claude Code has it only once a session exists.
    * **A percentage is drawn only when this is set.** Where it is `null` the meter shows the
    * token figure alone — an honest "14,870 tokens" rather than a fabricated "7%".
@@ -869,8 +863,8 @@ export const LiveUsage = Schema.Struct({
    * Where the **harness itself** will summarise this session, or `null`.
    *
    * Not a smaller limit: {@link contextLimit} is what the provider accepts, and this is the
-   * point at which the harness rewrites the conversation on its own. They are far apart —
-   * OpenCode compacts bit's default model at about **58 %** of its window — so a meter that
+   * point at which the harness rewrites the conversation on its own. They can be far apart,
+   * so a meter that
    * drew only the denominator would be telling an operator that nothing happens until it
    * reads full, which is the opposite of true.
    *
@@ -884,7 +878,7 @@ export const LiveUsage = Schema.Struct({
   compactionAt: Schema.NullOr(Schema.Int),
   /**
    * The model that made this call, in the harness's own spelling (Claude Code's
-   * `message.model`, OpenCode's step `provider/model`), or `null` where the stream did not
+   * `message.model`, Pi's `provider/model`), or `null` where the stream did not
    * say. Not always the model the session is on now: a call running when a switch lands
    * finishes on the old one. Compare with `sameModel` (`conversationContext.ts`).
    */
@@ -915,8 +909,8 @@ export type LiveUsage = typeof LiveUsage.Type;
  * from running to idle, and a client showing that list, or the rail's count, reads it again.
  *
  * **Why it is a frame and not inferred from the items.** The entry that ends a turn is
- * often one nothing renders — OpenCode's `session.execution.succeeded` is `opaque`, Claude
- * Code's `result` a `usage` measurement — so a client watching items saw the turn's last
+ * often one nothing renders — Claude Code's `result` is a `usage` measurement, another
+ * harness's end may be `opaque` — so a client watching items saw the turn's last
  * reply and then nothing, and a list read between that reply and the turn's end said
  * "Running" until something else narrated (measured: 20 s and more). This is the turn's end
  * itself, sent after the server has folded it, so a read it prompts sees it.
@@ -946,8 +940,8 @@ export type LiveTurnEnded = typeof LiveTurnEnded.Type;
  * The harness's narration of one session stopped reaching this server, or reaches it again
  * (U13 review 5).
  *
- * The server reads a session's narration over a connection to the harness (OpenCode's event
- * stream is an HTTP request), and that connection can break — an oversized event, the
+ * The server reads a session's narration over a connection to the harness, and that
+ * connection can break — an oversized event, the
  * harness restarting. The server makes it again with backoff and says where it stands:
  *
  * - `reconnecting` — it broke; nothing the session says is reaching the chat until it is back.

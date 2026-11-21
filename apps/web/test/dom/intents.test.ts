@@ -34,7 +34,7 @@ const text = (root: ParentNode | null = document.body): string =>
 
 /**
  * The instances this server configures in these tests: pills read through them (goal port
- * P5), so a worker on `opencode` reads "OpenCode › …" and one on an instance missing from
+ * P5), so a worker on `cc-zai` reads "Claude Code · z.ai › …" and one on an instance missing from
  * here reads "… (not configured)" (D3).
  */
 const instance = (
@@ -53,7 +53,7 @@ const instance = (
   models,
 });
 const INSTANCES: readonly HarnessInstanceView[] = [
-  instance("opencode", "OpenCode", [
+  instance("cc-zai", "Claude Code · z.ai", [
     { id: "gpt-5.6-sol" },
     { id: "claude-opus-5", label: "Claude Opus 5" },
     { id: "glm-5.3-flash-free" },
@@ -114,7 +114,7 @@ const worker = (
   model: string,
 ): IntentView["chain"][number] => ({
   definitionId: "worker",
-  pill: { harness: "opencode", model, thinking: null },
+  pill: { harness: "cc-zai", model, thinking: null },
   from,
   stage: null,
 });
@@ -126,7 +126,7 @@ const attempt = (
   number: 1,
   status: "succeeded",
   chainIndex: 0,
-  pill: { harness: "opencode", model: "gpt-5.6-sol", thinking: null },
+  pill: { harness: "cc-zai", model: "gpt-5.6-sol", thinking: null },
   definitionId: "worker",
   harnessSessionId: "ses_1",
   startedAt: AT,
@@ -229,7 +229,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationCount: 0,
             conditions: "",
             pill: {
-              harness: "opencode",
+              harness: "cc-zai",
               model: "claude-opus-5",
               thinking: null,
             },
@@ -260,7 +260,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     const words = text(details);
     expect(words).toContain("Workers · they run one after another");
     expect(words).toContain(
-      "OpenCode › Claude Opus 5 (full access) suggested by you running now",
+      "Claude Code · z.ai › Claude Opus 5 (full access) suggested by you running now",
     );
     expect(words).toContain("Attempt 2 Running");
     expect(words).toContain("Attempt 1 Inconclusive");
@@ -547,7 +547,7 @@ describe("fix round 1", () => {
         attemptList: [
           attempt({
             chainIndex: 1,
-            pill: { harness: "opencode", model: "b", thinking: null },
+            pill: { harness: "cc-zai", model: "b", thinking: null },
             status: "interrupted",
             stop: { reason: null, at: AT + 30_000 },
             result: null,
@@ -589,7 +589,7 @@ describe("fix round 1", () => {
     await settle();
     const words = text(document.getElementById("intent-details-i-1"));
     expect(words).toContain(
-      "claude-code (not configured) › haiku planned: OpenCode › planned-model",
+      "claude-code (not configured) › haiku planned: Claude Code · z.ai › planned-model",
     );
     // The status box's sentence ends once: no "notes.txt..".
     expect(words).toContain("conditions tested: notes.txt.");
@@ -647,7 +647,7 @@ describe("fix round 1", () => {
           {
             definitionId: "worker",
             pill: {
-              harness: "opencode",
+              harness: "cc-zai",
               model: "glm-5.3-flash",
               thinking: "high",
             },
@@ -787,8 +787,8 @@ describe("fix round 2", () => {
           {
             definitionId: "worker",
             pill: {
-              harness: "opencode",
-              model: "opencode/glm-5.3-flash-free",
+              harness: "cc-zai",
+              model: "zai/glm-5.3-flash-free",
               thinking: null,
             },
             from: "operator",
@@ -798,7 +798,7 @@ describe("fix round 2", () => {
         attemptList: [
           attempt({
             pill: {
-              harness: "opencode",
+              harness: "cc-zai",
               model: "glm-5.3-flash-free",
               thinking: null,
             },
@@ -810,7 +810,7 @@ describe("fix round 2", () => {
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
     const words = text(document.getElementById("intent-details-i-1"));
-    expect(words).toContain("OpenCode › glm-5.3-flash-free");
+    expect(words).toContain("Claude Code · z.ai › glm-5.3-flash-free");
     expect(words).not.toContain("planned:");
   });
 

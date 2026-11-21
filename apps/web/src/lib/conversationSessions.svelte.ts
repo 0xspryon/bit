@@ -542,8 +542,8 @@ export class ConversationSessions<
    *
    * **A replay read mid-turn can lack blocks it will never be sent again.** Both harnesses
    * store a model call's blocks only when the whole call ends — Claude Code writes them to
-   * its transcript then, and OpenCode 2.2.5's message list held only the operator's row for
-   * the whole of a 20 s GLM message (measured, U5 review 3) — so a replay read mid-reply has
+   * its transcript then, and other harnesses likewise (measured on the first harness bit
+   * drove, U5 review 3) — so a replay read mid-reply has
    * no thought above the reply, though its finished frame went out live seconds earlier.
    * `importerFeed` keeps that frame while the live feed holds it, but a reload starts a new
    * feed, and the bus no longer holds frames from before it: the thought is in neither, and
@@ -2174,7 +2174,7 @@ export class ConversationSessions<
    * **A copy counts only if the server stamped it after this message left** (U8 review 6):
    * a queued one by when the server accepted it (`acceptedAt`), one in the transcript by
    * its `turn.operator` item's `at` — on both harnesses that is the server machine's clock,
-   * the CLI's transcript entry or OpenCode's message time. Anything older is an earlier
+   * the CLI's transcript entry or Pi's message time. Anything older is an earlier
    * message, whichever tab or device sent it and whether the thread on screen ever saw it,
    * so no count of what the thread held is needed. Nor a copy under an id the thread already
    * holds (`baseline.ids`): that one is an earlier message of this tab's. "After" is on the

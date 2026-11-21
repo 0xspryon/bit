@@ -1,7 +1,7 @@
 /**
  * The model the operator last picked for a new importer session, kept per target (U8
- * review): every opening of the importer used to put the chip back on D15's default — the
- * free OpenCode model, often out of quota — and the operator's pick was lost to "Auto-load…",
+ * review): every opening of the importer used to put the chip back on D15's default — a
+ * free model, often out of quota — and the operator's pick was lost to "Auto-load…",
  * a reload of `/assets/chat`, or a deep link.
  *
  * Driven through the chip and its dialog, as the operator picks; a reload is a second `App`
@@ -25,7 +25,7 @@ afterEach(() => {
   mounted = [];
 });
 
-const FREE = "opencode/glm-5.3-flash-free";
+const FREE = "zai/glm-5.3-flash";
 /** The server address a page load points at, which the memory is keyed by beside the target. */
 const SERVER_URL = new App(new FakeServer(), new FakeCountdown()).serverUrl;
 const HAIKU = "claude-haiku-4-5";
@@ -51,7 +51,7 @@ const HARNESSES = (
   claudeReady = true,
   claudeModels = [HAIKU, "claude-sonnet-5"],
 ) => [
-  harness("opencode", "OpenCode", [FREE, "zai-coding-plan/glm-5.3-flash"]),
+  harness("pi", "Pi", [FREE, "zai-coding-plan/glm-5.3-flash"]),
   harness("claude-code", "Claude Code", claudeModels, claudeReady),
 ];
 

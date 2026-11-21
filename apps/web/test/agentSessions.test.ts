@@ -24,7 +24,7 @@ import { pathOf } from "../src/lib/place";
 const TARGET = "acme-corp";
 
 const LISTED = [
-  { instanceId: "opencode", displayName: "OpenCode" },
+  { instanceId: "pi", displayName: "Pi" },
   { instanceId: "claude-code", displayName: "Claude Code" },
 ];
 
@@ -46,8 +46,8 @@ describe("a session's state", () => {
 
 describe("the harness a session ran on", () => {
   test("resolves an instance to its name", () => {
-    expect(harnessOf({ harnessInstanceId: "opencode" }, LISTED, true)).toEqual({
-      name: "OpenCode",
+    expect(harnessOf({ harnessInstanceId: "pi" }, LISTED, true)).toEqual({
+      name: "Pi",
       strandedOn: undefined,
     });
   });

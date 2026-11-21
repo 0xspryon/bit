@@ -50,8 +50,8 @@ const signedIn = async (): Promise<{ app: App; fake: FakeServer }> => {
   fake.onHarnesses = () =>
     ok([
       harnessInstance({
-        instanceId: "opencode",
-        displayName: "OpenCode",
+        instanceId: "pi",
+        displayName: "Pi",
         isDefault: true,
         defaultModel: "openai/one",
         models: [
@@ -127,7 +127,7 @@ describe("what a choice survives", () => {
     expect(app.pickedModelOptions).toEqual([]);
 
     app.pickModelOption("effort", "low");
-    app.pickInstance("opencode");
+    app.pickInstance("pi");
     expect(app.pickedModelOptions).toEqual([{ id: "effort", value: "high" }]);
   });
 
@@ -252,10 +252,10 @@ describe("what an import is dispatched with", () => {
     const { app, fake } = await signedIn();
     fake.onImporterModel = () =>
       ok({
-        instanceId: "opencode",
+        instanceId: "pi",
         model: "openai/one",
         origin: "preferred",
-        detail: "OpenCode offers openai/one",
+        detail: "Pi offers openai/one",
       });
     await app.openTarget("acme-corp");
     app.toSection("assets");

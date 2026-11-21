@@ -104,9 +104,8 @@ import { Schema } from "effect";
  * **`plan.round.steered` is the odd one out: it is the only event here that records
  * something an agent *said*, and it carries none of it.** A steer is the goal agent
  * injecting a directive into a live round's session. Neither driver's narration, as bit
- * reduces it, can show that it happened — OpenCode's steer is a `session.inbox.*` pair and
- * Claude Code's is a `command_lifecycle` frame plus a second `system/init`, and both map
- * to `opaque` (DECISIONS.md §24.1, consequence 6). So without this event a round whose
+ * reduces it, can show that it happened — Claude Code's steer is a `command_lifecycle` frame
+ * plus a second `system/init`, which maps to `opaque` (DECISIONS.md §24.1, consequence 6). So without this event a round whose
  * framing changed mid-flight would read as having answered the question it opened with,
  * and its disposition would be attributed to a prompt that had been superseded.
  *

@@ -1057,7 +1057,7 @@ describe("U4: a harness's own error", () => {
       at("activity", 1, 1, {
         kind: "turn.other",
         headline: "error",
-        body: "Free usage limit reached. Visit ‮opencode.ai",
+        body: "Free usage limit reached. Visit ‮example.ai",
         outcome: "failed",
       }),
     );
@@ -1065,7 +1065,7 @@ describe("U4: a harness's own error", () => {
     await endTurn(app, fake);
     const error = document.querySelector(".importer li.harness-error");
     expect(said(error)).toBe(
-      "activity The harness stopped this turn with an error: Free usage limit reached. Visit ⟨U+202E⟩opencode.ai",
+      "activity The harness stopped this turn with an error: Free usage limit reached. Visit ⟨U+202E⟩example.ai",
     );
     expect(error?.querySelectorAll(".char-escape")).toHaveLength(1);
     expect(said(document.querySelector(".importer"))).not.toContain(

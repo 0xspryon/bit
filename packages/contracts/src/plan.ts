@@ -532,8 +532,8 @@ export class RoundNotFound extends Schema.TaggedError<RoundNotFound>()(
  * - `pending` — the round is still `running` and the harness has nothing for it yet. A
  *   normal moment at the start of a round, not an absence.
  * - `forgotten` — the harness no longer holds the session, or cannot be asked about it.
- *   **Not an error**: Claude Code deletes its local transcripts after ~30 days and an
- *   OpenCode session lives in a server process that restarts, so for an older round this
+ *   **Not an error**: Claude Code deletes its local transcripts after ~30 days and Pi's
+ *   session files are deleted by the operator, so for an older round this
  *   is the expected answer.
  * - `none` — the round genuinely produced no narration: it never reached a harness, or it
  *   settled and the harness still knows the session and holds nothing under it.
@@ -608,7 +608,8 @@ export const RoundNarration = Schema.Struct({
    * speaking, and the same bytes are already on the page verbatim in the briefing panel.
    *
    * **Where it appears in a replay is the harness's choice, not a chronology.** Claude Code
-   * returns it first; OpenCode returned it *last*, after an `idle` and an `assistant` entry.
+   * returns it first; the first harness bit drove returned it *last*, after an `idle` and an
+   * `assistant` entry.
    * So the server omits the first `user` entry **wherever it sits** rather than the first
    * entry — which for a round is our prompt by construction, since the operator cannot
    * prompt a round. Only one is dropped, so a steering directive injected later (slice 9)

@@ -329,7 +329,7 @@
     color: var(--text-faint);
   }
   /*
-    No focus style while typing, as in OpenCode's composer: for a text field the caret is
+    No focus style while typing: for a text field the caret is
     the indicator, and the box keeps its own border. `none` rather than no rule, because
     the global `:focus-visible` ring in tokens.css matches a textarea on click as well.
   */

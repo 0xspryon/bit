@@ -26,7 +26,7 @@
    *
    * One group per operator message. The separator is the operator's bubble and nothing
    * else; what the importer said and called follows as rows, with **no label over it** —
-   * OpenCode's reading (S3), where the bubble being on the right is what says who spoke.
+   * the reading S3 chose, where the bubble being on the right is what says who spoke.
    * The model the reply ran on is a quiet footer under the finished reply instead, and the
    * harness is the glyph on the composer's model chip, which a session never changes. The
    * five prose states are `Chat`'s and are all reachable from here: `live`, `pending`,
@@ -622,7 +622,7 @@
 
 <style>
   /*
-    The strip's caption (D3: "OpenCode for this session · any of its models"). D3 sets it
+    The strip's caption (D3: "Claude Code for this session · any of its models"). D3 sets it
     faint; muted here, as the turn footer is, because faint is below AA at 11px and this is
     a sentence the operator reads. It gives way before the chips do.
   */

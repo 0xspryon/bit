@@ -759,11 +759,9 @@ export const queuedNote = (agent: string): string =>
  * When a "Send now" message is read, by the harness the session runs on (A6 U6 review).
  *
  * Both harnesses take a `preemptive` steer ahead of every message queued before it, and
- * differ on what it cuts (measured, U6): **Claude Code** (`priority: "now"`) reads it at its
- * next step, cutting the reply in flight mid-sentence (~0.3 s on haiku); **OpenCode 2.2.5**
- * (`delivery: "steer"`) reads it only once the message it is writing ends — a long reply has
- * no step inside it, and GLM finished a 77 s one in full first. `unknown` is a harness this
- * page cannot name, which is told only what both do.
+ * differ on what it cuts: **Claude Code** (`priority: "now"`) reads it at its next step,
+ * cutting the reply in flight mid-sentence (~0.3 s on haiku, measured in U6). `unknown` is
+ * a harness this page cannot name, which is told only what both do.
  *
  * **Pi** (`streamingBehavior: "steer"`) reads it once the message it is writing **and the
  * tool calls that message made** have finished, before its next model call (`step_end`,
@@ -771,26 +769,16 @@ export const queuedNote = (agent: string): string =>
  *
  * Chosen from the harness's `driver`, which `HarnessInstanceView` says is shown and never
  * routed by: this is wording, and the server delivers the same urgency to either.
- *
- * V2(chat): Send now on OpenCode should cut in as it does on Claude Code. V2 interrupts and
- * then sends, but only when no tool call is in flight: an OpenCode abort kills a running
- * tool, and holds the messages queued behind the turn (`queuedOnInterrupt: "held"`), so V2
- * must also re-sequence a queued message ahead of or behind the one sent now, and close the
- * race between the abort settling and the send landing (an abort that lands after the send
- * would stop the very turn the message opened).
  */
-export type SendNowTiming =
-  "next_step" | "message_end" | "step_end" | "unknown";
+export type SendNowTiming = "next_step" | "step_end" | "unknown";
 
 /** {@link SendNowTiming} for a harness driver (`HarnessInstanceView.driver`). */
 export const sendNowTiming = (driver: string | undefined): SendNowTiming =>
   driver === "claude-code"
     ? "next_step"
-    : driver === "opencode"
-      ? "message_end"
-      : driver === "pi"
-        ? "step_end"
-        : "unknown";
+    : driver === "pi"
+      ? "step_end"
+      : "unknown";
 
 /**
  * What a message sent with "Send now" says while the harness has yet to take it (A6 U6),
@@ -799,21 +787,17 @@ export const sendNowTiming = (driver: string | undefined): SendNowTiming =>
 export const sendingNowNote = (timing: SendNowTiming, agent: string): string =>
   timing === "next_step"
     ? `Sending now: the ${agent} reads this at its next step, ahead of any queued message. A tool call already running finishes first; the rest of what it was doing is dropped.`
-    : timing === "message_end"
-      ? `Sending now: on OpenCode the ${agent} reads this once the message it is writing ends, ahead of any queued message. The message in flight is finished, not cut short.`
-      : timing === "step_end"
-        ? `Sending now: on Pi the ${agent} reads this once the message it is writing and any tool calls it made have finished, ahead of any queued message. Nothing in flight is cut short.`
-        : `Sending now: the ${agent} reads this ahead of any queued message, as soon as its harness lets it in.`;
+    : timing === "step_end"
+      ? `Sending now: on Pi the ${agent} reads this once the message it is writing and any tool calls it made have finished, ahead of any queued message. Nothing in flight is cut short.`
+      : `Sending now: the ${agent} reads this ahead of any queued message, as soon as its harness lets it in.`;
 
 /** What a "Send now" message the harness took says of it, beside its bubble. */
 export const sentNowTitle = (timing: SendNowTiming, agent: string): string =>
   timing === "next_step"
     ? `Sent now: the ${agent} took this at its next step and dropped the rest of what it was doing.`
-    : timing === "message_end"
-      ? `Sent now: the ${agent} took this once the message it was writing ended, ahead of any queued message.`
-      : timing === "step_end"
-        ? `Sent now: the ${agent} took this once the message it was writing and its tool calls had finished, ahead of any queued message.`
-        : `Sent now: the ${agent} took this ahead of any queued message.`;
+    : timing === "step_end"
+      ? `Sent now: the ${agent} took this once the message it was writing and its tool calls had finished, ahead of any queued message.`
+      : `Sent now: the ${agent} took this ahead of any queued message.`;
 
 /** What the Send now button says it does, on the session's harness. */
 export const sendNowButtonTitle = (
@@ -822,11 +806,9 @@ export const sendNowButtonTitle = (
 ): string =>
   timing === "next_step"
     ? `Send now: the ${agent} reads this at its next step, ahead of any queued message. A tool call already running finishes first; the rest of what it was doing is dropped.`
-    : timing === "message_end"
-      ? `Send now: on OpenCode the ${agent} reads this once the message it is writing ends, ahead of any queued message. The message in flight is finished, not cut short.`
-      : timing === "step_end"
-        ? `Send now: on Pi the ${agent} reads this once the message it is writing and any tool calls it made have finished, ahead of any queued message. Nothing in flight is cut short.`
-        : `Send now: the ${agent} reads this ahead of any queued message, as soon as its harness lets it in.`;
+    : timing === "step_end"
+      ? `Send now: on Pi the ${agent} reads this once the message it is writing and any tool calls it made have finished, ahead of any queued message. Nothing in flight is cut short.`
+      : `Send now: the ${agent} reads this ahead of any queued message, as soon as its harness lets it in.`;
 
 /**
  * One session's rows: its own, with the importer's narration from the target's live feed
@@ -915,8 +897,7 @@ export const conversationFeed = (input: {
    *   written — and no harness stores a block before it is finished;
    * - a **finished** block of a model call still running: **both harnesses** store a call's
    *   blocks only once the whole call ends — Claude Code writes them to its transcript then,
-   *   and OpenCode 2.2.5's message list held only the operator's row for the whole of a 20 s
-   *   GLM message (measured, U5 review 3) — so a thought finished live 2 s in was in no
+   *   and other harnesses likewise (measured on the first harness bit drove, U5 review 3) — so a thought finished live 2 s in was in no
    *   replay until the reply after it ended, 10 s later (measured on Claude Code). Dropped by
    *   the floor, a reload or a return mid-reply lost the thought above it for good. Kept
    *   only while that call can still be running ({@link callInFlight}).
@@ -1313,10 +1294,9 @@ const isCarried = (item: LiveItem): boolean => item.kind === CARRIED_KIND;
  * the Stop landed; alone in a turn, said as {@link STOPPED_NOTE} instead.
  *
  * V2(chat): told by its headline, the server's `MessageEntry.marker`, because the contract
- * has no kind for a harness's own marker. OpenCode's Stop is a `turn.other` **error**
- * ("Step interrupted") and is not read as stopped here, so an OpenCode turn a Stop ended
- * before it wrote anything still shows that error row. A `turn.stopped` kind both harnesses
- * narrate would make this one rule.
+ * has no kind for a harness's own marker. A harness whose Stop is a `turn.other` **error**
+ * is not read as stopped here, so its turn a Stop ended before it wrote anything still shows
+ * that error row. A `turn.stopped` kind every harness narrates would make this one rule.
  */
 export const isInterruptMarker = (item: LiveItem): boolean =>
   item.kind === "turn.other" && item.headline === "interrupted";

@@ -102,7 +102,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
    */
   "turn.operator": "You",
   /**
-   * Something the harness holds that is neither side's words — an OpenCode `shell` entry, a
+   * Something the harness holds that is neither side's words — a harness's own note, a
    * steer a round was sent, an error on a turn. Its `headline` is the harness's own word.
    */
   "turn.other": "Harness",
@@ -264,8 +264,8 @@ export const outcomeTint = (
  *
  * **Keyed on {@link LiveItem.toolName}, the reduced name, and that is the whole of a bug
  * this slice shipped with.** A planner's tools arrive over MCP, so `LiveItem.tool` carries
- * the driver's namespaced form — `mcp__bit-<roundId>__add_intent` under Claude Code,
- * `bit-<roundId>.add_intent` under OpenCode — and a table keyed on *that* matched nothing
+ * the driver's namespaced form — `mcp__bit-<roundId>__add_intent` under Claude Code — and a
+ * table keyed on *that* matched nothing
  * against a real round: every write rendered twice, no write state was ever computed, and
  * `unresolved` was unreachable. The reduction is the server's, done where the registration's
  * own name is known (`mcpToolName.ts`), so this table can name the tool as the toolkit
@@ -581,9 +581,9 @@ export const pastPartialCap = (item: LiveItem): boolean =>
  *   says it is still being written and the rest shows when it finishes — its finished copy
  *   carries up to 32,000 — and a thought that it is shortened, which its finished copy is
  *   too.
- * - `done` — a thought the agent has moved on from but the harness has not closed: GLM on
- *   OpenCode ends a reasoning block only at its step's end (`session.reasoning.ended`), so
- *   its thought would read as writing for the whole reply that follows it.
+ * - `done` — a thought the agent has moved on from but the harness has not closed: a harness
+ *   that ends a reasoning block only at its step's end would have its thought read as
+ *   writing for the whole reply that follows it.
  */
 export type StreamState = "writing" | "shortened" | "done";
 
@@ -830,8 +830,8 @@ export interface ChatGroup<Subject> {
  * Prose means words, not a row kind — a reply with an empty body draws nothing. Replayed
  * and live rows are the same rows now (A6 F10), so there is one place to look.
  *
- * It is what {@link Chat} hangs a turn's footer on, as OpenCode does (`copyContentID`: the
- * finished turn's last non-empty text part), rather than on the group's last row: a turn
+ * It is what {@link Chat} hangs a turn's footer on (the finished turn's last non-empty text
+ * part), rather than on the group's last row: a turn
  * that says what it will write and then writes it is still captioned under its words.
  */
 export type ProsePlace = { readonly _tag: "row"; readonly key: string };
@@ -869,7 +869,7 @@ export const turnModels = (
  * none — or with an item whose end the harness did not keep (`LiveItem.endUnknown`): the
  * end of the span a turn footer's duration measures (A6 U4). A harness note other than an
  * error is not counted: it is not the agent's work, and counting a note that live never
- * narrates (OpenCode's `system` entry) made a replay longer. Every item it reads
+ * narrates (a harness's own `system` entry) made a replay longer. Every item it reads
  * is the server's or the harness's — a call, its result, the record a write produced — so
  * it is on the same clock as a start the server stamped.
  */
@@ -882,8 +882,8 @@ export const turnEndedAt = (
       if (item == null) continue;
       /*
        * A harness note is not the agent's work and does not end its turn (A6 U4 review):
-       * OpenCode's `system` entry, written when the **next** turn starts and stored before
-       * its message, is never narrated live, and counted it stretched a turn's replayed
+       * a harness's own `system` entry, written when the **next** turn starts and stored
+       * before its message, is never narrated live, and counted it stretched a turn's replayed
        * length past what was watched. Claude Code's interrupt note is narrated live too
        * (A6 U6 review 3) but marks the Stop, not work, so it is skipped either way and live
        * and replay agree. A harness's error is counted.
@@ -936,8 +936,8 @@ export interface ToolRunSummary {
 }
 
 /**
- * The tools a harness asks the operator with (A7-Q): Claude Code's `AskUserQuestion`,
- * OpenCode's `question`, bit's `ask_user_question` on Pi (`QUESTION_TOOL_NAMES`). A tool
+ * The tools a harness asks the operator with (A7-Q): Claude Code's `AskUserQuestion` and
+ * bit's `ask_user_question` on Pi (`QUESTION_TOOL_NAMES`). A tool
  * of an MCP server is namespaced, so none of these names can be one of ours.
  */
 const QUESTION_TOOLS: ReadonlySet<string> = new Set(
@@ -1990,7 +1990,7 @@ export interface ContextMeter {
   /**
    * The context this call carried: what was sent, plus what it generated.
    *
-   * The same sum OpenCode's own meter uses for the last assistant message
+   * The sum a context meter uses for the last assistant message
    * (`input + output + reasoning + cache.read + cache.write`). **Never a session or turn
    * total** — see `live.ts` on the figures this is not built from.
    */
@@ -2021,9 +2021,8 @@ export interface ContextMeter {
    * Where the harness will summarise this session on its own, or `null`.
    *
    * **Not a second limit, and the meter must not read as if it were.** It is the point at
-   * which the conversation is rewritten without anybody asking, and it sits far below the
-   * window: OpenCode compacts bit's default model at about 58 % of the figure the bar is
-   * drawn against. A meter that showed only the window would be telling an operator that
+   * which the conversation is rewritten without anybody asking, and it can sit well below
+   * the window the bar is drawn against. A meter that showed only the window would be telling an operator that
    * nothing happens until it reads full.
    *
    * `null` where the driver states no threshold this build has measured, which is every

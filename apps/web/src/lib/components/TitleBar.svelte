@@ -837,9 +837,8 @@
   }
   /*
    * The name is what the operator scans for, so it keeps most of the width: when the two do
-   * not fit, both truncate, the model four times as fast for its width. An OpenCode model
-   * id (`zai-coding-plan/glm-5.3-flash`, ~190 px) would otherwise leave the name a third
-   * of the row. The model's whole id is its own tooltip.
+   * not fit, both truncate, the model four times as fast for its width. A long model id
+   * (`openrouter/…`, 190 px and more) would otherwise leave the name a third of the row. The model's whole id is its own tooltip.
    */
   .session-head {
     justify-content: flex-start;

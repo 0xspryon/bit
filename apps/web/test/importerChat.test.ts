@@ -627,11 +627,11 @@ describe("a session the server lists", () => {
         running: true,
         tally: { entriesIn: 7, entriesOut: 3, assets: 14 },
       }),
-      "OpenCode",
+      "Pi",
     );
     expect(held).toMatchObject({
       id: "ses_x",
-      harness: "OpenCode",
+      harness: "Pi",
       working: true,
       indexed: true,
       reading: true,
@@ -682,7 +682,7 @@ describe("a session as a notice names it (U8 review 5)", () => {
 
 describe("a session's name (S9, U8)", () => {
   const listed = (title: string | null) =>
-    indexedSession(importerSessionView({ title, openedAt: AT }), "OpenCode");
+    indexedSession(importerSessionView({ title, openedAt: AT }), "Pi");
 
   test("is the harness's title, with the date kept beside it on hover", () => {
     const named = listed("Full policy sweep");
@@ -2590,7 +2590,7 @@ describe("a replay's queued messages, and a replay read again", () => {
  * A6 U4 review 3: Claude Code takes every steer waiting behind a turn at once, names them all
  * on one frame, and stores them as ONE user entry (texts a line apart, under the last one's
  * uuid). They are one message to the agent, with one reply — so one turn here, live and
- * after a reload alike. OpenCode takes them one at a time: a take of one is unchanged.
+ * after a reload alike. A harness that takes them one at a time: a take of one is unchanged.
  */
 describe("U4 review 3: steers the harness took as one", () => {
   const PAGE = "11111111222222223333333344444444";
@@ -2829,7 +2829,7 @@ describe("U4 review 3: steers the harness took as one", () => {
     expect(reloaded.midTurn).toEqual([]);
   });
 
-  test("OpenCode's takes of one each stay two turns", () => {
+  test("takes of one each stay two turns", () => {
     const first = own(1, "load the policy");
     const page = own(2, "MG-PAGE", PAGE);
     const other = own(3, "MG-OTHER", OTHER);

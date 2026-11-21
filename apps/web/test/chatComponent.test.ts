@@ -77,7 +77,7 @@ const row = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   budget: 5,
   intentsAdded: 2,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   startedAtSequence: 4,
@@ -362,8 +362,8 @@ describe("the context meter", () => {
   test("the harness's own compaction point is on the meter and in the panel", () => {
     /*
      * The finding this exists for: "this application does not compact" was false. bit never
-     * calls compaction and OpenCode compacts anyway, at 231 200 tokens on bit's default
-     * model — **58 %** of the 400 000 this bar is drawn against. An operator shown only the
+     * calls compaction and a harness compacts anyway — here at 231 200 tokens, **58 %** of
+     * the 400 000 this bar is drawn against. An operator shown only the
      * window would watch it pass halfway with the session being rewritten underneath.
      */
     const html = meterBody(
@@ -463,7 +463,7 @@ describe("the separator, which the caller owns", () => {
         chatRound({
           prose: {
             _tag: "forgotten",
-            note: "OpenCode no longer holds session ses_1.",
+            note: "Pi no longer holds session ses_1.",
           },
         }),
       ],
@@ -501,7 +501,7 @@ describe("the separator, which the caller owns", () => {
         chatRound({
           prose: {
             _tag: "replayed",
-            note: "From OpenCode, which may delete it.",
+            note: "From Pi, which may delete it.",
             ephemeral: true,
             truncated: true,
           },
@@ -519,14 +519,14 @@ describe("the separator, which the caller owns", () => {
 
   /*
    * S3: a thread drops the label over the agent's own words, and only those. A harness entry
-   * that is neither side — OpenCode's `shell` and `synthetic`, an error on a turn — is a
+   * that is neither side — a harness's own `shell` or `synthetic` entry, an error on a turn — is a
    * `turn.other` item under the harness's own word, which must not read as the agent.
    */
   const mixed = (): ChatRound =>
     chatRound({
       prose: {
         _tag: "replayed",
-        note: "From OpenCode, which may delete it.",
+        note: "From Pi, which may delete it.",
         ephemeral: true,
         truncated: false,
       },
@@ -600,7 +600,7 @@ describe("the separator, which the caller owns", () => {
         chatRound({
           prose: {
             _tag: "replayed",
-            note: "From OpenCode, which may delete it.",
+            note: "From Pi, which may delete it.",
             ephemeral: true,
             truncated: false,
           },
@@ -873,7 +873,7 @@ describe("the goal agent's own half of the chat", () => {
               replayItem(0, "turn.operator", "what is happening?", { goalId }),
               replayItem(1, "turn.reply", "One round has run.", { goalId }),
             ],
-            note: "From OpenCode, which may delete it: this build stores no part of a conversation.",
+            note: "From Pi, which may delete it: this build stores no part of a conversation.",
           }),
         );
     });

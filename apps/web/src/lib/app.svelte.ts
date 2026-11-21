@@ -6597,7 +6597,7 @@ export class App {
    * Picks a harness instance, and resets the model with it.
    *
    * The model is cleared rather than carried across, because a model name is meaningful
-   * only inside one instance: `gpt-5.6-sol` is OpenCode's and `claude-sonnet-5` is Claude
+   * only inside one instance: `openai/gpt-5.6-luna` is Pi's and `claude-sonnet-5` is Claude
    * Code's, and carrying one over would hand the new harness a name it will refuse.
    * `""` means that instance's own default.
    */
