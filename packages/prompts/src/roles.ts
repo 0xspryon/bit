@@ -105,6 +105,40 @@ export const ROLE_CALLER = {
   challenger: "challenger",
 } as const satisfies Record<PromptRole, string | undefined>;
 
+/**
+ * What a role's session may do beyond its bit tools, on Claude Code — **the one place that
+ * decides it** (goal-loop slice 6b, the operator's decision of 2026-11-07, confirmed
+ * 2026-11-09: the goal loop runs on labs and CTFs only for now, and limits come later, once
+ * the operator has watched what the agents do).
+ *
+ * - `full` — every tool runs without asking (Claude Code's `bypassPermissions`). Workers
+ *   (built-in and custom), the goal agent and the planner's main agent: they have to send
+ *   requests to a target, write files and run long commands, and under `dontAsk` with the
+ *   operator's settings they could only read.
+ * - `preapproved` — only what the operator's own Claude Code settings allow, plus the role's
+ *   bit tools (and `WebFetch` for the importer); anything else is refused without a prompt
+ *   (`dontAsk`). Challengers and the importer keep this.
+ *
+ * What `full` does not loosen, measured on the CLI of SDK 0.3.310
+ * (`apps/server/src/spike/bypassProbe.ts`): the operator's settings deny rules and their
+ * `PreToolUse` hooks still refuse a call; the session still reaches only its own role's bit
+ * tools, over a credential minted for that session and revoked when it ends.
+ *
+ * **OpenCode is not changed by this**: bit writes no `permission` config there, so every
+ * role's OpenCode session already runs whatever the operator's `opencode.json` allows (by
+ * default, everything).
+ */
+export type RolePermissions = "full" | "preapproved";
+
+/** Each role's {@link RolePermissions}. Pinned by a test: change it on purpose. */
+export const ROLE_PERMISSIONS = {
+  importer: "preapproved",
+  goal: "full",
+  main: "full",
+  worker: "full",
+  challenger: "preapproved",
+} as const satisfies Record<PromptRole, RolePermissions>;
+
 /** What the browser shows of a role. */
 export interface RoleSpec {
   readonly id: PromptRole;

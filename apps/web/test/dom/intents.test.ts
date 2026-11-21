@@ -1213,10 +1213,17 @@ describe("slice 6a fix 4", () => {
     await settle();
     const details = document.getElementById("intent-details-i-u");
     const words = text(details);
-    expect(words).toContain("Message from the goal agent: delivery uncertain");
-    expect(words).toContain(
+    // Said once on the request's line (slice 6b, 6a review 5): the heading names the
+    // approval, and the outcome after it says the delivery is uncertain.
+    const line =
+      text(details?.querySelector(".critical-requests li .quiet")) ?? "";
+    expect(line).toContain(
+      "Critical message from the goal agent, approved by you",
+    );
+    expect(line).toContain(
       "delivery uncertain: bit could not confirm it reached the worker. It may have; check the worker before approving it again",
     );
+    expect(line.split("delivery uncertain").length - 1).toBe(1);
     expect(words).toContain(
       "Approved the goal agent's critical message to Worker 1, once — delivery uncertain",
     );

@@ -159,6 +159,8 @@ interface Recorder {
   readonly created: string[];
   /** What each `createSession` was handed of the model, after the supervisor resolved it. */
   readonly sessionOptions: (readonly ModelOptionSelection[] | undefined)[];
+  /** The `permissions` each `createSession` was handed (slice 6b). */
+  readonly sessionPermissions: (string | undefined)[];
 }
 
 const transport = (operation: string, detail: string) =>
@@ -235,6 +237,7 @@ const fakeClient = (
           const id = input.sessionId ?? "ses_chosen_by_harness";
           recorder.created.push(id);
           recorder.sessionOptions.push(input.options);
+          recorder.sessionPermissions.push(input.permissions);
           return { id };
         }),
       prompt: (sessionId, text) =>
@@ -300,6 +303,7 @@ const emptyRecorder = (): Recorder => ({
   interrupts: [],
   created: [],
   sessionOptions: [],
+  sessionPermissions: [],
 });
 
 /**
@@ -3361,6 +3365,25 @@ describe("the model options a run is dispatched with", () => {
     expect(await dispatched([{ id: "effort", value: "low" }])).toEqual([
       { id: "effort", value: "low" },
     ]);
+  });
+
+  test("a worker's session runs with full permissions (slice 6b)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({
+      narration: [],
+      stream: "open",
+      status: undefined,
+    });
+    const { root, runtime, ready } = world(["alpha"], scriptFor, recorder);
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        yield* supervisor.start(yield* draft(root, "alpha", "probe it"));
+      }).pipe(Effect.orDie),
+    );
+    await runtime.dispose();
+    expect(recorder.sessionPermissions).toEqual(["full"]);
   });
 
   test("nothing chosen is absent rather than empty", async () => {

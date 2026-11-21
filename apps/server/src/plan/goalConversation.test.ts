@@ -130,6 +130,8 @@ interface Recorder {
     /** What the session was opened on: a reopen after a switch opens on the new model. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
+    /** What it may do beyond its bit tools (slice 6b). */
+    permissions: string | undefined;
   }[];
   /** Every `switchModel`, as the stub's `recordModelSwitches` records it (A6 F4). */
   readonly switches: readonly RecordedModelSwitch[];
@@ -262,6 +264,7 @@ const fakeHarness = (
           resumed: input.resume,
           model: input.model,
           options: input.options,
+          permissions: input.permissions,
         });
         return { id };
       }),
@@ -586,6 +589,8 @@ describe("the first message on a goal", () => {
     // Multi-turn, which is what keeps the session answerable from the operator's second
     // message. On Claude Code a session closed when it idled could not take one.
     expect(first.recorder.created[0]?.multiTurn).toBe(true);
+    // The goal agent runs with full permissions (slice 6b).
+    expect(first.recorder.created[0]?.permissions).toBe("full");
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL
@@ -1427,8 +1432,12 @@ describe("a restart with a goal conversation live", () => {
       (item) => `${item.kind}|${item.headline}|${item.body}`,
     );
     expect(rows).toHaveLength(1);
+    // bit's whole answer (slice 6b, 6a review 5): the action line, then its sentence.
     expect(rows[0]).toContain(
-      "turn.other|bit|bit told the goal agent: They did not approve it: nothing was sent to Worker 1.",
+      "turn.other|bit|bit told the goal agent: The operator answered your critical action cra_1: ",
+    );
+    expect(rows[0]).toContain(
+      ". They did not approve it: nothing was sent to Worker 1. Tell them what you will do instead. Your words:",
     );
     // The operator's words as they wrote them (fix 2): escaping is for the agent, not the
     // operator's own screen. The agent's reason, quoted last, is not taken for them.
@@ -1783,6 +1792,10 @@ describe("when a conversation may not be had", () => {
     expect(stateOf(two.goalSessionId)).toBe("ended");
     // The other is held and its scripted turn still runs: it is not ended.
     expect(stateOf(GOAL)).toBe("running");
+    // Every goal-agent session is marked as running with full permissions (slice 6b).
+    expect(
+      outcome.listed.sessions.map((session) => session.fullPermissions),
+    ).toEqual([true, true]);
     // An ended session is not revived by a message.
     expect(outcome.again._tag).toBe("Failure");
     if (outcome.again._tag === "Failure")

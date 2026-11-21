@@ -451,6 +451,10 @@
       {#if app.goalSendDetail !== ""}
         <p class="error" role="alert">{app.goalSendDetail}</p>
       {/if}
+      {#if app.goalAnswerNoticeShown !== ""}
+        <!-- Only under the session whose answer it was (slice 6b). -->
+        <p class="error" role="alert">{app.goalAnswerNoticeShown}</p>
+      {/if}
     {/snippet}
 
     {#snippet controls()}

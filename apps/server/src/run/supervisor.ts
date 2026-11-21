@@ -147,6 +147,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
 import {
+  ROLE_PERMISSIONS,
   attemptSteerMessage,
   goalAgentWorkerMessage,
   handoffMessage,
@@ -1316,6 +1317,8 @@ const make = Effect.fnUntraced(function* (options?: {
        * the intent when it reaches its outcome (`endAttemptSession`).
        */
       multiTurn: true,
+      // Every worker, built-in or custom, runs as the worker role (slice 6b).
+      permissions: ROLE_PERMISSIONS.worker,
       // Absent rather than `[]` when nothing was explicitly chosen, so the harness
       // applies its own default instead of being pinned to today's answer.
       ...(modelOptions === undefined ? {} : { options: modelOptions }),

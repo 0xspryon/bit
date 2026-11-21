@@ -633,11 +633,42 @@ describe("the goal chat (H2e)", () => {
     });
     await settle();
     expect(document.querySelector(".question-dock")).toBeNull();
-    expect(
+    const shown = () =>
       [...document.querySelectorAll('[role="alert"]')]
         .map((each) => text(each))
-        .filter((line) => line.includes("could not confirm")),
-    ).toEqual([notice]);
+        .filter((line) => line.includes("could not confirm"));
+    expect(shown()).toEqual([notice]);
+    // Only under the session whose answer it was (slice 6b): another session of the goal
+    // does not show it, and going back does.
+    const answered = app.goalChatSession ?? "";
+    // The question was answered: a reload no longer docks it.
+    fake.onGoalConversation = (_b, targetId, goalId) =>
+      ok(goalConversationView({ targetId, goalId, live: true }));
+    const listed = (goalSessionId: string) => ({
+      goalSessionId,
+      goalId: "goal_1",
+      title: null,
+      state: "idle" as const,
+      live: true,
+      harnessSessionId: `ses_${goalSessionId}`,
+      harnessInstanceId: "claude-code",
+      model: "m",
+      openedAt: 100,
+      lastActiveAt: 150,
+      endedAt: null,
+      pendingCritical: 0,
+      fullPermissions: true,
+    });
+    fake.onGoalSessions = (_b, _t, goalId) =>
+      ok({ goalId, sessions: [listed(answered), listed("gas_other")] });
+    await app.loadGoalSessions("goal_1");
+    app.openGoalSession("gas_other");
+    await settle();
+    expect(app.goalChatSession).toBe("gas_other");
+    expect(shown()).toEqual([]);
+    app.openGoalSession(answered);
+    await settle();
+    expect(shown()).toEqual([notice]);
   });
 
   test("Send note does not touch the box", async () => {

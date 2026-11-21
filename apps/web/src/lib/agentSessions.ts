@@ -14,6 +14,13 @@ import type {
 
 import type { Place } from "./place";
 
+/**
+ * What the "Full permissions" mark says on hover (goal-loop slice 6b), on the Agent sessions
+ * list and in a goal's session picker: the session may run any tool without asking.
+ */
+export const FULL_PERMISSIONS_TITLE =
+  "Full permissions: this agent runs any tool without asking — commands, file writes, requests to any host. Your own Claude Code deny rules and hooks still apply.";
+
 export const KIND_LABEL: Record<AgentSessionKind, string> = {
   goal: "Goal",
   importer: "Importer",

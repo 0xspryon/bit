@@ -404,6 +404,18 @@ describe("the Agent sessions list", () => {
     expect(rows[1]).not.toContain("no longer configured");
   });
 
+  test("a session that runs with full permissions says so, with what that means on hover; one that does not, does not (slice 6b)", async () => {
+    await openList([{ ...WORKER, fullPermissions: true }, IMPORTER]);
+    const rows = rowTexts();
+    expect(rows[0]).toContain("Full permissions");
+    expect(rows[1]).not.toContain("Full permissions");
+    const mark = document.querySelector(".full-permissions");
+    expect(mark?.getAttribute("title")).toContain(
+      "runs any tool without asking",
+    );
+    expect(document.querySelectorAll(".full-permissions")).toHaveLength(1);
+  });
+
   test("does not call a harness gone before the harness listing has arrived", async () => {
     const fake = new FakeServer();
     fake.onAgentSessions = () =>

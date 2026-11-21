@@ -753,6 +753,35 @@ describe("runs", () => {
     expect(app.runDetail).toBe("that attempt is not running");
     expect(app.activeRun).toBeUndefined();
   });
+
+  test("a stop the goal agent's approved request got to first says when, in the operator's own time zone (slice 6b)", async () => {
+    const [app, fake] = await onTarget();
+    fake.onStartRun = () => ok(runStarted({ attemptId: "attempt-8" }));
+    fake.onRuns = () => ok([runningAttempt({ attemptId: "attempt-8" })]);
+    const approvedAt = Date.UTC(2026, 10, 9, 21, 5);
+    fake.onStopRun = () =>
+      refused(
+        new RunRefused({
+          reason: "unknown_attempt",
+          detail:
+            "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+          alreadyStoppedAtGoalAgentRequest: approvedAt,
+        }),
+      );
+
+    app.runIntentId = "intent-1";
+    await app.startRun();
+    await app.stopRun();
+
+    const local = new Date(approvedAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    expect(app.runDetail).toBe(
+      `Already stopped at the goal agent's request (your approval at ${local}). Your own stop and its reason were not recorded.`,
+    );
+    expect(app.runDetail).not.toContain("UTC");
+  });
 });
 
 /* ── Intents ─────────────────────────────────────────────────────────────────── */
@@ -3798,6 +3827,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             lastActiveAt: 300,
             endedAt: null,
             pendingCritical: 1,
+            fullPermissions: true,
           },
           {
             goalSessionId: "goal_1",
@@ -3812,6 +3842,7 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
             lastActiveAt: 150,
             endedAt: null,
             pendingCritical: 0,
+            fullPermissions: false,
           },
         ],
       });

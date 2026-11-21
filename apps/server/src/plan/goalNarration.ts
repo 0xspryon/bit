@@ -503,20 +503,25 @@ const bitAndOperatorEntries = (
 };
 
 /**
- * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's own
- * sentence as bit's line — the second line of an answer, or the one line of a withdrawal
- * (`criticalActionAnswerMessage`) — and the operator's own words, from the line that starts
- * with their prefix, as they wrote them: the escaping is for the agent's eyes (fix 2).
+ * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's whole
+ * answer as bit's line — every line of it before the operator's own words, the action line
+ * included (slice 6b, 6a review 5: it showed only the second), or the one line of a
+ * withdrawal (`criticalActionAnswerMessage`) — and the operator's own words, from the line
+ * that starts with their prefix, as they wrote them: the escaping is for the agent's eyes
+ * (fix 2).
  */
 const criticalAnswerLine = (framing: string): string => {
   const lines = framing.split("\n");
   const first = lines[0]?.trim() ?? "";
   if (first.startsWith("Your critical action "))
     return `bit told the goal agent: ${restoreTag(first)}`;
-  const said = lines[1]?.trim() ?? "";
   const at = lines.findIndex((line) =>
     line.startsWith(CRITICAL_OPERATOR_WORDS_PREFIX),
   );
+  const said = (at < 0 ? lines : lines.slice(0, at))
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join(" ");
   const own =
     at < 0
       ? ""

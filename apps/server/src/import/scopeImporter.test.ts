@@ -247,6 +247,8 @@ interface Script {
     directory: string;
     /** Whether the harness pre-approves its page fetch (Claude Code's `WebFetch`). */
     fetchesPages: boolean;
+    /** What it may do beyond its bit tools: the importer keeps `preapproved` (slice 6b). */
+    permissions: string | undefined;
     /** The model the session is opened on: a reopen after a switch opens on the new one. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
@@ -502,6 +504,7 @@ const scriptedHarness = (script: Script) => {
               resume: input.resume,
               directory: input.directory,
               fetchesPages: input.fetchesPages === true,
+              permissions: input.permissions,
               model: input.model,
               options: input.options,
             });
@@ -1369,6 +1372,8 @@ describe("nothing is started but the import", () => {
     // And it reads pages with the harness's own fetch, so that is pre-approved for it
     // (Claude Code's `WebFetch`) whatever the operator's settings allow otherwise.
     expect(built.script.created[0]?.fetchesPages).toBe(true);
+    // Unchanged by slice 6b: the importer keeps `dontAsk`.
+    expect(built.script.created[0]?.permissions).toBe("preapproved");
     await runtime.dispose();
   });
 
