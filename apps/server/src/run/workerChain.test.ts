@@ -153,6 +153,8 @@ const fakeHarness = () => {
     // Approve once can be held between its claim and its record.
     parkPrompt: Deferred.Deferred<void> | undefined;
     promptParked: Deferred.Deferred<void>;
+    /** Which bit message `parkPrompt` parks (goal port W1: a planner's stop message too). */
+    parkPromptKind: string;
     // Slice 6b: a goal agent's message to a worker whose delivery dies (a bug in a seam).
     diePrompt: boolean;
   } = {
@@ -167,6 +169,7 @@ const fakeHarness = () => {
     endParked: Deferred.makeUnsafe<void>(),
     parkPrompt: undefined,
     promptParked: Deferred.makeUnsafe<void>(),
+    parkPromptKind: "goal-agent-message",
     diePrompt: false,
   };
   const outage = (operation: string) =>
@@ -259,7 +262,10 @@ const fakeHarness = () => {
           return { delivered: true };
         });
         const park = knobs.parkPrompt;
-        if (park === undefined || !text.includes('kind="goal-agent-message"'))
+        if (
+          park === undefined ||
+          !text.includes(`kind="${knobs.parkPromptKind}"`)
+        )
           return take;
         knobs.parkPrompt = undefined;
         return Effect.andThen(
@@ -1102,6 +1108,140 @@ describe("history wording (slice 5b fix 1)", () => {
       "Plan automatically could not start it: Pi (lab) is configured but its binary would not start. It tries again on its next check.",
     );
   });
+});
+
+describe("a planner's stop_attempt cut off mid-request still stops the attempt (goal port W1, B1 review L1)", () => {
+  const stopInput = (attemptId: string) => ({
+    targetId: TARGET,
+    goalId: "goal-1",
+    roundId: "round-1",
+    attemptId,
+    reason: "Looping",
+    message: "You are repeating the same request; stop.",
+    callerScope: `${TARGET}/round/round-1`,
+    operationId: "op-stop",
+    messageId: "msg-stop-l1",
+  });
+
+  /**
+   * One step the stop can be cut at: what parks it there (`arm`, before the stop is asked),
+   * when it is parked there (`parked`), and how to let it go. The request's fiber is
+   * interrupted while it is parked; the stop must still run to its end.
+   */
+  const steps: readonly {
+    readonly name: string;
+    readonly arm: (
+      world: World,
+      attemptId: string,
+    ) => Promise<{
+      readonly parked: () => Promise<void>;
+      readonly release: () => Promise<void>;
+    }>;
+  }[] = [
+    {
+      name: "waiting for the attempt's lock (a steer holds it)",
+      arm: async (world, attemptId) => {
+        const park = Deferred.makeUnsafe<void>();
+        world.fake.knobs.promptParked = Deferred.makeUnsafe<void>();
+        world.fake.knobs.parkPromptKind = "attempt-steer";
+        world.fake.knobs.parkPrompt = park;
+        void world.runtime.runPromise(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.steer({
+              targetId: TARGET,
+              goalId: "goal-1",
+              roundId: "round-1",
+              attemptId,
+              message: "Stay on /api/v2.",
+              callerScope: `${TARGET}/round/round-1`,
+              operationId: "op-steer",
+              messageId: "msg-steer-l1",
+            }),
+          ).pipe(Effect.ignore),
+        );
+        await Effect.runPromise(Deferred.await(world.fake.knobs.promptParked));
+        return {
+          // The stop queues behind the steer's permit.
+          parked: () => Bun.sleep(50),
+          release: () => Effect.runPromise(Deferred.succeed(park, undefined)),
+        };
+      },
+    },
+    {
+      name: "delivering its message",
+      arm: async (world) => {
+        const park = Deferred.makeUnsafe<void>();
+        world.fake.knobs.promptParked = Deferred.makeUnsafe<void>();
+        world.fake.knobs.parkPromptKind = "attempt-stop";
+        world.fake.knobs.parkPrompt = park;
+        return {
+          parked: () =>
+            Effect.runPromise(Deferred.await(world.fake.knobs.promptParked)),
+          release: () => Effect.runPromise(Deferred.succeed(park, undefined)),
+        };
+      },
+    },
+    {
+      name: "waiting for the settlement",
+      arm: async (world) => {
+        const park = Deferred.makeUnsafe<void>();
+        world.fake.knobs.statusParked = Deferred.makeUnsafe<void>();
+        world.fake.knobs.parkStatus = park;
+        return {
+          parked: () =>
+            Effect.runPromise(Deferred.await(world.fake.knobs.statusParked)),
+          release: async () => {
+            world.fake.knobs.parkStatus = undefined;
+            await Effect.runPromise(Deferred.succeed(park, undefined));
+          },
+        };
+      },
+    },
+  ];
+
+  for (const step of steps) {
+    test(`interrupted while ${step.name}: recorded, interrupted, settled, nothing wedged`, async () => {
+      const world = newWorld();
+      try {
+        const intentId = await seed(world, 0);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        const armed = await step.arm(world, started.attemptId);
+        const request = world.runtime.runFork(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.plannerStop(stopInput(started.attemptId)),
+          ),
+        );
+        await armed.parked();
+        // The round ends, or the server's request is cut, right here.
+        await Effect.runPromise(Fiber.interrupt(request));
+        await armed.release();
+        const settled = await until(
+          () =>
+            onStore(world, (store) =>
+              store.loadAttempt(started.attemptId, TARGET),
+            ),
+          (row) => row !== undefined && row.status !== "running",
+        );
+        expect(settled?.status).toBe("interrupted");
+        expect(settled?.stopped_by).toBe("planner");
+        expect(settled?.stop_reason).toBe("Looping");
+        // Its chain moved on (its only worker: no result, open again), and nothing is held.
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status === "open",
+        );
+        expect(intent?.status).toBe("open");
+        await until(
+          () => world.run(Effect.flatMap(RunSupervisor, (s) => s.active)),
+          (active) => active.length === 0,
+        );
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+  }
 });
 
 describe("a refused automatic start's history line after the goal ended (goal port W1, B1 review nit)", () => {

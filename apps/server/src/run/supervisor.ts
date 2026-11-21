@@ -1053,6 +1053,16 @@ const make = Effect.fnUntraced(function* (options?: {
    * being written to interrupt a run.
    */
   const fork = yield* FiberMap.runtime(fibers)<never>();
+  /**
+   * This layer's own scope (goal port W1, B1 review L1). A planner's `stop_attempt` runs here,
+   * not in the MCP request's fiber: a round stopped or ended while the call was in flight
+   * interrupts that fiber, and a stop cut between taking the attempt and interrupting it left
+   * the attempt "being stopped" with nothing recorded or stopped, its run parked for good.
+   * The request only awaits the stop (slice 6a fix 3's answer to the same class).
+   */
+  const serviceScope = yield* Effect.scope;
+  const detached = <A, E>(body: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.flatMap(Effect.forkIn(body, serviceScope), Fiber.join);
 
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
@@ -4033,9 +4043,11 @@ const make = Effect.fnUntraced(function* (options?: {
     } satisfies RunStopped;
   });
 
-  const plannerStop: RunSupervisor["Service"]["plannerStop"] = Effect.fn(
-    "RunSupervisor.plannerStop",
-  )(function* (input) {
+  const plannerStop: RunSupervisor["Service"]["plannerStop"] = (input) =>
+    detached(stopForPlanner(input));
+  const stopForPlanner = Effect.fn("RunSupervisor.plannerStop")(function* (
+    input: AttemptStopInput,
+  ) {
     const held = supervised.get(input.attemptId);
     if (held === undefined || held.targetId !== input.targetId) {
       return yield* new AttemptStopRefused({
