@@ -55,14 +55,7 @@
  * session that has read its task learns of that only from its gate's refusal, or with the
  * next message bit sends it anyway (`agent/sessionTasks.ts`).
  */
-import {
-  Context,
-  Effect,
-  FiberMap,
-  Layer,
-  PubSub,
-  Semaphore,
-} from "effect";
+import { Context, Effect, FiberMap, Layer, PubSub, Semaphore } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
