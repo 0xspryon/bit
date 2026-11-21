@@ -486,7 +486,8 @@ export const unionAgentSessions = (
       key: `stage:${stage.roundId}:${String(stage.stage)}`,
       sessionId: stage.harnessSessionId,
       // The session is the round's stage, and it lives under its goal: the name says which
-      // round and role (never cut at 1024, as a crumb's place is), the crumb names the goal.
+      // round and role (shown whole: the web never cuts a stage's name, the crumb's goal gives
+      // way first — goal port G1, D1 review L2), the crumb names the goal.
       subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
       subjectId: stage.goalId,
       round: stage.roundNumber,

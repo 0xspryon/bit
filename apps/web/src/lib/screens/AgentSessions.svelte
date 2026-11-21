@@ -288,8 +288,12 @@
     <span class="line1">
       <!-- The name is agent text (a harness title, a goal, a worker's question): its own
            isolate, so a bidi control in it cannot reorder the breadcrumb beside it. -->
-      <span class="name" title={isolated(sessionName(session))}
-        >{sessionName(session)}</span
+      <!-- A planner stage's name is short by construction ("Round 2 · main agent") and
+           is the only thing telling its rows apart, so it is never cut: the crumb's goal
+           gives way instead (goal port G1, D1 review L2). -->
+      <span
+        class={["name", session.stageRole !== undefined && "whole"]}
+        title={isolated(sessionName(session))}>{sessionName(session)}</span
       >
       <span class="divider" aria-hidden="true"></span>
       <span
@@ -939,6 +943,10 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .name.whole {
+    flex: none;
+    max-width: none;
   }
   .divider {
     flex: none;

@@ -430,6 +430,14 @@ describe("the Agent sessions list", () => {
     await settle();
     expect(mark.getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector(".full-access + [role=note]")).toBeNull();
+    // Opened again, it closes when focus leaves it (goal port G1, D1 review R08).
+    click(mark);
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("true");
+    mark.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".full-access + [role=note]")).toBeNull();
   });
 
   test("each round's stage sessions are rows with role, round and goal; on Claude Code the main agent's mark explains Claude Code's limits, from a button outside the row's link (slice 6c §7, goal port D1)", async () => {
@@ -488,6 +496,12 @@ describe("the Agent sessions list", () => {
     expect(links[1]).toContain("Round 2 · challenger 1");
     expect(links[1]).toContain("Challenger");
     expect(links[1]).not.toContain("full access");
+    // A stage's name is never cut: the crumb's goal gives way (goal port G1, D1 review L2).
+    expect(
+      [...document.querySelectorAll(".rows a.row .name")].map((each) =>
+        each.classList.contains("whole"),
+      ),
+    ).toEqual([true, true]);
     // A link holds no button: the mark in it is a hidden placeholder, and the button sits
     // over it from outside the link.
     expect(document.querySelectorAll("a.row button")).toHaveLength(0);
