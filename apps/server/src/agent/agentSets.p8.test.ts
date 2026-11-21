@@ -6,9 +6,10 @@
  *
  * Runs only when `BIT_P8_FIXTURE` names that fleet's folder (the evidence of slice F holds
  * one); it is copied, never written in place. What it checks: `0016` applies, the startup
- * step writes every custom out as a file of its role into the target's own folder and the
- * edits into `retired-prompt-edits.txt`, and the settings that named the customs by id now
- * name loaded agents — the names are the ids.
+ * step writes every custom out as a file of its role into the target's own folder — an
+ * archived one into `retired-prompt-edits.txt` instead, so it is not offered again (fix 1,
+ * F review L1) — and the other edits there too, and the settings that named the customs by
+ * id now name loaded agents — the names are the ids.
  */
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
@@ -90,7 +91,6 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
         "importer.md",
         "main-agent.md",
         "retired-prompt-edits.txt",
-        "worker-racer.md",
         "worker-recon.md",
         "worker.md",
       ]);
@@ -100,12 +100,16 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
       expect(readFileSync(join(acme, "worker.md"), "utf8")).toContain(
         "You are the HOUSE worker. Be terse.",
       );
-      expect(readFileSync(join(acme, "worker-racer.md"), "utf8")).toContain(
-        "# It was archived in the editor",
+      // Archived in the editor: kept as text, not a file the folder offers (fix 1, L1).
+      const retired = readFileSync(
+        join(acme, "retired-prompt-edits.txt"),
+        "utf8",
       );
-      expect(
-        readFileSync(join(acme, "retired-prompt-edits.txt"), "utf8"),
-      ).toContain("EDITED BRIEF");
+      expect(retired).toContain("EDITED BRIEF");
+      expect(retired).toContain(
+        "## 'worker-racer' (worker, archived in the editor)",
+      );
+      expect(retired).toContain("name: worker-racer");
       expect(
         readdirSync(join(root, "ws", "beta", "agent_definitions")),
       ).toHaveLength(5);
@@ -115,7 +119,7 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
       );
       expect(names).toContain("challenger:challenger-skeptic");
       expect(names).toContain("worker:worker-recon");
-      expect(names).toContain("worker:worker-racer");
+      expect(names).not.toContain("worker:worker-racer");
       // The defaults made before files named the customs by id: those ids are loaded names.
       const chain = outcome.acme.defaults?.settings.plannerChain.map(
         (agent) => agent.definitionId,

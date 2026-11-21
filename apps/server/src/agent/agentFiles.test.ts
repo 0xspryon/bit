@@ -205,6 +205,44 @@ describe("seeding", () => {
     expect(readFileSync(join(made, "w.md"), "utf8")).toBe("the operator's");
   });
 
+  test("a copy written beside a taken file has a name of its own, so neither file is refused as a duplicate (fix 1, F review L2)", () => {
+    const dir = scratch();
+    const file = (name: string, persona: string) =>
+      `---\nname: ${name}\nrole: worker\ndescription: "d"\n---\n\n${persona}\n`;
+    writeFileSync(join(dir, "worker-race.md"), file("worker-race", "MINE"));
+    writeFileSync(
+      join(dir, "worker-race.from-bit-1.md"),
+      file("worker-race-from-bit-1", "EARLIER"),
+    );
+    expect(
+      writeNewAgentFiles(dir, [
+        { file: "worker-race.md", text: file("worker-race", "FROM BIT") },
+        { file: "notes.txt", text: "name: not an agent" },
+      ]),
+    ).toEqual(["worker-race.from-bit-2.md", "notes.txt"]);
+    writeNewAgentFiles(dir, [{ file: "notes.txt", text: "name: kept" }]);
+    // A text file is copied as it is.
+    expect(readFileSync(join(dir, "notes.from-bit-1.txt"), "utf8")).toBe(
+      "name: kept",
+    );
+    const read = readAgentFolder(dir);
+    expect(read._tag === "read" && read.problems).toEqual([]);
+    const agents = read._tag === "read" ? read.agents : [];
+    expect(
+      agents.map((agent) => `${agent.name}:${agent.persona}`).sort(),
+    ).toEqual([
+      "worker-race-from-bit-1:EARLIER",
+      "worker-race-from-bit-2:FROM BIT",
+      "worker-race:MINE",
+    ]);
+    // A long name is shortened to fit, never past the name rule.
+    const long = "w".repeat(64);
+    writeFileSync(join(dir, `${long}.md`), file(long, "LONG"));
+    writeNewAgentFiles(dir, [{ file: `${long}.md`, text: file(long, "COPY") }]);
+    const again = readAgentFolder(dir);
+    expect(again._tag === "read" && again.problems).toEqual([]);
+  });
+
   test("the retired editor's files never replace one: a taken name is written beside it", () => {
     const dir = scratch();
     writeFileSync(join(dir, "worker-race.md"), "the operator's");

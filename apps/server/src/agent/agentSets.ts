@@ -199,7 +199,8 @@ const retiredComment = (edit: RetiredPromptEdit, persona: string): string[] => [
     : []),
   ...(edit.archived
     ? [
-        "It was archived in the editor; it is offered like any file now. Delete this file to retire it.",
+        "It was archived in the editor, so bit did not write it into the folder: save this",
+        `block as ${edit.recordId}.md in the folder and Refresh to offer it again.`,
       ]
     : []),
 ];
@@ -256,10 +257,16 @@ const retiredFiles = (edits: readonly RetiredPromptEdit[]) => {
         .trim(),
       persona,
     };
-    customs.push({
-      file: `${edit.recordId}.md`,
-      text: agentFileText(spec, retiredComment(edit, persona)),
-    });
+    const text = agentFileText(spec, retiredComment(edit, persona));
+    // Archived in the editor: kept, as text nothing loads, so retiring it there stays
+    // retired here (fix 1, F review L1). Restoring it is saving the block as a file.
+    if (edit.archived) {
+      rest.push(
+        `## '${edit.recordId}' (${role}, archived in the editor): not written as an agent file\n\n${text}`,
+      );
+      continue;
+    }
+    customs.push({ file: `${edit.recordId}.md`, text });
   }
   return { overrides, customs, rest };
 };
@@ -267,7 +274,8 @@ const retiredFiles = (edits: readonly RetiredPromptEdit[]) => {
 /**
  * Gives one target its agents if it has none yet, and writes out the retired editor's edits
  * once: seeds the default folder when bit makes it (with an edited built-in's text in its
- * file), writes custom definitions as files and every other edit into
+ * file), writes custom definitions as files and every other edit — an **archived** custom
+ * definition's file text included, so it is not offered again — into
  * `retired-prompt-edits.txt` there — never over an existing file — stamps the edits
  * written, and loads the folder. A target that already has a set and nothing retired is
  * left alone. Run at a target's creation and, for every target, at startup.

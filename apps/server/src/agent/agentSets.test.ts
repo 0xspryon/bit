@@ -15,6 +15,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -146,7 +147,6 @@ describe("a target's first load", () => {
       "importer.md",
       "main-agent.md",
       "retired-prompt-edits.txt",
-      "worker-recon.md",
       "worker.md",
     ]);
     // The edited built-in is seeded with the target's edit; the customs are files of their
@@ -160,23 +160,24 @@ describe("a target's first load", () => {
     expect(agents.find((agent) => agent.name === "worker")?.description).toBe(
       "Our house worker.",
     );
-    expect(agents.find((agent) => agent.name === "worker-recon")).toMatchObject(
-      {
-        role: "worker",
-        description: "Maps first.",
-        persona: "RECON persona.",
-      },
-    );
+    // Archived in the editor: not a file, so not offered (fix 1, F review L1).
+    expect(
+      agents.find((agent) => agent.name === "worker-recon"),
+    ).toBeUndefined();
     const skeptic = readFileSync(join(folder, "challenger-skeptic.md"), "utf8");
     expect(skeptic).toContain(
       "# Placeholders like {{ V.name }} are no longer filled",
     );
-    expect(readFileSync(join(folder, "worker-recon.md"), "utf8")).toContain(
-      "# It was archived in the editor",
-    );
     const rest = readFileSync(join(folder, "retired-prompt-edits.txt"), "utf8");
     expect(rest).toContain("EDITED BRIEF");
     expect(rest).toContain("FOLLOW-UP edit");
+    // Its whole file text is kept there, ready to be saved back as a file.
+    expect(rest).toContain(
+      "## 'worker-recon' (worker, archived in the editor): not written as an agent file",
+    );
+    expect(rest).toContain("# It was archived in the editor");
+    expect(rest).toContain("name: worker-recon\nrole: worker");
+    expect(rest).toContain("RECON persona.");
 
     // Loaded, and the edits stamped written: a second start writes nothing more.
     const view = await w.run((fleet, stores) =>
@@ -190,10 +191,9 @@ describe("a target's first load", () => {
       "importer",
       "main-agent",
       "worker",
-      "worker-recon",
     ]);
     await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
-    expect(readdirSync(folder)).toHaveLength(8);
+    expect(readdirSync(folder)).toHaveLength(7);
     const written = new Database(w.paths.huntFile("acme"));
     expect(
       written
@@ -240,6 +240,77 @@ describe("a target's first load", () => {
     expect(refreshed.agents.map((agent) => agent.name)).not.toContain(
       "challenger",
     );
+    await w.runtime.dispose();
+  });
+
+  test("a restart reads nothing again: a file added to the folder since its load is not loaded until Refresh (fix 1, F review L4)", async () => {
+    const w = await world(true);
+    await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
+    const folder = join(w.work, "agent_definitions");
+    const before = await w.run((_fleet, stores) =>
+      withTargetStore(stores, "acme", (store) => store.agentSet("acme")),
+    );
+    writeFileSync(
+      join(folder, "latecomer.md"),
+      "---\nname: latecomer\nrole: worker\ndescription: late\n---\n\nLATE persona.\n",
+    );
+    // What startup runs for every target, as a restart would.
+    await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
+    const after = await w.run((_fleet, stores) =>
+      withTargetStore(stores, "acme", (store) => store.agentSet("acme")),
+    );
+    expect(after?.loadedAt).toBe(before?.loadedAt);
+    expect(after?.agents.map((agent) => agent.name)).toEqual(
+      before?.agents.map((agent) => agent.name),
+    );
+    expect(after?.agents.map((agent) => agent.name)).not.toContain("latecomer");
+    const refreshed = await w.run((fleet, stores) =>
+      refreshAgents(fleet, stores, "acme"),
+    );
+    expect(refreshed.agents.map((agent) => agent.name)).toContain("latecomer");
+    await w.runtime.dispose();
+  });
+
+  test("an edited built-in exported into a folder that already holds it is a copy with a name of its own, and both are offered (fix 1, F review L2)", async () => {
+    const w = await world(true);
+    // The operator's folder exists before bit's export runs, holding its own worker.md.
+    await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
+    const folder = join(w.work, "agent_definitions");
+    const db = new Database(w.paths.huntFile("acme"));
+    db.prepare(
+      `INSERT INTO retired_prompt_edits
+         (target_id, kind, record_id, role, description, opening, follow_up, text, archived)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "acme",
+      "definition",
+      "worker",
+      "worker",
+      "Our house worker.",
+      template("HOUSE persona."),
+      null,
+      null,
+      0,
+    );
+    db.close();
+    await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
+    expect(readdirSync(folder)).toContain("worker.from-bit-1.md");
+    const copy = readFileSync(join(folder, "worker.from-bit-1.md"), "utf8");
+    expect(copy).toContain("name: worker-from-bit-1\n");
+    const refreshed = await w.run((fleet, stores) =>
+      refreshAgents(fleet, stores, "acme"),
+    );
+    expect(refreshed.problems).toEqual([]);
+    const names = refreshed.agents.map((agent) => agent.name);
+    expect(names).toContain("worker");
+    expect(names).toContain("worker-from-bit-1");
+    const loaded = await w.run((_fleet, stores) =>
+      withTargetStore(stores, "acme", (store) => store.agentSet("acme")),
+    );
+    expect(
+      loaded?.agents.find((agent) => agent.name === "worker-from-bit-1")
+        ?.persona,
+    ).toBe("HOUSE persona.");
     await w.runtime.dispose();
   });
 });

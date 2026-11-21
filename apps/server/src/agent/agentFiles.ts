@@ -210,6 +210,23 @@ export const seedAgentFolder = (
 };
 
 /**
+ * A copy written beside a taken file is a second agent, so it gets a name of its own —
+ * `<name>-from-bit-N`, shortened to fit {@link AGENT_NAME} — or the folder would refuse both
+ * it and the operator's file as a duplicate name (fix 1, F review L2).
+ */
+const renamedCopy = (text: string, attempt: number): string => {
+  const suffix = `-from-bit-${String(attempt)}`;
+  return text.replace(
+    /^name: (.+)$/m,
+    (_line, name: string) =>
+      `name: ${name
+        .trim()
+        .slice(0, 64 - suffix.length)
+        .replace(/-+$/, "")}${suffix}`,
+  );
+};
+
+/**
  * Writes `files` into `folder`, making it if needed, **never over an existing file**: a name
  * taken already is written as `<stem>.from-bit-<n>.md` instead (the migration path's export,
  * which must lose nothing and overwrite nothing). Answers the file names actually written.
@@ -229,7 +246,13 @@ export const writeNewAgentFiles = (
           ? file
           : `${stem}.from-bit-${String(attempt)}${extension}`;
       try {
-        writeFileSync(join(folder, name), text, { flag: "wx" });
+        writeFileSync(
+          join(folder, name),
+          attempt === 0 || extension !== ".md"
+            ? text
+            : renamedCopy(text, attempt),
+          { flag: "wx" },
+        );
         written.push(name);
         break;
       } catch (cause) {
