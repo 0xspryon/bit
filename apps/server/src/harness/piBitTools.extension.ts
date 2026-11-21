@@ -106,7 +106,11 @@ interface PiExtensionApi {
 
 const PROTOCOL = "2026-07-28";
 
-/** The name prefix of every tool this offers: `bit_<tool>`. */
+/**
+ * The name prefix of every tool this offers: `bit_<tool>`. Kept equal to `@bit/contracts`'
+ * `PI_BIT_TOOL_PREFIX` (which reduces it again), checked by `piToolName.test.ts`: this file
+ * is loaded by Pi on its own and imports nothing of bit's.
+ */
 const PREFIX = "bit";
 
 const parseBody = (text: string): unknown => {

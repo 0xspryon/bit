@@ -30,7 +30,7 @@
  * and the first entry — reads idle; the Stop button's status read is the exact answer and is
  * a harness call, which this list does not make.
  */
-import { type AgentSessionActivity } from "@bit/contracts";
+import { type AgentSessionActivity, shownToolName } from "@bit/contracts";
 
 import type {
   HarnessNarration,
@@ -92,15 +92,12 @@ export const lastLine = (text: string): string | null => {
  *
  * Claude Code names an MCP tool `mcp__<server>__<tool>`, and every server bit registers is
  * bit's own per-session one (`bit-<id>`), so "Running mcp__bit-imp_4f…__read_scope" said the
- * session's id and buried the tool. Any Claude Code server prefix is dropped — a line on a
- * list names the tool, and the transcript keeps the full name. Any other name — a harness's
- * own tool, a dotted one included — is not renamed on a guess (`bareToolName`'s rule).
+ * session's id and buried the tool. Any Claude Code server prefix is dropped, and bit's Pi
+ * prefix (`bit_<tool>`, goal port D1) — a line on a list names the tool, and the transcript
+ * keeps the full name. Any other name — a harness's own tool, a dotted one included — is
+ * not renamed on a guess (`shownToolName`).
  */
-export const listedToolName = (raw: string): string => {
-  const claude = /^mcp__.+?__(.+)$/su.exec(raw);
-  if (claude?.[1] !== undefined) return claude[1];
-  return raw;
-};
+export const listedToolName = (raw: string): string => shownToolName(raw);
 
 /**
  * A harness's error as one line on the list: the first non-empty line, whitespace

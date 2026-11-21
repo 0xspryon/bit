@@ -95,6 +95,7 @@ import {
   type RunStarted,
   type RunningAttempt,
   type RunStopped,
+  shownToolName,
 } from "@bit/contracts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -1617,7 +1618,8 @@ const make = Effect.fnUntraced(function* (options?: {
             return entry.detail._tag === "toolCall"
               ? activity.toolCall(
                   attemptId,
-                  `${entry.detail.tool ?? "tool"}: ${toolInputLine(entry.detail.input, 160)}`,
+                  // Its bare name, on Claude Code and Pi alike (goal port D1).
+                  `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 160)}`,
                 )
               : Effect.void;
           }),

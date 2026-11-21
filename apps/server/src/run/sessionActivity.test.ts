@@ -5,7 +5,14 @@
 import { describe, expect, test } from "bun:test";
 
 import type { HarnessNarration } from "../harness/agentHarness";
-import { claudeCodeToolName } from "@bit/contracts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  PI_BIT_TOOL_PREFIX,
+  claudeCodeToolName,
+  piToolName,
+} from "@bit/contracts";
 
 import {
   ACTIVITY_FAILURE_MAX,
@@ -124,6 +131,28 @@ describe("a tool's name on the list (A7 U8b review)", () => {
       fold([call(1, claudeCodeToolName("bit-imp_1", "add_scope_entry"))])
         ?.lastTool,
     ).toBe("add_scope_entry");
+  });
+
+  test("bit's tools on Pi arrive as bit_<tool> and are named bare too; Pi's own tools are untouched (goal port D1)", () => {
+    expect(listedToolName(piToolName("record_observation"))).toBe(
+      "record_observation",
+    );
+    expect(listedToolName("bash")).toBe("bash");
+    // The prefix alone is not a tool of bit's.
+    expect(listedToolName("bit_")).toBe("bit_");
+    expect(fold([call(1, piToolName("add_scope_entry"))])?.lastTool).toBe(
+      "add_scope_entry",
+    );
+  });
+
+  test("bit's Pi extension names its tools with the prefix the reduction takes off (goal port D1)", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "../harness/piBitTools.extension.ts"),
+      "utf8",
+    );
+    const prefix = /const PREFIX = "([^"]+)";/u.exec(source)?.[1];
+    expect(source).toContain("name: `${PREFIX}_${tool.name}`,");
+    expect(`${prefix ?? "?"}_`).toBe(PI_BIT_TOOL_PREFIX);
   });
 });
 

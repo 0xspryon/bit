@@ -10,8 +10,12 @@
  * | Driver | Observed form | Evidence |
  * | --- | --- | --- |
  * | Claude Code | `mcp__bit-rnd_…__add_intent` | read out of a live round's DOM |
+ * | Pi | `bit_add_intent` | bit's own extension registers each tool so (`piBitTools.extension.ts`) |
  *
- * (Pi's tools are bit's own extension tools, named by bit, so nothing is renamed there.)
+ * Pi's prefix is bit's too: the extension names every tool it relays {@link piToolName}, so
+ * that a Pi built-in can never shadow one. Until goal port D1 only the Claude Code form was
+ * reduced, and every rule keyed on a bare name — the chat's write merge, the activity line,
+ * Running now — missed Pi sessions.
  *
  * The form is `<server>` plus a separator plus the bare name, and `<server>` is **ours**:
  * `run/supervisor.ts` and `plan/planSupervisor.ts` both register as
@@ -51,6 +55,13 @@ export const BIT_MCP_SERVER_PREFIX = "bit-";
 export const bitMcpServerName = (callerId: string): string =>
   `${BIT_MCP_SERVER_PREFIX}${callerId}`;
 
+/** The prefix bit's Pi extension puts on every tool it relays from bit's MCP endpoint. */
+export const PI_BIT_TOOL_PREFIX = "bit_";
+
+/** How bit's Pi extension names one of bit's tools: `bit_<tool>`. */
+export const piToolName = (tool: string): string =>
+  `${PI_BIT_TOOL_PREFIX}${tool}`;
+
 /** How Claude Code names a tool from a registered MCP server. */
 export const claudeCodeToolName = (serverName: string, tool: string): string =>
   `mcp__${serverName}__${tool}`;
@@ -74,5 +85,23 @@ export const bareToolName = (
   if (raw === undefined) return undefined;
   const claude = claudeCodeToolName(serverName, "");
   if (raw.startsWith(claude)) return raw.slice(claude.length);
-  return raw;
+  return withoutPiPrefix(raw);
+};
+
+/** A Pi name of one of bit's tools without its prefix; any other name unchanged. */
+const withoutPiPrefix = (raw: string): string =>
+  raw.startsWith(PI_BIT_TOOL_PREFIX) && raw.length > PI_BIT_TOOL_PREFIX.length
+    ? raw.slice(PI_BIT_TOOL_PREFIX.length)
+    : raw;
+
+/**
+ * A tool's name as a list or a summary line says it (goal port D1, the one reduction for
+ * lines that do not know the session's server): any Claude Code MCP server's namespacing
+ * (`mcp__<server>__<tool>` — bit's per-session server or one of the operator's own), and
+ * bit's Pi prefix, taken off. A harness's own tool, a dotted one included, is not renamed.
+ */
+export const shownToolName = (raw: string): string => {
+  const claude = /^mcp__.+?__(.+)$/su.exec(raw);
+  if (claude?.[1] !== undefined) return claude[1];
+  return withoutPiPrefix(raw);
 };

@@ -29,6 +29,7 @@ import { join } from "node:path";
 import {
   bitMcpServerName,
   claudeCodeToolName,
+  piToolName,
   LiveFrame,
   LiveItem as LiveItemSchema,
   type LiveItem,
@@ -887,7 +888,7 @@ const projectedItem = (entry: RunNarration): LiveItem | undefined => {
 };
 
 describe("projecting live activity", () => {
-  test("a tool of ours is reduced to its bare name, in Claude Code's form", () => {
+  test("a tool of ours is reduced to its bare name, in Claude Code's form and in Pi's", () => {
     /*
      * The bug this is the regression test for: the planner chat's merge rule is keyed on
      * `add_intent`, and against a real round it matched nothing — a planner's tools arrive
@@ -901,7 +902,11 @@ describe("projecting live activity", () => {
      */
     const roundId = "rnd_live";
     const server = bitMcpServerName(roundId);
-    for (const wire of [claudeCodeToolName(server, "add_intent")]) {
+    // And Pi's form (goal port D1): bit's extension relays each tool as `bit_<tool>`.
+    for (const wire of [
+      claudeCodeToolName(server, "add_intent"),
+      piToolName("add_intent"),
+    ]) {
       const item = projectedItem(
         narration(
           {
