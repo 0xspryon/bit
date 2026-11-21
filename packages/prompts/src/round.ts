@@ -518,8 +518,8 @@ export const ROUND_OPENING_SPEC: TemplateSpec = {
 
 /** Heartbeat, with work in flight: supervision first. */
 export const ROUND_OPENING_SUPERVISION = [
-  text(`WHY THIS ROUND STARTED: the goal's heartbeat. Ten minutes passed since its last round
-ended, and {{ V.running_count }} worker attempt(s) of this goal are in flight.
+  text(`WHY THIS ROUND STARTED: the goal's heartbeat came due, and {{ V.running_count }} worker
+attempt(s) of this goal are in flight.
 
 Review Running now first: steer a drifting worker, or stop a stray one. Then plan.
 
@@ -528,8 +528,7 @@ Review Running now first: steer a drifting worker, or stop a stray one. Then pla
 
 /** Heartbeat, with nothing in flight: the goal has stalled. */
 export const ROUND_OPENING_STALLED = [
-  text(`WHY THIS ROUND STARTED: the goal's heartbeat. Ten minutes passed since its last round
-ended.
+  text(`WHY THIS ROUND STARTED: the goal's heartbeat came due.
 
 Nothing is running and nothing is waiting to run. Propose the next work, or conclude
 that the objective is met or not met.

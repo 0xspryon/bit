@@ -87,6 +87,12 @@ export interface StoredPlannerStop {
   readonly message: string;
   readonly messageId: string;
   readonly stoppedAt: number;
+  /**
+   * Whether the stop message reached the worker, as the stop's event recorded it (goal port
+   * W1, B1 review nit): a retried `stop_attempt` answers what happened, not `true`. `false`
+   * when no event says so.
+   */
+  readonly messageDelivered: boolean;
 }
 
 /** What "what changed" reads: everything under a goal since its previous round ended. */
@@ -213,8 +219,13 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
         stop_message: string | null;
         stop_message_id: string;
         stopped_at: number | null;
+        message_delivered: number | null;
       }>`SELECT id, intent_id, stop_round_id, stop_reason, stop_message,
-          stop_message_id, stopped_at
+          stop_message_id, stopped_at,
+          (SELECT json_extract(e.payload, '$.messageDelivered') FROM events e
+            WHERE e.kind = 'plan.attempt.stopped'
+              AND json_extract(e.payload, '$.messageId') = attempts.stop_message_id
+            ORDER BY e.sequence DESC LIMIT 1) AS message_delivered
         FROM attempts WHERE stop_message_id = ${messageId}`,
     );
     const row = rows[0];
@@ -228,6 +239,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           message: row.stop_message ?? "",
           messageId: row.stop_message_id,
           stoppedAt: Number(row.stopped_at ?? 0),
+          messageDelivered: Number(row.message_delivered ?? 0) === 1,
         } satisfies StoredPlannerStop);
   });
 

@@ -257,6 +257,7 @@ describe("a planner's stop", () => {
       attemptId: "att-1",
       roundId: "r1",
       reason: "Out of scope",
+      messageDelivered: true,
     });
     expect(read.row?.stopped_by).toBe("planner");
     expect(read.row?.stop_message).toBe("The admin API is out of scope.");

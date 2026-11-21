@@ -316,7 +316,8 @@ class Seeded extends Context.Service<
         reason: "Out of scope",
         message:
           "STOP-SECRET: you are testing the admin API, which is out of scope.",
-        messageDelivered: true,
+        // The worker never took the message (goal port W1, B1 review nit): a retry says so.
+        messageDelivered: false,
       });
 
       // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
@@ -2246,6 +2247,8 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
     expect(retried.data).toMatchObject({
       attempt_id: "attempt-stopped",
       intent_id: "intent-stopped",
+      // As the stop recorded it, not `true` whatever happened (goal port W1, B1 review nit).
+      message_delivered: false,
       replayed: true,
     });
     expect(stopsMade).toHaveLength(before);

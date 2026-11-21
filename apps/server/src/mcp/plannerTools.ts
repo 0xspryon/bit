@@ -1919,7 +1919,8 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     attempt_id: input.attempt_id,
                     intent_id: read.replay.intentId,
                     stopped_at: new Date(read.replay.stoppedAt).toISOString(),
-                    message_delivered: true,
+                    // What the stop recorded (goal port W1, B1 review nit).
+                    message_delivered: read.replay.messageDelivered,
                     status:
                       read.row.status === "running" ? null : read.row.status,
                     replayed: true,

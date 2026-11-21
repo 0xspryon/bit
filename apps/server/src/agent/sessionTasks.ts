@@ -270,7 +270,13 @@ export class SessionTasks extends Context.Service<
           states.set(session.key, state);
           return {
             release: Effect.sync(() => {
-              if (states.get(session.key) === state) states.delete(session.key);
+              if (states.get(session.key) !== state) return;
+              states.delete(session.key);
+              // Only a goal session is opened again under its key (a reopened goal chat); an
+              // attempt, a round and a challenger stage are one session each, so their last
+              // revision is dropped with them rather than kept for the process's life (goal
+              // port W1, B1 review nit).
+              if (session.role !== "goal") reached.delete(session.key);
             }),
           };
         }),

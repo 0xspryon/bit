@@ -96,6 +96,11 @@ export const historyLine = (
   chainStoppedAfter = false,
   /** "Worker 2" for an attempt (slice 6a's lines), or null when it is not known. */
   workerOf: (attemptId: string) => string | null = () => null,
+  /**
+   * The intent's goal has ended (goal port W1, B1 review nit): nothing checks it again, so a
+   * refused dispatch's line does not promise a next check.
+   */
+  goalEnded = false,
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -193,7 +198,7 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: `Plan automatically could not start it: ${(text(field(payload, "detail")) ?? "its worker could not start").replace(/[.\s]+$/u, "")}. It tries again on its next check.`,
+        text: `Plan automatically could not start it: ${(text(field(payload, "detail")) ?? "its worker could not start").replace(/[.\s]+$/u, "")}.${goalEnded ? "" : " It tries again on its next check."}`,
       };
     case "intent.chain.start_refused":
       return {
@@ -385,7 +390,16 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
     const goalIds = [...new Set(intents.map((intent) => intent.goalId))];
     const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
     const roundNumbers = new Map<string, number>();
+    const ended = new Set<string>();
     for (const goalId of goalIds) {
+      const loaded = yield* Effect.option(store.loadGoal(goalId));
+      if (
+        Option.isSome(loaded) &&
+        loaded.value !== undefined &&
+        loaded.value.status !== "running" &&
+        loaded.value.status !== "paused"
+      )
+        ended.add(goalId);
       const settings = yield* Effect.option(store.goalSettings(goalId));
       if (Option.isSome(settings))
         defaults.set(goalId, settings.value.settings.defaultWorker);
@@ -403,6 +417,7 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
         yield* intentViewOf(store, intent, {
           defaultWorker: defaults.get(intent.goalId),
           roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
+          ended: ended.has(intent.goalId),
         }),
       );
     }
@@ -416,6 +431,8 @@ const intentViewOf = (
   goal: {
     readonly defaultWorker: Parameters<typeof effectiveChain>[1] | undefined;
     readonly roundNumber: (roundId: string) => number | null;
+    /** The goal has ended: nothing checks its intents again. */
+    readonly ended?: boolean | undefined;
   },
 ) =>
   Effect.gen(function* () {
@@ -602,6 +619,7 @@ const intentViewOf = (
               ? `the worker of attempt ${String(at + 1)}`
               : `Worker ${String(row.chain_index + 1)}`;
           },
+          goal.ended === true,
         );
         return line === undefined ? [] : [line];
       }),

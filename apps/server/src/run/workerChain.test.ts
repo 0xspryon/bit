@@ -1104,6 +1104,46 @@ describe("history wording (slice 5b fix 1)", () => {
   });
 });
 
+describe("a refused automatic start's history line after the goal ended (goal port W1, B1 review nit)", () => {
+  test("it promises a next check while the goal runs, and none once it ended", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
+      await onStore(world, (store) =>
+        store.recordLoopRefusal({
+          targetId: TARGET,
+          goalId: "goal-1",
+          intentId,
+          reason: "harness_not_ready",
+          detail: "Pi (lab) is configured but its binary would not start",
+        }),
+      );
+      const refusedLine = (lines: readonly string[]) =>
+        lines.find((line) => line.startsWith("Plan automatically could not"));
+      expect(refusedLine(await historyOf(world, intentId))).toBe(
+        "Plan automatically could not start it: Pi (lab) is configured but its binary would not start. It tries again on its next check.",
+      );
+      await onStore(world, (store) =>
+        Effect.asVoid(
+          store.endGoal(host, {
+            operationId: "op-end",
+            goalId: "goal-1",
+            status: "ended",
+            endedBy: "operator",
+            reason: "",
+          }),
+        ),
+      );
+      expect(refusedLine(await historyOf(world, intentId))).toBe(
+        "Plan automatically could not start it: Pi (lab) is configured but its binary would not start.",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
 describe("Resume's Runs as is recorded (slice 5b fix 1, M1)", () => {
   test("the attempt row, attempt.started, the intent view, its history and list_attempts name the definition that ran", async () => {
     const world = newWorld();

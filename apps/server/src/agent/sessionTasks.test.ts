@@ -15,7 +15,8 @@ const scripted = (key = "attempt:a1") => {
   const state = { value: "v1", reads: 0 };
   const session: TaskSession = {
     key,
-    role: "worker",
+    // A goal chat's key is the one kind opened again under the same key.
+    role: key.startsWith("goal:") ? "goal" : "worker",
     read: Effect.sync(() => {
       state.reads += 1;
       return { task: { value: state.value }, fingerprint: state.value };
@@ -305,5 +306,24 @@ describe("registrations (B1, F review 2 L1 and nit)", () => {
       }),
     );
     expect([revisions.r1, revisions.r2, revisions.r3]).toEqual([1, 2, 3]);
+  });
+
+  test("an ended attempt's revision is not kept for the process's life; a goal chat's is (goal port W1, B1 review nit)", async () => {
+    const attempt = scripted("attempt:a1");
+    const again = scripted("attempt:a1");
+    const revisions = await withTasks((tasks) =>
+      Effect.gen(function* () {
+        const registration = yield* tasks.register(attempt.session);
+        yield* tasks.read("attempt:a1");
+        attempt.state.value = "v2";
+        const before = (yield* tasks.read("attempt:a1")).revision;
+        yield* registration.release;
+        // Never happens to an attempt; if it did, nothing of the first is remembered.
+        yield* tasks.register(again.session);
+        const after = (yield* tasks.read("attempt:a1")).revision;
+        return { before, after };
+      }),
+    );
+    expect(revisions).toEqual({ before: 2, after: 1 });
   });
 });
