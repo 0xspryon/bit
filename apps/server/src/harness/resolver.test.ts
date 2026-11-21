@@ -269,6 +269,24 @@ describe("resolution", () => {
     });
   });
 
+  test("an attempt or pill naming the removed OpenCode instance is refused by name (goal port C1)", async () => {
+    // Rows written while bit drove OpenCode still say `opencode`. Nothing configures it
+    // now, so a run on it is refused with the instance named, exactly as for any instance
+    // taken out of the configuration (D3) — never moved onto whatever is the default.
+    await withResolver([working(ALPHA)], async (resolver) => {
+      const result = await Effect.runPromise(
+        Effect.result(resolver.resolve("opencode")),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag !== "Failure") return;
+      expect(result.failure.instanceId).toBe("opencode");
+      expect(result.failure.configured).toBe(false);
+      expect(result.failure.message).toContain(
+        "does not configure a harness instance by that name",
+      );
+    });
+  });
+
   /** Configured and broken is also a refusal, and carries what the harness said. */
   test("an instance that would not build is refused with its own reason", async () => {
     await withResolver(
