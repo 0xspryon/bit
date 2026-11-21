@@ -141,9 +141,40 @@
       if (button === null || button === undefined) return;
       row?.scrollIntoView?.({ block: "start" });
       button.focus();
-      if (app.intentShown === want) app.intentShown = null;
+      if (want.observationId === undefined) {
+        if (app.intentShown === want) app.intentShown = null;
+        return;
+      }
+      showObservation(want, want.observationId);
     });
   });
+
+  /**
+   * An asset's observation link (goal port G2, G1 review N3): once the intent's details have
+   * read its observations, the observation is scrolled to and takes focus. Its details read
+   * after the row is drawn, so this looks again each frame until it is there or the request
+   * is older than {@link ATTEMPT_FOCUS_MS}.
+   */
+  const showObservation = (
+    want: NonNullable<typeof app.intentShown>,
+    observationId: string,
+  ): void => {
+    if (app.intentShown !== want) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.intentShown = null;
+      return;
+    }
+    const item = document.getElementById(`observation-${observationId}`);
+    if (item === null) {
+      requestAnimationFrame(() => {
+        showObservation(want, observationId);
+      });
+      return;
+    }
+    item.scrollIntoView?.({ block: "center" });
+    item.focus();
+    app.intentShown = null;
+  };
 
   /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
   const act = async (intent: IntentView, action: IntentAction) => {

@@ -710,6 +710,62 @@ describe("0019: observation → asset edges (goal port G1)", () => {
   });
 });
 
+describe("0020: the order of an observation's links (goal port G2, G1 review L1)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0020"),
+    ),
+  );
+
+  test("a link written before it keeps no position (no backfill); a new one may carry one", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+            outcome, interpretation, limitations, untested_dimensions, recorded_at,
+            setup, cases)
+          VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+            'negative', 'i', '[]', '[]', 35, 'setup', '[]')`;
+        yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+            method, path, first_seen_at)
+          VALUES ('as-1', 't', 'endpoint', 'POST http://shop.test:80/cart/coupon',
+            'shop.test', 80, 'http:', 'POST', '/cart/coupon', 20)`;
+        yield* sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+            created_at) VALUES ('o-1', 'as-1', 'tested', 35)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const old = yield* sql<{
+          position: number | null;
+        }>`SELECT position FROM observation_assets`;
+        yield* sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+            created_at, position) VALUES ('o-1', 'as-1', 'used', 50, 0)`;
+        const all = yield* sql<{
+          relation: string;
+          position: number | null;
+        }>`SELECT relation, position FROM observation_assets ORDER BY relation`;
+        return { old, all };
+      }),
+    );
+    expect(read.old).toEqual([{ position: null }]);
+    expect(read.all).toEqual([
+      { relation: "tested", position: null },
+      { relation: "used", position: 0 },
+    ]);
+  });
+});
+
 describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
   /** The chain as it stood before `0011`: a database from goal port P4. */
   const before = SqliteMigrator.fromRecord(
@@ -1171,6 +1227,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [17, "auto_loop"],
       [18, "attempt_folders"],
       [19, "observation_assets"],
+      [20, "observation_asset_position"],
     ]);
     expect(read.goals).toEqual([
       {

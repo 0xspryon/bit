@@ -1347,6 +1347,8 @@ export class App {
   /** An intent Overview's Recent intent changes opened on the Intents tab, to show. */
   intentShown = $state<{
     readonly intentId: string;
+    /** One observation in its details to scroll to (goal port G2, G1 review N3). */
+    readonly observationId?: string | undefined;
     readonly at: number;
   } | null>(null);
   /**
@@ -5064,12 +5066,12 @@ export class App {
     this.intentShown = { intentId: "", at: Date.now() };
   }
 
-  showIntent(intentId: string) {
+  showIntent(intentId: string, observationId?: string) {
     if (this.openGoalId === "") return;
     this.openGoalTab = "intents";
     this.intentStatusFilter = "all";
     this.intentExpanded = intentId;
-    this.intentShown = { intentId, at: Date.now() };
+    this.intentShown = { intentId, observationId, at: Date.now() };
   }
 
   /**

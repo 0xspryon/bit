@@ -1989,6 +1989,23 @@ const observationAssets = statements(
 );
 
 /**
+ * `0020`: **the order an observation's links were sent in** (goal port G2, G1 review L1).
+ *
+ * `0019` keyed a link set by `(observation, asset, relation)` and every row of one
+ * observation shares its `created_at`, so the order the worker gave — login, then token,
+ * then coupon — was kept only in the call's result. The planner briefing's coverage index
+ * names a multi-asset observation's flow (`[flow: POST /login → POST /cart → GET /orders/{id}]`),
+ * and a flow is that order. `position` is the link's place among the call's links after
+ * duplicates collapse, from 0. **Nullable, with no backfill**: a link written before this
+ * has no recorded order and reads in `0019`'s order (relation, then identity), after any
+ * positioned one — which for one observation never mixes, since all its links are written
+ * in one call.
+ */
+const observationAssetPosition = statements(
+  `ALTER TABLE observation_assets ADD COLUMN position INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2026,6 +2043,7 @@ export const MIGRATIONS: Record<
   "0017_auto_loop": autoLoop,
   "0018_attempt_folders": attemptFolders,
   "0019_observation_assets": observationAssets,
+  "0020_observation_asset_position": observationAssetPosition,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -73,25 +73,30 @@
    */
   const OBSERVATIONS_SHOWN = 3;
   const allObservations = new SvelteSet<string>();
-  /** The intent an observation was recorded under, on its goal's Intents tab. */
+  /**
+   * The observation itself, in its intent's details on its goal's Intents tab (goal port
+   * G2, G1 review N3): the intent opens and the observation is scrolled to.
+   */
   const observationPlace = (ref: AssetObservationView): Place => ({
     kind: "goal",
     targetId: app.viewTargetId,
     goalId: ref.goalId,
     tab: "intents",
     intent: ref.intentId,
+    observation: ref.observationId,
   });
   const followObservation = (ref: AssetObservationView, event: MouseEvent) => {
     if (!routedInApp(event)) return;
     event.preventDefault();
     void applyPlace(app, observationPlace(ref));
   };
-  /** "2 tested · 1 used": what the list below says, counted. */
+  /**
+   * "tested by 2 · used by 1": how many observations link it, from the server's counts —
+   * the list below carries the newest five of each relation (goal port G2, G1 review L5).
+   */
   const observedCounts = (asset: AssetView): string => {
-    const tested = asset.observations.filter(
-      (ref) => ref.relation === "tested",
-    ).length;
-    const used = asset.observations.length - tested;
+    const tested = asset.testedCount;
+    const used = asset.usedCount;
     return [
       tested === 0 ? "" : `tested by ${String(tested)}`,
       used === 0 ? "" : `used by ${String(used)}`,
@@ -593,6 +598,11 @@
                             </li>
                           {/each}
                         </ul>
+                        {#if all && asset.testedCount + asset.usedCount > asset.observations.length}
+                          <p class="observed-more">
+                            {`${String(asset.testedCount + asset.usedCount - asset.observations.length)} older not listed: the newest five of each relation are.`}
+                          </p>
+                        {/if}
                         {#if asset.observations.length > OBSERVATIONS_SHOWN}
                           <Button
                             size="sm"
@@ -1257,8 +1267,12 @@
     min-width: 0;
     font-size: 12px;
   }
-  .observed-head {
+  .observed-head,
+  .observed-more {
     color: var(--text-muted);
+  }
+  .observed-more {
+    margin: 0;
   }
   .observed-list {
     display: flex;

@@ -844,13 +844,31 @@ describe("an asset's observations (goal port G1)", () => {
     expect(html).toContain("Observations: tested by 3 · used by 1");
     expect(html).toContain("obs_000005_att_1");
     expect(html).toContain("Claim number 5 about the coupon endpoint.");
+    // The link lands on the observation in its intent's details (goal port G2, G1 review N3).
     expect(html).toContain(
-      `href="/t/${TARGET}/goals/goal_shop/intents?intent=int_coupon"`,
+      `href="/t/${TARGET}/goals/goal_shop/intents?intent=int_coupon&amp;observation=obs_000005_att_1"`,
     );
     // The newest three, then a press for the rest.
     expect(html).not.toContain("obs_000002_att_1");
     expect(html).toContain("Show all 4");
     // One "Observations" line: the asset no observation linked has none.
     expect(html.split("Observations:").length - 1).toBe(1);
+  });
+
+  test("the counts are the server's, over every linked observation, not the bounded list's (goal port G2, G1 review L5)", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({
+              assetId: "a_login",
+              observations: [ref(9, "used"), ref(8, "used")],
+              testedCount: 1,
+              usedCount: 40,
+            }),
+          ],
+        });
+    });
+    expect(html).toContain("Observations: tested by 1 · used by 40");
   });
 });

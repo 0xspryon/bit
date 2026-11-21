@@ -754,6 +754,28 @@ describe("an intent on the Intents tab (slice 5b fix 1, L7)", () => {
     });
   });
 
+  test("an observation in the intent's details travels with it, and only with it (goal port G2, G1 review N3)", () => {
+    const path =
+      "/t/acme/goals/goal_1/intents?intent=int_9&observation=obs_000003_att_1";
+    expect(parsePath(path)).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "intents",
+      intent: "int_9",
+      observation: "obs_000003_att_1",
+    });
+    expect(pathOf(parsePath(path))).toBe(path);
+    expect(
+      parsePath("/t/acme/goals/goal_1/intents?observation=obs_000003_att_1"),
+    ).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "intents",
+    });
+  });
+
   test("opening another intent replaces the entry rather than adding one", () => {
     expect(
       historyWrite(

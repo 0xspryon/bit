@@ -224,7 +224,7 @@ describe("record_observation's asset links (goal port G1)", () => {
     expect(
       read.byAsset
         .get(coupon?.assetId ?? "")
-        ?.map((ref) => [
+        ?.refs.map((ref) => [
           ref.observationId,
           ref.relation,
           ref.outcome,
@@ -232,7 +232,7 @@ describe("record_observation's asset links (goal port G1)", () => {
         ]),
     ).toEqual([[read.recorded.observationId, "tested", "positive", "goal-1"]]);
     expect(
-      read.byAsset.get(read.known.assetId)?.map((ref) => ref.relation),
+      read.byAsset.get(read.known.assetId)?.refs.map((ref) => ref.relation),
     ).toEqual(["used"]);
     expect([...read.tested]).toEqual([coupon?.assetId ?? ""]);
   });
@@ -294,6 +294,109 @@ describe("record_observation's asset links (goal port G1)", () => {
     ]);
     expect(read.counts.links).toBe(3);
     expect(read.counts.discoveries).toBe(2);
+  });
+
+  test("the links read back in the order the worker sent them — a flow's order — whatever their relation and identity (goal port G2, G1 review L1); an asset tested and used in one call says both in its discovery (N1)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "op-flow",
+            assets: [
+              { url: LOGIN, method: "POST", relation: "used" },
+              {
+                url: "http://shop.test:8080/cart",
+                method: "POST",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/checkout",
+                method: "POST",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/api/orders/7",
+                method: "GET",
+                relation: "tested",
+              },
+              { url: LOGIN, method: "POST", relation: "tested" },
+            ],
+          }),
+        );
+        const notes = yield* sql<{
+          discovered_as: string;
+          note: string;
+        }>`SELECT discovered_as, note FROM asset_discoveries ORDER BY discovered_as`;
+        const positions = yield* sql<{
+          position: number | null;
+        }>`SELECT position FROM observation_assets ORDER BY position`;
+        return {
+          observations: yield* store.observationsForIntent("intent-1"),
+          forGoal: yield* store.observationsForGoal("goal-1"),
+          notes,
+          positions: positions.map((row) => row.position),
+        };
+      }),
+    );
+    const order = [
+      "used POST http://shop.test:8080/login",
+      "tested POST http://shop.test:8080/cart",
+      "tested POST http://shop.test:8080/checkout",
+      "tested GET http://shop.test:8080/api/orders/7",
+      "tested POST http://shop.test:8080/login",
+    ];
+    expect(
+      (read.observations[0]?.assets ?? []).map(
+        (link) => `${link.relation} ${link.identity}`,
+      ),
+    ).toEqual(order);
+    expect(
+      (read.forGoal[0]?.assets ?? []).map(
+        (link) => `${link.relation} ${link.identity}`,
+      ),
+    ).toEqual(order);
+    expect(read.positions).toEqual([0, 1, 2, 3, 4]);
+    expect(
+      read.notes.find((row) => row.discovered_as === LOGIN)?.note,
+    ).toMatch(/which tested and used it$/);
+    expect(
+      read.notes.find((row) => row.discovered_as.endsWith("/cart"))?.note,
+    ).toMatch(/which tested it$/);
+  });
+
+  test("an asset's observation read is bounded per relation, newest first, with the totals counted (goal port G2, G1 review L5)", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        for (let n = 1; n <= 8; n += 1)
+          yield* store.recordObservation(
+            CALLER,
+            multiCaseInput({
+              operationId: `op-${String(n)}`,
+              assets: [
+                { url: LOGIN, method: "POST", relation: "used" },
+                ...(n <= 2
+                  ? [
+                      {
+                        url: COUPON,
+                        method: "POST",
+                        relation: "tested" as const,
+                      },
+                    ]
+                  : []),
+              ],
+            }),
+          );
+        return yield* store.assetObservations(TARGET);
+      }),
+    );
+    const login = [...read.values()].find((entry) => entry.used > 0);
+    const coupon = [...read.values()].find((entry) => entry.tested > 0);
+    expect(login?.used).toBe(8);
+    expect(login?.tested).toBe(0);
+    expect(login?.refs.map((ref) => ref.sequence)).toEqual([8, 7, 6, 5, 4]);
+    expect(coupon?.tested).toBe(2);
+    expect(coupon?.refs.map((ref) => ref.sequence)).toEqual([2, 1]);
   });
 
   test("one URL it cannot read refuses the whole observation with record_asset's sentence, naming the entry: nothing is recorded, not even the entries before it", async () => {

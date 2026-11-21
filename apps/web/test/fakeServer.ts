@@ -142,6 +142,13 @@ export const emptyScope = (over: Partial<ScopeView> = {}): ScopeView => ({
  * screen that ignores the state look correct.
  */
 export const assetView = (over: Partial<AssetView> = {}): AssetView => ({
+  // The counts follow the list unless a test says otherwise (goal port G2: the server bounds
+  // the list and counts the rest).
+  testedCount: (over.observations ?? []).filter(
+    (ref) => ref.relation === "tested",
+  ).length,
+  usedCount: (over.observations ?? []).filter((ref) => ref.relation === "used")
+    .length,
   assetId: "asset_1",
   kind: "host",
   identity: "app.acme.test:443",

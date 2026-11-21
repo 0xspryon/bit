@@ -391,6 +391,15 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
       text(document.getElementById("observation-obs_000002_att-1")),
     ).toContain("No assets linked.");
     expect(document.getElementById("observation-obs_000003_att-9")).toBeNull();
+    // An asset's link to one observation (goal port G2, G1 review N3): it takes focus.
+    app.showIntent("i-1", "obs_000002_att-1");
+    await settle();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(document.activeElement?.id ?? "").toBe(
+      "observation-obs_000002_att-1",
+    );
+    expect(app.intentShown).toBeNull();
   });
 
   test("a stopped attempt of an open intent offers Resume in another worker…, defaulting to the next worker", async () => {

@@ -561,6 +561,7 @@
           <li
             class="observation"
             id={`observation-${observation.observationId}`}
+            tabindex="-1"
           >
             <div class="observation-head">
               <span class="mono">{observation.observationId}</span>

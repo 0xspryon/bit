@@ -537,9 +537,15 @@ export const AssetView = Schema.Struct({
   scope: ScopeState,
   /**
    * The observations linked to it, newest first (goal port G1): tested ones and ones that
-   * only used it. Empty for an asset no observation linked — every observation recorded
-   * before links existed named its endpoints only in its text.
+   * only used it. Bounded by the server (goal port G2, G1 review L5) to the newest five of
+   * each relation; {@link testedCount} and {@link usedCount} say how many there are in all.
+   * Empty for an asset no observation linked — every observation recorded before links
+   * existed named its endpoints only in its text.
    */
   observations: Schema.Array(AssetObservationView),
+  /** How many observations linked it as tested, listed or not (goal port G2). */
+  testedCount: Schema.Int,
+  /** How many observations linked it as used, listed or not (goal port G2). */
+  usedCount: Schema.Int,
 });
 export type AssetView = typeof AssetView.Type;

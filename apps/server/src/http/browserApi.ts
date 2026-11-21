@@ -146,7 +146,7 @@ import {
   ObservationStore,
   operatorScope,
   type MutationError,
-  type AssetObservationRef,
+  type AssetObservations,
   type StoredAssetWithProvenance,
   type StoredGoal,
   type StoredRound,
@@ -861,10 +861,12 @@ const settingsRefusal = (targetId: string) =>
 const assetView = (
   asset: StoredAssetWithProvenance,
   scope: ScopeState,
-  linked: readonly AssetObservationRef[] = [],
+  linked: AssetObservations | undefined = undefined,
 ): AssetView => ({
   scope,
-  observations: linked.map((ref) => ({
+  testedCount: linked?.tested ?? 0,
+  usedCount: linked?.used ?? 0,
+  observations: (linked?.refs ?? []).map((ref) => ({
     observationId: ref.observationId,
     relation: ref.relation,
     outcome: ref.outcome,

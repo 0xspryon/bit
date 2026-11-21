@@ -828,6 +828,10 @@ describe("list_assets", () => {
     for (let n = 1; n <= 6; n += 1)
       await observe(n, [{ url: coverage, method: "GET", relation: "tested" }]);
     await observe(7, [{ url: coverage, method: "GET", relation: "used" }]);
+    // A login every test needs: seven `used` links, bounded and counted the same (G2, L5).
+    const login = "https://coverage.acme.test/login";
+    for (let n = 8; n <= 14; n += 1)
+      await observe(n, [{ url: login, method: "POST", relation: "used" }]);
     const row = rowsOf(await list()).find(
       (asset) =>
         asset["identity"] === "GET https://coverage.acme.test:443/api/items",
@@ -844,6 +848,13 @@ describe("list_assets", () => {
     expect(row?.["tested_by_more"]).toBe(1);
     expect(row?.["used_by"]).toHaveLength(1);
     expect(row?.["used_by_more"]).toBe(0);
+    const used = rowsOf(await list()).find(
+      (asset) =>
+        asset["identity"] === "POST https://coverage.acme.test:443/login",
+    );
+    expect(used?.["used_by"]).toHaveLength(5);
+    expect(used?.["used_by_more"]).toBe(2);
+    expect(used?.["tested_by_more"]).toBe(0);
     // An asset nothing linked has empty lists.
     const plain = rowsOf(await list()).find(
       (asset) => asset["identity"] === "shared.acme.test:443",

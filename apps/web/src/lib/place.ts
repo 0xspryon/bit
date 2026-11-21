@@ -155,6 +155,12 @@ export type Place =
        */
       readonly intent?: string | undefined;
       /**
+       * With {@link intent}, one observation in its details to scroll to (goal port G2, G1
+       * review N3): an asset's observation link lands on the observation, not on the top of
+       * its intent. `…/intents?intent=<i>&observation=<o>`.
+       */
+      readonly observation?: string | undefined;
+      /**
        * On the Chat tab, the goal-agent session that is open (goal-loop slice 6a), in the
        * query string: `…/goals/<g>/chat?session=<id>`. Switching sessions replaces the entry.
        */
@@ -219,6 +225,7 @@ const FILTER_PARAM = "filter";
 
 /** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
 const INTENT_PARAM = "intent";
+const OBSERVATION_PARAM = "observation";
 /** The Chat tab's open goal-agent session (goal-loop slice 6a). */
 const SESSION_PARAM = "session";
 
@@ -380,7 +387,11 @@ export const pathOf = (place: Place): string => {
             place.tab === "intents" &&
             place.intent !== undefined &&
             place.intent !== ""
-              ? `?${INTENT_PARAM}=${encodeURIComponent(place.intent)}`
+              ? `?${INTENT_PARAM}=${encodeURIComponent(place.intent)}${
+                  place.observation !== undefined && place.observation !== ""
+                    ? `&${OBSERVATION_PARAM}=${encodeURIComponent(place.observation)}`
+                    : ""
+                }`
               : place.tab === "chat" &&
                   place.session !== undefined &&
                   place.session !== ""
@@ -446,6 +457,10 @@ export const parsePath = (path: string): Place => {
       tab === "intents"
         ? (new URLSearchParams(query).get(INTENT_PARAM) ?? "")
         : "";
+    const observation =
+      intent === ""
+        ? ""
+        : (new URLSearchParams(query).get(OBSERVATION_PARAM) ?? "");
     const session =
       tab === "chat"
         ? (new URLSearchParams(query).get(SESSION_PARAM) ?? "")
@@ -456,6 +471,7 @@ export const parsePath = (path: string): Place => {
       goalId: third,
       tab,
       ...(intent === "" ? {} : { intent }),
+      ...(observation === "" ? {} : { observation }),
       ...(session === "" ? {} : { session }),
     };
   }
@@ -590,8 +606,12 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       // Back between two tabs of one goal must not do.
       if (app.navItem === "goals" && app.openGoalId === place.goalId) {
         app.openGoalTab = place.tab;
-        if (place.intent !== undefined && app.intentExpanded !== place.intent)
-          app.showIntent(place.intent);
+        if (
+          place.intent !== undefined &&
+          (app.intentExpanded !== place.intent ||
+            place.observation !== undefined)
+        )
+          app.showIntent(place.intent, place.observation);
         if (place.session !== undefined && app.goalSessionId !== place.session)
           app.openGoalSession(place.session);
         return SETTLED;
@@ -599,7 +619,8 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       app.toSection("goals");
       app.openGoal(place.goalId, place.tab, place.session);
       // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
-      if (place.intent !== undefined) app.showIntent(place.intent);
+      if (place.intent !== undefined)
+        app.showIntent(place.intent, place.observation);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

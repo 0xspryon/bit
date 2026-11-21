@@ -2332,6 +2332,23 @@ const storedRow =
  * One observation linked to an asset, as a reader of the asset sees it (goal port G1): the
  * relation, the observation's outcome and claim, and where it lives (intent and goal).
  */
+/**
+ * How many observations per asset and relation an asset read carries (goal port G2, G1
+ * review L5): the newest this many tested and this many used, the rest counted.
+ */
+export const ASSET_OBSERVATIONS_BOUND = 5;
+
+/**
+ * One asset's linked observations as `assetObservations` reads them: the newest
+ * {@link ASSET_OBSERVATIONS_BOUND} per relation, newest first, and how many each relation
+ * holds in all.
+ */
+export interface AssetObservations {
+  readonly refs: readonly AssetObservationRef[];
+  readonly tested: number;
+  readonly used: number;
+}
+
 export interface AssetObservationRef {
   readonly observationId: string;
   readonly relation: "tested" | "used";
@@ -3688,6 +3705,35 @@ const makeStore = Effect.fnUntraced(function* () {
     });
 
   /**
+   * The stored observation's target and the stored asset's, for the same-target rule (goal
+   * port G1; decoded since G2, G1 review N2). None when either row is missing.
+   */
+  const selectLinkSides = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      observationId: Schema.String,
+      assetId: Schema.String,
+    }),
+    Result: Schema.Struct({
+      observation_target: Schema.String,
+      asset_target: Schema.String,
+    }),
+    execute: ({ observationId, assetId }) =>
+      sql`SELECT o.target_id AS observation_target, a.target_id AS asset_target
+          FROM observations o, assets a
+          WHERE o.id = ${observationId} AND a.id = ${assetId}`,
+  });
+
+  /** "tested", "used", or "tested and used": what a link-made discovery note says. */
+  const discoveryVerbs = (
+    relations: ReadonlySet<ObservationAssetRelation> | undefined,
+  ): string =>
+    relations?.has("tested") === true && relations.has("used")
+      ? "tested and used"
+      : relations?.has("tested") === true
+        ? "tested"
+        : "used";
+
+  /**
    * Writes one observation's asset links, in its transaction (goal port G1).
    *
    * Each distinct asset is merged on identity as `recordAsset` merges it. One this call
@@ -3713,6 +3759,15 @@ const makeStore = Effect.fnUntraced(function* () {
         string,
         { readonly assetId: string; readonly created: boolean }
       >();
+      // Every relation each asset is linked under in this call, for its discovery note (G1
+      // review N1): an asset tested and used in one call says both.
+      const relationsOf = new Map<string, Set<ObservationAssetRelation>>();
+      for (const link of input.links) {
+        const key = `${link.identity.kind} ${link.identity.identity}`;
+        const relations = relationsOf.get(key) ?? new Set();
+        relations.add(link.relation);
+        relationsOf.set(key, relations);
+      }
       for (const link of input.links) {
         const key = `${link.identity.kind} ${link.identity.identity}`;
         if (assets.has(key)) continue;
@@ -3755,7 +3810,7 @@ const makeStore = Effect.fnUntraced(function* () {
           ) VALUES (
             ${assetId}, ${input.operationId}, ${worker.callerScope},
             ${worker.intentId}, ${worker.attemptId}, ${link.url},
-            ${`recorded with observation ${input.observationId}, which ${link.relation === "tested" ? "tested" : "used"} it`},
+            ${`recorded with observation ${input.observationId}, which ${discoveryVerbs(relationsOf.get(key))} it`},
             ${input.recordedAt}
           )`.pipe(Effect.mapError(asDatabaseError("transaction")));
         const event = yield* appendEvent({
@@ -3794,20 +3849,18 @@ const makeStore = Effect.fnUntraced(function* () {
 
       const scope = yield* readScope(worker.targetId);
       const linked: LinkedAssetResult[] = [];
-      for (const link of input.links) {
+      for (const [position, link] of input.links.entries()) {
         const asset = assets.get(
           `${link.identity.kind} ${link.identity.identity}`,
         );
         if (asset === undefined) continue;
-        const sides = yield* sql<{
-          readonly observation_target: string;
-          readonly asset_target: string;
-        }>`SELECT o.target_id AS observation_target, a.target_id AS asset_target
-            FROM observations o, assets a
-            WHERE o.id = ${input.observationId} AND a.id = ${asset.assetId}`.pipe(
-          Effect.mapError(asDatabaseError("transaction")),
+        const found = yield* selectLinkSides({
+          observationId: input.observationId,
+          assetId: asset.assetId,
+        }).pipe(
+          Effect.mapError(lift("observation_assets", input.observationId)),
         );
-        const side = sides[0];
+        const side = Option.getOrUndefined(found);
         if (
           side === undefined ||
           side.observation_target !== side.asset_target
@@ -3818,10 +3871,10 @@ const makeStore = Effect.fnUntraced(function* () {
           });
         }
         yield* sql`INSERT INTO observation_assets (
-            observation_id, asset_id, relation, created_at
+            observation_id, asset_id, relation, created_at, position
           ) VALUES (
             ${input.observationId}, ${asset.assetId}, ${link.relation},
-            ${input.recordedAt}
+            ${input.recordedAt}, ${position}
           )`.pipe(Effect.mapError(asDatabaseError("transaction")));
         linked.push({
           assetId: asset.assetId,
@@ -6688,8 +6741,9 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /*
-   * The links of a set of observations, by the set's owner: tested first, then by identity,
-   * which is the order a record lists them in. Two statements, so neither joins `intents`
+   * The links of a set of observations, by the set's owner, in the order the worker sent
+   * them (`position`, 0020); a link written before that has none and reads tested first,
+   * then by identity. Two statements, so neither joins `intents`
    * into an observation read that does not need it.
    */
   const selectAssetLinksForIntent = SqlSchema.findAll({
@@ -6702,7 +6756,8 @@ const makeStore = Effect.fnUntraced(function* () {
           JOIN assets a ON a.id = oa.asset_id
           JOIN observations o ON o.id = oa.observation_id
           WHERE o.intent_id = ${intentId}
-          ORDER BY oa.observation_id, oa.relation, a.identity`,
+          ORDER BY oa.observation_id, oa.position IS NULL, oa.position,
+                   oa.relation, a.identity`,
   });
 
   const selectAssetLinksForGoal = SqlSchema.findAll({
@@ -6715,7 +6770,8 @@ const makeStore = Effect.fnUntraced(function* () {
           JOIN assets a ON a.id = oa.asset_id
           JOIN observations o ON o.id = oa.observation_id
           WHERE o.intent_id IN (SELECT id FROM intents WHERE goal_id = ${goalId})
-          ORDER BY oa.observation_id, oa.relation, a.identity`,
+          ORDER BY oa.observation_id, oa.position IS NULL, oa.position,
+                   oa.relation, a.identity`,
   });
 
   /**
@@ -10215,12 +10271,15 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * Every observation → asset link of the target, with what a reader of the asset needs
-   * of the observation (goal port G1): newest first per asset. `list_assets` and the Assets
-   * view bound it themselves; the read is one statement over the edge table's asset index.
+   * The observation → asset links of the target, with what a reader of the asset needs of
+   * the observation (goal port G1): per asset and relation the newest
+   * {@link ASSET_OBSERVATIONS_BOUND}, newest first, each row carrying how many that asset
+   * and relation hold in all. Bounded here (goal port G2, G1 review L5): a login endpoint
+   * every observation `used` would otherwise ship every link on each `list_assets` call and
+   * each Assets view load. One statement over the edge table's asset index.
    */
   const selectAssetObservations = SqlSchema.findAll({
-    Request: Schema.String,
+    Request: Schema.Struct({ targetId: Schema.String, bound: Schema.Finite }),
     Result: Schema.Struct({
       asset_id: Schema.String,
       observation_id: Schema.String,
@@ -10231,31 +10290,52 @@ const makeStore = Effect.fnUntraced(function* () {
       goal_id: Schema.String,
       sequence: Schema.Finite,
       recorded_at: Schema.Finite,
+      total: Schema.Finite,
     }),
-    execute: (targetId) =>
-      sql`SELECT oa.asset_id AS asset_id, oa.observation_id AS observation_id,
-            oa.relation AS relation, o.outcome AS outcome,
-            o.tested_claim AS tested_claim, o.intent_id AS intent_id,
-            i.goal_id AS goal_id, o.sequence AS sequence,
-            o.recorded_at AS recorded_at
-          FROM observation_assets oa
-          JOIN assets a ON a.id = oa.asset_id
-          JOIN observations o ON o.id = oa.observation_id
-          JOIN intents i ON i.id = o.intent_id
-          WHERE a.target_id = ${targetId}
-          ORDER BY oa.asset_id, o.sequence DESC, oa.relation`,
+    execute: ({ targetId, bound }) =>
+      sql`WITH ranked AS (
+            SELECT oa.asset_id AS asset_id, oa.observation_id AS observation_id,
+                   oa.relation AS relation, o.outcome AS outcome,
+                   o.tested_claim AS tested_claim, o.intent_id AS intent_id,
+                   i.goal_id AS goal_id, o.sequence AS sequence,
+                   o.recorded_at AS recorded_at,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY oa.asset_id, oa.relation ORDER BY o.sequence DESC
+                   ) AS rank,
+                   COUNT(*) OVER (PARTITION BY oa.asset_id, oa.relation) AS total
+            FROM observation_assets oa
+            JOIN assets a ON a.id = oa.asset_id
+            JOIN observations o ON o.id = oa.observation_id
+            JOIN intents i ON i.id = o.intent_id
+            WHERE a.target_id = ${targetId}
+          )
+          SELECT asset_id, observation_id, relation, outcome, tested_claim, intent_id,
+                 goal_id, sequence, recorded_at, total
+          FROM ranked
+          WHERE rank <= ${bound}
+          ORDER BY asset_id, sequence DESC, relation`,
   });
 
-  /** {@link selectAssetObservations}, grouped by asset id (goal port G1). */
+  /** {@link selectAssetObservations}, grouped by asset id (goal port G1, bounded in G2). */
   const assetObservations = Effect.fn("ObservationStore.assetObservations")(
     function* (targetId: string) {
-      const rows = yield* selectAssetObservations(targetId).pipe(
+      const rows = yield* selectAssetObservations({
+        targetId,
+        bound: ASSET_OBSERVATIONS_BOUND,
+      }).pipe(
         Effect.mapError(lift("observation_assets", `target:${targetId}`)),
       );
-      const byAsset = new Map<string, AssetObservationRef[]>();
+      const byAsset = new Map<
+        string,
+        { refs: AssetObservationRef[]; tested: number; used: number }
+      >();
       for (const row of rows) {
-        const list = byAsset.get(row.asset_id) ?? [];
-        list.push({
+        const entry = byAsset.get(row.asset_id) ?? {
+          refs: [],
+          tested: 0,
+          used: 0,
+        };
+        entry.refs.push({
           observationId: row.observation_id,
           relation: row.relation,
           outcome: row.outcome,
@@ -10265,9 +10345,10 @@ const makeStore = Effect.fnUntraced(function* () {
           sequence: row.sequence,
           recordedAt: row.recorded_at,
         });
-        byAsset.set(row.asset_id, list);
+        entry[row.relation] = row.total;
+        byAsset.set(row.asset_id, entry);
       }
-      return byAsset as ReadonlyMap<string, readonly AssetObservationRef[]>;
+      return byAsset as ReadonlyMap<string, AssetObservations>;
     },
   );
 
@@ -10275,14 +10356,19 @@ const makeStore = Effect.fnUntraced(function* () {
    * The assets any observation of one goal linked as `tested` (goal port G1): what the
    * planner's "untested known endpoints" hint subtracts from the in-scope estate.
    */
-  const testedAssetsForGoal = Effect.fn("ObservationStore.testedAssetsForGoal")(
-    function* (goalId: string) {
-      const rows = yield* sql<{ readonly asset_id: string }>`SELECT DISTINCT
-            oa.asset_id AS asset_id
+  const selectTestedAssetsForGoal = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ asset_id: Schema.String }),
+    execute: (goalId) =>
+      sql`SELECT DISTINCT oa.asset_id AS asset_id
           FROM observation_assets oa
           JOIN observations o ON o.id = oa.observation_id
           JOIN intents i ON i.id = o.intent_id
-          WHERE i.goal_id = ${goalId} AND oa.relation = 'tested'`.pipe(
+          WHERE i.goal_id = ${goalId} AND oa.relation = 'tested'`,
+  });
+  const testedAssetsForGoal = Effect.fn("ObservationStore.testedAssetsForGoal")(
+    function* (goalId: string) {
+      const rows = yield* selectTestedAssetsForGoal(goalId).pipe(
         Effect.mapError(lift("observation_assets", `goal:${goalId}`)),
       );
       return new Set(rows.map((row) => row.asset_id)) as ReadonlySet<string>;
@@ -11434,7 +11520,7 @@ export class ObservationStore extends Context.Service<
       readonly assetObservations: (
         targetId: string,
       ) => Effect.Effect<
-        ReadonlyMap<string, readonly AssetObservationRef[]>,
+        ReadonlyMap<string, AssetObservations>,
         DatabaseError | StoredRowError
       >;
       /** The assets a goal's observations linked as tested (goal port G1). */

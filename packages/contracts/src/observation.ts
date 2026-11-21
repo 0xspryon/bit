@@ -461,9 +461,11 @@ const observationCommonFields = {
   untestedDimensions: Schema.Array(Schema.String),
   provenance: ObservationProvenance,
   /**
-   * The assets it was linked to when it was recorded (goal port G1), tested ones first, then
-   * by identity. Absent when it has none — every observation recorded before the links
-   * existed, and any recorded without them. Written with the observation, so as immutable.
+   * The assets it was linked to when it was recorded (goal port G1), in the order the worker
+   * sent them (goal port G2: the order is a flow's). A link stored before that order was kept
+   * reads tested first, then by identity. Absent when it has none — every observation
+   * recorded before the links existed, and any recorded without them. Written with the
+   * observation, so as immutable.
    */
   assets: Schema.optionalKey(Schema.Array(ObservationAssetLink)),
 };

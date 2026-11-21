@@ -56,7 +56,10 @@ import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
 import { HarnessResolver } from "../harness/resolver";
 
 import { McpInvocation } from "./invocation";
-import type { ObservationStore } from "../persistence/store";
+import {
+  ASSET_OBSERVATIONS_BOUND,
+  type ObservationStore,
+} from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 
 export const RECORD_OBSERVATION_DESCRIPTION = [
@@ -293,8 +296,11 @@ export const AssetListingWire = Schema.Struct({
   used_by_more: Schema.Int,
 });
 
-/** How many linked observations `list_assets` names per asset and relation (goal port G1). */
-export const ASSET_OBSERVATIONS_SHOWN = 5;
+/**
+ * How many linked observations `list_assets` names per asset and relation (goal port G1):
+ * the store's own bound, so the read and the tool cannot disagree (G2).
+ */
+export const ASSET_OBSERVATIONS_SHOWN = ASSET_OBSERVATIONS_BOUND;
 
 export const ListAssetsOutcome = Schema.Struct({
   /** How many assets this target holds. The same number as `assets.length`. */
@@ -655,21 +661,29 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
               }),
           );
           const { assets, linked } = listed;
-          const bounded = <A>(items: readonly A[]) => ({
+          // The store reads the newest few per relation and counts the rest (goal port G2,
+          // G1 review L5), so nothing here holds every link of a much-used asset.
+          const bounded = <A>(items: readonly A[], total: number) => ({
             shown: items.slice(0, ASSET_OBSERVATIONS_SHOWN),
-            more: Math.max(0, items.length - ASSET_OBSERVATIONS_SHOWN),
+            more: Math.max(
+              0,
+              total - Math.min(items.length, ASSET_OBSERVATIONS_SHOWN),
+            ),
           });
           // Counted off the same array it returns, so `total` and `assets.length` cannot
           // disagree.
           return {
             total: assets.length,
             assets: assets.map(({ asset, scope }) => {
-              const refs = linked.get(asset.id) ?? [];
+              const entry = linked.get(asset.id);
+              const refs = entry?.refs ?? [];
               const tested = bounded(
                 refs.filter((ref) => ref.relation === "tested"),
+                entry?.tested ?? 0,
               );
               const used = bounded(
                 refs.filter((ref) => ref.relation === "used"),
+                entry?.used ?? 0,
               );
               return {
                 asset_id: asset.id,
