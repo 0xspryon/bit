@@ -1490,11 +1490,8 @@ export class ConversationSessions<
   }
 
   /**
-   * The server's connection to an import's narration came back (U13 review 5,
-   * `LiveConnection`): what the importer said while it was down is not sent again, so the
-   * session's replay is read again now, and once more when its turn settles — a replay read
-   * mid-turn may lack the block still being written ({@link #readMidTurn}). Not now while
-   * this tab has a message with the server; its turn's settling reads it.
+   * The server let an import's session go (A7-Q, from the chat shell's review 2): `closed`,
+   * the only connection state since goal port D1 (the others were OpenCode's).
    */
   noteConnection(frame: LiveConnection): void {
     const conversationId = this.#binding.routeOf(frame);
@@ -1513,12 +1510,7 @@ export class ConversationSessions<
       this.#closedPeriods.add(conversationId);
       void this.#server?.reread();
       void this.#rereadHistory(session.id);
-      return;
     }
-    if (frame.state !== "restored") return;
-    this.#readMidTurn.add(conversationId);
-    if (this.sending) return;
-    void this.#rereadHistory(session.id);
   }
 
   /**

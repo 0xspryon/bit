@@ -120,8 +120,7 @@ export interface RecordedImportSession {
   readonly endedReason: ImporterSessionEndReason | null;
   /**
    * When the import's authority ended, in epoch milliseconds, `null` while it has not
-   * (`0026`). What tells the stop the operator's end made from an earlier one (A7-S review
-   * 3; `projectReplay`'s `endedByOperatorAt`).
+   * (`0026`).
    */
   readonly endedAt: number | null;
   /** `null` while the harness never confirmed creating the session. See the header. */
@@ -719,9 +718,6 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
     harnessSessionId: sessionId,
     users: "operator",
     fallbackAt: at,
-    ...(ended && input.recorded.endedAt !== null
-      ? { endedByOperatorAt: input.recorded.endedAt }
-      : {}),
   });
   if (items.length === 0) {
     return standing(

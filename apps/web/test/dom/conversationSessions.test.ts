@@ -136,7 +136,6 @@ const world = (
   } = {},
 ) => {
   const calls: string[] = [];
-  const forgotten: string[] = [];
   let live: readonly LiveItem[] = [];
   let turn: "idle" | "running" = "idle";
   /** What a period's replay holds beside the default, by period id. */
@@ -241,7 +240,6 @@ const world = (
       signOut: () => calls.push("signOut"),
       refusalText: (_error, fallback) => fallback,
       moved: () => undefined,
-      forgetConnection: (id) => forgotten.push(id),
       highWater: () => 0,
       reread: () => {
         calls.push("reread");
@@ -271,7 +269,6 @@ const world = (
     state,
     server,
     calls,
-    forgotten,
     parkedWrites,
     /** The next open or send is answered by `answer` instead. */
     answerOnce: (answer: () => Promise<Call<ProbeTurn, object>>) => {
@@ -323,7 +320,6 @@ const WORDS: ConversationChatWords = {
 const probeChat = (
   state: ConversationSessions<ConversationSession>,
   options: {
-    readonly connection?: () => LiveConnection | undefined;
     readonly subagents?: number;
   } = {},
 ) =>
@@ -332,7 +328,6 @@ const probeChat = (
     words: WORDS,
     label: () => "Goal chat",
     endedReason: "goal_ended",
-    connection: () => options.connection?.(),
     stoppableSubagents: () => options.subagents ?? 0,
     maxChars: 100,
     loadFile: () => Promise.reject(new Error("no files")),
@@ -479,7 +474,7 @@ describe("the generic chat state through a goal-shaped owner", () => {
     ]);
   });
 
-  test("a message that resumed a let-go period forgets both periods' lost notices", async () => {
+  test("a message that resumed a let-go period moves the chat to the new period", async () => {
     const probe = world();
     probe.state.begin([listed("ses_1", "gper_1", AT)], probe.server);
     probe.state.open("ses_1");
@@ -492,7 +487,6 @@ describe("the generic chat state through a goal-shaped owner", () => {
     probe.state.draft = "Carry on";
     probe.state.send();
     await settle();
-    expect(probe.forgotten).toEqual(["gper_1", "gper_2"]);
     expect(probe.state.current?.conversationId).toBe("gper_2");
   });
 
@@ -562,37 +556,14 @@ describe("the generic chat state through a goal-shaped owner", () => {
       goalId: null,
       importId: null,
     };
-    // The app keeps `lost` notices and model calls by `usageScope`; each owner's key for its
-    // period must be that same string, or its notice is never read nor forgotten.
+    // The app keeps model calls and retry notices by `usageScope`; each owner's key for its
+    // period must be that same string, or they are never read nor forgotten.
     expect(BINDING.connectionKey("gper_1")).toBe(
       usageScope({ ...subject, goalId: "gper_1" }) ?? "",
     );
     expect(IMPORTER_BINDING.connectionKey("imp_1")).toBe(
       usageScope({ ...subject, importId: "imp_1" }) ?? "",
     );
-  });
-
-  test("the shell's session says the owner's lost notice, and nothing once it is closed", () => {
-    const probe = world();
-    let frame: LiveConnection | undefined;
-    probe.state.begin([listed("ses_1", "gper_1", AT)], probe.server);
-    probe.state.open("ses_1");
-    const { chat } = probeChat(probe.state, { connection: () => frame });
-    expect(chat.connection).toBe("");
-    frame = {
-      _tag: "connection",
-      state: "lost",
-      detail: "",
-      at: AT,
-      attemptId: null,
-      roundId: null,
-      goalId: "gper_1",
-      importId: null,
-    } as LiveConnection;
-    expect(chat.connection).toContain("could not be reconnected");
-    frame = { ...frame, state: "closed" };
-    expect(chat.connection).toBe("");
-    expect(chat.footer.agent).toBe("Goal agent");
   });
 
   test("Stop goes to the period; without the Stop all ability, Stop all is never asked for", async () => {

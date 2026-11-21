@@ -306,23 +306,8 @@ export class SessionActivities {
       const held = this.#waiting.get(key);
       held?.delete(detail.questionId);
       if (held?.size === 0) this.#waiting.delete(key);
-    } else if (
-      detail._tag === "connection" &&
-      (detail.state === "closed" || detail.state === "lost")
-    ) {
-      // `closed`: the session's requests went with it. `lost`: the harness has been
-      // unreachable long enough that nothing waiting on it can be answered through it — a
-      // harness process killed for good never comes back, and its question would count in
-      // Needs you until bit restarted (A7-Q review 1). Should it come back after all, the
-      // driver's re-listing on `restored` brings back what is still real.
-      //
-      // **Not `restored`** (A7-Q review 2): the set is the driver's to correct then. It
-      // re-lists what is pending straight after and narrates a `questionSettled` for each it knew of that the list no
-      // longer holds — and when that list fails, nothing, so a question still real is not
-      // dropped from Needs you by a list that could not be read.
-      //
-      // V2(chat): between a break and its `lost` (about half a minute) a question settled
-      // in the gap still counts in Needs you.
+    } else if (detail._tag === "connection" && detail.state === "closed") {
+      // `closed`: the session's requests went with it.
       this.#waiting.delete(key);
     }
   }

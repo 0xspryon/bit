@@ -62,7 +62,6 @@ import {
   type GoalGlanceView,
   goalGlance,
   WORKER_DEFINITION_ID,
-  type LiveConnection,
   type LiveRetry,
   type LiveFrame,
   type LiveItem,
@@ -1776,13 +1775,6 @@ export class App {
   liveUsage = $state<Record<string, LiveUsage>>({});
 
   /**
-   * Where the server's connection to each session's narration stands, keyed by
-   * {@link usageScope}: the last {@link LiveConnection} frame for it (U13 review 5). A chat
-   * shows `connectionNote` of its own session's. Cleared with {@link liveUsage}.
-   */
-  liveConnection = $state<Record<string, LiveConnection>>({});
-
-  /**
    * A provider's refusal each session's harness is retrying, keyed by {@link usageScope}: the
    * last {@link LiveRetry} for it. A chat shows `retryNote` of its own session's as a
    * passing status line. Gone at the session's next words, call or tool, at its turn's end,
@@ -1790,13 +1782,6 @@ export class App {
    * one that did not ends the turn with the provider's error, which is an item.
    */
   liveRetry = $state<Record<string, LiveRetry>>({});
-
-  /**
-   * The goal whose conversation was read again on a `restored` while its turn ran, so its
-   * turn's end reads it once more: a replay read mid-turn may lack the block still being
-   * written, as `importerSessions`' `#readMidTurn` records for the importer.
-   */
-  #goalRereadAtTurnEnd: string | undefined = undefined;
 
   /**
    * The open goal's **conversation**: the agent's narration, the record of what it did, and
@@ -3030,41 +3015,14 @@ export class App {
     if (call._tag === "Unreachable") return;
     this.importerIndex = call.value.sessions;
     this.importerIndexTargetId = id;
-    // An ended import has no narration stream to be cut off: what was said about its
-    // connection is over with it (U13 review 6).
-    for (const view of call.value.sessions) {
-      if (view.endedReason !== null) {
-        this.#forgetConnection(
-          this.importer.binding.connectionKey(view.importId),
-        );
-      }
-    }
     if (this.importerOpen) this.importer.syncIndexed(this.#indexedSessions());
   }
 
-  /**
-   * Drops what the server last said about one period's narration connection (U13 review
-   * 6), by its key: the owner's binding names it (`ConversationBinding.connectionKey`).
-   *
-   * A `lost` or `reconnecting` frame is cleared by a later `restored` on the same stream, and
-   * otherwise stood until a reload: after the session ended, when nothing is retrying, and
-   * after a message resumed it on a new stream that never broke and so never says
-   * `restored`. Both are facts this tab learns from the server — an `endedReason` on the
-   * index row or an `import_ended` replay, and an accepted message that `opened` or
-   * `resumed` the session — and each clears the entry here.
-   */
   /** Drops a session's retry status: something newer has happened on it. */
   #forgetRetry(scope: string | undefined) {
     if (scope === undefined || !(scope in this.liveRetry)) return;
     this.liveRetry = Object.fromEntries(
       Object.entries(this.liveRetry).filter(([key]) => key !== scope),
-    );
-  }
-
-  #forgetConnection(scope: string) {
-    if (!(scope in this.liveConnection)) return;
-    this.liveConnection = Object.fromEntries(
-      Object.entries(this.liveConnection).filter(([key]) => key !== scope),
     );
   }
 
@@ -3103,8 +3061,6 @@ export class App {
         signOut: () => this.signOut("expired"),
         refusalText: (error, fallback) => this.#refusalText(error, fallback),
         moved: () => this.#agentSessionsMoved(targetId),
-        forgetConnection: (importId) =>
-          this.#forgetConnection(this.importer.binding.connectionKey(importId)),
         highWater: () => this.#activityHighWater() ?? 0,
         reread: () => this.loadImporterSessions(targetId),
         wait: (ms) =>
@@ -6698,7 +6654,6 @@ export class App {
       this.liveItems = [];
       this.liveCursor = 0;
       this.liveUsage = {};
-      this.liveConnection = {};
       this.liveRetry = {};
       this.liveRecoveries = [];
       this.#shown = new Set();
@@ -6811,7 +6766,6 @@ export class App {
     this.liveTargetId = "";
     this.liveItems = [];
     this.liveUsage = {};
-    this.liveConnection = {};
     this.liveRetry = {};
     this.liveCursor = 0;
     this.liveCaughtUp = false;
@@ -6989,56 +6943,18 @@ export class App {
       // A session's turn ended: its row has gone from running to idle, which no item says
       // when the turn's last entry renders nothing (`LiveTurnEnded`, A7 U8b review).
       this.#agentSessionsStale(targetId);
-      if (
-        frame.goalId !== null &&
-        (frame.goalSessionId ?? frame.goalId) === this.#goalRereadAtTurnEnd
-      ) {
-        this.#goalRereadAtTurnEnd = undefined;
-        if (this.isOpenGoalChat(frame)) {
-          void this.loadGoalConversation(frame.goalId);
-        }
-      }
       // The picker's states (slice 6a): a session went idle.
       if (frame.goalId !== null && frame.goalId === this.openGoalId)
         void this.loadGoalSessions(frame.goalId);
       return;
     }
     if (frame._tag === "connection") {
-      /*
-       * The server's connection to one session's narration broke or came back (U13 review
-       * 5). Kept per session for the chat's note; and on `restored` the session's replay is
-       * read again, because what was said while it was down is not sent again and the
-       * replay holds it. The importer's sessions do that themselves (`noteConnection`).
-       */
-      const scope = usageScope(frame);
-      if (scope === undefined) return;
-      if (frame.state === "closed") {
-        // The server let the session go (A7-Q, chat shell review 2): nothing is retrying, so
-        // a notice about its connection is over, and the list's liveness has moved.
-        if (scope in this.liveConnection) {
-          this.liveConnection = Object.fromEntries(
-            Object.entries(this.liveConnection).filter(
-              ([key]) => key !== scope,
-            ),
-          );
-        }
-        this.importer.noteConnection(frame);
-        this.#agentSessionsMoved(targetId);
-        return;
-      }
-      this.liveConnection = { ...this.liveConnection, [scope]: frame };
+      // The server let the session go (A7-Q, chat shell review 2): the list's liveness has
+      // moved, and the importer's sessions read again (`noteConnection`). `closed` is the
+      // only state since goal port D1: the others were OpenCode's narration connection.
+      if (usageScope(frame) === undefined) return;
       this.importer.noteConnection(frame);
-      // A lost harness no longer counts a question in Needs you (A7-Q review 1: the
-      // server's waiting set lets it go), so the rail's count is read again now.
-      if (frame.state === "lost") this.#agentSessionsMoved(targetId);
-      if (
-        frame.state === "restored" &&
-        frame.goalId !== null &&
-        this.isOpenGoalChat(frame)
-      ) {
-        this.#goalRereadAtTurnEnd = frame.goalSessionId ?? frame.goalId;
-        void this.loadGoalConversation(frame.goalId);
-      }
+      this.#agentSessionsMoved(targetId);
       return;
     }
     if (frame._tag === "question") {

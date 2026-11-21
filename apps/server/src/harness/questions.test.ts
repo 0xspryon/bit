@@ -357,25 +357,6 @@ describe("a narrated question on the live stream and the sessions list", () => {
     record({ _tag: "question", question });
     record({ _tag: "connection", state: "closed", reason: "" });
     expect(store.waiting(subject)).toBeUndefined();
-    // A connection back keeps it (A7-Q review 2): the driver's re-list corrects the set,
-    // with a `questionSettled` for each the list no longer holds and nothing when the list
-    // could not be read, so a list that failed does not drop a real question.
-    record({ _tag: "question", question });
-    record({ _tag: "connection", state: "restored", reason: "" });
-    expect(store.waiting(subject)?.questionId).toBe("toolu_9");
-    record({ _tag: "question", question });
-    expect(store.waiting(subject)?.questionId).toBe("toolu_9");
-    // A break alone keeps it: the stream may be back in a moment.
-    record({ _tag: "connection", state: "reconnecting", reason: "socket" });
-    expect(store.waiting(subject)?.questionId).toBe("toolu_9");
-    // Lost: the harness cannot be answered through, so it no longer counts in Needs you
-    // (a harness process killed for good never says `restored`)…
-    record({ _tag: "connection", state: "lost", reason: "socket" });
-    expect(store.waiting(subject)).toBeUndefined();
-    // …and if it does come back, the driver's re-listing brings a still-real one back.
-    record({ _tag: "connection", state: "restored", reason: "" });
-    record({ _tag: "question", question });
-    expect(store.waiting(subject)?.questionId).toBe("toolu_9");
     // A question is not the agent at work: it does not start a turn on the summary.
     expect(store.get(subject)?.running).toBe(false);
   });

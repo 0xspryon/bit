@@ -392,13 +392,6 @@ export interface MessageEntry {
   readonly text: string;
   readonly error: string | undefined;
   /**
-   * {@link error} is the harness saying the entry was **cut off by a stop**, not that
-   * anything failed (A7-S review 2): a harness that stores an interrupted step as an
-   * aborted error sets it. Absent on every other entry.
-   * What lets a replay read the stop that ending a session made as part of that end.
-   */
-  readonly aborted?: true;
-  /**
    * The entry's blocks, in order, as the live stream narrates them (A6 F10). Empty for a
    * `user` entry that is only words — those are {@link text} — and for an entry with no
    * blocks a renderer could show.
@@ -764,22 +757,13 @@ export type NarrationDetail =
     }
   | {
       /**
-       * The driver's own connection to the harness's narration broke, or came back (U13
-       * review 5) — nothing the session did. A driver whose narration comes over a
-       * connection that can fail says so here; this is how a chat learns that what it shows
-       * may lack what was said while it was down.
-       *
-       * `reconnecting` once when it breaks, `restored` when it is open again, `lost` after
-       * failing for long enough that the operator should know. What was narrated in the gap
-       * is not sent again: on `restored` a chat reads the session's replay. `reason` is the
-       * transport's own words for the break, `""` on `restored`.
+       * The surface publishing a session's narration stopped holding the session (A7-Q), as
+       * the narration's last entry. Never a driver's: until goal port D1 a driver whose
+       * narration came over a connection that could fail (OpenCode) also said
+       * `reconnecting`, `restored` and `lost` here.
        */
       readonly _tag: "connection";
-      /**
-       * `closed` is never a driver's: the surface publishing a session's narration says it
-       * stopped holding the session (A7-Q), as the narration's last entry.
-       */
-      readonly state: "reconnecting" | "restored" | "lost" | "closed";
+      readonly state: "closed";
       readonly reason: string;
     }
   | {

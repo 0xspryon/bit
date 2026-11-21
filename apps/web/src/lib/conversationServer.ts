@@ -57,8 +57,6 @@ export interface ConversationAppHooks {
   readonly refusalText: (error: object, fallback: string) => string;
   /** Something the Agent sessions list counts moved: read it again. */
   readonly moved: () => void;
-  /** Forget what the server last said about one period's narration connection. */
-  readonly forgetConnection: (conversationId: string) => void;
   /** The highest activity publish order this tab has seen, or `0`. */
   readonly highWater: () => number;
   /** Read the owner's session list again. */
@@ -166,22 +164,11 @@ export const conversationServer = <Turn>(
   const refusedOf = (error: object): void => {
     if (isUnauthenticated(error)) app.signOut();
   };
-  const answer = (
-    call: Call<Turn, object>,
-    /** The period the message was addressed to, for a follow-up; absent for an opening. */
-    addressed?: string,
-  ): ConversationSent => {
+  const answer = (call: Call<Turn, object>): ConversationSent => {
     // A message opens a session, or reopens one this server had let go (A7 U8b review).
     app.moved();
     if (call._tag === "Ok") {
       const turn = endpoints.accepted(call.value);
-      // Opened or resumed: a new narration stream, which has not broken (U13 review 6). The
-      // notice standing is the one about the period the message was sent to: a resume or a
-      // reopen answers with a **new** period id, so both go (chat shell review 2).
-      if (turn.conversation !== "continued") {
-        if (addressed !== undefined) app.forgetConnection(addressed);
-        app.forgetConnection(turn.conversationId);
-      }
       return { _tag: "accepted", turn };
     }
     if (call._tag === "Refused") {
@@ -298,10 +285,7 @@ export const conversationServer = <Turn>(
         : sent;
     },
     send: async (conversationId, text, urgency, files) =>
-      answer(
-        await endpoints.send(conversationId, text, urgency, files),
-        conversationId,
-      ),
+      answer(await endpoints.send(conversationId, text, urgency, files)),
     stop: async (conversationId) =>
       stopAnswer(
         await endpoints.stop(conversationId),
@@ -408,13 +392,6 @@ export const conversationServer = <Turn>(
       const floor = app.highWater();
       const call = await endpoints.history(conversationId);
       if (call._tag === "Ok") {
-        // Ended, by the replay's word: its stream is gone with it (U13 review 6).
-        if (
-          call.value.continuation === "refused" &&
-          call.value.refusal.reason === endpoints.ended
-        ) {
-          app.forgetConnection(conversationId);
-        }
         return { view: call.value, floor };
       }
       if (call._tag === "Refused") refusedOf(call.error);

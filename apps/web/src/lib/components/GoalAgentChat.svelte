@@ -46,7 +46,7 @@
   import { setAttachmentLoader } from "../attachmentFiles";
   import { panelFileDrop, filesOfPaste } from "../composerFiles.svelte";
   import { whenText } from "../goalFormat";
-  import { connectionNote, goalUsageScope, type MeterFact } from "../chat";
+  import { goalUsageScope, type MeterFact } from "../chat";
   import type { App } from "../app.svelte";
   import { provenanceModelIn } from "../modelNames";
 
@@ -165,21 +165,8 @@
    * *successful* read and says so on its own separator, which is why that case never
    * reaches here.
    */
-  /**
-   * The conversation's read failing, or else the server's connection to its narration being
-   * down (U13 review 5), as an alert over the thread.
-   */
-  let detail = $derived(
-    app.goalConversationDetail !== ""
-      ? app.goalConversationDetail
-      : goal === undefined
-        ? ""
-        : connectionNote(
-            app.liveConnection[
-              goalUsageScope(app.goalChatSession ?? goal.goalId)
-            ],
-          ),
-  );
+  /** The conversation's read failing, as an alert over the thread. */
+  let detail = $derived(app.goalConversationDetail);
 
   /**
    * What the context panel can say about this conversation, and only what it can.

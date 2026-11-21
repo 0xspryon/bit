@@ -47,7 +47,6 @@ import {
 } from "effect";
 
 import {
-  ENDED_STOP_NOTE,
   liveTranscript,
   projectEvent,
   projectNarration,
@@ -2077,18 +2076,18 @@ describe("the record and live activity, together", () => {
     );
   });
 
-  test("a narration connection's break and return are frames about the session, not rows (U13 review 5)", () => {
-    for (const state of ["reconnecting", "restored", "lost"] as const) {
+  test("a narration's close is a frame about the session, not a row (A7-Q; the only connection state left after goal port D1)", () => {
+    for (const state of ["closed"] as const) {
       const base = narration({
         _tag: "connection",
         state,
-        reason: state === "restored" ? "" : "socket closed",
+        reason: "",
       });
       const frame = projectNarration(base);
       expect(frame).toEqual({
         _tag: "connection",
         state,
-        detail: state === "restored" ? "" : "socket closed",
+        detail: "",
         attemptId: "attempt-1",
         roundId: null,
         goalId: null,
@@ -2413,97 +2412,6 @@ describe("projecting a replay", () => {
     body !== undefined &&
     body.length === NARRATION_FIELD_MAX + NARRATION_TRUNCATED_MARK.length &&
     body.endsWith(NARRATION_TRUNCATED_MARK);
-
-  test("A7-S review 2: a stop the harness recorded in the last turn of a session the operator ended is that end's: said neutrally, once; an earlier turn's, or any when the operator did not end it, is the harness's error", () => {
-    const entries = [
-      entry({ text: "first", at: 10 }),
-      entry({
-        type: "assistant",
-        error: "Step interrupted",
-        aborted: true,
-        at: 11,
-        endedAt: 12,
-      }),
-      entry({ text: "second", at: 20 }),
-      entry({ type: "assistant", text: "", parts: [], at: 21 }),
-      entry({
-        type: "assistant",
-        error: "Step interrupted",
-        aborted: true,
-        at: 22,
-        endedAt: 101,
-      }),
-      entry({
-        type: "idle",
-        error: "Step interrupted",
-        aborted: true,
-        at: 102,
-      }),
-      // A real failure in the same turn is still the harness's.
-      entry({ type: "assistant", error: "429 from the provider", at: 103 }),
-    ];
-    const lines = (endedByOperatorAt: number | undefined) =>
-      projectReplay({
-        entries,
-        subject: { _tag: "import", importId: "imp_1" },
-        harnessSessionId: "ses_1",
-        users: "operator",
-        fallbackAt: 0,
-        endedByOperatorAt,
-      }).items.map((item) =>
-        [item.kind, item.headline, item.body, item.outcome].join(" | "),
-      );
-    expect(lines(100)).toEqual([
-      "turn.operator | You | first | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.operator | You | second | ",
-      `turn.other | interrupted | ${ENDED_STOP_NOTE} | `,
-      "turn.other | error | 429 from the provider | failed",
-    ]);
-    expect(lines(undefined)).toEqual([
-      "turn.operator | You | first | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.operator | You | second | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.other | error | 429 from the provider | failed",
-    ]);
-  });
-
-  test("A7-S review 3: a stop that ended before the operator's end — a Stop all's, a restart's — keeps its own reading in the last turn; only one cut at or after the end is the end's", () => {
-    const lines = projectReplay({
-      entries: [
-        entry({ text: "go", at: 10 }),
-        // Stop all, two seconds before the end: an aborted step, stored at once.
-        entry({
-          type: "assistant",
-          error: "Step interrupted",
-          aborted: true,
-          at: 11,
-          endedAt: 98,
-        }),
-        // A step started before the end and cut by it: its end is what counts.
-        entry({
-          type: "assistant",
-          error: "Step interrupted",
-          aborted: true,
-          at: 99,
-          endedAt: 100,
-        }),
-      ],
-      subject: { _tag: "import", importId: "imp_1" },
-      harnessSessionId: "ses_1",
-      users: "operator",
-      fallbackAt: 0,
-      endedByOperatorAt: 100,
-    }).items.map((item) =>
-      [item.kind, item.headline, item.body, item.outcome].join(" | "),
-    );
-    expect(lines).toEqual([
-      "turn.operator | You | go | ",
-      "turn.other | error | Step interrupted | failed",
-      `turn.other | interrupted | ${ENDED_STOP_NOTE} | `,
-    ]);
-  });
 
   test("every body a stored entry supplies is capped as a live part's is, and says so", () => {
     const items = replay([

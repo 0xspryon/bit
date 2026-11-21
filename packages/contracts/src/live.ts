@@ -937,33 +937,20 @@ export const LiveTurnEnded = Schema.Struct({
 export type LiveTurnEnded = typeof LiveTurnEnded.Type;
 
 /**
- * The harness's narration of one session stopped reaching this server, or reaches it again
- * (U13 review 5).
+ * The server stopped reading one session's narration for good (A7-Q), because the session's
+ * authority ended here: the operator ended it (in this tab, another, or over the API), the
+ * server is shutting down, or the harness refused a prompt (from the chat shell's review 2).
+ * Nothing more comes for it on this connection; whether the session can be carried on is the
+ * session list's answer, and a client reads it again.
  *
- * The server reads a session's narration over a connection to the harness, and that
- * connection can break — an oversized event, the
- * harness restarting. The server makes it again with backoff and says where it stands:
- *
- * - `reconnecting` — it broke; nothing the session says is reaching the chat until it is back.
- * - `restored` — it is back. What was said in between is **not** sent again: a client reads
- *   the session's replay, which holds it.
- * - `lost` — it has kept failing (about 30 s). The server goes on trying, and a later
- *   `restored` still comes; until then the chat shows nothing new, and a reload is how to
- *   see what the harness has.
- * - `closed` — the server stopped reading the session's narration for good, because the
- *   session's authority ended here: the operator ended it (in this tab, another, or over the
- *   API), the server is shutting down, or the harness refused a prompt (A7-Q, from the chat
- *   shell's review 2). Nothing more comes for it on this connection, so a notice about the
- *   connection is over; whether the session can be carried on is the session list's answer,
- *   and a client reads it again.
- *
- * `detail` is the transport's own words for the break, `""` on `restored`. Whose session it
- * is, exactly as {@link LiveUsage} says it. Activity-channel and lossy, like
- * {@link LiveTurnEnded}; the cost of a new `_tag` is the one those state.
+ * Until goal port D1 this frame also carried `reconnecting`, `restored` and `lost`: the
+ * OpenCode driver read narration over a connection that could break. Claude Code and Pi
+ * narrate in-process, so only `closed` remains. `detail` is `""`. Whose session it is, exactly
+ * as {@link LiveUsage} says it. Activity-channel and lossy, like {@link LiveTurnEnded}.
  */
 export const LiveConnection = Schema.Struct({
   _tag: Schema.Literal("connection"),
-  state: Schema.Literals(["reconnecting", "restored", "lost", "closed"]),
+  state: Schema.Literals(["closed"]),
   detail: Schema.String,
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),

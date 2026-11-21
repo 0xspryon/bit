@@ -1917,23 +1917,6 @@ export const usageScope = (
 };
 
 /**
- * What a chat says while the server's connection to its harness's narration is down (U13
- * review 5, `LiveConnection`), or `""` when it is up or was never down.
- *
- * Words for the operator, not the transport's: the frame's `detail` is a decoder's message
- * and says nothing they can act on. `restored` says nothing, because by then the chat is
- * reading the session's replay again, which is the whole of what it missed.
- */
-export const connectionNote = (
-  frame: Pick<LiveConnection, "state"> | undefined,
-): string =>
-  frame === undefined || frame.state === "restored" || frame.state === "closed"
-    ? ""
-    : frame.state === "reconnecting"
-      ? "The harness's live narration was cut off; reconnecting. What it says meanwhile is read back from its transcript once the connection is up again."
-      : "The harness's live narration could not be reconnected, and is still being retried. The agent may be working all the same: reload the page to see what its transcript holds.";
-
-/**
  * What a chat says while its harness retries a call the provider refused (`LiveRetry`):
  * "The provider refused (429). Retrying, attempt 3 of 10, in 2 s.", or `""` with no retry
  * pending. The provider's own words are not in the frame — the harness does not send them on

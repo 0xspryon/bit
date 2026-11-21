@@ -18,7 +18,7 @@
  * What an owner supplies is its words ({@link ConversationChatWords}): every sentence that
  * names its agent or its own pages. The importer's are in `ImporterChat.svelte`.
  */
-import type { LiveConnection, LiveRetry } from "@bit/contracts";
+import type { LiveRetry } from "@bit/contracts";
 
 import type {
   ChatQuestion,
@@ -28,7 +28,7 @@ import type {
   OpenChatComposer,
   ThreadTurn,
 } from "./chatShell";
-import { connectionNote, retryNote } from "./chat";
+import { retryNote } from "./chat";
 import type { LoadedFile } from "./attachmentFiles";
 import type { ConversationSession, SendNowTiming } from "./conversationChat";
 import type { ConversationSessions } from "./conversationSessions.svelte";
@@ -69,8 +69,6 @@ export interface ChatSessionInput<S extends ConversationSession> {
   readonly label: () => string;
   /** The refusal reason that says the operator ended a period: `import_ended`. */
   readonly endedReason: string;
-  /** The server's last word on one period's narration connection, if any. */
-  readonly connection: (conversationId: string) => LiveConnection | undefined;
   /** A provider's refusal the period's harness is retrying, if any (`LiveRetry`). */
   readonly retry?: (conversationId: string) => LiveRetry | undefined;
   /**
@@ -247,11 +245,10 @@ export const chatSessionOf = <S extends ConversationSession>(
         current !== undefined && input.state.newestId === current.id,
       );
     },
+    // The narration connection's notice was OpenCode's (goal port D1): Claude Code and Pi
+    // narrate in-process, so nothing is ever said here.
     get connection() {
-      const id = session()?.conversationId;
-      return connectionNote(
-        id === undefined ? undefined : input.connection(id),
-      );
+      return "";
     },
     get status() {
       const id = session()?.conversationId;
