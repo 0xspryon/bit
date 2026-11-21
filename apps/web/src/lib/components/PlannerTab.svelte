@@ -1129,12 +1129,12 @@
     font: 12px/var(--lh-compact) var(--font-mono);
     color: var(--text-muted);
   }
+  /* Wraps rather than cuts (goal port D1): at 1024 a step is 170px, and "Claude Code ›
+     Claude Haiku 4.5 (full access) · done" ended "Claude Code › Clau…". */
   .step-model {
-    overflow: hidden;
     font-size: 11px;
     color: var(--text-faint);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .step.running .step-model {
     color: var(--state-fg-info);
