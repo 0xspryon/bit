@@ -3717,7 +3717,9 @@ const makeStore = Effect.fnUntraced(function* () {
         const key = `${link.identity.kind} ${link.identity.identity}`;
         if (assets.has(key)) continue;
         const { identity } = link;
-        const inserted = yield* sql<{ readonly id: string }>`INSERT INTO assets (
+        const inserted = yield* sql<{
+          readonly id: string;
+        }>`INSERT INTO assets (
             id, target_id, kind, identity, host, port, scheme, method, path,
             first_seen_at
           ) VALUES (

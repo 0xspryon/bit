@@ -160,6 +160,7 @@ export const assetView = (over: Partial<AssetView> = {}): AssetView => ({
   // want one say so.
   imports: 0,
   firstSourceUrl: null,
+  observations: [],
   scope: { state: "out", by: { _tag: "default" }, overrode: null },
   ...over,
 });

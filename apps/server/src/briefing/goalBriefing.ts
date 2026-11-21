@@ -290,12 +290,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       ? undefined
       : {
           inScope: inScope.length,
-          shown: untested
-            .slice(0, UNTESTED_ENDPOINTS_SHOWN)
-            .map((entry) => ({
-              assetId: entry.asset.id,
-              identity: entry.asset.identity,
-            })),
+          shown: untested.slice(0, UNTESTED_ENDPOINTS_SHOWN).map((entry) => ({
+            assetId: entry.asset.id,
+            identity: entry.asset.identity,
+          })),
           more: Math.max(0, untested.length - UNTESTED_ENDPOINTS_SHOWN),
         };
 

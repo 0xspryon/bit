@@ -6495,6 +6495,7 @@ describe("a target's assets", () => {
       // `assetsComponent.test.ts`, where the sentence is asserted.
       imports: 0,
       firstSourceUrl: null,
+      observations: [],
       // Nothing is authored on this target yet, so it is out by default — covered by
       // nothing rather than excluded by anyone, which the view shows as a third state.
       scope: { state: "out", by: { _tag: "default" }, overrode: null },

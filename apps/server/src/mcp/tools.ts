@@ -672,29 +672,29 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 refs.filter((ref) => ref.relation === "used"),
               );
               return {
-              asset_id: asset.id,
-              kind:
-                asset.kind === "endpoint"
-                  ? ("endpoint" as const)
-                  : ("host" as const),
-              identity: asset.identity,
-              host: asset.host,
-              port: asset.port,
-              method: asset.method,
-              path: asset.path,
-              discoveries: asset.discoveries,
-              first_attempt_id: asset.first_attempt_id,
-              imports: asset.imports,
-              first_source_url: asset.first_source_url,
-              scope_state: scope.state,
-              scope_detail: describeScopeState(scope),
-              tested_by: tested.shown.map((ref) => ({
-                observation_id: ref.observationId,
-                outcome: ref.outcome,
-              })),
-              tested_by_more: tested.more,
-              used_by: used.shown.map((ref) => ref.observationId),
-              used_by_more: used.more,
+                asset_id: asset.id,
+                kind:
+                  asset.kind === "endpoint"
+                    ? ("endpoint" as const)
+                    : ("host" as const),
+                identity: asset.identity,
+                host: asset.host,
+                port: asset.port,
+                method: asset.method,
+                path: asset.path,
+                discoveries: asset.discoveries,
+                first_attempt_id: asset.first_attempt_id,
+                imports: asset.imports,
+                first_source_url: asset.first_source_url,
+                scope_state: scope.state,
+                scope_detail: describeScopeState(scope),
+                tested_by: tested.shown.map((ref) => ({
+                  observation_id: ref.observationId,
+                  outcome: ref.outcome,
+                })),
+                tested_by_more: tested.more,
+                used_by: used.shown.map((ref) => ref.observationId),
+                used_by_more: used.more,
               };
             }),
           };

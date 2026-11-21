@@ -666,8 +666,16 @@ describe("asset links in the goal briefing (goal port G1)", () => {
           multiCaseInput({
             operationId: "op-coupon",
             assets: [
-              { url: "http://shop.test:8080/cart/coupon", method: "POST", relation: "tested" },
-              { url: "http://shop.test:8080/login", method: "POST", relation: "used" },
+              {
+                url: "http://shop.test:8080/cart/coupon",
+                method: "POST",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "used",
+              },
             ],
           }),
         );
@@ -677,7 +685,11 @@ describe("asset links in the goal briefing (goal port G1)", () => {
           multiCaseInput({
             operationId: "op-checkout",
             assets: [
-              { url: "http://shop.test:8080/cart/checkout", method: "POST", relation: "tested" },
+              {
+                url: "http://shop.test:8080/cart/checkout",
+                method: "POST",
+                relation: "tested",
+              },
             ],
           }),
         );
@@ -687,7 +699,11 @@ describe("asset links in the goal briefing (goal port G1)", () => {
           multiCaseInput({
             operationId: "op-login",
             assets: [
-              { url: "http://shop.test:8080/login", method: "POST", relation: "tested" },
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "tested",
+              },
             ],
           }),
         );
@@ -715,15 +731,17 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain("A reference, not a to-do");
     expect(text).not.toContain("other.test");
     expect(
-      read.second.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+      read.second.briefing.untestedEndpoints?.shown.map(
+        (each) => each.identity,
+      ),
     ).toEqual(["POST http://shop.test:8080/login"]);
     expect(read.third.rendered).toContain(
       "None: every known in-scope endpoint has a tested link from this goal.",
     );
     // The hint sits in the tail: a later briefing still starts with the earlier one.
-    expect(read.second.rendered.startsWith(stablePrefixOf(read.first.rendered))).toBe(
-      true,
-    );
+    expect(
+      read.second.rendered.startsWith(stablePrefixOf(read.first.rendered)),
+    ).toBe(true);
   });
 });
 

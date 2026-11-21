@@ -30,7 +30,7 @@ import { Schema } from "effect";
 
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
-import { ObservationOutcome } from "./observation";
+import { ObservationAssetLink, ObservationOutcome } from "./observation";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -740,5 +740,9 @@ export const GoalObservationView = Schema.Struct({
   testedClaim: Schema.String,
   outcome: ObservationOutcome,
   untestedDimensions: Schema.Array(ObservationDimensionView),
+  /** The attempt that recorded it (goal port G1): what its row on an intent names. */
+  attemptId: Schema.String,
+  /** The assets it linked (goal port G1), tested first; empty for none. */
+  assets: Schema.Array(ObservationAssetLink),
 });
 export type GoalObservationView = typeof GoalObservationView.Type;

@@ -307,6 +307,92 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     expect(words.toLowerCase()).not.toContain("not vulnerable");
   });
 
+  test("its observations are listed with the assets each tested and used, read from the goal's observations (goal port G1)", async () => {
+    const fake = new FakeServer();
+    fake.onHarnesses = () => ok([...INSTANCES]);
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "i-1",
+            status: "completed_negative",
+            attemptList: [attempt({ result: "negative", observationCount: 2 })],
+          }),
+        ],
+      });
+    fake.onGoalObservations = () =>
+      ok({
+        observations: [
+          {
+            observationId: "obs_000001_att-1",
+            intentId: "i-1",
+            testedClaim: "A used coupon is refused at checkout.",
+            outcome: "negative",
+            untestedDimensions: [],
+            attemptId: "att-1",
+            assets: [
+              {
+                assetId: "asset_coupon",
+                kind: "endpoint",
+                identity: "POST http://shop.test:8080/cart/coupon",
+                relation: "tested",
+              },
+              {
+                assetId: "asset_login",
+                kind: "endpoint",
+                identity: "POST http://shop.test:8080/login",
+                relation: "used",
+              },
+            ],
+          },
+          {
+            observationId: "obs_000002_att-1",
+            intentId: "i-1",
+            testedClaim: "Recorded without links.",
+            outcome: "inconclusive",
+            untestedDimensions: [],
+            attemptId: "att-1",
+            assets: [],
+          },
+          {
+            observationId: "obs_000003_att-9",
+            intentId: "i-other",
+            testedClaim: "Another intent's.",
+            outcome: "positive",
+            untestedDimensions: [],
+            attemptId: "att-9",
+            assets: [],
+          },
+        ],
+      });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "intents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    await settle();
+    const section = document.getElementById("observation-obs_000001_att-1");
+    expect(text(section)).toContain("A used coupon is refused at checkout.");
+    expect(text(section)).toContain("attempt 1");
+    expect(text(section)).toContain(
+      "tested POST http://shop.test:8080/cart/coupon",
+    );
+    expect(text(section)).toContain("used POST http://shop.test:8080/login");
+    expect(
+      text(document.getElementById("observation-obs_000002_att-1")),
+    ).toContain("No assets linked.");
+    expect(document.getElementById("observation-obs_000003_att-9")).toBeNull();
+  });
+
   test("a stopped attempt of an open intent offers Resume in another worker…, defaulting to the next worker", async () => {
     const { app, fake } = await openIntents([
       intentView({

@@ -142,9 +142,14 @@ describe("record_observation's asset links (goal port G1)", () => {
           note: string;
         }>`SELECT asset_id, operation_id, intent_id, attempt_id, discovered_as, note
             FROM asset_discoveries ORDER BY discovered_at, operation_id`;
-        const events = yield* sql<{ kind: string; operation: string }>`SELECT kind,
+        const events = yield* sql<{
+          kind: string;
+          operation: string;
+        }>`SELECT kind,
             operation FROM events ORDER BY sequence`;
-        const enrich = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM outbox
+        const enrich = yield* sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM outbox
             WHERE request_type = 'asset.enrich'`;
         return {
           known,
@@ -176,7 +181,9 @@ describe("record_observation's asset links (goal port G1)", () => {
     });
     // Testing it is finding it: one discovery for the new asset, this attempt's, with the
     // URL as sent (query string kept as provenance); none added to the known one.
-    expect(read.discoveries.map((row) => [row.operation_id, row.asset_id])).toEqual([
+    expect(
+      read.discoveries.map((row) => [row.operation_id, row.asset_id]),
+    ).toEqual([
       ["asset-login", read.known.assetId],
       ["op-obs", coupon?.assetId ?? ""],
     ]);
@@ -217,11 +224,16 @@ describe("record_observation's asset links (goal port G1)", () => {
     expect(
       read.byAsset
         .get(coupon?.assetId ?? "")
-        ?.map((ref) => [ref.observationId, ref.relation, ref.outcome, ref.goalId]),
+        ?.map((ref) => [
+          ref.observationId,
+          ref.relation,
+          ref.outcome,
+          ref.goalId,
+        ]),
     ).toEqual([[read.recorded.observationId, "tested", "positive", "goal-1"]]);
-    expect(read.byAsset.get(read.known.assetId)?.map((ref) => ref.relation)).toEqual([
-      "used",
-    ]);
+    expect(
+      read.byAsset.get(read.known.assetId)?.map((ref) => ref.relation),
+    ).toEqual(["used"]);
     expect([...read.tested]).toEqual([coupon?.assetId ?? ""]);
   });
 
@@ -233,21 +245,44 @@ describe("record_observation's asset links (goal port G1)", () => {
           multiCaseInput({
             operationId: "op-obs",
             assets: [
-              { url: "http://SHOP.test:8080/cart?x=1", method: "get", relation: "tested" },
-              { url: "http://shop.test:8080/cart#top", method: "GET", relation: "tested" },
-              { url: "http://shop.test:8080/cart", method: "GET", relation: "used" },
+              {
+                url: "http://SHOP.test:8080/cart?x=1",
+                method: "get",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/cart#top",
+                method: "GET",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/cart",
+                method: "GET",
+                relation: "used",
+              },
               { url: "http://shop.test:8080/", relation: "used" },
-              { url: "http://shop.test:8080/anything", method: null, relation: "used" },
+              {
+                url: "http://shop.test:8080/anything",
+                method: null,
+                relation: "used",
+              },
             ],
           }),
         );
-        const assets = yield* sql<{ kind: string; identity: string }>`SELECT kind,
+        const assets = yield* sql<{
+          kind: string;
+          identity: string;
+        }>`SELECT kind,
             identity FROM assets ORDER BY identity`;
         return { recorded, assets, counts: yield* tables(sql) };
       }),
     );
     expect(
-      (read.recorded.assets ?? []).map((link) => [link.kind, link.identity, link.relation]),
+      (read.recorded.assets ?? []).map((link) => [
+        link.kind,
+        link.identity,
+        link.relation,
+      ]),
     ).toEqual([
       ["endpoint", "GET http://shop.test:8080/cart", "tested"],
       ["endpoint", "GET http://shop.test:8080/cart", "used"],

@@ -146,6 +146,7 @@ import {
   ObservationStore,
   operatorScope,
   type MutationError,
+  type AssetObservationRef,
   type StoredAssetWithProvenance,
   type StoredGoal,
   type StoredRound,
@@ -860,8 +861,17 @@ const settingsRefusal = (targetId: string) =>
 const assetView = (
   asset: StoredAssetWithProvenance,
   scope: ScopeState,
+  linked: readonly AssetObservationRef[] = [],
 ): AssetView => ({
   scope,
+  observations: linked.map((ref) => ({
+    observationId: ref.observationId,
+    relation: ref.relation,
+    outcome: ref.outcome,
+    testedClaim: ref.testedClaim,
+    intentId: ref.intentId,
+    goalId: ref.goalId,
+  })),
   assetId: asset.id,
   // The column is `TEXT` with a `CHECK`, so the store types it as `string`; the contract
   // narrows it to the two kinds. A third value in the column would be a row the schema
@@ -2738,11 +2748,20 @@ const fleetHandlers = HttpApiBuilder.group(
         // `assetsWithScope` is the one read that implements the D5 ladder, and it already
         // filters to this target. A handler that read the assets and the scope separately
         // and joined them here would be a second implementation of the ladder.
-        const assets = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.assetsWithScope(row.targetId),
+        const { assets, linked } = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) =>
+            Effect.all({
+              assets: store.assetsWithScope(row.targetId),
+              // Each asset's observations (goal port G1).
+              linked: store.assetObservations(row.targetId),
+            }),
         ).pipe(Effect.orDie);
         return {
-          assets: assets.map((entry) => assetView(entry.asset, entry.scope)),
+          assets: assets.map((entry) =>
+            assetView(entry.asset, entry.scope, linked.get(entry.asset.id)),
+          ),
         };
       }),
 
@@ -3509,6 +3528,8 @@ const fleetHandlers = HttpApiBuilder.group(
               address: entry.address,
               text: entry.dimension,
             })),
+            attemptId: observation.provenance.attemptId,
+            assets: observation.assets ?? [],
           })),
         };
       }),

@@ -962,6 +962,8 @@ describe("intents", () => {
             testedClaim: "The limiter resets per window.",
             outcome: "positive",
             untestedDimensions: [{ address: "obs_1#u0", text: "rollover" }],
+            attemptId: "att-1",
+            assets: [],
           },
         ],
       });

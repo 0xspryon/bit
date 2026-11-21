@@ -829,9 +829,13 @@ describe("list_assets", () => {
       await observe(n, [{ url: coverage, method: "GET", relation: "tested" }]);
     await observe(7, [{ url: coverage, method: "GET", relation: "used" }]);
     const row = rowsOf(await list()).find(
-      (asset) => asset["identity"] === "GET https://coverage.acme.test:443/api/items",
+      (asset) =>
+        asset["identity"] === "GET https://coverage.acme.test:443/api/items",
     );
-    const tested = row?.["tested_by"] as { observation_id: string; outcome: string }[];
+    const tested = row?.["tested_by"] as {
+      observation_id: string;
+      outcome: string;
+    }[];
     expect(tested).toHaveLength(5);
     // Newest first: the sixth (negative) leads, the first is the one counted.
     expect(tested[0]?.outcome).toBe("negative");

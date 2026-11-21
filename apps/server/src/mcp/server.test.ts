@@ -761,7 +761,11 @@ describe("record_observation over MCP", () => {
     expect(isError).toBe(false);
     const links = data["assets"] as Record<string, unknown>[];
     expect(
-      links.map((link) => [link["identity"], link["relation"], link["created"]]),
+      links.map((link) => [
+        link["identity"],
+        link["relation"],
+        link["created"],
+      ]),
     ).toEqual([
       ["POST http://127.0.0.1:9/login", "tested", true],
       ["127.0.0.1:9", "used", true],

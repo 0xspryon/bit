@@ -13,7 +13,7 @@
    * attempt, and Resume in another worker… on the latest stopped, uncertain or failed one of
    * an open intent (H4g). Both open the tab's dialogs; the server says what it did.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import type { IntentView } from "@bit/contracts";
 
@@ -37,6 +37,35 @@
 
   let { app, intent, id }: { app: App; intent: IntentView; id: string } =
     $props();
+
+  /**
+   * This intent's observations with the assets each linked (goal port G1), from the goal's
+   * observation digest. Read when the details open, and again when the intent's count of
+   * observations moves.
+   */
+  let observationTotal = $derived(
+    intent.attemptList.reduce(
+      (total, attempt) => total + attempt.observationCount,
+      0,
+    ),
+  );
+  $effect(() => {
+    const goalId = app.openGoalId;
+    if (observationTotal === 0 || goalId === "") return;
+    untrack(() => void app.loadGoalObservations(goalId));
+  });
+  let observations = $derived(
+    app.goalObservations.filter(
+      (observation) => observation.intentId === intent.intentId,
+    ),
+  );
+  /** Which attempt of this intent recorded it, by number. */
+  const attemptNumber = (attemptId: string): string => {
+    const found = intent.attemptList.find(
+      (attempt) => attempt.attemptId === attemptId,
+    );
+    return found === undefined ? "" : `attempt ${String(found.number)}`;
+  };
 
   /** What came of a goal agent's critical request (slice 6a), in a few words. */
   const criticalOutcome = (
@@ -523,6 +552,40 @@
     <TranscriptPanel {app} attemptId={app.transcriptAttemptId} />
   {/if}
 
+  {#if observations.length > 0}
+    <!-- Each observation with the assets it tested and used (goal port G1). -->
+    <section>
+      <h3>Observations</h3>
+      <ol class="observations">
+        {#each observations as observation (observation.observationId)}
+          <li
+            class="observation"
+            id={`observation-${observation.observationId}`}
+          >
+            <div class="observation-head">
+              <span class="mono">{observation.observationId}</span>
+              <span class="quiet">{observation.outcome}</span>
+              <span class="quiet">{attemptNumber(observation.attemptId)}</span>
+            </div>
+            <p class="claim">{observation.testedClaim}</p>
+            {#if observation.assets.length === 0}
+              <p class="quiet">No assets linked.</p>
+            {:else}
+              <ul class="linked">
+                {#each observation.assets as link (`${link.assetId}:${link.relation}`)}
+                  <li>
+                    <span class="quiet">{link.relation}</span>
+                    <span class="mono">{link.identity}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
+
   {#if intent.history.length > 0}
     <section>
       <h3>History</h3>
@@ -656,6 +719,38 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .observations {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .observation-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .observation .claim {
+    margin: 2px 0;
+  }
+  .linked {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+  }
+  .linked li {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .attempt:focus-visible {
     outline: 2px solid var(--border-focus);

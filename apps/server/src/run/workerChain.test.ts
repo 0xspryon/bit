@@ -4168,11 +4168,13 @@ describe("every exit of a start gives its place back (fix 3, F1; goal port W1)",
     const endPark = Deferred.makeUnsafe<void>();
     first.fake.knobs.endParked = Deferred.makeUnsafe<void>();
     first.fake.knobs.parkEnd = endPark;
-    const stopping = first.run(
-      Effect.flatMap(RunSupervisor, (s) =>
-        Effect.result(s.stop(rows[0]?.id ?? "", "closing time")),
-      ),
-    ).catch(() => undefined);
+    const stopping = first
+      .run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          Effect.result(s.stop(rows[0]?.id ?? "", "closing time")),
+        ),
+      )
+      .catch(() => undefined);
     await Effect.runPromise(Deferred.await(first.fake.knobs.endParked));
     const closing = first.runtime.dispose();
     await Bun.sleep(20);
