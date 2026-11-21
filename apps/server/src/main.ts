@@ -175,15 +175,14 @@ import {
   continuationAllowed,
   continuationSettingFor,
   readTranscriptSummary,
-  type ContinuationRequest,
 } from "./recovery/continuation";
 import {
   dispatchContinuations,
   enqueueContinuations,
   renderContinuationDecided,
   renderContinuationDispatched,
-  type ContinuationOutcome,
 } from "./recovery/continuationDispatcher";
+import { continuationDelivery } from "./recovery/continuationDelivery";
 import {
   reconcileRunningRounds,
   reconcileUnsettledAttempts,
@@ -1338,88 +1337,13 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         continue;
       }
 
-      /**
-       * How a continuation reaches its surface, and the only place the three are named.
-       *
-       * Each one is the surface's *ordinary* entry point, which is the point of S7.3's
-       * split: the two conversations take a message through the same `send` an operator's
-       * message goes through — so the resume it performs is slice 6's and there is not a
-       * second one — and the worker takes `continueAttempt`, which is a new attempt
-       * identity rather than a message into an old one.
-       */
-      const deliver = Effect.fnUntraced(function* (input: {
-        readonly request: ContinuationRequest;
-        readonly instruction: string;
-      }) {
-        // The decoded subject, not a cast of it: the switch below is exhaustive over
-        // `ContinuationSubject`, so a fourth surface is a compile error here rather than a
-        // continuation that is queued and silently never delivered.
-        const subject = input.request.subject;
-        switch (subject.kind) {
-          case "attempt": {
-            const started = yield* Effect.result(
-              supervisor.continueAttempt({
-                targetId: target.targetId,
-                replacesAttemptId: subject.attemptId,
-                workspace: engagement.workspacePath ?? WORKSPACE_ROOT,
-                title: `bit: ${engagement.name}`,
-                note: input.instruction,
-              }),
-            );
-            return started._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `attempt ${started.success.attemptId} carries on from ${subject.attemptId} on session ${started.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${started.failure.reason}: ${started.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-          case "importer": {
-            const accepted = yield* Effect.result(
-              importer.send({
-                targetId: target.targetId,
-                importId: subject.importId,
-                text: input.instruction,
-                // bit's own note: it goes inside bit's tag, never as the operator's words.
-                fromBit: true,
-              }),
-            );
-            return accepted._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `import ${accepted.success.importId} (${accepted.success.conversation}) on session ${accepted.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${accepted.failure.reason}: ${accepted.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-          case "goal": {
-            const accepted = yield* Effect.result(
-              conversations.send({
-                targetId: target.targetId,
-                goalId: subject.goalId,
-                // The session cut off mid-turn, or — on a row from before several sessions
-                // per goal — the goal's first, which has the goal's own id.
-                goalSessionId: subject.goalSessionId ?? subject.goalId,
-                text: input.instruction,
-                // bit's own note: inside bit's tag, never as the operator's words.
-                fromBit: true,
-              }),
-            );
-            return accepted._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `goal ${subject.goalId} (${accepted.success.conversation}) on session ${accepted.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${accepted.failure.reason}: ${accepted.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-        }
+      const deliver = continuationDelivery({
+        supervisor,
+        importer,
+        conversations,
+        targetId: target.targetId,
+        workspace: engagement.workspacePath ?? WORKSPACE_ROOT,
+        title: `bit: ${engagement.name}`,
       });
 
       const outcome = yield* Effect.result(

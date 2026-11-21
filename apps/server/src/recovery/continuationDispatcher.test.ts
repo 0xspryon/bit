@@ -999,6 +999,54 @@ describe("the conversations a restart interrupted", () => {
       "goal_000",
     );
   });
+
+  /**
+   * The bound counts sessions, so which come first decides what it can pass over (goal port
+   * P8, P7 review L2): those with a turn in flight are asked about first, and a session cut
+   * off mid-turn is continued even when more idle ones than the bound are newer.
+   */
+  test("a goal-agent session cut off mid-turn is continued even behind more idle sessions than the bound", async () => {
+    const path = newDatabasePath();
+    const total = CONTINUATION_SESSIONS_ASKED + 3;
+    const double = recordingRouting();
+    const oldest = "goal_000";
+    const outcome = await boot({
+      path,
+      answers: { ses_goal_0: "abandoned" },
+      routing: double.make,
+      before: (store) =>
+        Effect.gen(function* () {
+          const host = {
+            callerScope: operatorScope(TARGET),
+            targetId: TARGET,
+          };
+          for (let at = 0; at < total; at += 1) {
+            const goalId = `goal_${String(at).padStart(3, "0")}`;
+            yield* store.openGoal(host, {
+              operationId: `op_${goalId}`,
+              goalId,
+              title: `Objective ${String(at)}.`,
+            });
+            yield* store.recordGoalSession({
+              goalId,
+              goalSessionId: goalId,
+              targetId: TARGET,
+              harnessSessionId: `ses_goal_${String(at)}`,
+              harnessInstanceId: "claude-code",
+              model: "claude-haiku-4-5",
+            });
+          }
+          // Only the oldest, which the newest-first bound alone would leave out, was mid-turn.
+          yield* inFlight(store, "ses_goal_0");
+        }).pipe(Effect.orDie),
+      after: ({ dispatched }) => Effect.succeed(dispatched),
+    });
+
+    expect(outcome.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: oldest, goalSessionId: oldest },
+    ]);
+    expect(double.delivered.map((entry) => entry.subject)).toEqual([oldest]);
+  });
 });
 
 /* ── Everything that stops one being sent ────────────────────────────────────── */
