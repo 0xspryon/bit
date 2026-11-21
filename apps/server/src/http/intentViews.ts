@@ -470,9 +470,31 @@ const intentViewOf = (
         stop:
           row.stopped_at === null
             ? null
-            : operatorStop(row.stop_reason, row.stopped_at, criticalActions),
+            : row.stopped_by === "planner"
+              ? {
+                  // "Stopped by planner · <reason>", and the full "Stop message to the
+                  // worker" under the attempt (slice 6c, H4g): the operator's to read.
+                  reason: row.stop_reason,
+                  at: row.stopped_at,
+                  by: "planner" as const,
+                  message: row.stop_message,
+                  roundId: row.stop_round_id,
+                  roundNumber:
+                    row.stop_round_id === null
+                      ? null
+                      : goal.roundNumber(row.stop_round_id),
+                }
+              : {
+                  ...operatorStop(
+                    row.stop_reason,
+                    row.stopped_at,
+                    criticalActions,
+                  ),
+                  by: "operator" as const,
+                },
         failure: row.failure,
         resumedFrom: row.resumed_from,
+        startedAutomatically: row.started_automatically === 1,
         startRefusal: row.start_refusal,
         steers: steers
           .filter((steer) => steer.attemptId === row.id)
@@ -585,9 +607,24 @@ const intentViewOf = (
           // A row whose start failed never ran (fix 2, M-1).
           text:
             row.start_refusal === null
-              ? `${worker} started attempt ${String(index + 1)}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}.`
+              ? `${worker} started attempt ${String(index + 1)}${row.started_automatically === 1 ? " automatically" : ""}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}.`
               : `${worker} could not start: ${row.start_refusal}`,
         };
+      }),
+      // A planner round's stop (slice 6c): its reason, never the message, in the history.
+      ...attempts.flatMap((row, index): IntentHistoryEntry[] => {
+        if (row.stopped_by !== "planner" || row.stopped_at === null) return [];
+        const round =
+          row.stop_round_id === null
+            ? null
+            : goal.roundNumber(row.stop_round_id);
+        return [
+          {
+            at: row.stopped_at,
+            who: "planner",
+            text: `The main agent of ${round === null ? "a planner round" : `round ${String(round)}`} stopped attempt ${String(index + 1)}${row.stop_reason === null ? "" : ` (“${row.stop_reason}”)`}; the chain moves on with its stop message.`,
+          },
+        ];
       }),
     ].sort((a, b) => a.at - b.at);
 

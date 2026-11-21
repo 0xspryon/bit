@@ -1265,6 +1265,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
         planning.openRound({
           targetId: input.targetId,
           goalId: input.goalId,
+          // The goal agent's own wake, or a steer that found no live round (slice 6c).
+          trigger: { startedBy: "goal_agent" },
           ...(input.directive === undefined
             ? {}
             : { directive: input.directive }),

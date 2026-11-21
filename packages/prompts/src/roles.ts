@@ -26,8 +26,9 @@
  *   promotes intents, closes drafts that attempts already answer, resolves the operator's
  *   notes, may ask the operator a question (slice 4b), and records the round's
  *   disposition. It may steer a running worker attempt of its own goal (`steer_attempt`,
- *   once per attempt per round) and read one (`read_attempt`), and never stops one (slice
- *   5a). Endpoint `planner/mcp`, credential `round`.
+ *   once per attempt per round), read one (`read_attempt`), and stop a stray one
+ *   (`stop_attempt`, once per attempt per round, slice 6c — the 2026-11-08 "planner never
+ *   stops a worker" was reversed on 2026-11-09). Endpoint `planner/mcp`, credential `round`.
  * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
  *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's. Endpoint
  *   `mcp`, credential `attempt`.
@@ -72,6 +73,7 @@ export const ROLE_TOOLS = {
     "list_open_questions",
     "list_harnesses",
     "steer_attempt",
+    "stop_attempt",
     "read_attempt",
   ],
   worker: [
@@ -226,7 +228,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "main",
     label: "Planner main agent",
     writes:
-      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, steers into running workers, and the round's disposition",
+      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, steers into running workers, stops of stray workers, and the round's disposition",
     tools: ROLE_TOOLS.main,
   },
   {

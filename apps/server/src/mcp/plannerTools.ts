@@ -73,7 +73,12 @@ import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { McpInvocation } from "./invocation";
 import { ReadAttempt, attemptReads } from "./attemptReads";
 import { derivedMessageId } from "../harness/messageId";
-import { WorkerSteering } from "../run/steering";
+import {
+  LoopSignals,
+  WorkerSteering,
+  WorkerStopping,
+  announce,
+} from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf } from "../briefing/briefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
@@ -983,6 +988,100 @@ export const SteerAttempt = Tool.make("steer_attempt", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── stop_attempt (goal-loop slice 6c, decision 4) ───────────────────────────── */
+
+/** The most a stop's reason may hold: two words, with room for a long one. */
+export const STOP_REASON_MAX_CHARS = 40;
+
+export const STOP_ATTEMPT_DESCRIPTION = [
+  "Stop one running worker attempt of this goal that is not worth carrying on: it is",
+  "testing outside its intent or the scope, the premise it is verifying is already",
+  "disproven, or it is looping over what is already recorded. Steer a worker that can",
+  "still get there instead; stop sparingly — its work in progress is lost.",
+  "",
+  'reason is two words, shown in the attempt table ("Out of scope", "Premise disproven",',
+  '"Looping"). message is the full text for the worker: why it is stopped, and what the',
+  "next worker on the intent should know. bit delivers the message first, then stops the",
+  "attempt; the intent's chain moves on to its next worker with your message as its",
+  "handoff note, or completes when it was the last.",
+  "",
+  "One stop per attempt per round. An attempt of another goal is refused 'other_goal',",
+  "one that is not running (or is finishing) 'not_running', one already stopped",
+  "'already_stopped'. operation_id is yours: reuse it to retry safely; a retry of a stop",
+  "that was made answers it again with replayed: true.",
+].join("\n");
+
+/** A stop_attempt call this server declined. Nothing was sent or stopped. */
+export class StopAttemptRefused extends Schema.TaggedError<StopAttemptRefused>()(
+  "StopAttemptRefused",
+  {
+    reason: Schema.Literals([
+      "unauthorized",
+      "unknown_attempt",
+      "other_goal",
+      "not_running",
+      "already_stopped",
+      "invalid_reason",
+      "not_recorded",
+      "task_unread",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+export const StopAttemptArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. A retry with the same id does not stop twice.",
+  }),
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The running attempt, as the briefing's Running now names it.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description:
+      'Two words for the attempt table: "Out of scope", "Premise disproven", "Looping".',
+  }),
+  message: Schema.NonEmptyString.annotate({
+    description:
+      "The full text for the worker: why it is stopped, and what the next worker should know.",
+  }),
+});
+
+export const StopAttemptOutcome = Schema.Struct({
+  attempt_id: Schema.String,
+  intent_id: Schema.String,
+  stopped_at: Schema.String,
+  /** Whether the worker's harness took the stop message before the stop. */
+  message_delivered: Schema.Boolean,
+  /** What the attempt settled as, once seen: `interrupted`; null if not yet known. */
+  status: Schema.NullOr(Schema.String),
+  /** This answer is the stored one, for a retried operation_id: nothing was stopped again. */
+  replayed: Schema.optional(Schema.Boolean),
+});
+
+export const StopAttempt = Tool.make("stop_attempt", {
+  description: STOP_ATTEMPT_DESCRIPTION,
+  parameters: StopAttemptArgs,
+  success: StopAttemptOutcome,
+  failure: StopAttemptRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** A stop's reason as it is stored: one line, at most two words' worth (refused past it). */
+export const stopReasonProblem = (reason: string): string | undefined => {
+  const line = reason.replace(/[\s\u0085\u2028\u2029]+/gu, " ").trim();
+  if (line === "") return "the reason is empty";
+  if (line.length > STOP_REASON_MAX_CHARS)
+    return `the reason is ${String(line.length)} characters; give two words (at most ${String(STOP_REASON_MAX_CHARS)} characters) and put the rest in the message`;
+  if (line.split(" ").length > 3)
+    return `the reason is ${String(line.split(" ").length)} words; give two words ("Out of scope", "Premise disproven", "Looping") and put the rest in the message`;
+  return undefined;
+};
+
 export const PlannerToolkit = roleToolkit("main", {
   read_task: ReadTask,
   add_intent: AddIntent,
@@ -996,6 +1095,7 @@ export const PlannerToolkit = roleToolkit("main", {
   list_open_questions: ListOpenQuestions,
   list_harnesses: ListHarnesses,
   steer_attempt: SteerAttempt,
+  stop_attempt: StopAttempt,
   read_attempt: ReadAttempt,
 });
 
@@ -1380,16 +1480,22 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     // When this process runs workers (goal-loop slice 5a): the supervisor a steer goes
     // through, and the resolver read_attempt reads a transcript with.
     const supervisor = yield* Effect.serviceOption(WorkerSteering);
+    const stopping = yield* Effect.serviceOption(WorkerStopping);
     const resolver = yield* Effect.serviceOption(HarnessResolver);
     // Every live session's task and write gate (goal port slice F), when this process has it.
     const tasks = Option.getOrUndefined(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+    // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
+    const signals = yield* Effect.serviceOption(LoopSignals);
 
     return PlannerToolkit.of(
-      // The writes wait for the round's main agent to read its task (goal port slice F).
+      // The writes wait for the round's main agent to read its task (goal port slice F);
+      // stop_attempt is one of them (B1).
       gateHandlers(
+        tasks,
+        gateHandlers(
         tasks,
         gateHandlers(
           tasks,
@@ -1471,6 +1577,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                       ),
                     ),
               );
+              // Promoted open (slice 6c): the goal loop may start its first worker.
+              if (added.status === "open" && !added.replayed)
+                yield* announce(signals, {
+                  _tag: "intentOpened",
+                  targetId: caller.targetId,
+                  goalId: added.goalId,
+                  intentId: added.intentId,
+                });
               return {
                 intent_id: added.intentId,
                 goal_id: added.goalId,
@@ -1731,6 +1845,120 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 delivered_at: new Date(steered.deliveredAt).toISOString(),
               };
             }),
+
+            stop_attempt: Effect.fn("stop_attempt")(function* (input) {
+              const caller = yield* McpInvocation;
+              // Only the round's main agent: a challenger's credential never reaches this
+              // endpoint, and the check makes the rule local rather than the middleware's alone.
+              if (caller._tag !== "round") {
+                return yield* new StopAttemptRefused({
+                  reason: "unauthorized",
+                  detail:
+                    "only a planner round's main agent stops a worker; nothing was sent or stopped",
+                });
+              }
+              const messageId = derivedMessageId(
+                caller.callerScope,
+                `stop_attempt:${input.operation_id}`,
+              );
+              const read = yield* withTargetStore(stores, caller.targetId, (store) =>
+                Effect.gen(function* () {
+                  const row = yield* store.loadAttempt(
+                    input.attempt_id,
+                    caller.targetId,
+                  );
+                  if (row === undefined)
+                    return { owner: undefined, row: undefined, replay: undefined };
+                  const intent = yield* store.intent(row.intent_id);
+                  const replay = yield* store.plannerStopByMessageId(messageId);
+                  return { owner: intent?.goalId ?? null, row, replay };
+                }),
+              ).pipe(
+                Effect.mapError(
+                  (failure) =>
+                    new StopAttemptRefused({
+                      reason: "not_recorded",
+                      detail: `the target's database could not be read: ${failure.message}; nothing was stopped`,
+                    }),
+                ),
+              );
+              if (read.owner === undefined || read.row === undefined) {
+                return yield* new StopAttemptRefused({
+                  reason: "unknown_attempt",
+                  detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was stopped`,
+                });
+              }
+              if (read.owner !== caller.goalId) {
+                return yield* new StopAttemptRefused({
+                  reason: "other_goal",
+                  detail: `attempt ${input.attempt_id} works another goal's intent; a round stops only its own goal's workers, and nothing was sent or stopped`,
+                });
+              }
+              // A retry of a stop this round already made: its stored answer.
+              if (
+                read.replay !== undefined &&
+                read.replay.attemptId === input.attempt_id
+              ) {
+                return {
+                  attempt_id: input.attempt_id,
+                  intent_id: read.replay.intentId,
+                  stopped_at: new Date(read.replay.stoppedAt).toISOString(),
+                  message_delivered: true,
+                  status: read.row.status === "running" ? null : read.row.status,
+                  replayed: true,
+                };
+              }
+              if (
+                read.row.stopped_by === "planner" &&
+                read.row.stop_round_id === caller.roundId
+              ) {
+                return yield* new StopAttemptRefused({
+                  reason: "already_stopped",
+                  detail: `this round already stopped attempt ${input.attempt_id}: one stop per attempt per round, and nothing more was sent`,
+                });
+              }
+              const problem = stopReasonProblem(input.reason);
+              if (problem !== undefined) {
+                return yield* new StopAttemptRefused({
+                  reason: "invalid_reason",
+                  detail: `${problem}; nothing was sent or stopped`,
+                });
+              }
+              if (Option.isNone(stopping)) {
+                return yield* new StopAttemptRefused({
+                  reason: "not_running",
+                  detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was stopped`,
+                });
+              }
+              const stopped = yield* stopping.value
+                .stop({
+                  targetId: caller.targetId,
+                  goalId: caller.goalId,
+                  roundId: caller.roundId,
+                  attemptId: input.attempt_id,
+                  reason: input.reason.replace(/[\s\u0085\u2028\u2029]+/gu, " ").trim(),
+                  message: input.message,
+                  callerScope: caller.callerScope,
+                  operationId: input.operation_id,
+                  messageId,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (refusal) =>
+                      new StopAttemptRefused({
+                        reason: refusal.reason,
+                        detail: refusal.detail,
+                      }),
+                  ),
+                );
+              return {
+                attempt_id: stopped.attemptId,
+                intent_id: stopped.intentId,
+                stopped_at: new Date(stopped.stoppedAt).toISOString(),
+                message_delivered: stopped.messageDelivered,
+                status: stopped.status,
+              };
+            }),
           }),
           [
             "add_intent",
@@ -1748,6 +1976,9 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         ),
         ["steer_attempt"],
         (detail) => new SteerAttemptRefused({ reason: "task_unread", detail }),
+      ),
+        ["stop_attempt"],
+        (detail) => new StopAttemptRefused({ reason: "task_unread", detail }),
       ),
     );
   }),

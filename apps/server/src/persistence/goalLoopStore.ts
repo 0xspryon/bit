@@ -1,0 +1,433 @@
+/**
+ * The goal loop's records (goal-loop slice 6c): what is in flight under a goal, which open
+ * intents the loop may start, a planner's stop of a stray worker, and what changed since a
+ * goal's previous round. Merged into the target's `ObservationStore` the way
+ * `workerChainStore.ts` is.
+ *
+ * ## In flight
+ *
+ * Work is **in flight** under a goal while an attempt of it runs — from its start until its
+ * chain lets the intent go, so a handoff summary counts (the intent stays `claimed` through
+ * it) — or while an open intent is **waiting to run**: one the loop would start. A settled
+ * round that found nothing new while work was in flight neither counts toward "End as not
+ * met after" nor resets the streak (decision 2), and a heartbeat round opens on supervision
+ * rather than on the stall (decision 5).
+ *
+ * ## Waiting to run
+ *
+ * An `open` intent waits to run unless its chain **left it open**: a chain that paused (a
+ * stop, an uncertain attempt, a refused worker), ran no worker, or recorded nothing. Such an
+ * intent waits for the operator's Resume in another worker… (or Run this intent), and the
+ * loop never starts it — starting it again would repeat the chain that just ended. An intent
+ * the operator approved or reopened since is waiting to run again. Read from the intent's
+ * own history: the last of its `intent.*` events that opened it or left it open decides.
+ *
+ * Every read here is one statement. The one write — a planner's stop — is one transaction
+ * with its event, and does no harness work: the supervisor delivers the stop message first
+ * and records only once it has.
+ */
+import { Clock, Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { DatabaseError, asDatabaseError } from "./sql";
+
+type AppendEvent = (input: {
+  readonly kind: string;
+  readonly targetId: string;
+  readonly callerScope: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly operation: string;
+  readonly operationId: string | null;
+  readonly subjectId: string;
+  readonly payload: unknown;
+  readonly recordedAt: number;
+}) => Effect.Effect<unknown, unknown>;
+
+/** The intent events that leave an intent open for the operator, not for the loop. */
+export const CHAIN_LEFT_OPEN_KINDS = [
+  "intent.chain.paused",
+  "intent.chain.none_ran",
+  "intent.chain.no_result",
+] as const;
+
+/** A planner's stop the store would not record. */
+export class PlannerStopRefused extends Schema.TaggedError<PlannerStopRefused>()(
+  "PlannerStopRefused",
+  {
+    reason: Schema.Literals(["not_running", "already_stopped"]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** What is in flight under one goal. */
+export interface GoalWorkInFlight {
+  /** Intents whose chain holds them: an attempt running, or a handoff being written. */
+  readonly claimed: number;
+  /** Attempts of the goal still `running` (an attempt outside a chain counts too). */
+  readonly running: number;
+  /** Open intents the loop would start: {@link GoalLoopOperations.dispatchableIntents}. */
+  readonly waiting: number;
+}
+
+/** Whether anything is in flight: the one test both decisions 2 and 5 use. */
+export const isInFlight = (work: GoalWorkInFlight): boolean =>
+  work.claimed > 0 || work.running > 0 || work.waiting > 0;
+
+/** One stop a planner round made, as stored on its attempt. */
+export interface StoredPlannerStop {
+  readonly attemptId: string;
+  readonly intentId: string;
+  readonly roundId: string;
+  readonly reason: string;
+  readonly message: string;
+  readonly messageId: string;
+  readonly stoppedAt: number;
+}
+
+/** What "what changed" reads: everything under a goal since its previous round ended. */
+export interface StoredWhatChanged {
+  /** The previous round, or `undefined` for a goal's first round. */
+  readonly since:
+    | { readonly roundId: string; readonly endedAt: number | null }
+    | undefined;
+  readonly intentsCompleted: readonly {
+    readonly intentId: string;
+    readonly status: string;
+    readonly question: string;
+    readonly completedAt: number;
+  }[];
+  readonly attemptsEnded: readonly {
+    readonly attemptId: string;
+    readonly intentId: string;
+    readonly status: string;
+    readonly stoppedBy: string | null;
+    readonly stopReason: string | null;
+    readonly startRefusal: string | null;
+    readonly endedAt: number;
+  }[];
+  readonly observations: readonly {
+    readonly observationId: string;
+    readonly intentId: string;
+    readonly outcome: string;
+    readonly testedClaim: string;
+    readonly sequence: number;
+  }[];
+}
+
+const dbFailure =
+  (operation: "query" | "transaction") =>
+  (error: unknown): DatabaseError =>
+    error instanceof DatabaseError
+      ? error
+      : (error as { _tag?: string })._tag === "SqlError"
+        ? asDatabaseError(operation)(error as never)
+        : new DatabaseError({
+            operation,
+            reason: "a goal loop record could not be read or written",
+            cause: error,
+          });
+
+/** The goal loop's operations, on the target's one connection. */
+export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
+  readonly appendEvent: AppendEvent;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const query = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> =>
+    effect.pipe(Effect.mapError(dbFailure("query")));
+
+  /**
+   * The open intents of a goal the loop may start, oldest first: open, and not left open
+   * by their own chain since they were last added, approved or reopened.
+   */
+  const dispatchableIntents = Effect.fn("ObservationStore.dispatchableIntents")(
+    function* (goalId: string) {
+      const rows = yield* query(
+        sql<{ id: string; created_at: number }>`SELECT intents.id AS id,
+            intents.created_at AS created_at
+          FROM intents
+          WHERE intents.goal_id = ${goalId} AND intents.status = 'open'
+            AND COALESCE((SELECT events.kind FROM events
+                WHERE events.subject_id = intents.id
+                  AND events.kind IN ('intent.added', 'intent.approved',
+                    'intent.reopened', 'intent.chain.paused',
+                    'intent.chain.none_ran', 'intent.chain.no_result')
+                ORDER BY events.sequence DESC LIMIT 1), 'intent.added')
+              NOT IN ('intent.chain.paused', 'intent.chain.none_ran',
+                'intent.chain.no_result')
+          ORDER BY intents.created_at, intents.id`,
+      );
+      return rows.map((row) => ({
+        intentId: row.id,
+        createdAt: Number(row.created_at),
+      }));
+    },
+  );
+
+  /** What is in flight under a goal. Usable inside a transaction: one read. */
+  const workInFlight = Effect.fn("ObservationStore.workInFlight")(function* (
+    goalId: string,
+  ) {
+    const counts = yield* query(
+      sql<{ claimed: number; running: number }>`SELECT
+          (SELECT COUNT(*) FROM intents
+            WHERE goal_id = ${goalId} AND status = 'claimed') AS claimed,
+          (SELECT COUNT(*) FROM attempts
+            JOIN intents ON intents.id = attempts.intent_id
+            WHERE intents.goal_id = ${goalId}
+              AND attempts.status = 'running') AS running`,
+    );
+    const waiting = yield* dispatchableIntents(goalId);
+    return {
+      claimed: Number(counts[0]?.claimed ?? 0),
+      running: Number(counts[0]?.running ?? 0),
+      waiting: waiting.length,
+    } satisfies GoalWorkInFlight;
+  });
+
+  /** The running goals of this target: what the loop arms a heartbeat for at startup. */
+  const runningGoals = Effect.fn("ObservationStore.runningGoals")(function* () {
+    const rows = yield* query(
+      sql<{ id: string }>`SELECT id FROM goals WHERE status = 'running'
+        ORDER BY created_at, id`,
+    );
+    return rows.map((row) => row.id);
+  });
+
+  /** A planner stop recorded under one derived message id, if any: a retry's answer. */
+  const plannerStopByMessageId = Effect.fn(
+    "ObservationStore.plannerStopByMessageId",
+  )(function* (messageId: string) {
+    const rows = yield* query(
+      sql<{
+        id: string;
+        intent_id: string;
+        stop_round_id: string | null;
+        stop_reason: string | null;
+        stop_message: string | null;
+        stop_message_id: string;
+        stopped_at: number | null;
+      }>`SELECT id, intent_id, stop_round_id, stop_reason, stop_message,
+          stop_message_id, stopped_at
+        FROM attempts WHERE stop_message_id = ${messageId}`,
+    );
+    const row = rows[0];
+    return row === undefined
+      ? undefined
+      : ({
+          attemptId: row.id,
+          intentId: row.intent_id,
+          roundId: row.stop_round_id ?? "",
+          reason: row.stop_reason ?? "",
+          message: row.stop_message ?? "",
+          messageId: row.stop_message_id,
+          stoppedAt: Number(row.stopped_at ?? 0),
+        } satisfies StoredPlannerStop);
+  });
+
+  /**
+   * Records a planner round's stop on a running attempt (goal-loop slice 6c), with a
+   * `plan.attempt.stopped` event in the round's stream. Called once the stop message was
+   * delivered (or could not be), **before** the attempt is interrupted, so its settlement and
+   * the chain after it read "Stopped by planner". Refused when the attempt is no longer
+   * running or was already stopped.
+   */
+  const recordPlannerStop = Effect.fn("ObservationStore.recordPlannerStop")(
+    function* (input: {
+      readonly attemptId: string;
+      readonly intentId: string;
+      readonly goalId: string;
+      readonly targetId: string;
+      readonly roundId: string;
+      readonly callerScope: string;
+      readonly operationId: string;
+      readonly messageId: string;
+      readonly reason: string;
+      readonly message: string;
+      /** Whether the stop message reached the worker before it was stopped. */
+      readonly messageDelivered: boolean;
+    }) {
+      const at = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const updated = yield* sql<{ id: string }>`UPDATE attempts
+                SET stopped_at = ${at}, stopped_by = 'planner',
+                    stop_reason = ${input.reason}, stop_message = ${input.message},
+                    stop_round_id = ${input.roundId},
+                    stop_message_id = ${input.messageId}
+              WHERE id = ${input.attemptId} AND status = 'running'
+                AND stopped_at IS NULL
+              RETURNING id`;
+            if (updated.length === 0) {
+              const row = yield* sql<{
+                status: string;
+                stopped_at: number | null;
+              }>`SELECT status, stopped_at FROM attempts WHERE id = ${input.attemptId}`;
+              return yield* new PlannerStopRefused(
+                row[0] !== undefined && row[0].stopped_at !== null
+                  ? {
+                      reason: "already_stopped",
+                      detail: `attempt ${input.attemptId} was already stopped`,
+                    }
+                  : {
+                      reason: "not_running",
+                      detail: `attempt ${input.attemptId} is not running`,
+                    },
+              );
+            }
+            yield* deps.appendEvent({
+              kind: "plan.attempt.stopped",
+              targetId: input.targetId,
+              callerScope: input.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "stop_attempt",
+              operationId: input.operationId,
+              subjectId: input.roundId,
+              payload: {
+                roundId: input.roundId,
+                goalId: input.goalId,
+                intentId: input.intentId,
+                attemptId: input.attemptId,
+                messageId: input.messageId,
+                reason: input.reason,
+                messageDelivered: input.messageDelivered,
+              },
+              recordedAt: at,
+            });
+            return at;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            (error as { _tag?: string })._tag === "PlannerStopRefused"
+              ? (error as PlannerStopRefused)
+              : dbFailure("transaction")(error),
+          ),
+        );
+    },
+  );
+
+  /**
+   * Everything under a goal since its previous round ended — or since it began, for its
+   * first round — for the "what changed" block (decision 6): the intents that reached an
+   * outcome, the attempts that ended and the observations recorded, each with its id.
+   * `before` is the round being opened, which is excluded.
+   */
+  const whatChangedSince = Effect.fn("ObservationStore.whatChangedSince")(
+    function* (goalId: string, before?: string | undefined) {
+      const previous = yield* query(
+        sql<{
+          id: string;
+          ended_at: number | null;
+          ended_at_sequence: number | null;
+          started_at: number;
+        }>`SELECT id, ended_at, ended_at_sequence, started_at FROM planner_rounds
+          WHERE goal_id = ${goalId} AND status <> 'running'
+            AND id <> ${before ?? ""}
+          ORDER BY started_at DESC, id DESC LIMIT 1`,
+      );
+      const since = previous[0];
+      const fromTime = since === undefined ? 0 : Number(since.ended_at ?? 0);
+      const fromSequence =
+        since === undefined ? 0 : Number(since.ended_at_sequence ?? 0);
+      const intents = yield* query(
+        sql<{
+          id: string;
+          status: string;
+          question: string;
+          completed_at: number;
+        }>`SELECT id, status, question, completed_at FROM intents
+          WHERE goal_id = ${goalId} AND status LIKE 'completed_%'
+            AND completed_at IS NOT NULL AND completed_at > ${fromTime}
+          ORDER BY completed_at, id`,
+      );
+      const attempts = yield* query(
+        sql<{
+          id: string;
+          intent_id: string;
+          status: string;
+          stopped_by: string | null;
+          stop_reason: string | null;
+          start_refusal: string | null;
+          ended_at: number;
+        }>`SELECT attempts.id AS id, attempts.intent_id AS intent_id,
+            attempts.status AS status, attempts.stopped_by AS stopped_by,
+            attempts.stop_reason AS stop_reason,
+            attempts.start_refusal AS start_refusal, attempts.ended_at AS ended_at
+          FROM attempts JOIN intents ON intents.id = attempts.intent_id
+          WHERE intents.goal_id = ${goalId} AND attempts.status <> 'running'
+            AND attempts.ended_at IS NOT NULL AND attempts.ended_at > ${fromTime}
+          ORDER BY attempts.ended_at, attempts.id`,
+      );
+      const observations = yield* query(
+        sql<{
+          id: string;
+          intent_id: string;
+          outcome: string;
+          tested_claim: string;
+          sequence: number;
+        }>`SELECT observations.id AS id, observations.intent_id AS intent_id,
+            observations.outcome AS outcome,
+            observations.tested_claim AS tested_claim,
+            observations.sequence AS sequence
+          FROM observations JOIN intents ON intents.id = observations.intent_id
+          WHERE intents.goal_id = ${goalId}
+            AND observations.sequence > ${fromSequence}
+          ORDER BY observations.sequence`,
+      );
+      return {
+        since:
+          since === undefined
+            ? undefined
+            : {
+                roundId: since.id,
+                endedAt: since.ended_at === null ? null : Number(since.ended_at),
+              },
+        intentsCompleted: intents.map((row) => ({
+          intentId: row.id,
+          status: row.status,
+          question: row.question,
+          completedAt: Number(row.completed_at),
+        })),
+        attemptsEnded: attempts.map((row) => ({
+          attemptId: row.id,
+          intentId: row.intent_id,
+          status: row.status,
+          stoppedBy: row.stopped_by,
+          stopReason: row.stop_reason,
+          startRefusal: row.start_refusal,
+          endedAt: Number(row.ended_at),
+        })),
+        observations: observations.map((row) => ({
+          observationId: row.id,
+          intentId: row.intent_id,
+          outcome: row.outcome,
+          testedClaim: row.tested_claim,
+          sequence: Number(row.sequence),
+        })),
+      } satisfies StoredWhatChanged;
+    },
+  );
+
+  return {
+    dispatchableIntents,
+    workInFlight,
+    runningGoals,
+    plannerStopByMessageId,
+    recordPlannerStop,
+    whatChangedSince,
+  };
+});
+
+export type GoalLoopOperations = Effect.Success<
+  ReturnType<typeof makeGoalLoopOperations>
+>;

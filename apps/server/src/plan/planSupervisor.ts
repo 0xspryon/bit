@@ -79,6 +79,7 @@ import {
   type ChainAgent,
   type PromptTemplate,
   type PlanRoundStarted,
+  type RoundTrigger,
   type RunningRound,
   defaultPillInstance,
 } from "@bit/contracts";
@@ -114,11 +115,14 @@ import {
   sessionPermissions,
   renderDrafts,
   renderScopeBlock,
+  roundOpeningSection,
   stageMessage,
   steerMessage,
   systemPromptText,
   taskReadyMessage,
+  type RoundOpeningBriefId,
   type StageDrafts,
+  type WhatChanged,
 } from "@bit/prompts";
 import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
@@ -147,6 +151,12 @@ import {
 } from "../run/settlement";
 import { narratesOnSharedBus, RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
+import { LoopSignals, announce } from "../run/steering";
+import {
+  isInFlight,
+  type GoalWorkInFlight,
+  type StoredWhatChanged,
+} from "../persistence/goalLoopStore";
 import { GoalConversations } from "./goalConversation";
 import { GoalCriticalActions } from "./criticalActions";
 
@@ -230,6 +240,18 @@ export interface PlanInput {
    * Absent for an operator's "Plan next", which carries no instruction at all.
    */
   readonly directive?: string | undefined;
+  /**
+   * What started this round (goal-loop slice 6c), recorded on its row and shown on the
+   * round list, and the intents whose outcome did. It chooses the main agent's opening: a
+   * heartbeat opens on supervision or on the stall, an intent's outcome on what changed.
+   * Absent is `plan_next`.
+   */
+  readonly trigger?:
+    | {
+        readonly startedBy: RoundTrigger;
+        readonly intentIds?: readonly string[] | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -649,6 +671,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const conversations = yield* Effect.serviceOption(GoalConversations);
   /** The goal agents' critical actions, withdrawn when the planner finishes a goal. */
   const criticalActions = yield* Effect.serviceOption(GoalCriticalActions);
+  /** The goal loop's signals (slice 6c), when the process runs one. */
+  const signals = yield* Effect.serviceOption(LoopSignals);
 
   /** One entry per running round, owned by this layer's scope. See `run/supervisor.ts`. */
   const fibers = yield* FiberMap.make<string, void, unknown>();
@@ -817,6 +841,17 @@ const make = Effect.fnUntraced(function* (options?: {
       readonly later: PromptTemplate;
     };
     /**
+     * Why the round started and what changed since the goal's previous round (goal-loop
+     * slice 6c), rendered: the main agent's trigger opening then the "what changed" block
+     * (`main`), and the block alone for a challenger (`challenger`).
+     */
+    readonly opening: { readonly main: string; readonly challenger: string };
+    /** What started it, for its row. */
+    readonly trigger: {
+      readonly startedBy: RoundTrigger;
+      readonly intentIds: readonly string[];
+    };
+    /**
      * Credentials this round's stages had revoked as their scopes closed. A stage's grant
      * dies with its stage, before the round settles, so a stop reports these plus whatever
      * the settlement itself revoked.
@@ -972,6 +1007,10 @@ const make = Effect.fnUntraced(function* (options?: {
             // acts on it.
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
+            roundOpening:
+              plan.kind === "main"
+                ? ctx.opening.main
+                : ctx.opening.challenger,
           },
           challenger:
             plan.kind === "challenger"
@@ -1517,6 +1556,8 @@ const make = Effect.fnUntraced(function* (options?: {
               harnessSessionId: null,
               chain: ctx.chain,
               notes: ctx.notes,
+              startedBy: ctx.trigger.startedBy,
+              startedFor: ctx.trigger.intentIds,
             },
           ),
         );
@@ -1524,6 +1565,13 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* Deferred.fail(gate, refuse(opened.failure));
           return;
         }
+        // The goal loop holds its triggers while a round runs, whoever started it (slice 6c).
+        yield* announce(signals, {
+          _tag: "roundStarted",
+          targetId: input.targetId,
+          goalId: input.goalId,
+          roundId,
+        });
         const authority = opened.success;
         const startedAt = Date.now();
         const live: LiveRound = {
@@ -1585,6 +1633,14 @@ const make = Effect.fnUntraced(function* (options?: {
                     : "uncertain";
               const settled = yield* settle(store, ctx, status, ending);
               remember(roundId, settled);
+              // The heartbeat re-arms from here, and a trigger held while the round ran
+              // starts one round now (slice 6c).
+              yield* announce(signals, {
+                _tag: "roundEnded",
+                targetId: input.targetId,
+                goalId: input.goalId,
+                roundId,
+              });
             });
           }),
         );
@@ -1851,6 +1907,56 @@ const make = Effect.fnUntraced(function* (options?: {
     );
     if (briefs._tag === "Failure") return yield* refuse(briefs.failure);
 
+    /**
+     * Why it started and what changed (goal-loop slice 6c). The opening is chosen by the
+     * trigger: a heartbeat opens on supervision while work is in flight and on the stall
+     * when nothing is; an intent's outcome opens on what changed; Plan next and the goal
+     * agent get the "what changed" block alone. Read like the briefs: a failure refuses.
+     */
+    const trigger = {
+      startedBy: input.trigger?.startedBy ?? ("plan_next" as const),
+      intentIds: input.trigger?.intentIds ?? [],
+    };
+    const opening = yield* Effect.result(
+      stores.open(input.targetId).pipe(
+        Effect.flatMap((store) =>
+          Effect.gen(function* () {
+            const changed = yield* store.whatChangedSince(input.goalId);
+            const work = yield* store.workInFlight(input.goalId);
+            const rounds = yield* store.roundsForGoal(input.goalId);
+            const briefId = openingBriefFor(trigger.startedBy, work);
+            const template =
+              briefId === undefined
+                ? undefined
+                : yield* briefText(store, input.targetId, briefId);
+            const whatChanged = whatChangedOf(changed, rounds);
+            const values = {
+              whatChanged,
+              runningCount: work.claimed,
+              completedIntents: trigger.intentIds.map((intentId) => ({
+                intentId,
+                outcome:
+                  whatChanged.intentsCompleted.find(
+                    (intent) => intent.intentId === intentId,
+                  )?.outcome ?? "an outcome",
+              })),
+            };
+            return {
+              main: roundOpeningSection(
+                briefId === undefined || template === undefined
+                  ? undefined
+                  : { briefId, template },
+                values,
+              ),
+              challenger: roundOpeningSection(undefined, values),
+            };
+          }),
+        ),
+        Effect.scoped,
+      ),
+    );
+    if (opening._tag === "Failure") return yield* refuse(opening.failure);
+
     const ctx: RoundContext = {
       input,
       roundId,
@@ -1864,6 +1970,8 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
       scopeBlock,
       briefs: briefs.success,
+      opening: opening.success,
+      trigger,
       revoked: { count: 0 },
     };
 
@@ -2043,3 +2151,70 @@ const make = Effect.fnUntraced(function* (options?: {
     running: Effect.sync(() => [...supervised.values()]),
   });
 });
+
+/**
+ * The opening brief a round's trigger chooses (goal-loop slice 5 of 6c's decisions): a
+ * heartbeat opens on supervision while work is in flight — an attempt running, a handoff
+ * being written, an open intent waiting to run — and on the stall when nothing is; an
+ * intent's outcome opens on what changed. Plan next and the goal agent have none.
+ */
+export const openingBriefFor = (
+  startedBy: RoundTrigger,
+  work: GoalWorkInFlight,
+): RoundOpeningBriefId | undefined =>
+  startedBy === "heartbeat"
+    ? isInFlight(work)
+      ? "round-opening-supervision"
+      : "round-opening-stalled"
+    : startedBy === "intent_completed"
+      ? "round-opening-intents-completed"
+      : undefined;
+
+const OUTCOME_WORDS: Readonly<Record<string, string>> = {
+  completed_positive: "Positive",
+  completed_inconclusive: "Inconclusive",
+  completed_negative: "Negative",
+};
+
+/** How an attempt ended, in the "what changed" block's words. */
+const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
+  attempt.startRefusal !== null
+    ? "could not start"
+    : attempt.stoppedBy === "planner"
+      ? `${attempt.status} · stopped by the planner (${attempt.stopReason ?? "no reason"})`
+      : attempt.stoppedBy === "operator"
+        ? `${attempt.status} · stopped by the operator`
+        : attempt.status;
+
+/** The store's "what changed" in the prompt's shape, with the previous round's number. */
+export const whatChangedOf = (
+  changed: StoredWhatChanged,
+  /** The goal's rounds, newest first, as `roundsForGoal` reads them. */
+  rounds: readonly { readonly roundId: string }[],
+): WhatChanged => {
+  const oldestFirst = [...rounds].reverse();
+  const since = changed.since;
+  const index =
+    since === undefined
+      ? -1
+      : oldestFirst.findIndex((round) => round.roundId === since.roundId);
+  return {
+    sinceRound: index === -1 ? null : index + 1,
+    intentsCompleted: changed.intentsCompleted.map((intent) => ({
+      intentId: intent.intentId,
+      outcome: OUTCOME_WORDS[intent.status] ?? intent.status,
+      question: intent.question,
+    })),
+    attemptsEnded: changed.attemptsEnded.map((attempt) => ({
+      attemptId: attempt.attemptId,
+      intentId: attempt.intentId,
+      ended: endedWords(attempt),
+    })),
+    observations: changed.observations.map((observation) => ({
+      observationId: observation.observationId,
+      intentId: observation.intentId,
+      outcome: observation.outcome,
+      testedClaim: observation.testedClaim,
+    })),
+  };
+};

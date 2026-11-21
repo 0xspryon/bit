@@ -179,6 +179,7 @@ import { GoalCriticalActions } from "../plan/criticalActions";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor } from "../plan/planSupervisor";
+import { LoopSignals, announce } from "../run/steering";
 import { roundNarration } from "../plan/roundNarration";
 import { liveTranscript } from "../run/liveTranscript";
 import { RunNarrations, type NarrationSubject } from "../run/narration";
@@ -1049,6 +1050,9 @@ const planRoundView = (
   closed: extra.closed,
   nothingNew: round.nothingNew,
   nothingNewStreak: round.nothingNewStreak,
+  nothingNewInFlight: round.nothingNewInFlight,
+  startedBy: round.startedBy,
+  startedFor: round.startedFor,
   notMetAfter: round.chain?.endAsNotMetAfter ?? null,
   roundId: round.roundId,
   goalId: round.goalId,
@@ -1426,6 +1430,13 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
+        if (moved.status === "open")
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: row.targetId,
+            goalId: moved.goalId,
+            intentId: moved.intentId,
+          });
         return moved;
       });
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
@@ -1434,6 +1445,9 @@ const fleetHandlers = HttpApiBuilder.group(
     // inside the router's own memo map — which would be a second credential registry and a
     // round whose bearer the MCP endpoint rejects.
     const planner = yield* PlanSupervisor;
+    // The goal loop's signals (slice 6c), when the process runs one: an approval, a reopen,
+    // a settings save and a pause or resume each tell the loop to look again.
+    const signals = yield* Effect.serviceOption(LoopSignals);
     // The in-process bus the live transcript's activity channel reads. Same place, same
     // reason — and for this one it is load-bearing beyond tidiness: it is a single `PubSub`
     // that the supervisor publishes into, so a second instance would be a bus with a
@@ -3064,6 +3078,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
@@ -3096,6 +3115,11 @@ const fleetHandlers = HttpApiBuilder.group(
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
@@ -3237,6 +3261,11 @@ const fleetHandlers = HttpApiBuilder.group(
         // recorded, which refuses any new one (fix 2) — and nothing is sent or stopped for
         // an ended goal; an answer after it is refused.
         yield* critical.withdrawForGoal(row.targetId, params.goalId);
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
         return goalView(ended);
       }),
 
@@ -3277,6 +3306,11 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
         return goalView(goal);
       }),
 
@@ -3749,6 +3783,7 @@ const fleetHandlers = HttpApiBuilder.group(
             title: `bit planner: ${row.name}`,
             briefingMaxChars:
               config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+            trigger: { startedBy: "plan_next" },
           })
           .pipe(
             Effect.catchTag("GoalBriefingTooLarge", (refusal) =>

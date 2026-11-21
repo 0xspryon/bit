@@ -78,6 +78,38 @@ export const RoundDisposition = Schema.Literals([
 export type RoundDisposition = typeof RoundDisposition.Type;
 
 /**
+ * What started a round (goal-loop slice 6c): every round says why it began.
+ *
+ * - `plan_next` — the operator's Plan next.
+ * - `goal_agent` — the goal agent's `wake_planner`, or a `steer_planner` that found no live
+ *   round.
+ * - `heartbeat` — "Plan automatically": ten minutes passed since the goal's last round ended.
+ * - `intent_completed` — "Plan automatically": an intent of the goal reached an outcome
+ *   (Completed · Positive, Inconclusive or Negative); the round names which.
+ */
+export const RoundTrigger = Schema.Literals([
+  "plan_next",
+  "goal_agent",
+  "heartbeat",
+  "intent_completed",
+]);
+export type RoundTrigger = typeof RoundTrigger.Type;
+
+/** A trigger as the round list says it: "Plan next", "Every 10 minutes". */
+export const roundTriggerWords = (trigger: RoundTrigger): string => {
+  switch (trigger) {
+    case "plan_next":
+      return "Plan next";
+    case "goal_agent":
+      return "The goal agent";
+    case "heartbeat":
+      return "Heartbeat";
+    case "intent_completed":
+      return "Intent completed";
+  }
+};
+
+/**
  * A round this server will not open.
  *
  * Every reason is a decision an operator can act on, and the ones that look alike are
@@ -396,6 +428,17 @@ export const PlanRoundView = Schema.Struct({
   nothingNew: Schema.NullOr(Schema.Boolean),
   /** Rounds in a row, ending with this one, that found nothing new. */
   nothingNewStreak: Schema.Int,
+  /**
+   * The round found nothing new while work was still in flight (goal-loop slice 6c): an
+   * attempt of the goal was running (or writing its handoff summary), or an open intent was
+   * waiting to run. Such a round neither counts toward "End as not met after" nor resets
+   * the streak: {@link nothingNewStreak} carries the streak it found.
+   */
+  nothingNewInFlight: Schema.Boolean,
+  /** What started it (slice 6c); `null` for a round from before rounds recorded it. */
+  startedBy: Schema.NullOr(RoundTrigger),
+  /** The intents whose outcome started it, for `intent_completed`; empty otherwise. */
+  startedFor: Schema.Array(Schema.String),
   /** "End as not met after", as the round began; `null` for a round from before the chain. */
   notMetAfter: Schema.NullOr(Schema.Int),
   /**

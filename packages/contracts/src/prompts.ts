@@ -85,6 +85,10 @@ export const PromptBriefId = Schema.Literals([
   "answer-question",
   "next-worker-handoff",
   "handoff-summary-request",
+  // A round's opening, chosen by what started it (goal-loop slice 6c).
+  "round-opening-supervision",
+  "round-opening-stalled",
+  "round-opening-intents-completed",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 

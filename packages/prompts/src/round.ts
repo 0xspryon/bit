@@ -171,12 +171,17 @@ WORKERS RUNNING NOW
 
 When the briefing has a "Running now" section, workers are testing intents of this goal
 while you plan: each with its intent, how long it has run, its tool calls, what it has
-recorded and its last actions. read_attempt(attempt_id) reads one in more detail. If
-one is clearly off course — testing outside the intent, repeating what is already
-recorded, or missing something the record shows — you may steer it once in this round
-with steer_attempt(attempt_id, message): a short, concrete message it takes into the
-work it has left. Steer sparingly: a worker on course needs nothing from you. You
-cannot stop a worker; only the operator can.
+recorded and its last actions. read_attempt(attempt_id) reads one in more detail. A
+worker on course needs nothing from you. For one that is not:
+- STEER it, once in this round, with steer_attempt(attempt_id, message) when it can
+  still get there: it is missing something the record shows, or is drifting from the
+  intent. A short, concrete message it takes into the work it has left.
+- STOP it, once in this round, with stop_attempt(attempt_id, reason, message) only when
+  carrying on is wasted work: it is testing outside the intent or the scope, the premise
+  it is verifying is already disproven, or it is looping over what is already recorded.
+  The reason is two words ("Out of scope", "Premise disproven", "Looping"); the message
+  says why, in full, and is what the next worker on the intent starts from. Stop
+  sparingly: a stopped worker's work in progress is lost.
 
 WHAT TO AVOID
 
@@ -393,6 +398,177 @@ DRAFTS FROM EARLIER STAGES OF THIS ROUND
 {{ V.drafts_earlier }}`),
 ];
 
+/* ── The round's opening (goal-loop slice 6c) ─────────────────────────────── */
+
+/**
+ * What the "what changed" block lists: everything that happened under the goal since its
+ * previous round, each with its id. bit's data, filled into a variable and neutralised like
+ * every value.
+ */
+export interface WhatChanged {
+  /** The previous round's place in the goal, or `null` for the goal's first round. */
+  readonly sinceRound: number | null;
+  readonly intentsCompleted: readonly {
+    readonly intentId: string;
+    /** "Positive", "Inconclusive", "Negative". */
+    readonly outcome: string;
+    readonly question: string;
+  }[];
+  readonly attemptsEnded: readonly {
+    readonly attemptId: string;
+    readonly intentId: string;
+    /** How it ended, in words: "succeeded", "stopped by the planner (Out of scope)". */
+    readonly ended: string;
+  }[];
+  readonly observations: readonly {
+    readonly observationId: string;
+    readonly intentId: string;
+    readonly outcome: string;
+    readonly testedClaim: string;
+  }[];
+}
+
+/** The "what changed" block: bit's data, one line per item, each with its id. */
+export const renderWhatChanged = (changed: WhatChanged): string => {
+  const since =
+    changed.sinceRound === null
+      ? "since the goal began (this is its first round)"
+      : `since round ${String(changed.sinceRound)} ended`;
+  const lines: string[] = [`WHAT CHANGED ${since.toUpperCase()}`];
+  const section = (
+    heading: string,
+    items: readonly string[],
+    none: string,
+  ): void => {
+    lines.push("", `${heading} (${String(items.length)})`);
+    if (items.length === 0) lines.push(`- ${none}`);
+    else lines.push(...items.map((item) => `- ${item}`));
+  };
+  section(
+    "Intents that reached an outcome",
+    changed.intentsCompleted.map(
+      (intent) =>
+        `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`,
+    ),
+    "none",
+  );
+  section(
+    "Attempts that ended",
+    changed.attemptsEnded.map(
+      (attempt) =>
+        `${attempt.attemptId} (intent ${attempt.intentId}) · ${attempt.ended}`,
+    ),
+    "none",
+  );
+  section(
+    "Observations recorded",
+    changed.observations.map(
+      (observation) =>
+        `${observation.observationId} (intent ${observation.intentId}) · ${observation.outcome} — ${observation.testedClaim}`,
+    ),
+    "none",
+  );
+  return lines.join("\n");
+};
+
+/** What a round's opening is built from. */
+export interface RoundOpeningInput {
+  readonly whatChanged: WhatChanged;
+  /** Worker attempts of the goal in flight: running, or writing a handoff summary. */
+  readonly runningCount: number;
+  /**
+   * The intents whose outcome started the round, with their outcome. Absent: every intent
+   * "what changed" lists as completed.
+   */
+  readonly completedIntents?:
+    | readonly { readonly intentId: string; readonly outcome: string }[]
+    | undefined;
+}
+
+const ROUND_OPENING_VARIABLES = [
+  {
+    name: "what_changed",
+    required: false,
+    description:
+      "What happened under the goal since its previous round — intents that reached an outcome, attempts that ended, observations recorded — each with its id",
+    mock: "",
+  },
+  {
+    name: "running_count",
+    required: false,
+    description:
+      "How many worker attempts of the goal are in flight: running, or writing a handoff summary",
+    mock: "1",
+  },
+  {
+    name: "completed_intents",
+    required: false,
+    description:
+      "The intents whose outcome started this round, each with its id and outcome",
+    mock: "int-8 (Inconclusive)",
+  },
+] as const;
+
+export const ROUND_OPENING_SPEC: TemplateSpec = {
+  variables: ROUND_OPENING_VARIABLES,
+  blocks: [],
+};
+
+/** Heartbeat, with work in flight: supervision first. */
+export const ROUND_OPENING_SUPERVISION = [
+  text(`WHY THIS ROUND STARTED: the goal's heartbeat. Ten minutes passed since its last round
+ended, and {{ V.running_count }} worker attempt(s) of this goal are in flight.
+
+Review Running now first: steer a drifting worker, or stop a stray one. Then plan.
+
+{{ V.what_changed }}`),
+];
+
+/** Heartbeat, with nothing in flight: the goal has stalled. */
+export const ROUND_OPENING_STALLED = [
+  text(`WHY THIS ROUND STARTED: the goal's heartbeat. Ten minutes passed since its last round
+ended.
+
+Nothing is running and nothing is waiting to run. Propose the next work, or conclude
+that the objective is met or not met.
+
+{{ V.what_changed }}`),
+];
+
+/** An intent of the goal reached an outcome. */
+export const ROUND_OPENING_INTENTS_COMPLETED = [
+  text(`WHY THIS ROUND STARTED: {{ V.completed_intents }} reached an outcome.
+
+Plan from what changed.
+
+{{ V.what_changed }}`),
+];
+
+/** "int-8 (Inconclusive), int-9 (Positive)", or a stand-in when none is named. */
+const completedWords = (
+  intents: readonly { readonly intentId: string; readonly outcome: string }[],
+): string =>
+  intents.length === 0
+    ? "An intent of this goal"
+    : intents
+        .map((intent) => `${intent.intentId} (${intent.outcome})`)
+        .join(", ");
+
+/** An opening's values for one round. */
+export const roundOpeningValues = (input: RoundOpeningInput) => ({
+  variables: {
+    what_changed: renderWhatChanged(input.whatChanged),
+    running_count: String(input.runningCount),
+    completed_intents: completedWords(
+      input.completedIntents === undefined ||
+        input.completedIntents.length === 0
+        ? input.whatChanged.intentsCompleted
+        : input.completedIntents,
+    ),
+  },
+  blocks: {},
+});
+
 /* ── The drafts block ────────────────────────────────────────────────────── */
 
 /** One earlier stage's drafts, as a later stage is handed them. */
@@ -465,6 +641,13 @@ export interface RoundPromptInput {
   readonly scopeBlock?: string | undefined;
   /** Steers the goal agent sent while the challengers ran, for the main agent, in order. */
   readonly queuedSteers?: readonly string[] | undefined;
+  /**
+   * Why the round started and what changed since the goal's previous round (goal-loop slice
+   * 6c), already rendered: the main agent's trigger opening, then the "what changed" block.
+   * Placed between the definition's opening and the brief. Absent for a caller that has
+   * none (a test, the overhead measurement).
+   */
+  readonly roundOpening?: string | undefined;
 }
 
 /** The main agent's opening values for one round. */

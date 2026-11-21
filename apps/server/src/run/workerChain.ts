@@ -94,10 +94,14 @@ export const effectiveChain = (
 
 /** How a settled attempt is told to the next worker (A10 T4's `attempt_outcome`). */
 export const handoffOutcomeOf = (
-  attempt: Pick<AttemptRow, "status" | "stopped_at">,
+  attempt: Pick<AttemptRow, "status" | "stopped_at"> &
+    Partial<Pick<AttemptRow, "stopped_by">>,
   outcomes: readonly string[],
 ): HandoffAttemptOutcome => {
-  if (attempt.stopped_at !== null) return "when the operator stopped it";
+  if (attempt.stopped_at !== null)
+    return attempt.stopped_by === "planner"
+      ? "when the planner stopped it"
+      : "when the operator stopped it";
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
@@ -143,7 +147,11 @@ const bitKindWords = (kind: string): string =>
             ? "a message from the goal agent, not shown to other workers"
             : kind === "critical-action-answer"
               ? "an answer to a goal agent's critical action"
-              : kind;
+              : // The planner's stop message (slice 6c): a later worker sees on the attempt
+                // that it was stopped and why, never the message.
+                kind === "attempt-stop"
+                ? "a stop message from the planner, not shown to other workers"
+                : kind;
 
 /**
  * An attempt's transcript as text for `read_attempt`: each message's words, and each tool
