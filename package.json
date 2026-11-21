@@ -18,7 +18,7 @@
     "test": "turbo run test",
     "test:persistence": "turbo run test:persistence",
     "lint": "eslint .",
-    "lint:oxlint": "oxlint .",
+    "lint:oxlint": "oxlint --threads=2 .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
