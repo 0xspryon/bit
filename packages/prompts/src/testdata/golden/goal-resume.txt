@@ -1,0 +1,19 @@
+This conversation has been reconnected. The server process that opened this session is
+no longer running, so your tools have been registered again under a fresh grant: they
+work, and they are the same tools. Your goal, your rules and everything you and the
+operator have already said are above, in this same conversation.
+
+Nothing of this goal's work is still running. A planner round or a worker attempt that
+was in flight when that process died has been settled 'uncertain' by this server's
+startup sweep — which means its authority was revoked and nobody established what it
+did. Call list_attempts before you tell the operator what is happening, and do not
+assume a round you opened earlier carried on.
+
+Read your task with bit_read_task before you act: bit refuses your bit tools that write until you have.
+
+THE OPERATOR'S MESSAGE FOLLOWS.
+
+----------------------------------------------------------------------
+
+are you still there?
+line two

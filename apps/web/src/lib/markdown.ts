@@ -97,8 +97,7 @@ const htmlAsText: NonNullable<RemarkRehypeOptions["handlers"]>["html"] = (
  *
  * - **A table is wrapped in a scroller.** A table's width is its widest row, which is the
  *   agent's column count and not the operator's screen; without this a quoted scope table
- *   decides the width of the whole thread on a tablet. OpenCode wraps its tables the same
- *   way.
+ *   decides the width of the whole thread on a tablet.
  * - **A fence is framed, with its name and a Copy button** ({@link codeFrame}). Its
  *   language is also copied to `data-language` on the `<pre>`. A closed fence in a
  *   language bit highlights is marked for it, and highlighted later, outside this

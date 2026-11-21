@@ -35,10 +35,11 @@
    * feature with its own provenance questions.
    */
   import { modelDisplayName } from "@bit/contracts";
-  import Badge from "./Badge.svelte";
+  import FullAccessMark from "./FullAccessMark.svelte";
   import HarnessChoice from "./HarnessChoice.svelte";
   import ModelOptionsColumn from "./ModelOptionsColumn.svelte";
   import { IconAngleDown } from "../icons";
+  import { isFullAccess, resolvePill, thinkingSegment } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -53,6 +54,34 @@
    * than nothing.
    */
   let active = $derived(app.pickedInstance);
+  /** The pill's third segment: the run's thinking level, when the model offers one. */
+  let thinking = $derived(
+    thinkingSegment(app.modelDescriptors, app.pickedModelOptions),
+  );
+
+  /**
+   * The run box's intent's first chain worker, while nothing is picked (goal-loop slice 5a
+   * fix 1): that worker is what runs, so the trigger names it rather than the server's
+   * default, matching the note above it. Picking anything takes this away.
+   */
+  let worker = $derived(
+    app.pickedInstanceId === "" && app.pickedModel === ""
+      ? app.runIntent?.chain[0]?.pill
+      : undefined,
+  );
+  /*
+   * Read like every other pill on this server (goal port P5): a `null` harness is the first
+   * configured instance (D4), a removed one is named "(not configured)" (D3), and the model
+   * and level by their labels.
+   */
+  let shown = $derived.by(() => {
+    if (
+      worker === undefined ||
+      (worker.harness === null && worker.model === null)
+    )
+      return undefined;
+    return resolvePill(worker, app.harnesses, "worker");
+  });
 
   /**
    * Tab wraps inside the panel; the arrows belong to the columns.
@@ -93,12 +122,38 @@
     aria-expanded={app.pickerOpen}
     onclick={() => app.togglePicker()}
   >
-    {#if active !== undefined}
-      <Badge name={active.displayName} size={16} />
-      <!-- Its name, never an alias (follow-ups A review, L2). -->
-      <span class="trigger-model"
+    {#if shown !== undefined}
+      <!-- Worker 1's pill: what runs while nothing is picked (goal-loop slice 5a fix 1). -->
+      <span class="trigger-harness">{shown.harness}</span>
+      <span class="trigger-sep" aria-hidden="true">›</span>
+      <span class="trigger-model mono"
+        >{shown.model === "" ? "No model" : shown.modelName}</span
+      >
+      {#if shown.thinkingLabel !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{shown.thinkingLabel}</span>
+      {/if}
+      {#if shown.fullAccess}
+        <FullAccessMark driver={shown.instance?.driver} />
+      {/if}
+    {:else if active !== undefined}
+      <!--
+        The model pill (A6): instance › model › thinking, each by its name — the instance's,
+        so two Claude Code instances never read the same, and the model's, never an alias
+        (follow-ups A review, L2; goal port, H1–H3).
+      -->
+      <span class="trigger-harness">{active.displayName}</span>
+      <span class="trigger-sep" aria-hidden="true">›</span>
+      <span class="trigger-model mono"
         >{modelDisplayName(active.models, app.effectiveModel)}</span
       >
+      {#if thinking !== undefined}
+        <span class="trigger-sep" aria-hidden="true">›</span>
+        <span class="trigger-thinking mono">{thinking}</span>
+      {/if}
+      {#if isFullAccess(active, "worker")}
+        <FullAccessMark driver={active.driver} />
+      {/if}
     {:else}
       <span class="trigger-model">No harness</span>
     {/if}
@@ -128,6 +183,7 @@
       <HarnessChoice
         instances={app.harnesses}
         {active}
+        role="worker"
         model={app.effectiveModel}
         bind:query={app.modelQuery}
         onPickInstance={(instanceId) => app.pickInstance(instanceId)}
@@ -172,15 +228,17 @@
    *
    * 28px tall, transparent, hover-only background: the same geometry as the other
    * controls on that strip, and no border of its own because it already sits inside the
-   * composer's. The width cap is 220px — a model name is the longest thing on the strip
-   * and it ellipsises rather than pushing the submit button off the edge.
+   * composer's. The width cap is 400px — the instance's and the model's names are the
+   * longest things on the strip, and they ellipsise rather than push the submit button off
+   * the edge.
    */
   .trigger {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     height: 28px;
-    max-width: 220px;
+    max-width: 400px;
     padding: 0 6px;
     border: 0;
     border-radius: var(--radius-md);
@@ -193,6 +251,22 @@
   .trigger:hover {
     background: var(--overlay-hover);
     color: var(--text-base);
+  }
+  .trigger-harness {
+    flex: none;
+    max-width: 130px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .trigger-thinking {
+    flex: none;
+    color: var(--text-muted);
+  }
+  /* D5: Pi has no permission gate. */
+  .trigger-sep {
+    flex: none;
+    color: var(--icon-muted);
   }
   .trigger-model {
     min-width: 0;

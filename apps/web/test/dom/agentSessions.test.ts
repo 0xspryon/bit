@@ -47,7 +47,7 @@ const text = (): string =>
 
 const harness = (instanceId: string, displayName: string) => ({
   instanceId,
-  driver: "opencode" as const,
+  driver: "pi" as const,
   displayName,
   version: "1.0.0",
   ready: true,
@@ -67,12 +67,13 @@ const IMPORTER = agentSessionView({
   sessionId: "ses_import_1",
   subject: "Scope import",
   subjectId: "imp_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   startedAt: 1_700_000_200_000,
   state: "live",
   tally: { entriesIn: 7, entriesOut: 3, assets: 1 },
   title: "Full policy sweep",
+  definition: "Importer",
   lastActivityAt: Date.now(),
   surface: { section: "assets", place: "Auto-load", gone: false },
   activity: {
@@ -92,13 +93,14 @@ const WORKER = agentSessionView({
   sessionId: "ses_worker_1",
   subject: "Does /invoices accept another tenant id?",
   subjectId: "att_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "anthropic/sonnet-5",
   startedAt: 1_700_000_100_000,
   state: "ended",
   detail: "failed",
   surface: { section: "workers", place: "Attempt", gone: false },
   outcome: "failed",
+  definition: "Worker",
 });
 
 const openList = async (
@@ -108,10 +110,7 @@ const openList = async (
   const fake = new FakeServer();
   fake.onAgentSessions = () => ok(agentSessionsPage(sessions, over));
   fake.onHarnesses = () =>
-    ok([
-      harness("claude-code", "Claude Code"),
-      harness("opencode", "OpenCode"),
-    ]);
+    ok([harness("claude-code", "Claude Code"), harness("pi", "Pi")]);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -252,6 +251,8 @@ describe("the Agent sessions list", () => {
       "Testing X-Forwarded-For rotation · 14 tool calls so far",
     );
     expect(rows[0]).toContain("openai/gpt-5.6-sol");
+    // The agent column names the definition the session runs as (goal-loop slice 3).
+    expect(rows[0]).toContain("Importer");
     expect(rows[0]).toContain("now");
     // The goal: dormant, its conversation on the goal page, no model it can know.
     expect(rows[1]).toContain("Find auth bypasses");
@@ -340,7 +341,7 @@ describe("the Agent sessions list", () => {
     ]);
     expect(document.querySelector(".crumb.gone")).not.toBeNull();
     expect(document.querySelector("a.row.go")?.getAttribute("href")).toBe(
-      "/t/acme-corp/goals/goal_1",
+      "/t/acme-corp/goals/goal_1/chat",
     );
   });
 
@@ -398,6 +399,129 @@ describe("the Agent sessions list", () => {
     );
     // And a session on a harness this server does run is not.
     expect(rows[1]).not.toContain("no longer configured");
+  });
+
+  test("a session that runs with full access says so, and its mark opens what that means on its harness by press and closes on Escape; one that does not, does not (slice 6b, goal port P8 and D1)", async () => {
+    await openList([{ ...WORKER, fullAccess: true }, IMPORTER]);
+    const rows = rowTexts();
+    expect(rows[0]).toContain("full access");
+    expect(rows[1]).not.toContain("full access");
+    // A worker row opens nothing, so the mark is the button itself, in the tab order.
+    const marks = [...document.querySelectorAll("button.full-access")];
+    expect(marks).toHaveLength(1);
+    const mark = marks[0] as HTMLButtonElement;
+    expect(mark.getAttribute("aria-expanded")).toBe("false");
+    expect(mark.tabIndex).toBe(0);
+    expect(mark.getAttribute("title")).toBe(
+      "Pi has no permission gate: it can run any command.",
+    );
+    click(mark);
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("true");
+    const note = document.getElementById(
+      mark.getAttribute("aria-controls") ?? "",
+    );
+    expect(note?.textContent).toBe(
+      "Pi has no permission gate: it can run any command.",
+    );
+    mark.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".full-access + [role=note]")).toBeNull();
+    // Opened again, it closes when focus leaves it (goal port G1, D1 review R08).
+    click(mark);
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("true");
+    mark.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(mark.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".full-access + [role=note]")).toBeNull();
+  });
+
+  test("each round's stage sessions are rows with role, round and goal; on Claude Code the main agent's mark explains Claude Code's limits, from a button outside the row's link (slice 6c §7, goal port D1)", async () => {
+    const stageRow = (over: Partial<AgentSessionView>): AgentSessionView =>
+      agentSessionView({
+        kind: "planner",
+        subject: "Round 2 · main agent",
+        subjectId: "goal_1",
+        harnessInstanceId: "cc-main",
+        model: "anthropic/claude-haiku-4-5",
+        state: "ended",
+        outcome: "completed",
+        round: 2,
+        surface: { section: "goals", place: "Map auth", gone: false },
+        ...over,
+      });
+    const fake = new FakeServer();
+    fake.onAgentSessions = () =>
+      ok(
+        agentSessionsPage([
+          stageRow({
+            key: "stage:rnd_1:2",
+            sessionId: "ses_main",
+            stageRole: "main",
+            definition: "Planner main agent",
+            fullAccess: true,
+          }),
+          stageRow({
+            key: "stage:rnd_1:1",
+            sessionId: "ses_ch",
+            subject: "Round 2 · challenger 1",
+            stageRole: "challenger",
+            definition: "Challenger",
+            fullAccess: false,
+          }),
+        ]),
+      );
+    fake.onHarnesses = () =>
+      ok([{ ...harness("cc-main", "Claude Code"), driver: "claude-code" }]);
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.toSection("agent-sessions");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    const links = [...document.querySelectorAll(".rows a.row")].map((each) =>
+      (each.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    expect(links).toHaveLength(2);
+    expect(links[0]).toContain("Map auth");
+    expect(links[0]).toContain("Round 2 · main agent");
+    expect(links[0]).toContain("Planner main agent");
+    expect(links[1]).toContain("Round 2 · challenger 1");
+    expect(links[1]).toContain("Challenger");
+    expect(links[1]).not.toContain("full access");
+    // A stage's name is never cut: the crumb's goal gives way (goal port G1, D1 review L2).
+    expect(
+      [...document.querySelectorAll(".rows a.row .name")].map((each) =>
+        each.classList.contains("whole"),
+      ),
+    ).toEqual([true, true]);
+    // A link holds no button: the mark in it is a hidden placeholder, and the button sits
+    // over it from outside the link.
+    expect(document.querySelectorAll("a.row button")).toHaveLength(0);
+    const buttons = [...document.querySelectorAll("button.full-access")];
+    expect(buttons).toHaveLength(1);
+    const mark = buttons[0] as HTMLButtonElement;
+    expect(mark.closest("a")).toBeNull();
+    expect(mark.closest(".row-item")?.getAttribute("data-key")).toBe(
+      "stage:rnd_1:2",
+    );
+    click(mark);
+    await settle();
+    expect(
+      document.getElementById(mark.getAttribute("aria-controls") ?? "")
+        ?.textContent,
+    ).toBe(
+      "Can run any command; your own Claude Code deny rules and hooks still apply.",
+    );
+    // Opening the sentence did not follow the row's link.
+    expect(app.navItem).toBe("agent-sessions");
   });
 
   test("does not call a harness gone before the harness listing has arrived", async () => {
@@ -854,11 +978,11 @@ describe("a row that leads somewhere", () => {
       }),
     ]);
     const links = [...document.querySelectorAll<HTMLAnchorElement>("a.row.go")];
-    // The planner lives on its goal's page, beside the conversation.
+    // The conversation and the planner live on their goal's page, each on its own tab.
     expect(links.map((each) => each.getAttribute("href"))).toEqual([
       "/t/acme-corp/assets/chat/ses_import_1",
-      "/t/acme-corp/goals/goal_1",
-      "/t/acme-corp/goals/goal_1",
+      "/t/acme-corp/goals/goal_1/chat",
+      "/t/acme-corp/goals/goal_1/planner",
     ]);
   });
 

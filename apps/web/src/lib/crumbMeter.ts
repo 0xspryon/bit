@@ -89,7 +89,7 @@ export interface CrumbMeter {
 // V2(chat): V1 tells a compaction by the reading's `compacted` or by a drop of over 10 %
 // against the figure this tab last held, which a reload forgets. V2 should carry the
 // harness's own compaction events (Claude Code's `compact_boundary` with its pre/post token
-// counts, OpenCode's `compaction` message) on the reading, so the drop is stated, not inferred.
+// counts, Pi's `compaction` entry) on the reading, so the drop is stated, not inferred.
 const DROP = 0.9;
 
 /** The meter for one session, from its reading and the newest live call frame. */

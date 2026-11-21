@@ -20,7 +20,7 @@
  * reader can see what the test depends on by reading the override list.
  *
  * The one default worth noticing is {@link STUB_INSTANCE}: a stub reports a driver of its
- * own, `stub`, rather than claiming to be OpenCode. A test that wants an attempt row to
+ * own, `stub`, rather than claiming to be a real one. A test that wants an attempt row to
  * name a real instance says so.
  */
 import type { ModelOptionSelection, QuestionAnswers } from "@bit/contracts";
@@ -44,7 +44,7 @@ import {
   type HarnessInstance,
 } from "./identity";
 
-/** The driver a stub claims. Not `opencode`: a stub is not pretending to be one. */
+/** The driver a stub claims. Not a real driver's: a stub is not pretending to be one. */
 export const STUB_DRIVER = DriverKind.make("stub");
 
 export const STUB_INSTANCE: HarnessInstance = {
@@ -60,15 +60,15 @@ export const STUB_INSTANCE: HarnessInstance = {
   // harnesses would not report; the second offers nothing, which is the common case.
   //
   // The first also states a context window and a compaction point, and the second states
-  // neither, which is the split the two real drivers have: OpenCode's catalogue carries
-  // `limit.context` on every entry and its own compaction fires below that, while Claude
+  // neither, which is the split the two real drivers have: Pi's catalogue carries a
+  // context window on every entry and its own compaction fires below that, while Claude
   // Code's model list has no window field at all (DECISIONS.md §24.4). A stub whose every
   // model claimed a window would make the no-percentage path — the honest rendering when
   // nothing stated one — unreachable through this harness.
   //
-  // 170 000 is what OpenCode's formula answers for a 200 000 window with no `input` limit;
-  // see `openCodeCompactionAt`. Written out rather than computed, because a stub reporting
-  // a figure derived by the code under test would agree with it by construction.
+  // 170 000 is a compaction point below the 200 000 window, written out rather than
+  // computed, because a stub reporting a figure derived by the code under test would agree
+  // with it by construction.
   models: [
     {
       id: "scripted/model",
@@ -77,7 +77,7 @@ export const STUB_INSTANCE: HarnessInstance = {
       optionDescriptors: [
         {
           id: "effort",
-          label: "Reasoning",
+          label: "Thinking",
           type: "select",
           options: [
             { id: "default", label: "Default", isDefault: true },

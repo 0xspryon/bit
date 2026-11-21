@@ -73,15 +73,20 @@
  * after. {@link isTargetId} is the only gate, and every path in this module is built
  * through {@link fleetPaths} from an id that passed it.
  */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { migrateControl } from "./controlMigrations";
-import { migrate } from "./migrations";
+import { foreignJournal, migrate, migrationLoader } from "./migrations";
 import { ObservationStore } from "./store";
-import { DatabaseError, asDatabaseError, sqliteLayer } from "./sql";
+import {
+  DatabaseError,
+  asDatabaseError,
+  readOnlySqliteLayer,
+  sqliteLayer,
+} from "./sql";
 
 /** The control database's file name under the fleet root. */
 export const CONTROL_FILE = "control.sqlite";
@@ -121,8 +126,8 @@ export const isTargetId = (value: string): boolean =>
  * typed, and base62 is mixed-case, so refusing upper case would refuse every real id.
  *
  * The cost is stated rather than hidden: on a case-insensitive filesystem two ids that
- * differ only in case would share one directory, and under OpenCode a shared directory is
- * a shared authority (see {@link FleetPaths.planningDirectory}). It is accepted because
+ * differ only in case would share one directory, and on a harness that registers per
+ * directory a shared directory is a shared authority (see {@link FleetPaths.planningDirectory}). It is accepted because
  * a minted id begins with fourteen lowercase hex characters of a strictly increasing
  * timestamp-and-counter, so two ids from one process always differ there and never in
  * case alone. An id that did not come from `identifier.ts` is not covered by that.
@@ -173,10 +178,10 @@ export interface FleetPaths {
    * The directory one planner round runs in.
    *
    * **One directory per round, and not under the workspace.** The first rule comes from
-   * what Spike B measured (`spike/mcpIsolationProof.ts`, commit `ad4fe94`), and it is
-   * security rather than tidiness:
+   * what Spike B measured (commit `ad4fe94`, on the first harness bit drove, since
+   * removed), and it is security rather than tidiness:
    *
-   * Under OpenCode 2.2.1 an MCP registration belongs to a *directory*. Two sessions shared
+   * On that harness an MCP registration belonged to a *directory*. Two sessions shared
    * one directory, each registered under its own name and token. The second was asked to
    * call the first's server, did, and the write landed under the **first** session's
    * attempt, carried by the first session's bearer token; the second session's own
@@ -211,7 +216,7 @@ export interface FleetPaths {
    * directory it is registered in. Process death and explicit revocation end the
    * credential, and a second session placed in this directory would be able to use it
    * for as long as it lived. Spike B is the evidence that this is a real way to lose
-   * containment under OpenCode rather than a hypothetical one.
+   * containment on a harness that registers per directory rather than a hypothetical one.
    */
   readonly goalDirectory: (targetId: string, goalId: string) => string;
   /**
@@ -220,8 +225,8 @@ export interface FleetPaths {
    * A fourth sibling, outside the workspace and distinct from every round's and every
    * goal's directory, for the reasons on {@link planningDirectory}. The importer is the
    * role with the least business acting in a directory at all — it fetches a page and
-   * calls three tools — and it still gets its own: the harness's per-directory state (its
-   * MCP registration under OpenCode) lives in the directory a session runs in, so a session
+   * calls three tools — and it still gets its own: the harness's per-directory state lives
+   * in the directory a session runs in, so a session
    * sharing one would share that too.
    *
    * Under `targets/<id>/` rather than anywhere global, so `DECISIONS.md` §3's deletion
@@ -381,6 +386,88 @@ const toSchemaState = (
 });
 
 /**
+ * What a foreign folder's refusal carries as its cause, so the entrypoint can tell it from a
+ * crash and exit with its sentence ({@link startupRefusal}).
+ */
+export class ForeignDataFolder {
+  readonly _tag = "ForeignDataFolder";
+  constructor(readonly refusal: DatabaseError) {}
+}
+
+/**
+ * The one sentence a boot failure should exit with, when it is a refusal of the data folder
+ * rather than a crash (goal port P2 review): the operator pointed the server at a folder it
+ * must not write, which is an unusable startup input like a malformed `HARNESS_INSTANCES`,
+ * and gets the same treatment — the sentence, exit 1, no stack. `undefined` for anything
+ * else, which the entrypoint rethrows as it always did.
+ */
+export const startupRefusal = (
+  cause: Cause.Cause<unknown>,
+): string | undefined => {
+  for (const reason of cause.reasons) {
+    const value = Cause.isFailReason(reason)
+      ? reason.error
+      : Cause.isDieReason(reason)
+        ? reason.defect
+        : undefined;
+    if (
+      value instanceof DatabaseError &&
+      value.cause instanceof ForeignDataFolder
+    )
+      return value.reason;
+  }
+  return undefined;
+};
+
+/**
+ * Refuses a data folder another build of bit wrote, before anything in it is written
+ * (goal port P1 review, L3).
+ *
+ * The control chain is the same on every line of bit, so a goal-loop folder's
+ * `control.sqlite` passes its own journal guard and would be written: migrated (a no-op),
+ * then swept, which upserts `target_schema_state` for every target, and then served —
+ * settings, a new target registered beside the foreign ones. The folder's *target* files
+ * are what tell the builds apart: a goal-loop `hunt.sqlite` journal names `0004_goal_loop_goals`
+ * where this chain has `0004_import_session_process_gone`. So every target's file is read
+ * first, on a read-only connection, and one foreign journal refuses the whole folder in one
+ * sentence naming the file and the entry. Nothing is opened for writing until it passes.
+ *
+ * A file that cannot be read is not this check's business: the sweep reports it as that
+ * target's own failure, as it always has. A folder with no target files yet cannot be told
+ * apart from this build's, and nothing in it differs: its control file is this chain's.
+ */
+const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
+  const targetsDirectory = `${root}/${TARGETS_DIRECTORY}`;
+  if (!existsSync(targetsDirectory)) return;
+  const entries = yield* Effect.try({
+    try: () => readdirSync(targetsDirectory, { withFileTypes: true }),
+    catch: (cause) =>
+      new DatabaseError({
+        operation: "open",
+        reason: `could not list ${targetsDirectory}`,
+        cause,
+      }),
+  });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = `${targetsDirectory}/${entry.name}/${HUNT_FILE}`;
+    if (!existsSync(file)) continue;
+    const refusal = yield* foreignJournal(migrationLoader).pipe(
+      Effect.provide(readOnlySqliteLayer(file)),
+      // Unreadable is the sweep's to report, per target (see above).
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (refusal !== undefined) {
+      return yield* new DatabaseError({
+        operation: "open",
+        reason: `${root} is a data folder another build of bit wrote, so nothing in it is opened for writing, ${CONTROL_FILE} included: ${refusal.reason}`,
+        cause: new ForeignDataFolder(refusal),
+      });
+    }
+  }
+});
+
+/**
  * The control client, with the fleet root created first.
  *
  * `Layer.unwrap` rather than two layers side by side, because the ordering is the whole
@@ -388,21 +475,23 @@ const toSchemaState = (
  * first run against a fresh root failed to open `control.sqlite` before this. An
  * `Effect` that produces a `Layer` is built in that order by construction, where two
  * layers whose dependency is only conventional are built in whatever order the graph
- * settles on.
+ * settles on. The folder check ({@link refuseForeignFolder}) sits between the two for
+ * the same reason: it must have passed before the control file is opened.
  */
 const controlClientLayer = (root: string) =>
   Layer.unwrap(
-    Effect.map(
-      Effect.try({
-        try: () => mkdirSync(root, { recursive: true }),
-        catch: (cause) =>
-          new DatabaseError({
-            operation: "open",
-            reason: `could not create the fleet root ${root}`,
-            cause,
-          }),
-      }),
-      () => sqliteLayer(`${root}/${CONTROL_FILE}`),
+    Effect.try({
+      try: () => mkdirSync(root, { recursive: true }),
+      catch: (cause) =>
+        new DatabaseError({
+          operation: "open",
+          reason: `could not create the fleet root ${root}`,
+          cause,
+        }),
+    }).pipe(
+      // A folder another build wrote is refused before its control file is opened.
+      Effect.andThen(refuseForeignFolder(root)),
+      Effect.as(sqliteLayer(`${root}/${CONTROL_FILE}`)),
     ),
   );
 
@@ -412,7 +501,8 @@ const makeFleet = Effect.fnUntraced(function* (root: string) {
 
   // The control chain, before the service is published. A control database that did not
   // migrate means there is no registry, so there is nothing to serve and nothing to
-  // degrade to: this is the one failure in this module that is fatal.
+  // degrade to: this is the one failure in this module that is fatal. (A folder another
+  // build wrote was refused before the control file was opened: `controlClientLayer`.)
   const appliedControl = yield* migrateControl;
   if (appliedControl.length > 0) {
     yield* Effect.logInfo(

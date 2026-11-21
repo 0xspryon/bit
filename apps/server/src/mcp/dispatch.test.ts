@@ -28,6 +28,7 @@
  * choosing the answer. Here the only input is a token, the auth middleware resolves it,
  * and which file is written is downstream of that and of nothing else.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -225,6 +226,7 @@ beforeAll(async () => {
         });
       }
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
 
       // Each target's own attempt, seeded in its own file through the resolver — which is
       // also the first thing in this suite that proves the resolver reaches two files.
@@ -237,7 +239,7 @@ beforeAll(async () => {
             goalId: `goal-${targetId}`,
             goal: "Determine whether authentication rate limits can be bypassed.",
             question: "Probe the per-client limiter on POST /login.",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -480,8 +482,7 @@ describe("one endpoint, two targets", () => {
             yield* store.openGoal(host, {
               operationId: "op-goal-supervised",
               goalId: "goal-supervised",
-              name: "",
-              description: "Work out what alpha does under load.",
+              title: "Work out what alpha does under load.",
             });
             yield* store.addIntent(host, {
               operationId: "op-intent-supervised",
@@ -505,7 +506,7 @@ describe("one endpoint, two targets", () => {
     );
 
     expect(minted.token).toMatch(/^[0-9a-f]{64}$/);
-    // Presented exactly as the harness presents it, verified against a live `opencode`:
+    // Presented exactly as the harness presents it, verified against a live harness:
     // `Authorization: Bearer <token>` on a POST to the MCP path.
     const accepted = await callTool(
       minted.token ?? "",

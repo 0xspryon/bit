@@ -39,7 +39,7 @@
  *
  * The consequence is the rule this product already follows everywhere else: **an unusable
  * harness stays visible with a reason** rather than disappearing. A picker that dropped a
- * harness an operator had configured would be a picker that answers "why is OpenCode not
+ * harness an operator had configured would be a picker that answers "why is Pi not
  * there" with silence, and the honest answer — "it is configured and it would not start,
  * here is what it said" — is the one thing that gets it fixed.
  *
@@ -47,14 +47,14 @@
  *
  * **It cannot mean authenticated**, and that is a real limit rather than an omission.
  * Slice B set `auth: "unknown"` on both drivers with the reasoning recorded on
- * `identity.ts`: `opencode serve` starts happily with no provider credentials and only
- * fails at prompt time, and the Claude Agent SDK's `accountInfo()` needs a live session,
+ * `identity.ts`: Pi fails only at prompt time on a stale provider login, and the Claude
+ * Agent SDK's `accountInfo()` needs a live session,
  * so probing either would mean starting a session and prompting nothing just to ask. A
  * `ready` that folded in `auth` would therefore be `false` for every working installation,
  * or would have to treat `unknown` as authenticated — which is the probe that lies.
  *
  * So `ready` means **this process built the harness and is holding it**: the binary is
- * there, the version floor is met, the child process (for OpenCode) came up, and a run can
+ * there, the version floor is met, the catalogue (for Pi) was read, and a run can
  * be handed to it. {@link HarnessStatus} has exactly the two values that distinction
  * supports, and `unavailable` carries what the build failure said.
  *
@@ -69,7 +69,8 @@
  * ## Instances are configuration, resolved once, and never re-pointed
  *
  * The set is fixed when this layer is built, because each entry *is* a built harness layer
- * — for OpenCode, a child process this scope owns. Adding or removing one is a restart,
+ * — for Claude Code, the open sessions' queries this scope owns. Adding or removing one is a
+ * restart,
  * which is what `HARNESS` already was.
  *
  * An attempt is **pinned** to the instance it started on: `persistence/migrations.ts`'s
@@ -83,6 +84,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { AgentHarness } from "./agentHarness";
 import type { HarnessProcessError } from "./errors";
 import type { DriverKind, HarnessInstance, InstanceId } from "./identity";
+import { withModelLabels } from "./instanceConfig";
 
 /**
  * Whether this process is holding a usable harness for one configured instance.
@@ -152,6 +154,14 @@ export class HarnessNotReady extends Schema.TaggedError<HarnessNotReady>()(
     /** What was asked for. The empty string when a run named nothing at all. */
     instanceId: Schema.String,
     detail: Schema.String,
+    /**
+     * `false` when the name is not one this server configures at all, as opposed to one it
+     * configures but could not bring up. The resolver's sentence ends at the list of
+     * instances it does drive; a caller with something to add about *its* subject (an
+     * attempt is pinned to the instance it started on) adds it, so a planner stage or a
+     * goal chat refused the same way is not told about attempts.
+     */
+    configured: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -282,7 +292,8 @@ export class HarnessResolver extends Context.Service<
                 : withDefault
                     .map((entry) => `'${entry.instance.instanceId}'`)
                     .join(", ")
-            }. An attempt is pinned to the instance it started on, so a run on a different harness is a new attempt rather than a retarget.`,
+            }.`,
+            configured: false,
           }),
         );
       }
@@ -350,10 +361,19 @@ const nothingReady = (listings: readonly HarnessListing[]): string =>
 /**
  * One harness this process will try to bring up.
  *
- * `layer` is already provided with whatever that driver needs — OpenCode's child process,
+ * `layer` is already provided with whatever that driver needs — Pi's containment check,
  * for instance — so this module never knows what a driver depends on, only that building
  * it may fail with a {@link HarnessProcessError}.
  */
+/** An instance with the instance file's model labels applied (goal port D1). */
+const labelled = (
+  instance: HarnessInstance,
+  labels: Readonly<Record<string, string>> | undefined,
+): HarnessInstance =>
+  labels === undefined
+    ? instance
+    : { ...instance, models: withModelLabels(instance.models, labels) };
+
 export interface HarnessCandidate {
   readonly driver: DriverKind;
   /** For the log line and for the refusal, before the instance exists to ask. */
@@ -377,13 +397,18 @@ export interface HarnessCandidate {
    * reads, and a run against it is refused before it is used for anything.
    */
   readonly placeholder: HarnessInstance;
+  /**
+   * Labels by model id the instance file gives it (`modelLabels`, goal port D1): applied to
+   * the instance's catalogue once it is known, whichever way it came. Absent: none.
+   */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
  * Brings up every candidate, keeps the ones that worked, and remembers why the rest did not.
  *
  * **A harness that will not start is not fatal, per instance now rather than per process.**
- * `main.ts` already made that decision for its one harness: `opencode` may be missing, the
+ * `main.ts` already made that decision for its one harness: `pi` may be missing, the
  * Claude Agent SDK's CLI may not start (it once could also be a build too old to fail the
  * policy gate's hook closed, before the gate was removed), and a server that refused to
  * boot over either would be a server that cannot show what earlier runs
@@ -398,8 +423,8 @@ export interface HarnessCandidate {
  *
  * `Layer.build` acquires into this layer's own build scope — `Layer.effect` satisfies the
  * `Scope` requirement from it (`effect/src/Layer.ts`, `effect`: `Exclude<R, Scope.Scope>`)
- * — so each harness's lifetime is this layer's. For OpenCode that scope owns a child
- * process; for Claude Code it owns the open sessions' queries. The memo map is forked from
+ * — so each harness's lifetime is this layer's. For Pi that scope owns the session
+ * processes; for Claude Code it owns the open sessions' queries. The memo map is forked from
  * the ambient one, so nothing shared is built twice.
  */
 export const harnessResolverLayer = (
@@ -426,14 +451,22 @@ export const harnessResolverLayer = (
             },
           );
           entries.push({
-            instance: candidate.placeholder,
+            instance: labelled(candidate.placeholder, candidate.modelLabels),
             harness: undefined,
             reason: built.failure.message,
             setup: candidate.setup,
           });
           continue;
         }
-        const harness = Context.get(built.success, AgentHarness);
+        const reported = Context.get(built.success, AgentHarness);
+        // The instance file's labels over the catalogue the driver reported (goal port D1).
+        const harness =
+          candidate.modelLabels === undefined
+            ? reported
+            : AgentHarness.of({
+                ...reported,
+                instance: labelled(reported.instance, candidate.modelLabels),
+              });
         yield* Effect.logInfo("a harness instance is ready", {
           instanceId: harness.instance.instanceId,
           driver: harness.instance.driver,

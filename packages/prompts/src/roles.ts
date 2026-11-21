@@ -1,0 +1,261 @@
+/**
+ * The roles an agent definition can have, and **the single source of each role's MCP tools**.
+ *
+ * ## A prompt can never grant a tool
+ *
+ * A role's tools come from this list and nothing else. The server builds each role's MCP
+ * endpoint from it (`apps/server/src/mcp/roleToolkit.ts`: one toolkit per role, its tools
+ * taken from {@link ROLE_TOOLS} in this order) and mints the role's credential for that
+ * endpoint; Target settings shows the list read-only (A10 T3), generated from here. What a
+ * definition's text says about tools changes none of it. A test on the server fails if a
+ * name listed here has no handler, or a handler is not listed here.
+ *
+ * ## The roles
+ *
+ * - `importer` — reads a program's pages and writes the scope it finds (D13). Endpoint
+ *   `importer/mcp`, credential `importer`.
+ * - `goal` — the goal chat's agent: steers the planner, sends it notes, records the answers
+ *   the operator confirms to the planner's questions (slice 4b) and reads the record — its
+ *   goal's attempts (`list_attempts`, `read_attempt`) and graph (`read_graph`) too (slice
+ *   6a). It may message a running worker of its goal (`message_worker`: a critical message
+ *   waits for the operator's Approve once, enforced by bit) and ask the operator to stop one
+ *   (`request_worker_stop`: only the operator's yes stops it). It cannot create an intent,
+ *   stop a worker itself or end the goal. Endpoint `goal/mcp`, credential `goal`, one per
+ *   goal-agent session.
+ * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
+ *   promotes intents, closes drafts that attempts already answer, resolves the operator's
+ *   notes, may ask the operator a question (slice 4b), and records the round's
+ *   disposition. It may steer a running worker attempt of its own goal (`steer_attempt`,
+ *   once per attempt per round), read one (`read_attempt`), and stop a stray one
+ *   (`stop_attempt`, once per attempt per round, slice 6c — the 2026-11-08 "planner never
+ *   stops a worker" was reversed on 2026-11-09). Endpoint `planner/mcp`, credential `round`.
+ * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
+ *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's. Endpoint
+ *   `mcp`, credential `attempt`.
+ * - `challenger` — a stage of the planner chain before the main agent (goal-loop slice 4a):
+ *   saves drafts and appends suggestions to earlier ones, and reads the graph. It cannot
+ *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
+ *   one per stage, revoked when the stage ends.
+ *
+ * Browser-safe: no imports beyond the contracts.
+ */
+import type { PromptRole } from "@bit/contracts";
+
+/** Each role's MCP tools, by bare name, in the order its endpoint lists them. */
+export const ROLE_TOOLS = {
+  importer: ["add_scope_entry", "record_imported_asset", "read_scope"],
+  goal: [
+    "read_task",
+    "steer_planner",
+    "wake_planner",
+    "send_planner_note",
+    "answer_planner_question",
+    "message_worker",
+    "request_worker_stop",
+    "get_goal_briefing",
+    "read_graph",
+    "list_intents",
+    "list_attempts",
+    "read_attempt",
+    "list_observations",
+    "read_observation",
+    "list_open_questions",
+  ],
+  main: [
+    "read_task",
+    "add_intent",
+    "close_draft",
+    "record_round_disposition",
+    "resolve_planner_note",
+    "ask_operator",
+    "read_drafts",
+    "list_intents",
+    "list_observations",
+    "read_observation",
+    "list_open_questions",
+    "list_harnesses",
+    "steer_attempt",
+    "stop_attempt",
+    "read_attempt",
+  ],
+  worker: [
+    "read_task",
+    "record_observation",
+    "record_asset",
+    "list_assets",
+    "list_attempts",
+    "read_attempt",
+  ],
+  challenger: [
+    "read_task",
+    "save_draft",
+    "append_suggestion",
+    "read_drafts",
+    "list_intents",
+    "list_observations",
+    "read_observation",
+    "list_open_questions",
+  ],
+} as const satisfies Record<PromptRole, readonly string[]>;
+
+/** One role's tool names, as a type. */
+export type RoleToolName<Role extends PromptRole> =
+  (typeof ROLE_TOOLS)[Role][number];
+
+/**
+ * The credential kind a role's session is minted as, which is the MCP endpoint that admits
+ * it. Spelled as the server's `CallerContext` tags; `undefined` for a role with no endpoint.
+ */
+export const ROLE_CALLER = {
+  importer: "importer",
+  goal: "goal",
+  main: "round",
+  worker: "attempt",
+  challenger: "challenger",
+} as const satisfies Record<PromptRole, string | undefined>;
+
+/**
+ * What a role's session may do beyond its bit tools, **per harness driver — the one place
+ * that decides it** (goal-loop slice 6b, the operator's decision of 2026-11-07, confirmed
+ * 2026-11-09: the goal loop runs on labs and CTFs only for now, and limits come later, once
+ * the operator has watched what the agents do; goal port P8 for Pi).
+ *
+ * - `full` — every tool runs without asking. The UI marks it "full access" (one mark, one
+ *   word, on sessions and on pills).
+ * - `preapproved` — only what the operator's own Claude Code settings allow, plus the role's
+ *   bit tools (and `WebFetch` for the importer); anything else is refused without a prompt
+ *   (`dontAsk`).
+ */
+export type RolePermissions = "full" | "preapproved";
+
+/** The harness drivers the map names; the same spellings as an instance's `driver`. */
+export type PermissionDriver = "claude-code" | "pi";
+
+/**
+ * Each role's {@link RolePermissions} on each driver. Pinned by a test: change it on purpose.
+ *
+ * - **Claude Code** (every instance, each with its own `CLAUDE_CONFIG_DIR` and settings):
+ *   workers (built-in and custom), the goal agent and the planner's main agent run
+ *   `bypassPermissions` — they have to send requests to a target, write files and run long
+ *   commands, and under `dontAsk` with the operator's settings they could only read.
+ *   Challengers and the importer keep `dontAsk` with their pre-approved set. What `full`
+ *   does not loosen, measured on the CLI of SDK 0.3.310 (`apps/server/src/spike/
+ *   bypassProbe.ts`): the instance's settings deny rules and `PreToolUse` hooks still refuse
+ *   a call; the session still reaches only its own role's bit tools, over a credential
+ *   minted for that session and revoked when it ends.
+ * - **Pi** has no permission gate (D5): its bash, edit and write tools always run, for every
+ *   role. The map says so rather than pretending a challenger or the importer is limited
+ *   there; its bit tools are still only the role's (the extension's credential).
+ */
+export const ROLE_PERMISSIONS = {
+  "claude-code": {
+    importer: "preapproved",
+    goal: "full",
+    main: "full",
+    worker: "full",
+    challenger: "preapproved",
+  },
+  pi: {
+    importer: "full",
+    goal: "full",
+    main: "full",
+    worker: "full",
+    challenger: "full",
+  },
+} as const satisfies Record<
+  PermissionDriver,
+  Record<PromptRole, RolePermissions>
+>;
+
+/**
+ * What a role's session is handed at `createSession`: its Claude Code entry, since Claude
+ * Code is the only driver with a permission mode for bit to set. Pi ignores it; what it runs
+ * with is its own row of {@link ROLE_PERMISSIONS}.
+ */
+export const sessionPermissions = (role: PromptRole): RolePermissions =>
+  ROLE_PERMISSIONS["claude-code"][role];
+
+/**
+ * Whether a role's session runs with full access on a driver: what the "full access" mark
+ * says, on a session row and on a pill. A driver the map does not name (an instance this
+ * server no longer configures) reads as Claude Code's row — the one that limits anything.
+ */
+export const runsWithFullAccess = (
+  role: PromptRole,
+  driver: string | undefined,
+): boolean =>
+  (driver !== undefined && Object.hasOwn(ROLE_PERMISSIONS, driver)
+    ? ROLE_PERMISSIONS[driver as PermissionDriver]
+    : ROLE_PERMISSIONS["claude-code"])[role] === "full";
+
+/**
+ * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
+ * mark's own disclosure, by keyboard and touch as well as on hover. Claude Code limits it
+ * with the operator's own settings; Pi has nothing to limit it. A driver this server no
+ * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
+ */
+export const fullAccessExplanation = (driver: string | undefined): string =>
+  driver === "pi"
+    ? "Pi has no permission gate: it can run any command."
+    : "Can run any command; your own Claude Code deny rules and hooks still apply.";
+
+/** What the "full access" mark says on hover where the harness is not known. */
+export const FULL_ACCESS_TITLE =
+  "Full access: this agent runs any tool without asking — shell commands, file edits and writes, requests to any host. On Claude Code your own deny rules and hooks still apply; Pi has no permission gate at all.";
+
+/** What the browser shows of a role. */
+export interface RoleSpec {
+  readonly id: PromptRole;
+  /** Its name in the index's Role column and on the role chip. */
+  readonly label: string;
+  /** What it can write, in one line: the agent chip's list shows it (`AgentView.writes`). */
+  readonly writes: string;
+  readonly tools: readonly string[];
+}
+
+/** Every role, in the order the index groups them. */
+export const ROLES: readonly RoleSpec[] = [
+  {
+    id: "importer",
+    label: "Importer",
+    writes:
+      "Scope entries and the hosts they name, from the program pages you give it",
+    tools: ROLE_TOOLS.importer,
+  },
+  {
+    id: "goal",
+    label: "Goal agent",
+    writes:
+      "Steers and notes for the planner, the answers you confirm to its questions, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
+    tools: ROLE_TOOLS.goal,
+  },
+  {
+    id: "main",
+    label: "Planner main agent",
+    writes:
+      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, steers into running workers, stops of stray workers, and the round's disposition",
+    tools: ROLE_TOOLS.main,
+  },
+  {
+    id: "challenger",
+    label: "Challenger",
+    writes:
+      "Drafts, and suggestions on earlier drafts; the main agent decides what runs",
+    tools: ROLE_TOOLS.challenger,
+  },
+  {
+    id: "worker",
+    label: "Worker",
+    writes: "Observations, and the assets it finds",
+    tools: ROLE_TOOLS.worker,
+  },
+];
+
+/** One role's spec. */
+export const roleSpec = (role: PromptRole): RoleSpec =>
+  ROLES.find((spec) => spec.id === role) ?? {
+    id: role,
+    label: role,
+    writes: "",
+    tools: [],
+  };

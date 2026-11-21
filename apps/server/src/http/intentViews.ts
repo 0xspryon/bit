@@ -1,0 +1,774 @@
+/**
+ * An intent as the Intents tab reads it (goal-loop slice 5a, H4–H4g): its chain, each
+ * attempt with its outcome, handoff summary and the steers it received, its history, and the
+ * conditions its outcome was tested under.
+ *
+ * Assembled from the store per goal — the goal's settings once (for the default worker), its
+ * rounds once (for "round N") — then per intent: its attempts, observations, steers and
+ * `intent.*` events. Nothing here is stored a second time: the history is the event log read
+ * back into sentences, and an attempt's result is derived from its own observations.
+ */
+import {
+  type IntentCapacityWait,
+  deriveIntentOutcome,
+  type IntentAttemptView,
+  type IntentHistoryEntry,
+  type IntentView,
+  type IntentWorker,
+  type Observation,
+  type ObservationOutcome,
+} from "@bit/contracts";
+import { Effect, Option } from "effect";
+
+import { observationConditions } from "../mcp/attemptReads";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
+import {
+  definitionOfWorker,
+  type ObservationStore,
+  type StoredIntent,
+} from "../persistence/store";
+import {
+  attemptPill,
+  attemptRunStatus,
+  effectiveChain,
+  withIntentSuggestion,
+} from "../run/workerChain";
+
+type Store = ObservationStore["Service"];
+
+const OUTCOME_WORDS: Readonly<Record<string, string>> = {
+  completed_positive: "Positive",
+  completed_inconclusive: "Inconclusive",
+  completed_negative: "Negative",
+};
+
+const workerName = (index: unknown): string =>
+  typeof index === "number" ? `Worker ${String(index + 1)}` : "A worker";
+
+const field = (payload: unknown, key: string): unknown =>
+  payload !== null && typeof payload === "object"
+    ? (payload as Record<string, unknown>)[key]
+    : undefined;
+
+const text = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value : null;
+
+/**
+ * A chain event's skipped workers, each as "worker N was skipped: why" — and, from the
+ * completed event, its failed ones as "worker N failed: why" (5a review 4, nit 4) — in
+ * worker order.
+ */
+const skippedOf = (payload: unknown): string[] => {
+  const entries = (key: "skipped" | "failed", verb: string) => {
+    const list = field(payload, key);
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((entry: unknown) => {
+      const index = field(entry, "index");
+      if (typeof index !== "number") return [];
+      // A reason that ends its own sentence would end this one twice (fix 1, L5).
+      const reason =
+        text(field(entry, "reason"))?.replace(/[.\s]+$/, "") ?? null;
+      return [
+        {
+          index,
+          line: `worker ${String(index + 1)} ${verb}${reason === null || reason === "" ? "" : `: ${reason}`}`,
+        },
+      ];
+    });
+  };
+  return [...entries("failed", "failed"), ...entries("skipped", "was skipped")]
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.line);
+};
+
+/** One `intent.*` event as a history line, or `undefined` for one the tab does not show. */
+export const historyLine = (
+  event: {
+    readonly kind: string;
+    readonly payload: unknown;
+    readonly recordedAt: number;
+    readonly callerScope: string | null;
+  },
+  roundNumber: (roundId: string) => number | null,
+  /**
+   * For a handoff: whether the chain stopped before another worker started (fix 2 nit),
+   * so the line does not promise a next worker that never ran.
+   */
+  chainStoppedAfter = false,
+  /** "Worker 2" for an attempt (slice 6a's lines), or null when it is not known. */
+  workerOf: (attemptId: string) => string | null = () => null,
+  /**
+   * The intent's goal has ended (goal port W1, B1 review nit): nothing checks it again, so a
+   * refused dispatch's line does not promise a next check.
+   */
+  goalEnded = false,
+): IntentHistoryEntry | undefined => {
+  const at = event.recordedAt;
+  const operator = event.callerScope?.endsWith("/operator") ?? false;
+  const payload = event.payload;
+  switch (event.kind) {
+    case "intent.added": {
+      if (operator) return { at, who: "you", text: "Added it." };
+      return { at, who: "planner", text: "Promoted it." };
+    }
+    case "intent.approved":
+      return { at, who: "you", text: "Approved it." };
+    case "intent.rejected":
+      return {
+        at,
+        who: "you",
+        text: `Rejected it: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
+      };
+    case "intent.abandoned":
+      return {
+        at,
+        who: "you",
+        text: `Abandoned it${text(field(payload, "reason")) === null ? "" : `: ${String(field(payload, "reason"))}`} (before outcomes existed).`,
+      };
+    case "intent.reopened":
+      return { at, who: "you", text: "Reopened it." };
+    case "intent.reopened_without_outcome":
+      return {
+        at,
+        who: "loop",
+        text: "No observation was recorded; reopened when outcomes were introduced.",
+      };
+    case "intent.worker_suggested": {
+      const worker = field(payload, "worker") as IntentWorker | undefined;
+      const why = text(worker?.why);
+      return {
+        at,
+        who: "you",
+        // A custom worker definition is named (slice 5b); bit's own `worker` is not. The
+        // pill goes as itself, for the browser to say in its labels (goal port P6, Q2).
+        text: `Suggested ${worker === undefined ? "a worker" : "{pill}"} as a worker${worker !== undefined && worker.definitionId !== "worker" ? ` (${worker.definitionId})` : ""}${why === null ? "." : `: ${why}`}`,
+        ...(worker === undefined ? {} : { pill: worker.pill }),
+      };
+    }
+    case "intent.closed_by_planner": {
+      const round = text(field(payload, "roundId"));
+      const number = round === null ? null : roundNumber(round);
+      return {
+        at,
+        who: "planner",
+        text: `Closed it instead of promoting it${number === null ? "" : ` in round ${String(number)}`}.`,
+      };
+    }
+    case "intent.handoff": {
+      const state = field(payload, "state");
+      return {
+        at,
+        who: "loop",
+        text:
+          state === "stored"
+            ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it."}`
+            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
+      };
+    }
+    case "intent.worker_failed":
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))} failed (${text(field(payload, "reason")) ?? "a harness error"}); not a result, so the chain went on to the next worker.`,
+      };
+    case "intent.worker_skipped":
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))} could not start (${text(field(payload, "reason")) ?? "no reason given"}) and was skipped.`,
+      };
+    case "intent.chain.paused":
+      return {
+        at,
+        who: "loop",
+        text:
+          field(payload, "goalEnded") === true
+            ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
+            : // Stopped by the operator while its first worker started (goal port D1): nothing
+              // ran, and Plan automatically leaves it until the operator runs it again.
+              field(payload, "startStopped") === true
+              ? `You stopped its worker while it started${stopReasonWords(text(field(payload, "stopReason")))}; nothing ran. It is open again, and Plan automatically leaves it to you: Run this intent starts it.`
+              : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
+      };
+    case "intent.chain.no_result":
+      return {
+        at,
+        who: "loop",
+        text: "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again.",
+      };
+    case "intent.dispatch.refused":
+      // Plan automatically could not start it (goal port B1): bit's sentence names the
+      // instance; the loop tries again on its next check, and records it again only if the
+      // sentence changes.
+      return {
+        at,
+        who: "loop",
+        text: `Plan automatically could not start it: ${(text(field(payload, "detail")) ?? "its worker could not start").replace(/[.\s]+$/u, "")}.${goalEnded ? "" : " It tries again on its next check."}`,
+      };
+    case "intent.chain.start_refused":
+      return {
+        at,
+        who: "loop",
+        text: `A worker could not start (${text(field(payload, "reason")) ?? "refused"}); it is open again.`,
+      };
+    case "intent.completed": {
+      const outcome = text(field(payload, "outcome"));
+      const words = OUTCOME_WORDS[outcome ?? ""] ?? outcome ?? "?";
+      const ran = field(payload, "ran");
+      const of = field(payload, "of");
+      const skipped = skippedOf(payload);
+      // A partial chain says how much of it ran (fix 2, M-1).
+      if (typeof ran === "number" && typeof of === "number" && ran < of) {
+        return {
+          at,
+          who: "loop",
+          text: `Completed · ${words} — ${String(ran)} of ${String(of)} workers ran${skipped.length === 0 ? "" : `; ${skipped.join("; ")}`}. Its outcome derived from the observations of the workers that ran; every worker session was ended.`,
+        };
+      }
+      return {
+        at,
+        who: "loop",
+        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.`,
+      };
+    }
+    case "intent.chain.none_ran": {
+      const skipped = skippedOf(payload);
+      return {
+        at,
+        who: "loop",
+        text: `No worker of its chain could start${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}, so there is no outcome; it is open again.`,
+      };
+    }
+    case "intent.released":
+      return {
+        at,
+        who: "loop",
+        text: "A restart found its claim held by an attempt that had not finished; it is open again.",
+      };
+    /* ── The goal agent's (slice 6a) ── */
+    case "intent.goal_message": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      return {
+        at,
+        who: "goal_agent",
+        text: `Messaged ${worker} from goal-agent session ${text(field(payload, "goalSessionId")) ?? "?"}${field(payload, "critical") === true ? ", with your approval" : ""}.`,
+      };
+    }
+    case "intent.critical_action.requested": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const why = text(field(payload, "why")) ?? "";
+      return {
+        at,
+        who: "goal_agent",
+        text:
+          field(payload, "kind") === "stop"
+            ? `Asked you to stop ${worker}: ${why}`
+            : `Asked you to approve a critical message to ${worker}: ${why}`,
+      };
+    }
+    case "intent.critical_action.settled": {
+      const worker =
+        workerOf(text(field(payload, "attemptId")) ?? "") ?? "a worker";
+      const stop = field(payload, "kind") === "stop";
+      const outcome = text(field(payload, "outcome"));
+      switch (field(payload, "state")) {
+        case "approved":
+          // An approval whose outcome bit could not confirm says so (fix 4, F1): an
+          // operator reading "Approved" might approve a re-ask, and send it twice.
+          return {
+            at,
+            who: "you",
+            text: isUncertainOutcome(outcome)
+              ? stop
+                ? `Approved stopping ${worker} at the goal agent's request — stop uncertain: bit could not confirm it was stopped. Check its attempt before asking it to stop again.`
+                : `Approved the goal agent's critical message to ${worker}, once — delivery uncertain: bit could not confirm the message reached the worker. It may have; check the worker before approving it again.`
+              : stop
+                ? `Stopped ${worker} at the goal agent's request.`
+                : `Approved the goal agent's critical message to ${worker}, once.`,
+          };
+        case "read_only":
+          return {
+            at,
+            who: "you",
+            text: `Chose read-only instead of the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        case "denied":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Did not stop ${worker}${outcome === null ? "" : `: ${outcome}`}.`
+              : `Did not approve the goal agent's critical message to ${worker}${outcome === null ? "" : `: ${outcome}`}; nothing was sent.`,
+          };
+        case "dismissed":
+          return {
+            at,
+            who: "you",
+            text: stop
+              ? `Put away the goal agent's request to stop ${worker}; nothing was stopped.`
+              : `Put away the goal agent's critical message to ${worker}; nothing was sent.`,
+          };
+        default:
+          return {
+            at,
+            who: "loop",
+            text: `The goal agent's ${stop ? "request to stop" : "critical message to"} ${worker} was withdrawn${outcome === null ? "" : ` (${outcome.replace(/^withdrawn: /, "")})`}.`,
+          };
+      }
+    }
+    default:
+      return undefined;
+  }
+};
+
+/** The `intent.*` events that move an intent's status (goal-loop slice 5b). */
+const STATUS_EVENTS: ReadonlySet<string> = new Set([
+  "intent.added",
+  "intent.approved",
+  "intent.rejected",
+  "intent.reopened",
+  "intent.reopened_without_outcome",
+  "intent.abandoned",
+  "intent.closed_by_planner",
+  "intent.completed",
+  "intent.released",
+  "intent.chain.paused",
+  "intent.chain.no_result",
+  "intent.chain.none_ran",
+  "intent.chain.start_refused",
+]);
+
+/**
+ * When an intent's status last changed (goal-loop slice 5b, Recent intent changes): its
+ * creation, its last status-moving event, or a claim — the first attempt of each chain run,
+ * or an attempt outside a chain. A later worker of a running chain is not a change: the
+ * intent was claimed already.
+ */
+const statusChangedAt = (
+  intent: StoredIntent,
+  events: readonly { readonly kind: string; readonly recordedAt: number }[],
+  attempts: readonly {
+    readonly started_at: number;
+    readonly chain_run: number | null;
+  }[],
+): number => {
+  let latest = intent.createdAt;
+  for (const event of events)
+    if (STATUS_EVENTS.has(event.kind) && event.recordedAt > latest)
+      latest = event.recordedAt;
+  const seenRuns = new Set<number>();
+  for (const row of [...attempts].sort((a, b) => a.started_at - b.started_at)) {
+    if (row.chain_run !== null) {
+      if (seenRuns.has(row.chain_run)) continue;
+      seenRuns.add(row.chain_run);
+    }
+    if (row.started_at > latest) latest = row.started_at;
+  }
+  return latest;
+};
+
+/** An attempt's own result: the derivation over its observations, as one outcome. */
+const resultOf = (
+  observations: readonly Observation[],
+): ObservationOutcome | null => {
+  const derived = deriveIntentOutcome(
+    observations.map((observation) => observation.outcome),
+  );
+  return derived === null
+    ? null
+    : derived === "completed_positive"
+      ? "positive"
+      : derived === "completed_inconclusive"
+        ? "inconclusive"
+        : "negative";
+};
+
+/**
+ * Which of a goal's Open intents wait only for room under a cap (goal port D1, W1 review N2):
+ * the ones Plan automatically would start (`dispatchableIntents`), while the goal runs with it
+ * on and its own "Run at most" or the target's "Run at most (whole target)" is reached. An
+ * intent counts from its claim until its chain lets it go, as the loop counts it.
+ */
+export const capacityWaits = (store: Store, targetId: string, goalId: string) =>
+  Effect.gen(function* () {
+    const waits = new Map<string, IntentCapacityWait>();
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.status !== "running") return waits;
+    const { settings } = yield* store.goalSettings(goalId);
+    if (!settings.planAutomatically) return waits;
+    const claimed = yield* store.claimedIntents();
+    const limit = yield* store.targetRunLimit(targetId);
+    const goalBusy = claimed.filter((each) => each.goalId === goalId).length;
+    const reason: IntentCapacityWait | undefined =
+      goalBusy >= settings.maxConcurrent
+        ? "goal_at_capacity"
+        : claimed.length >= limit.maxConcurrent
+          ? "target_at_capacity"
+          : undefined;
+    if (reason === undefined) return waits;
+    for (const intent of yield* store.dispatchableIntents(goalId))
+      waits.set(intent.intentId, reason);
+    return waits;
+  });
+
+/**
+ * Which of a goal's Open intents Plan automatically leaves to the operator (goal port G1, D1
+ * review L3): open, but not ones the loop would start (`dispatchableIntents`) — their chain
+ * paused them, or ran nothing, or ended with no result. Only while the goal runs with Plan
+ * automatically on; empty otherwise, where no Open intent starts by itself.
+ */
+export const pausedForOperator = (store: Store, goalId: string) =>
+  Effect.gen(function* () {
+    const paused = new Set<string>();
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.status !== "running") return paused;
+    const { settings } = yield* store.goalSettings(goalId);
+    if (!settings.planAutomatically) return paused;
+    const dispatchable = new Set(
+      (yield* store.dispatchableIntents(goalId)).map((each) => each.intentId),
+    );
+    for (const intent of yield* store.intentsForGoal(goalId))
+      if (intent.status === "open" && !dispatchable.has(intent.intentId))
+        paused.add(intent.intentId);
+    return paused;
+  });
+
+/**
+ * The views of a goal's intents, in order. One read of the goal's settings and rounds, then
+ * the per-intent reads.
+ */
+export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
+  Effect.gen(function* () {
+    if (intents.length === 0) return [] as IntentView[];
+    const goalIds = [...new Set(intents.map((intent) => intent.goalId))];
+    const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
+    const roundNumbers = new Map<string, number>();
+    const ended = new Set<string>();
+    for (const goalId of goalIds) {
+      const loaded = yield* Effect.option(store.loadGoal(goalId));
+      if (
+        Option.isSome(loaded) &&
+        loaded.value !== undefined &&
+        loaded.value.status !== "running" &&
+        loaded.value.status !== "paused"
+      )
+        ended.add(goalId);
+      const settings = yield* Effect.option(store.goalSettings(goalId));
+      if (Option.isSome(settings))
+        defaults.set(goalId, settings.value.settings.defaultWorker);
+      const rounds = yield* Effect.orElseSucceed(
+        store.roundsForGoal(goalId),
+        () => [],
+      );
+      [...rounds].reverse().forEach((round, index) => {
+        roundNumbers.set(round.roundId, index + 1);
+      });
+    }
+    const views: IntentView[] = [];
+    for (const intent of intents) {
+      views.push(
+        yield* intentViewOf(store, intent, {
+          defaultWorker: defaults.get(intent.goalId),
+          roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
+          ended: ended.has(intent.goalId),
+        }),
+      );
+    }
+    return views;
+  });
+
+/** One intent's view, given its goal's default worker and round numbering. */
+const intentViewOf = (
+  store: Store,
+  intent: StoredIntent,
+  goal: {
+    readonly defaultWorker: Parameters<typeof effectiveChain>[1] | undefined;
+    readonly roundNumber: (roundId: string) => number | null;
+    /** The goal has ended: nothing checks its intents again. */
+    readonly ended?: boolean | undefined;
+  },
+) =>
+  Effect.gen(function* () {
+    const attempts = yield* store.attemptsForIntent(intent.intentId);
+    const observations = yield* store.observationsForIntent(intent.intentId);
+    const steers = yield* store.attemptSteersForIntent(intent.intentId);
+    const goalMessages = yield* store.attemptGoalMessagesForIntent(
+      intent.intentId,
+    );
+    const criticalActions = yield* store.criticalActionsForIntent(
+      intent.intentId,
+    );
+    const events = yield* store.intentEvents(intent.intentId);
+    const chain =
+      goal.defaultWorker === undefined
+        ? [...intent.workers, ...intent.suggestedWorkers].map((worker) =>
+            withIntentSuggestion(intent, worker),
+          )
+        : effectiveChain(intent, goal.defaultWorker);
+
+    /** The definition an attempt ran as (slice 5b, fix 1, M1). */
+    const ranAs = (row: (typeof attempts)[number]): string =>
+      row.definition_id ?? definitionOfWorker(row.worker);
+    /** " as worker-idor" when it ran as other than its chain worker's own definition. */
+    const asWords = (row: (typeof attempts)[number]): string => {
+      const own = row.chain_index === null ? undefined : chain[row.chain_index];
+      const ran = ranAs(row);
+      return own === undefined || own.definitionId === ran ? "" : ` as ${ran}`;
+    };
+    const attemptList: IntentAttemptView[] = attempts.map((row, index) => {
+      const own = observations.filter(
+        (observation) => observation.provenance.attemptId === row.id,
+      );
+      return {
+        attemptId: row.id,
+        number: index + 1,
+        status: attemptRunStatus(row.status),
+        chainIndex: row.chain_index,
+        pill: attemptPill(row),
+        definitionId: ranAs(row),
+        harnessSessionId: row.harness_session_id,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        result: resultOf(own),
+        observationCount: own.length,
+        conditions: [...new Set(own.map(observationConditions))].join(" · "),
+        handoff:
+          row.handoff_state === null
+            ? null
+            : {
+                state:
+                  row.handoff_state === "pending" ||
+                  row.handoff_state === "stored" ||
+                  row.handoff_state === "missing" ||
+                  row.handoff_state === "not_asked"
+                    ? row.handoff_state
+                    : "missing",
+                summary: row.handoff_summary,
+                reason: row.handoff_reason,
+              },
+        stop:
+          row.stopped_at === null
+            ? null
+            : row.stopped_by === "planner"
+              ? {
+                  // "Stopped by planner · <reason>", and the full "Stop message to the
+                  // worker" under the attempt (slice 6c, H4g): the operator's to read.
+                  reason: row.stop_reason,
+                  at: row.stopped_at,
+                  by: "planner" as const,
+                  message: row.stop_message,
+                  roundId: row.stop_round_id,
+                  roundNumber:
+                    row.stop_round_id === null
+                      ? null
+                      : goal.roundNumber(row.stop_round_id),
+                }
+              : {
+                  ...operatorStop(
+                    row.stop_reason,
+                    row.stopped_at,
+                    criticalActions,
+                  ),
+                  by: "operator" as const,
+                },
+        failure: row.failure,
+        resumedFrom: row.resumed_from,
+        startedAutomatically: row.started_automatically === 1,
+        folder: row.folder,
+        startRefusal: row.start_refusal,
+        steers: steers
+          .filter((steer) => steer.attemptId === row.id)
+          .map((steer) => ({
+            messageId: steer.messageId,
+            roundId: steer.roundId,
+            roundNumber: goal.roundNumber(steer.roundId),
+            message: steer.message,
+            deliveredAt: steer.deliveredAt,
+          })),
+        goalMessages: goalMessages
+          .filter((message) => message.attemptId === row.id)
+          .map((message) => {
+            const approval =
+              message.actionId === null
+                ? undefined
+                : criticalActions.find(
+                    (action) => action.actionId === message.actionId,
+                  );
+            return {
+              messageId: message.messageId,
+              goalSessionId: message.goalSessionId,
+              sessionTitle: null,
+              message: message.message,
+              why: message.why,
+              critical: message.critical,
+              approvedActionId: message.actionId,
+              approvedAt: approval?.settledAt ?? null,
+              deliveredAt: message.deliveredAt,
+            };
+          }),
+        // An approved message shows as its delivered message, with the approval — unless
+        // its delivery was not confirmed (fix 4, F1): no message row says it was sent, so
+        // the request stays here with its outcome.
+        criticalRequests: criticalActions
+          .filter(
+            (action) =>
+              action.attemptId === row.id &&
+              !(
+                action.kind === "message" &&
+                action.state === "approved" &&
+                !isUncertainOutcome(action.outcome)
+              ),
+          )
+          .map((action) => ({
+            actionId: action.actionId,
+            kind: action.kind,
+            goalSessionId: action.goalSessionId,
+            sessionTitle: null,
+            message: action.message,
+            why: action.why,
+            state: action.state,
+            outcome: action.outcome,
+            requestedAt: action.requestedAt,
+            settledAt: action.settledAt,
+          })),
+      };
+    });
+
+    /*
+     * A handoff the chain did not follow with a worker (fix 2 nit): the next thing after it
+     * is the chain stopping, not an attempt starting. Its line then ends at the summary.
+     */
+    const stoppedAfter = (at: number): boolean => {
+      // A row whose start failed is not a worker that continued (fix 2, M-1).
+      const nextStart = attempts.find(
+        (row) => row.started_at >= at && row.start_refusal === null,
+      );
+      const nextStop = events.find(
+        (other) =>
+          other.recordedAt >= at &&
+          (other.kind === "intent.chain.paused" ||
+            other.kind === "intent.chain.none_ran"),
+      );
+      return (
+        nextStop !== undefined &&
+        (nextStart === undefined || nextStop.recordedAt <= nextStart.started_at)
+      );
+    };
+    /** "attempt N", as the attempt list counts them (5a review 4, nit 3), or the id. */
+    const resumedFromWords = (attemptId: string): string => {
+      const at = attempts.findIndex((row) => row.id === attemptId);
+      return at === -1 ? attemptId : `attempt ${String(at + 1)}`;
+    };
+    const history: IntentHistoryEntry[] = [
+      ...events.flatMap((event) => {
+        const line = historyLine(
+          event,
+          goal.roundNumber,
+          event.kind === "intent.handoff" && stoppedAfter(event.recordedAt),
+          (attemptId) => {
+            const at = attempts.findIndex((row) => row.id === attemptId);
+            const row = attempts[at];
+            if (row === undefined) return null;
+            return row.chain_index === null
+              ? `the worker of attempt ${String(at + 1)}`
+              : `Worker ${String(row.chain_index + 1)}`;
+          },
+          goal.ended === true,
+        );
+        return line === undefined ? [] : [line];
+      }),
+      ...attempts.map((row, index): IntentHistoryEntry => {
+        const worker =
+          row.chain_index === null
+            ? "An attempt"
+            : `Worker ${String(row.chain_index + 1)}`;
+        return {
+          at: row.started_at,
+          who: "loop",
+          // A row whose start failed never ran (fix 2, M-1).
+          text:
+            row.start_refusal === null
+              ? `${worker} started attempt ${String(index + 1)}${row.started_automatically === 1 ? " automatically" : ""}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}.`
+              : `${worker} could not start: ${row.start_refusal}`,
+        };
+      }),
+      // A planner round's stop (slice 6c): its reason, never the message, in the history.
+      ...attempts.flatMap((row, index): IntentHistoryEntry[] => {
+        if (row.stopped_by !== "planner" || row.stopped_at === null) return [];
+        const round =
+          row.stop_round_id === null
+            ? null
+            : goal.roundNumber(row.stop_round_id);
+        return [
+          {
+            at: row.stopped_at,
+            who: "planner",
+            text: `The main agent of ${round === null ? "a planner round" : `round ${String(round)}`} stopped attempt ${String(index + 1)}${row.stop_reason === null ? "" : ` (“${row.stop_reason}”)`}; the chain moves on with its stop message.`,
+          },
+        ];
+      }),
+    ].sort((a, b) => a.at - b.at);
+
+    return {
+      intentId: intent.intentId,
+      goalId: intent.goalId,
+      question: intent.question,
+      status: intent.status,
+      anchoredTo: intent.anchoredTo,
+      addressesDimension: intent.addressesDimension,
+      createdAt: intent.createdAt,
+      claimedByAttemptId: intent.claimedByAttemptId,
+      suggestion: {
+        instanceId: intent.suggestion.instanceId,
+        model: intent.suggestion.model,
+        modelOptions: intent.suggestion.modelOptions,
+      },
+      attempts: intent.attemptCount,
+      promotion: intent.promotion,
+      workers: intent.workers,
+      closure: intent.closure,
+      rejection: intent.rejection,
+      chain,
+      chainNext: intent.chainNext,
+      attemptList,
+      history,
+      completedAt: intent.completedAt,
+      statusChangedAt: statusChangedAt(intent, events, attempts),
+    } satisfies IntentView;
+  });
+
+/** Whether an approved action's outcome is one bit could not confirm (fix 3, fix 4). */
+export const isUncertainOutcome = (outcome: string | null): boolean =>
+  outcome?.startsWith("uncertain") === true;
+
+/**
+ * A stop as the operator reads it (slice 6a fix 3 M2, fix 4 L5). A stop the goal agent asked
+ * for is recorded with bit's facts only — what agents read back — and the operator's view
+ * says it was at the goal agent's request, with the agent's reason from the action's row on
+ * its own line: theirs to see, never an agent's. The action id is for agents only.
+ */
+const operatorStop = (
+  stopReason: string | null,
+  at: number,
+  actions: readonly { readonly actionId: string; readonly why: string }[],
+) => {
+  const actionId = goalAgentStopAction(stopReason);
+  if (actionId === undefined) return { reason: stopReason, at };
+  return {
+    reason: null,
+    at,
+    atGoalAgentRequest: true,
+    goalAgentReason:
+      actions.find((action) => action.actionId === actionId)?.why ?? null,
+  };
+};
+
+/** A stop's reason in a history line (fix 4, L5): the action id is for agents only. */
+const stopReasonWords = (stopReason: string | null): string =>
+  stopReason === null
+    ? ""
+    : goalAgentStopAction(stopReason) !== undefined
+      ? " at the goal agent's request"
+      : ` (“${stopReason}”)`;

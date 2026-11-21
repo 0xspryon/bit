@@ -4,6 +4,12 @@
     "@bit/contracts#build": {
       "outputs": []
     },
+    "@bit/env#build": {
+      "outputs": []
+    },
+    "@bit/prompts#build": {
+      "outputs": []
+    },
     "dev": {
       "cache": false,
       "persistent": true,
@@ -20,6 +26,7 @@
         "CONTINUE_ON_START",
         "PLANNER_ROUND_BUDGET",
         "GOAL_BRIEFING_MAX_CHARS",
+        "BIT_ROUND_HEARTBEAT_MS",
         "UPLOAD_MAX_BYTES",
         "UPLOAD_MAX_FILES",
         "UPLOAD_MAX_IMAGE_BYTES",

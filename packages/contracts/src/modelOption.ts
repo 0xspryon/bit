@@ -18,10 +18,8 @@
  * ## Reasoning depth is not a field here, and that is the point
  *
  * There is no `reasoningLevel` on a run. Reasoning depth is **one `select` descriptor
- * among others**, and its id is the harness's rather than ours: OpenCode calls the thing
- * a model *variant* and names its levels `low`/`medium`/`high`/`xhigh`/`max` or
- * `none`/`thinking` depending on the provider protocol, while the Claude Agent SDK calls
- * it `effort` with its own five levels. T3Code enumerates six spellings in the wild
+ * among others**, and its id is the harness's rather than ours: Pi calls the thing a
+ * `thinkingLevel`, while the Claude Agent SDK calls it `effort` with its own five levels. T3Code enumerates six spellings in the wild
  * (`reasoningEffort`, `effort`, `reasoning`, `variant`, `reasoning_effort`, `thinking`).
  * A column named after one of them would have to be rebuilt the first time a second kind
  * of option arrives, and a general options mechanism costs the same today.
@@ -69,8 +67,7 @@ import { modelKey } from "./conversationContext";
  *
  * It exists because an operator who picked `high` needs a way back, and a list with no
  * row for the default state would make that an invisible gesture. Each harness translates
- * it at the edge — OpenCode's own API already uses this spelling as its no-variant
- * sentinel, and the Claude Code client drops the option rather than sending a level — so
+ * it at the edge — the Claude Code client drops the option rather than sending a level — so
  * the string never reaches a provider as if it were a reasoning level.
  */
 export const MODEL_OPTION_DEFAULT_CHOICE = "default";
@@ -94,14 +91,14 @@ export type ModelOptionChoice = typeof ModelOptionChoice.Type;
 /**
  * One thing a model can be asked for, as the harness reported it.
  *
- * `id` is the harness's own name for the option — `variant` on OpenCode, `effort` on
- * Claude Code — and is what a selection names. Nothing in this application maps those two
+ * `id` is the harness's own name for the option — `effort` on Claude Code, `thinkingLevel`
+ * on Pi — and is what a selection names. Nothing in this application maps those two
  * onto a shared vocabulary: a run carries the id the harness gave, so the value cannot be
  * delivered to the wrong field by a translation layer that guessed.
  */
 export const ModelOptionDescriptor = Schema.Struct({
   id: Schema.NonEmptyString,
-  /** For the operator's screen: "Reasoning". */
+  /** For the operator's screen: "Thinking" (A6 D6). */
   label: Schema.NonEmptyString,
   /** See this module's header on why a single-member union is still a union. */
   type: Schema.Literal("select"),
@@ -128,7 +125,7 @@ export type ModelOptionSelection = typeof ModelOptionSelection.Type;
  * One model an instance offers, and what it offers about itself.
  *
  * `models` used to be an array of names. It is an array of these because the descriptors
- * belong *to the model* — OpenCode reports variants per model and two models of the same
+ * belong *to the model* — a harness reports options per model and two models of the same
  * provider genuinely differ — and a side table keyed by model name would have been a
  * second place to keep in step, free to hold options for a model the instance does not
  * list.
@@ -164,10 +161,9 @@ export const HarnessModelView = Schema.Struct({
    * session exists**.
    *
    * The denominator of the context meter, and the whole reason it is on the model view
-   * rather than on a session: OpenCode's `GET /api/model` carries `limit` on every
-   * catalogue entry, and this application already reads that catalogue for the picker
-   * (DECISIONS.md §24.4 measured all 27 entries), so the limit is known before anything
-   * runs.
+   * rather than on a session: Pi's model list carries a `contextWindow` on every catalogue
+   * entry, and this application already reads that catalogue for the picker, so the limit
+   * is known before anything runs.
    *
    * **Absent on Claude Code, and that is a fact about Claude Code rather than a gap here.**
    * Its model list (`ModelInfo`) has no context-window field at all; the only figure is
@@ -176,20 +172,11 @@ export const HarnessModelView = Schema.Struct({
    * be a constant pretending to be an observation, so it rides the session instead — see
    * `NarrationDetail`'s `usage` case.
    *
-   * **It is `limit.context`, deliberately, not `limit.input`.** OpenCode publishes both and
-   * they differ (400 000 against 272 000 on bit's own default model): `limit.context` is
-   * the window the provider accepts, which is what a *fullness* meter is a fraction of and
-   * what OpenCode's own TUI meter divides by. `limit.input` is the smaller figure, and it is
-   * the one OpenCode's **own compaction** measures itself against — so a meter over it would
-   * be reporting how close the harness is to rewriting the session rather than how full the
-   * context is, which are two different questions an operator asks at two different moments.
-   *
-   * **That harness does rewrite the session, and this field is not where that is said** —
-   * {@link compactionAt} is. An earlier version of this comment said "this application does
-   * not compact, so it has no use for the trigger", which was false in the way that matters:
-   * bit never *calls* compaction and OpenCode compacts anyway, by default, well before this
-   * window fills. A denominator chosen on the strength of that sentence would have been a
-   * meter that implies nothing happens until it reads 100 %.
+   * **It is the window the provider accepts** (Pi's `contextWindow`), which is what a
+   * *fullness* meter is a fraction of. Where the harness compacts on its own is a smaller
+   * figure, and it is not this field — {@link compactionAt} is. bit never *calls*
+   * compaction, and a harness compacts anyway, by default, before this window fills; a
+   * denominator that implied nothing happens until it reads 100 % would mislead.
    *
    * Absent when the catalogue could not be read, for `optionDescriptors`' reason: a model
    * whose entry is unavailable states no limit *as far as we know*, and the meter then
@@ -203,30 +190,20 @@ export const HarnessModelView = Schema.Struct({
    * ## Why a meter needs this to be honest
    *
    * {@link contextLimit} is how much the provider accepts; this is the point at which
-   * something happens to the conversation without anybody asking. On bit's own default
-   * model the two are 400 000 and ~231 200 — so a bar drawn against the window alone passes
-   * **58 %** and the session is silently rewritten underneath it. A meter that showed only
-   * the window would be accurate about the window and misleading about the thing an
-   * operator would actually act on, which is the failure this whole slice was most at risk
-   * of.
+   * something happens to the conversation without anybody asking. A bar drawn against the
+   * window alone would be accurate about the window and misleading about the thing an
+   * operator would actually act on.
    *
-   * ## It is derived from the harness's source, not reported by the harness
+   * ## It is derived from the harness's documented default, not reported by the harness
    *
-   * Nothing on the wire states it. It is OpenCode 2.2.2's own default policy, read out of
-   * `packages/core/src/session/compaction.ts` and reproduced in `openCodeClient.ts`:
-   * automatic compaction starts `auto: true` (line 200) and fires when the estimated
-   * context reaches `(limit.input || limit.context) − max(15 % of it, 16 000)` (line 849,
-   * `RESERVE_SHARE`/`RESERVE_MIN`). bit writes no `compaction` key into any OpenCode config
-   * — it writes no OpenCode config at all since the policy gate went (2026-11-06) — so the
-   * default is what applies.
+   * Nothing on the wire states it. On Pi it is `contextWindow − reserveTokens`, Pi's default
+   * `compaction.reserveTokens` of 16 384 (`piTranscript.ts`, `PI_COMPACTION_RESERVE`, from
+   * Pi's `docs/compaction.md`). The operator's Pi `settings.json` can move it, and bit does
+   * not read that file.
    *
-   * **So it is an estimate of somebody else's threshold, and three things can move it
-   * without moving this number:** an `opencode.json` at or above the session's directory
-   * setting `compaction.auto: false` or its own `buffer` (DECISIONS.md §24.3 measured that
-   * configuration is inherited from *every* ancestor directory, not just the project), and
-   * an `opencode` upgrade changing either constant. A consumer must present it as "where
-   * the harness says it will act", never as a measurement, and must not compute anything
-   * from the difference between it and a token count.
+   * **So it is an estimate of somebody else's threshold.** A consumer must present it as
+   * "where the harness says it will act", never as a measurement, and must not compute
+   * anything from the difference between it and a token count.
    *
    * **Absent for Claude Code**, like {@link contextLimit} and for a sibling reason: its
    * `getContextUsage()` breakdown does carry `autocompact_buffer` and `compact_buffer`
@@ -251,13 +228,20 @@ export const catalogueEntryOf = (
   const exact = models.find((entry) => entry.id === model);
   if (exact !== undefined) return exact;
   const key = modelKey(model);
-  return (
+  const found =
     models.find((entry) => modelKey(entry.id) === key) ??
     models.find(
       (entry) =>
         entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
-    )
-  );
+    );
+  if (found !== undefined) return found;
+  // A row that records `provider/model` (a planner stage's, a worker's) against a catalogue
+  // that names models without their provider — Claude Code's `claude-haiku-4-5` — is the
+  // model after the provider (goal port D1). Pi's ids carry the provider and matched above.
+  const slash = model.indexOf("/");
+  return slash > 0 && !model.slice(slash + 1).includes("/")
+    ? catalogueEntryOf(models, model.slice(slash + 1))
+    : undefined;
 };
 
 /**

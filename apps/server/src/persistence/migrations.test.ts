@@ -33,6 +33,7 @@
  *
  * Nothing here touches `apps/server/.runtime/`. Every test gets a fresh temporary file.
  */
+import { historyLine } from "../http/intentViews";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,10 +41,20 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
-import { MIGRATIONS, migrate, runMigrations } from "./migrations";
+import { builtInGoalSettings } from "@bit/contracts";
+import { ObservationStore } from "./store";
+
+import {
+  BUILT_IN_GOAL_SETTINGS_0005,
+  MIGRATIONS,
+  migrate,
+  migrationLoader,
+  runMigrations,
+} from "./migrations";
 import { DatabaseError, sqliteLayer } from "./sql";
 
 const directories: string[] = [];
@@ -263,6 +274,12 @@ const expectSchemaMatches = async (
   expect(actual).toBe(readFileSync(expectationPath(name), "utf8"));
 };
 
+/**
+ * The built-in goal settings on the day `0005` was written: today's, with "Plan
+ * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
+ */
+const BUILT_IN_AT_0005 = { ...builtInGoalSettings(), planAutomatically: false };
+
 describe("the schema a fresh replay produces", () => {
   test("the hunt chain matches the committed expectation exactly", async () => {
     await expectSchemaMatches("hunt", migrate);
@@ -310,29 +327,46 @@ describe("a fresh database", () => {
     );
     expect(outcome.journal).toHaveLength(Object.keys(MIGRATIONS).length);
     expect(outcome.tables).toEqual([
+      "agent_sets",
       "asset_discoveries",
       "asset_imports",
       "asset_scope_labels",
       "assets",
+      "attempt_goal_messages",
       "attempt_recoveries",
+      "attempt_steers",
       "attempts",
       "command_receipts",
+      "conversation_turns",
+      "draft_suggestions",
       "effect_sql_migrations",
       "events",
+      "goal_critical_actions",
+      "goal_defaults",
       "goal_sessions",
       "goals",
       "host_scope_labels",
       "import_sessions",
       "intent_anchors",
       "intents",
+      "observation_assets",
       "observation_dimension_links",
       "observation_dimensions",
       "observations",
       "outbox",
       "planner_lineages",
+      "planner_notes",
+      "planner_question_answers",
+      "planner_questions",
       "planner_rounds",
+      "retired_prompt_edits",
+      "round_drafts",
+      "round_notes",
+      "round_stages",
+      "round_steers",
       "scope_entries",
       "sequence_cursor",
+      "target_settings",
     ]);
   });
 
@@ -355,6 +389,1003 @@ describe("a fresh database", () => {
       "target_schema_state",
       "targets",
     ]);
+  });
+});
+
+describe("0007: the planner chain (goal-loop's 0006, renumbered)", () => {
+  /** The chain as it stood before `0007`: a database from before goal-loop slice 4a. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0007"),
+    ),
+  );
+
+  test("a database with goals, rounds and intents migrates, and every row still reads", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at, status,
+            ended_at, ended_by, end_reason)
+          VALUES ('g-met', 't', 'Coupons are single use', 2, 'completed_met', 9,
+            'planner', 'Shown twice.')`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, harness_session_id, harness_instance_id, provider_id, model_id,
+            started_at_sequence, budget, disposition, started_at, ended_at,
+            disposition_rationale)
+          VALUES ('rnd-1', 'g-1', 't', 'settled', 1, 'ses_1', 'pi', 'openai',
+            'gpt', 0, 5, 'actionable', 3, 4, 'Two directions.')`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, started_at_sequence, budget, started_at)
+          VALUES ('rnd-2', 'g-1', 't', 'running', 0, 0, 5, 5)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+          VALUES ('i-1', 'g-1', 't', 'Does a second checkout reuse it?', 4, 'open'),
+                 ('i-2', 'g-1', 't', 'Is a refund restoring it?', 5, 'proposed')`;
+      }),
+    );
+
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const rounds = yield* store.roundsForGoal("g-1");
+        const stages = yield* store.roundStages("rnd-1");
+        const intents = yield* store.intentsForGoal("g-1");
+        const goal = yield* store.loadGoal("g-met");
+        // A round left running by an old process settles through the new path too: its
+        // (absent) stages are closed and it is not "nothing new".
+        const settled = yield* store.settleRound("rnd-2", "uncertain", {
+          _tag: "recovery",
+          observed: "missing",
+        });
+        const after = yield* store.loadRound("rnd-2");
+        return { rounds, stages, intents, goal, settled, after };
+      }).pipe(Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.rounds.map((round) => [round.roundId, round.chain])).toEqual([
+      ["rnd-2", null],
+      ["rnd-1", null],
+    ]);
+    expect(read.rounds[1]?.nothingNew).toBeNull();
+    expect(read.rounds[1]?.disposition).toBe("actionable");
+    expect(read.stages).toEqual([]);
+    expect(
+      read.intents.map((intent) => [
+        intent.intentId,
+        intent.status,
+        intent.promotion,
+        intent.workers,
+        intent.closure,
+      ]),
+    ).toEqual([
+      ["i-1", "open", null, [], null],
+      ["i-2", "proposed", null, [], null],
+    ]);
+    expect(read.goal?.status).toBe("completed_met");
+    expect(read.goal?.endedRoundId).toBeNull();
+    expect(read.goal?.intentStatus.closedByPlanner).toBe(0);
+    expect(read.settled.changed).toBe(true);
+    expect(read.settled.finishedGoal).toBeUndefined();
+    expect(read.after?.nothingNew).toBeNull();
+  });
+});
+
+describe("0008: steers queued for a round's main agent (goal-loop's 0007, renumbered)", () => {
+  /** The chain as it stood before `0008`: a database from slice 4a's first two rounds. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0008"),
+    ),
+  );
+
+  test("a database with a running round migrates, and a steer can be queued on it after", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO planner_rounds (
+            id, goal_id, target_id, status, started_at_sequence, budget, started_at
+          ) VALUES ('rnd-1', 'g-1', 't', 'running', 0, 5, 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goalAgent = {
+          _tag: "goal" as const,
+          callerScope: "t/goal/g-1",
+          targetId: "t",
+          goalId: "g-1",
+          goalSessionId: "g-1",
+        };
+        const queued = yield* store.queueRoundSteer(goalAgent, {
+          operationId: "op-1",
+          roundId: "rnd-1",
+          urgency: "queued",
+          messageId: "msg-1",
+          directive: "Look at the refund path first.",
+        });
+        const delivered = yield* store.markSteersDelivered(
+          "rnd-1",
+          ["msg-1"],
+          "opening",
+        );
+        return {
+          queued,
+          delivered,
+          steers: yield* store.roundSteers("rnd-1"),
+          round: yield* store.loadRound("rnd-1"),
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.round?.status).toBe("running");
+    expect(read.queued).toMatchObject({ how: "queued", replayed: false });
+    expect(read.delivered).toBe(1);
+    expect(read.steers.map((steer) => steer.state)).toEqual(["delivered"]);
+  });
+});
+
+describe("0017: the loop runs by itself (goal-loop's 0014_auto_loop, goal port B1)", () => {
+  /** The chain as it stood before `0017`: a database from goal port slice F. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0017"),
+    ),
+  );
+
+  test("every earlier stop was the operator's; earlier rounds record no start reason and earlier attempts were not started automatically", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at, stopped_at, stop_reason)
+          VALUES ('a-stopped', 'i-1', 't', 'w', 'p', 'm', 'interrupted', 10, 20, 20,
+            'Strayed.')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-done', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at)
+          VALUES ('r-1', 'g-1', 't', 'settled', 0, 1, 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const attempts = yield* sql<{
+          id: string;
+          stopped_by: string | null;
+          started_automatically: number;
+          stop_message: string | null;
+        }>`SELECT id, stopped_by, started_automatically, stop_message
+             FROM attempts ORDER BY id`;
+        const rounds = yield* sql<{
+          started_by: string | null;
+          started_for: string | null;
+          nothing_new_in_flight: number;
+        }>`SELECT started_by, started_for, nothing_new_in_flight FROM planner_rounds`;
+        return { attempts, rounds };
+      }),
+    );
+    expect(read.attempts).toEqual([
+      {
+        id: "a-done",
+        stopped_by: null,
+        started_automatically: 0,
+        stop_message: null,
+      },
+      {
+        id: "a-stopped",
+        stopped_by: "operator",
+        started_automatically: 0,
+        stop_message: null,
+      },
+    ]);
+    expect(read.rounds).toEqual([
+      { started_by: null, started_for: null, nothing_new_in_flight: 0 },
+    ]);
+  });
+});
+
+describe("0018: per-attempt folders and a per-target cap (goal port W1)", () => {
+  /** The chain as it stood before `0018`: a database from goal port C1. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0018"),
+    ),
+  );
+
+  test("earlier attempts keep no folder (they ran in the target's folder), and no target has a saved cap", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-old', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const attempts = yield* sql<{
+          id: string;
+          folder: string | null;
+        }>`SELECT id, folder FROM attempts`;
+        const settings = yield* sql`SELECT * FROM target_settings`;
+        // A cap below one is refused by the table itself.
+        const zero = yield* Effect.result(
+          sql`INSERT INTO target_settings (target_id, max_concurrent, updated_at)
+            VALUES ('t', 0, 1)`,
+        );
+        return { attempts, settings, zero: zero._tag };
+      }),
+    );
+    expect(read.attempts).toEqual([{ id: "a-old", folder: null }]);
+    expect(read.settings).toEqual([]);
+    expect(read.zero).toBe("Failure");
+  });
+});
+
+describe("0019: observation → asset edges (goal port G1)", () => {
+  /** The chain as it stood before `0019`: a database from goal port D1. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0019"),
+    ),
+  );
+
+  test("an earlier observation keeps no links (no backfill from its text); a link is one per observation, asset and relation, tested or used, to rows that exist", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        // Its setup names an endpoint as text, as every observation before G1 did.
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+            outcome, interpretation, limitations, untested_dimensions, recorded_at,
+            setup, cases)
+          VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+            'negative', 'i', '[]', '[]', 35, 'POST http://shop.test/cart/coupon', '[]')`;
+        yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+            method, path, first_seen_at)
+          VALUES ('as-1', 't', 'endpoint', 'POST http://shop.test:80/cart/coupon',
+            'shop.test', 80, 'http:', 'POST', '/cart/coupon', 20)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const links = yield* sql`SELECT * FROM observation_assets`;
+        const link = (observation: string, asset: string, relation: string) =>
+          Effect.result(
+            sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+                created_at)
+              VALUES (${observation}, ${asset}, ${relation}, 50)`,
+          );
+        const tested = yield* link("o-1", "as-1", "tested");
+        const used = yield* link("o-1", "as-1", "used");
+        const again = yield* link("o-1", "as-1", "tested");
+        const role = yield* link("o-1", "as-1", "admin");
+        const ghost = yield* link("o-1", "as-none", "tested");
+        const byAsset = yield* sql<{ detail: string }>`EXPLAIN QUERY PLAN
+          SELECT observation_id FROM observation_assets WHERE asset_id = 'as-1'`;
+        return {
+          links,
+          tested: tested._tag,
+          used: used._tag,
+          again: again._tag,
+          role: role._tag,
+          ghost: ghost._tag,
+          byAsset: byAsset.map((row) => row.detail).join(" "),
+        };
+      }),
+    );
+    expect(read.links).toEqual([]);
+    expect([read.tested, read.used]).toEqual(["Success", "Success"]);
+    expect(read.again).toBe("Failure");
+    expect(read.role).toBe("Failure");
+    // Foreign keys are on (`sqliteLayer`): a link to an asset that does not exist is refused.
+    expect(read.ghost).toBe("Failure");
+    expect(read.byAsset).toContain("observation_assets_asset_idx");
+  });
+});
+
+describe("0020: the order of an observation's links (goal port G2, G1 review L1)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0020"),
+    ),
+  );
+
+  test("a link written before it keeps no position (no backfill); a new one may carry one", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+            outcome, interpretation, limitations, untested_dimensions, recorded_at,
+            setup, cases)
+          VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+            'negative', 'i', '[]', '[]', 35, 'setup', '[]')`;
+        yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+            method, path, first_seen_at)
+          VALUES ('as-1', 't', 'endpoint', 'POST http://shop.test:80/cart/coupon',
+            'shop.test', 80, 'http:', 'POST', '/cart/coupon', 20)`;
+        yield* sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+            created_at) VALUES ('o-1', 'as-1', 'tested', 35)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const old = yield* sql<{
+          position: number | null;
+        }>`SELECT position FROM observation_assets`;
+        yield* sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+            created_at, position) VALUES ('o-1', 'as-1', 'used', 50, 0)`;
+        const all = yield* sql<{
+          relation: string;
+          position: number | null;
+        }>`SELECT relation, position FROM observation_assets ORDER BY relation`;
+        return { old, all };
+      }),
+    );
+    expect(read.old).toEqual([{ position: null }]);
+    expect(read.all).toEqual([
+      { relation: "tested", position: null },
+      { relation: "used", position: 0 },
+    ]);
+  });
+});
+
+describe("0021: the point a round's briefing was prepared (goal port G2 fix 2)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0021"),
+    ),
+  );
+
+  test("a round written before it keeps no briefing point (no backfill); a new one may carry one", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at, ended_at, ended_at_sequence)
+          VALUES ('r-1', 'g-1', 't', 'settled', 3, 1, 10, 20, 7)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at, briefed_at_sequence, briefed_at)
+          VALUES ('r-2', 'g-1', 't', 'running', 9, 1, 30, 8, 29)`;
+        return yield* sql<{
+          id: string;
+          briefed_at_sequence: number | null;
+          briefed_at: number | null;
+        }>`SELECT id, briefed_at_sequence, briefed_at FROM planner_rounds ORDER BY id`;
+      }),
+    );
+    expect(read).toEqual([
+      { id: "r-1", briefed_at_sequence: null, briefed_at: null },
+      { id: "r-2", briefed_at_sequence: 8, briefed_at: 29 },
+    ]);
+  });
+});
+
+describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
+  /** The chain as it stood before `0011`: a database from goal port P4. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0011"),
+    ),
+  );
+
+  test("answered intents get their derived outcome, abandoned ones become rejected, the rest keep theirs", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        const intent = (id: string, status: string) =>
+          sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES (${id}, 'g-1', 't', ${`question ${id}`}, 5, ${status})`;
+        for (const [id, status] of [
+          ["i-pos", "answered"],
+          ["i-inc", "answered"],
+          ["i-neg", "answered"],
+          ["i-bare", "answered"],
+          ["i-bare-2", "answered"],
+          ["i-drop", "abandoned"],
+          ["i-drop-old", "abandoned"],
+          ["i-open", "open"],
+          ["i-prop", "proposed"],
+          ["i-closed", "closed_by_planner"],
+        ] as const)
+          yield* intent(id, status);
+        const attempt = (id: string, intentId: string, endedAt: number) =>
+          sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, ended_at)
+            VALUES (${id}, ${intentId}, 't', 'w', 'p', 'm', 'succeeded', 10, ${endedAt})`;
+        yield* attempt("a-pos", "i-pos", 40);
+        yield* attempt("a-inc", "i-inc", 50);
+        yield* attempt("a-neg", "i-neg", 60);
+        const observation = (
+          id: string,
+          sequence: number,
+          intentId: string,
+          attemptId: string,
+          outcome: string,
+        ) =>
+          sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, interpretation, limitations, untested_dimensions, recorded_at,
+              setup, cases)
+            VALUES (${id}, ${sequence}, 'case_based', 't', ${intentId}, ${attemptId},
+              's', 'w', 'claim', ${outcome}, 'i', '[]', '[]', 30, 'setup', '[]')`;
+        yield* observation("o-1", 1, "i-pos", "a-pos", "negative");
+        yield* observation("o-2", 2, "i-pos", "a-pos", "positive");
+        yield* observation("o-3", 3, "i-inc", "a-inc", "negative");
+        yield* observation("o-4", 4, "i-inc", "a-inc", "inconclusive");
+        yield* observation("o-5", 5, "i-neg", "a-neg", "negative");
+        yield* sql`INSERT INTO events (id, sequence, target_id, kind, payload,
+            caller_scope, operation, subject_id, recorded_at)
+          VALUES ('e-1', 1, 't', 'intent.abandoned', '{}', 't/operator',
+            'abandon_intent', 'i-drop', 77)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          status: string;
+          rejection: string | null;
+          completed_at: number | null;
+          chain_run: number;
+        }>`SELECT id, status, rejection, completed_at, chain_run FROM intents ORDER BY id`,
+    );
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    expect(byId["i-pos"]?.status).toBe("completed_positive");
+    expect(byId["i-inc"]?.status).toBe("completed_inconclusive");
+    expect(byId["i-neg"]?.status).toBe("completed_negative");
+    expect(byId["i-neg"]?.completed_at).toBe(60);
+    // Seeded by hand with no observation: nothing to derive an outcome from.
+    expect(byId["i-bare"]?.status).toBe("open");
+    expect(byId["i-bare"]?.completed_at).toBeNull();
+    expect(byId["i-bare-2"]?.status).toBe("open");
+    // Each says why in its history, numbered on past the event seeded at sequence 1.
+    const reopened = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          sequence: number;
+          subject_id: string;
+        }>`SELECT id, sequence, subject_id FROM events
+          WHERE kind = 'intent.reopened_without_outcome' ORDER BY sequence`,
+    );
+    expect(reopened).toEqual([
+      { id: "evt_000002", sequence: 2, subject_id: "i-bare" },
+      { id: "evt_000003", sequence: 3, subject_id: "i-bare-2" },
+    ]);
+    const cursor = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          value: number;
+        }>`SELECT value FROM sequence_cursor WHERE name = 'events'`,
+    );
+    expect(cursor[0]?.value).toBe(3);
+    expect(byId["i-drop"]?.status).toBe("rejected");
+    expect(JSON.parse(byId["i-drop"]?.rejection ?? "{}")).toEqual({
+      reason: "Abandoned before outcomes existed",
+      at: 77,
+    });
+    expect(JSON.parse(byId["i-drop-old"]?.rejection ?? "{}")).toEqual({
+      reason: "Abandoned before outcomes existed",
+      at: 5,
+    });
+    expect(byId["i-open"]?.status).toBe("open");
+    expect(byId["i-prop"]?.status).toBe("proposed");
+    expect(byId["i-closed"]?.status).toBe("closed_by_planner");
+    expect(rows.every((row) => row.chain_run === 0)).toBe(true);
+
+    // And the store reads every one of them through the contract.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goal = yield* store.loadGoal("g-1");
+        return {
+          intents: yield* store.intentsForGoal("g-1"),
+          history: yield* store.intentEvents("i-bare"),
+          counts: goal?.intentStatus,
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.intents).toHaveLength(10);
+    expect(
+      read.history.map((event) => {
+        const line = historyLine(event, () => null);
+        return line === undefined ? event.kind : `${line.who}: ${line.text}`;
+      }),
+    ).toEqual([
+      "loop: No observation was recorded; reopened when outcomes were introduced.",
+    ]);
+    expect(read.counts).toEqual({
+      proposed: 1,
+      open: 3,
+      claimed: 0,
+      completedPositive: 1,
+      completedInconclusive: 1,
+      completedNegative: 1,
+      closedByPlanner: 1,
+      rejected: 2,
+    });
+  });
+});
+
+describe("0013: several goal-agent sessions per goal (goal-loop's 0011, renumbered)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0013"),
+    ),
+  );
+
+  test("a goal's one session keeps its goal id as its session id, and a second can be added", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Accounts see only their own records', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-2', 't', 'A goal nobody talked to', 1)`;
+        yield* sql`INSERT INTO goal_sessions (goal_id, target_id, harness_session_id,
+            harness_instance_id, opened_at, model, model_options)
+          VALUES ('g-1', 't', 'ses_old', 'claude-code', 40, 'anthropic/claude-haiku-4-5',
+            '[{"id":"effort","value":"low"}]')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          goal_id: string;
+          harness_session_id: string;
+          model_options: string | null;
+          opened_at: number;
+          last_active_at: number;
+          ended_at: number | null;
+        }>`SELECT id, goal_id, harness_session_id, model_options, opened_at,
+            last_active_at, ended_at FROM goal_sessions ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        id: "g-1",
+        goal_id: "g-1",
+        harness_session_id: "ses_old",
+        model_options: '[{"id":"effort","value":"low"}]',
+        opened_at: 40,
+        last_active_at: 40,
+        ended_at: null,
+      },
+    ]);
+    // A second session of the same goal: the old primary key would have refused it.
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id,
+            harness_session_id, opened_at, last_active_at)
+          VALUES ('gas_2', 'g-1', 't', 'ses_new', 50, 50)`;
+        yield* sql`PRAGMA foreign_key_check`;
+      }),
+    );
+    const count = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_sessions WHERE goal_id = 'g-1'`,
+    );
+    expect(count[0]?.n).toBe(2);
+  });
+});
+
+describe("0012: the definition each attempt ran as (goal-loop's 0010, renumbered)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0012"),
+    ),
+  );
+
+  test("an attempt takes its stored chain worker's definition, or bit's worker", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 5)`;
+        const attempt = (id: string, worker: string | null) =>
+          sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, worker)
+            VALUES (${id}, 'i-1', 't', 'w', 'p', 'm', 'succeeded', 10, ${worker})`;
+        yield* attempt(
+          "a-custom",
+          JSON.stringify({
+            definitionId: "worker-idor",
+            pill: { harness: null, model: null, thinking: null },
+            from: "operator",
+            stage: null,
+          }),
+        );
+        yield* attempt(
+          "a-builtin",
+          JSON.stringify({
+            definitionId: "worker",
+            pill: { harness: null, model: null, thinking: null },
+            from: "default",
+            stage: null,
+          }),
+        );
+        yield* attempt("a-none", null);
+        yield* attempt("a-garbled", "not json");
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          definition_id: string | null;
+        }>`SELECT id, definition_id FROM attempts ORDER BY id`,
+    );
+    expect(rows.map((row) => [row.id, row.definition_id])).toEqual([
+      ["a-builtin", "worker"],
+      ["a-custom", "worker-idor"],
+      ["a-garbled", "worker"],
+      ["a-none", "worker"],
+    ]);
+  });
+});
+
+describe("0009: the planner channels (goal-loop's 0008, renumbered)", () => {
+  /** The chain as it stood before `0009`: a database from slice 4a. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0009"),
+    ),
+  );
+
+  test("a database with a running round migrates; its goals read no questions, and notes and questions work after", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO planner_rounds (
+            id, goal_id, target_id, status, started_at_sequence, budget, started_at
+          ) VALUES ('rnd-1', 'g-1', 't', 'running', 0, 5, 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const goalAgent = {
+          _tag: "goal" as const,
+          callerScope: "t/goal/g-1",
+          targetId: "t",
+          goalId: "g-1",
+          goalSessionId: "g-1",
+        };
+        const goalBefore = yield* store.loadGoal("g-1");
+        const sent = yield* store.sendNote(goalAgent, {
+          operationId: "op-note",
+          text: "Try the refund path.",
+          intentIds: [],
+        });
+        const asked = yield* store.askOperator(
+          {
+            callerScope: "t/round/rnd-1",
+            targetId: "t",
+            goalId: "g-1",
+            roundId: "rnd-1",
+            roundFence: 0,
+          },
+          {
+            operationId: "op-q",
+            question: "Is the refund path in scope?",
+            suggestedAnswers: [],
+            why: "One draft needs it.",
+            intentIds: [],
+          },
+        );
+        return {
+          goalBefore,
+          sent,
+          asked,
+          goalAfter: yield* store.loadGoal("g-1"),
+          notes: yield* store.plannerNotes("g-1"),
+          roundNotes: yield* store.roundNotes("rnd-1"),
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read.goalBefore?.openPlannerQuestions).toBe(0);
+    expect(read.sent).toMatchObject({
+      number: 1,
+      state: "waiting",
+      runningRound: { roundId: "rnd-1", number: 1 },
+    });
+    // A round from before `0009` took no notes, and one sent now is not its.
+    expect(read.roundNotes).toEqual([]);
+    expect(read.asked).toMatchObject({ number: 1, askedThisRound: 1 });
+    expect(read.goalAfter?.openPlannerQuestions).toBe(1);
+    expect(read.notes.map((note) => note.state)).toEqual(["waiting"]);
+  });
+});
+
+describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () => {
+  /**
+   * The chain as it stood before `0005`: a main database, its `0004_import_session_process_gone`
+   * included, which is what an operator's existing main data folder holds.
+   */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0005"),
+    ),
+  );
+
+  test("the chain before it ends at main's 0004, and it is the next entry", () => {
+    const ids = Object.keys(MIGRATIONS);
+    expect(ids.indexOf("0005_goal_loop_goals")).toBe(
+      ids.indexOf("0004_import_session_process_gone") + 1,
+    );
+  });
+
+  test("goal-loop's 0005, prompt edits, follows it as 0006, in port order", () => {
+    const ids = Object.keys(MIGRATIONS);
+    expect(ids.indexOf("0006_prompt_edits")).toBe(
+      ids.indexOf("0005_goal_loop_goals") + 1,
+    );
+  });
+
+  test("its snapshot of the built-in settings is today's built-in record, but for Plan automatically", () => {
+    // The migration carries its own copy on purpose (it must write the same bytes forever);
+    // the two agreed on the day it was written. Since slice 6c (goal port B1) the built-in
+    // record plans automatically, and a goal that existed keeps the value it was given.
+    expect(JSON.parse(BUILT_IN_GOAL_SETTINGS_0005)).toEqual(BUILT_IN_AT_0005);
+  });
+
+  /** A database on the chain before `0005`, holding goals in each of the old statuses. */
+  const seededBefore = async () => {
+    const path = newDatabasePath();
+    const seeded = await runChain(path, before);
+    expect(seeded._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+          VALUES ('g-old', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, name, description, created_at,
+            status, ended_at, ended_by, end_reason)
+          VALUES ('g-met', 't', 'Coupons', 'Check that coupons are single use.', 2,
+            'met', 5, 'planner', 'Shown twice.')`;
+        yield* sql`INSERT INTO goals (id, target_id, name, description, created_at,
+            status, ended_at, ended_by, end_reason)
+          VALUES ('g-gone', 't', 'Webhooks', 'Deliveries reach registered URLs only.', 3,
+            'abandoned', 6, 'goal_agent', '')`;
+        // Rows in tables that reference `goals`, so the column swap is shown to keep them.
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-met', 't', 'Does a second checkout reuse it?', 4)`;
+        yield* sql`INSERT INTO goal_sessions (goal_id, target_id, harness_session_id, opened_at)
+          VALUES ('g-gone', 't', 'ses_1', 4)`;
+      }),
+    );
+    return path;
+  };
+
+  test("old statuses map onto the new ones, who ended a goal and why are kept, and the name joins the title", async () => {
+    const path = await seededBefore();
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const applied = yield* migrate;
+        const goals = yield* sql<{
+          id: string;
+          title: string;
+          status: string;
+          ended_by: string | null;
+          end_reason: string | null;
+        }>`SELECT id, title, status, ended_by, end_reason FROM goals ORDER BY id`;
+        const orphans = yield* sql.unsafe<Record<string, unknown>>(
+          "PRAGMA foreign_key_check",
+        );
+        const columns = yield* sql.unsafe<{ name: string }>(
+          "PRAGMA table_info(goals)",
+        );
+        return {
+          applied,
+          goals,
+          orphans,
+          columns: columns.map((column) => column.name),
+        };
+      }),
+    );
+    // This entry and the ones after it: main's own 0004 was already applied, and is not
+    // re-run.
+    expect(read.applied).toEqual([
+      [5, "goal_loop_goals"],
+      [6, "prompt_edits"],
+      [7, "planner_chain"],
+      [8, "round_steers"],
+      [9, "planner_channels"],
+      [10, "conversation_turns"],
+      [11, "worker_chain"],
+      [12, "attempt_definition"],
+      [13, "goal_agent_sessions"],
+      [14, "critical_action_claims"],
+      [15, "critical_action_told"],
+      [16, "agent_files"],
+      [17, "auto_loop"],
+      [18, "attempt_folders"],
+      [19, "observation_assets"],
+      [20, "observation_asset_position"],
+      [21, "round_briefed_at"],
+    ]);
+    expect(read.goals).toEqual([
+      {
+        id: "g-gone",
+        title: "Webhooks — Deliveries reach registered URLs only.",
+        status: "ended",
+        ended_by: "goal_agent",
+        end_reason: "",
+      },
+      {
+        // The name is already in the description, so it is not repeated.
+        id: "g-met",
+        title: "Check that coupons are single use.",
+        status: "completed_met",
+        ended_by: "planner",
+        end_reason: "Shown twice.",
+      },
+      {
+        id: "g-old",
+        title: "A coupon applies twice to one order",
+        status: "running",
+        ended_by: null,
+        end_reason: null,
+      },
+    ]);
+    expect(read.orphans).toEqual([]);
+    expect(read.columns).not.toContain("name");
+    expect(read.columns).not.toContain("description");
+  });
+
+  test("a goal that predates it reads as the built-in settings, built_in, version 1, unpinned", async () => {
+    const path = await seededBefore();
+    const row = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const rows = yield* sql<{
+          settings: string;
+          settings_origin: string;
+          settings_baseline: string;
+          settings_version: number;
+          pinned: number;
+          status_changed_at: number | null;
+        }>`SELECT settings, settings_origin, settings_baseline, settings_version, pinned,
+                  status_changed_at
+             FROM goals WHERE id = 'g-old'`;
+        const defaults = yield* sql<{
+          n: number;
+        }>`SELECT COUNT(*) AS n FROM goal_defaults`;
+        return { goal: rows[0], defaults: defaults[0]?.n };
+      }),
+    );
+
+    expect(JSON.parse(row.goal?.settings ?? "")).toEqual(BUILT_IN_AT_0005);
+    expect(JSON.parse(row.goal?.settings_baseline ?? "")).toEqual(
+      BUILT_IN_AT_0005,
+    );
+    expect(row.goal?.settings_origin).toBe('"built_in"');
+    expect(row.goal?.settings_version).toBe(1);
+    expect(row.goal?.pinned).toBe(0);
+    expect(row.goal?.status_changed_at).toBeNull();
+    // No target saved defaults before there were any: the table starts empty.
+    expect(row.defaults).toBe(0);
+  });
+
+  test("an old status it does not know fails the migration and leaves the file as it was", async () => {
+    const path = await seededBefore();
+    await withSql(
+      path,
+      (sql) => sql`UPDATE goals SET status = 'finished' WHERE id = 'g-old'`,
+    );
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const result = yield* Effect.result(migrate);
+        const status = yield* sql<{
+          status: string;
+        }>`SELECT status FROM goals WHERE id = 'g-met'`;
+        return { result: result._tag, status: status[0]?.status };
+      }),
+    );
+    expect(outcome).toEqual({ result: "Failure", status: "met" });
+  });
+
+  test("the new status column has a check and defaults to running", async () => {
+    const path = newDatabasePath();
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'A goal', 1)`;
+        const status = yield* sql<{
+          status: string;
+        }>`SELECT status FROM goals WHERE id = 'g'`;
+        const refused = yield* Effect.result(
+          sql`UPDATE goals SET status = 'active' WHERE id = 'g'`,
+        );
+        return { status: status[0]?.status, refused: refused._tag };
+      }),
+    );
+    expect(outcome).toEqual({ status: "running", refused: "Failure" });
+  });
+
+  test("goal_defaults refuses a version below 1 and a blank editor", async () => {
+    const path = newDatabasePath();
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* migrate;
+        const zero = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 0, 1, 'operator')`,
+        );
+        const blank = yield* Effect.result(
+          sql`INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+            VALUES ('t', '{}', 1, 1, '')`,
+        );
+        return { zero: zero._tag, blank: blank._tag };
+      }),
+    );
+    expect(outcome).toEqual({ zero: "Failure", blank: "Failure" });
   });
 });
 
@@ -387,18 +1418,18 @@ describe("a database that is already current", () => {
     await withSql(path, (sql) =>
       Effect.gen(function* () {
         yield* migrate;
-        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
           VALUES ('g', 't', 'the goal', 1)`;
       }),
     );
     const goals = await withSql(path, (sql) =>
       Effect.flatMap(
         migrate,
-        () => sql<{ description: string }>`SELECT description FROM goals`,
+        () => sql<{ title: string }>`SELECT title FROM goals`,
       ),
     );
 
-    expect(goals.map((row) => row.description)).toEqual(["the goal"]);
+    expect(goals.map((row) => row.title)).toEqual(["the goal"]);
   });
 });
 
@@ -413,7 +1444,7 @@ describe("what the schema refuses", () => {
   /** A goal, an intent and a running attempt, which most inserts below hang off. */
   const seedGraph = (sql: SqlClient.SqlClient) =>
     Effect.gen(function* () {
-      yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+      yield* sql`INSERT INTO goals (id, target_id, title, created_at)
         VALUES ('g', 't', 'g', 1)`;
       yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
         VALUES ('i', 'g', 't', 'q', 1)`;
@@ -729,7 +1760,7 @@ describe("what the schema refuses", () => {
         yield* sql`INSERT INTO import_sessions (
             import_id, target_id, harness_session_id, harness_instance_id, model,
             caller_scope, opened_at, session_created_at, ended_at, ended_reason
-          ) VALUES ('imp_1', 'acme-corp', 'ses_1', 'opencode', 'p/m',
+          ) VALUES ('imp_1', 'acme-corp', 'ses_1', 'pi', 'p/m',
                     'acme-corp/import/imp_1', 100, 150, 300, 'shutdown')`;
         // Null passes the `CHECK`, which is the open row.
         const open = yield* Effect.result(
@@ -825,8 +1856,20 @@ describe("what the schema refuses", () => {
         };
       }),
     );
-    expect(outcome.applied).toEqual([[4, "import_session_process_gone"]]);
-    expect(outcome.now).toEqual(outcome.was);
+    // Every entry above 0003 ran; the one under test is the first of them.
+    expect(outcome.applied[0]).toEqual([4, "import_session_process_gone"]);
+    // Every column carried across; `0016` adds `system_prompt`, null on every old row.
+    expect(outcome.now.map((row) => row["system_prompt"])).toEqual([
+      null,
+      null,
+    ]);
+    expect(
+      outcome.now.map((row) => {
+        const rest: Record<string, unknown> = { ...row };
+        delete rest["system_prompt"];
+        return rest;
+      }),
+    ).toEqual([...outcome.was]);
     expect(outcome.was.length).toBe(2);
     expect(outcome.left).not.toContain("import_sessions_0003");
     expect(outcome.ended).toEqual([{ ended_reason: "process_gone" }]);
@@ -899,7 +1942,7 @@ describe("a failing migration", () => {
   /** A goal and one observation, so a rollback has rows it could have destroyed. */
   const seedRows = (sql: SqlClient.SqlClient) =>
     Effect.gen(function* () {
-      yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+      yield* sql`INSERT INTO goals (id, target_id, title, created_at)
         VALUES ('g', 't', 'the goal', 1)`;
       yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
         VALUES ('i', 'g', 't', 'q', 1)`;
@@ -1023,5 +2066,330 @@ describe("a failing migration", () => {
     if (failure._tag === "Failure") {
       expect((failure.failure as DatabaseError).reason).toContain("Duplicates");
     }
+  });
+});
+
+describe("a database another build of bit wrote (journal guard, goal port S1)", () => {
+  /**
+   * The journal of a goal-loop data folder, as that branch writes it: the first three
+   * entries are this chain's, then its own `0004` onwards, which this chain gives other
+   * names or does not have. The SQL of those entries is beside the point, so they are
+   * no-ops: what the guard reads is the journal.
+   */
+  const goalLoopLoader = SqliteMigrator.fromRecord({
+    ...Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => Number(key.slice(0, 4)) < 4),
+    ),
+    "0004_goal_loop_goals": Effect.void,
+    "0005_prompt_edits": Effect.void,
+    "0013_critical_action_claims": Effect.void,
+  });
+
+  const journalAt = (path: string) =>
+    withSql(path, (sql) =>
+      Effect.map(journalOf(sql), (rows) =>
+        rows.map((row) => `${String(row.migration_id)}_${row.name}`),
+      ),
+    );
+
+  test("a goal-loop-shaped hunt database is refused by name, and left exactly as it was", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, goalLoopLoader))._tag).toBe("Success");
+    const before = await journalAt(path);
+    const tablesBefore = await withSql(path, tablesOf);
+
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(migrate.pipe(Effect.provide(sqliteLayer(path)))),
+      ),
+    );
+
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
+      expect(error).toBeInstanceOf(DatabaseError);
+      expect(error.operation).toBe("migrate");
+      // One sentence: the file, the first foreign entry, and what to do.
+      expect(error.reason).toContain(path);
+      expect(error.reason).toContain("0004_goal_loop_goals (and 2 more)");
+      expect(error.reason).toContain("fresh data folder");
+    }
+    // Nothing of this chain's ran: no `0004_import_session_process_gone` in the journal,
+    // and no table changed.
+    expect(await journalAt(path)).toEqual(before);
+    expect(await withSql(path, tablesOf)).toEqual(tablesBefore);
+  });
+
+  test("an id above the newest this chain has is refused too, though every lower entry is ours", async () => {
+    const path = newDatabasePath();
+    await withSql(path, () => migrate);
+    const ahead = SqliteMigrator.fromRecord({
+      ...MIGRATIONS,
+      "0099_from_a_later_build": Effect.void,
+    });
+    expect((await runChain(path, ahead))._tag).toBe("Success");
+    const outcome = await runChain(path, migrationLoader);
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      expect((outcome.failure as DatabaseError).reason).toContain(
+        "0099_from_a_later_build",
+      );
+    }
+  });
+
+  test("a database merely behind this chain is migrated forward, not refused", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => Number(key.slice(0, 4)) < 3),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const outcome = await runChain(path, migrationLoader);
+    expect(outcome._tag).toBe("Success");
+    expect(await journalAt(path)).toEqual(
+      HUNT_CHAIN.map(([id, name]) => `${String(id)}_${name}`),
+    );
+  });
+
+  test("a control database with a foreign entry is refused by name", async () => {
+    const path = newDatabasePath();
+    const foreign = SqliteMigrator.fromRecord({
+      ...CONTROL_MIGRATIONS,
+      "0002_from_another_build": Effect.void,
+    });
+    expect((await runChain(path, foreign))._tag).toBe("Success");
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(migrateControl.pipe(Effect.provide(sqliteLayer(path)))),
+      ),
+    );
+    expect(outcome._tag).toBe("Failure");
+    if (outcome._tag === "Failure") {
+      expect(outcome.failure.reason).toContain(path);
+      expect(outcome.failure.reason).toContain("0002_from_another_build");
+      expect(outcome.failure.reason).toContain("0001_control_baseline");
+    }
+  });
+});
+
+describe("0010: the conversation turns in flight (goal port P4 fix 1, M2)", () => {
+  /** The chain as it stood before `0010`: a database from slice 4b. */
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0010"),
+    ),
+  );
+
+  test("a database with goal sessions migrates with no turn marked, and a mark is written, rewritten and taken away", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A coupon applies twice to one order', 1)`;
+        yield* sql`INSERT INTO goal_sessions (
+            goal_id, target_id, harness_session_id, opened_at
+          ) VALUES ('g-1', 't', 'ses-1', 2)`;
+      }),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const migrated = yield* store.openConversationTurns();
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-1",
+          targetId: "t",
+        });
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-1",
+          targetId: "t",
+        });
+        yield* store.openConversationTurn({
+          harnessSessionId: "ses-2",
+          targetId: "t",
+        });
+        const marked = yield* store.openConversationTurns();
+        yield* store.settleConversationTurn("ses-1");
+        // Taking away a mark nobody wrote is not an error.
+        yield* store.settleConversationTurn("ses-unknown");
+        const after = yield* store.openConversationTurns();
+        return {
+          migrated: [...migrated],
+          marked: [...marked].sort(),
+          after: [...after],
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual({
+      migrated: [],
+      marked: ["ses-1", "ses-2"],
+      after: ["ses-2"],
+    });
+  });
+
+  test("each write of a mark answers a new identity, and a settle naming one takes away only that one (goal port P6, P5 review F3)", async () => {
+    const path = newDatabasePath();
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const mark = () =>
+          store.openConversationTurn({
+            harnessSessionId: "ses-1",
+            targetId: "t",
+          });
+        // Within one millisecond, as a follow-up right behind a message is.
+        const first = yield* mark();
+        const second = yield* mark();
+        yield* store.settleConversationTurn("ses-1", { openedAt: first });
+        const afterStale = yield* store.openConversationTurns();
+        yield* store.settleConversationTurn("ses-1", { openedAt: second });
+        const afterOwn = yield* store.openConversationTurns();
+        return {
+          moved: second > first,
+          afterStale: [...afterStale],
+          afterOwn: [...afterOwn],
+        };
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(ObservationStore.layer(path)),
+        Effect.provide(TestClock.layer()),
+      ),
+    );
+    expect(read).toEqual({ moved: true, afterStale: ["ses-1"], afterOwn: [] });
+  });
+});
+
+describe("0014: one claim per critical action (goal-loop's 0012, renumbered)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0014"),
+    ),
+  );
+
+  test("a pending action from before keeps no claim, and a claim outside the two words is refused", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'A goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'A question?', 1)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            harness_instance_id, provider_id, model_id, status, started_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'stub', 'p', 'm', 'running', 1)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id, harness_session_id,
+            opened_at, last_active_at)
+          VALUES ('g-1', 'g-1', 't', 'ses', 1, 1)`;
+        yield* sql`INSERT INTO goal_critical_actions (id, goal_id, target_id,
+            goal_session_id, kind, attempt_id, intent_id, caller_scope, operation_id,
+            message, why, requested_at)
+          VALUES ('cra_1', 'g-1', 't', 'g-1', 'message', 'a-1', 'i-1', 't/goal/g-1/g-1',
+            'op-1', 'Change it.', 'it writes', 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          state: string;
+          claim: string | null;
+          claimed_at: number | null;
+        }>`SELECT id, state, claim, claimed_at FROM goal_critical_actions`,
+    );
+    expect(rows).toEqual([
+      { id: "cra_1", state: "pending", claim: null, claimed_at: null },
+    ]);
+    const refused = await withSql(path, (sql) =>
+      Effect.result(
+        sql`UPDATE goal_critical_actions SET claim = 'sending' WHERE id = 'cra_1'`,
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
+  });
+});
+
+describe("0016: agent definitions move to files (goal port slice F)", () => {
+  test("every edit the in-app editor left is copied into retired_prompt_edits, unwritten, and the editor's tables are dropped", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 16,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const opening = JSON.stringify([{ kind: "text", text: "RACE persona" }]);
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_definition_edits (
+            target_id, definition_id, role, description, opening, archived, version,
+            edited_at, edited_by
+          ) VALUES ('acme', 'worker-race', 'worker', 'Races.', ${opening}, 1, 2, 10,
+                    'operator'),
+                   ('acme', 'worker', 'worker', NULL, ${opening}, 0, 1, 11, 'operator')`;
+        yield* sql`INSERT INTO brief_edits (
+            target_id, brief_id, text, version, edited_at, edited_by
+          ) VALUES ('acme', 'worker-attempt', ${opening}, 1, 12, 'operator'),
+                   ('acme', 'planner-round', NULL, 2, 13, 'operator')`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          tables: yield* tablesOf(sql),
+          retired: yield* sql<Record<string, unknown>>`SELECT target_id, kind,
+              record_id, role, description, opening, archived, text, written_at
+            FROM retired_prompt_edits ORDER BY kind, record_id`,
+          sets: yield* sql<{ n: number }>`SELECT count(*) AS n FROM agent_sets`,
+        };
+      }),
+    );
+    expect(after.tables).not.toContain("agent_definition_edits");
+    expect(after.tables).not.toContain("brief_edits");
+    expect(after.tables).toContain("agent_sets");
+    expect(after.sets).toEqual([{ n: 0 }]);
+    expect(after.retired).toEqual([
+      {
+        target_id: "acme",
+        kind: "brief",
+        record_id: "worker-attempt",
+        role: null,
+        description: null,
+        opening: null,
+        archived: 0,
+        text: opening,
+        written_at: null,
+      },
+      {
+        target_id: "acme",
+        kind: "definition",
+        record_id: "worker",
+        role: "worker",
+        description: null,
+        opening,
+        archived: 0,
+        text: null,
+        written_at: null,
+      },
+      {
+        target_id: "acme",
+        kind: "definition",
+        record_id: "worker-race",
+        role: "worker",
+        description: "Races.",
+        opening,
+        archived: 1,
+        text: null,
+        written_at: null,
+      },
+    ]);
   });
 });

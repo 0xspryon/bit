@@ -2,12 +2,12 @@
  * The agent-harness seam: everything the rest of this server may assume about the thing
  * that actually runs a worker.
  *
- * This file is the whole of what a third harness has to provide, and it is deliberately
- * the *consumer's* shape rather than any implementation's. It was extracted from
- * `harness/openCodeClient.ts` when a second harness arrived, and the extraction is what
- * proved which parts of that client were the application's vocabulary and which were
- * OpenCode's: `ModelRef`'s `{ providerID, id }` pair, the `ses_`-prefixed session id and
- * the remote-MCP registration body were all OpenCode's, and none of them survived.
+ * This file is the whole of what another harness has to provide, and it is deliberately
+ * the *consumer's* shape rather than any implementation's. It was extracted from the first
+ * harness's client when a second harness arrived, and the extraction is what proved which
+ * parts of that client were the application's vocabulary and which were the harness's own:
+ * none of the latter survived. Claude Code (`claudeCodeClient.ts`) and Pi (`piClient.ts`)
+ * implement it today.
  *
  * ## What this demands
  *
@@ -46,9 +46,9 @@
  *
  * ## What this deliberately does not demand
  *
- * - **A process.** `harness/openCodeServer.ts` owns an `opencode serve` child; the Claude
- *   Agent SDK needs no long-lived server of ours. Nothing above mentions one, and nothing
- *   above lets a consumer find out.
+ * - **A process.** Pi runs one `pi --mode rpc` child per session; the Claude Agent SDK
+ *   spawns and owns its CLI itself. Nothing above mentions either, and nothing above lets a
+ *   consumer find out.
  * - **A session the harness can be asked about later.** {@link AgentHarness.messages} is
  *   here because both harnesses happen to offer a read-back, and it is *not* built on in
  *   this slice: the two retain transcripts very differently and choosing a transcript
@@ -58,14 +58,13 @@
  *   rather than as a failure, because "the harness swept it" is the ordinary end state of
  *   anything old enough.
  * - **A separate "create" and "prompt".** Nothing here says those are two round trips.
- *   OpenCode's are; Claude Code's `query()` is one call that does session, prompt and
- *   stream together, and its implementation closes that gap by holding the session's
+ *   Claude Code's `query()` is one call that does session, prompt and stream together, and its implementation closes that gap by holding the session's
  *   configuration until the prompt arrives. The interface keeps the two apart because the
  *   *supervisor* needs them apart — a credential is minted between them — not because any
  *   harness does.
- * - **A shared session-id format.** OpenCode's is `ses_` plus its own descending id;
- *   Claude Code's must be a UUID. Hence (2): the format belongs to the harness and the
- *   decision to mint one belongs to us.
+ * - **A shared session-id format.** Claude Code's must be a UUID, and Pi takes the one bit
+ *   gives it. Hence (2): the format belongs to the harness and the decision to mint one
+ *   belongs to us.
  * - **An outcome it can always produce.** Every answer here is allowed to be absent.
  *   `undefined` on {@link SessionStatus.outcome} and on {@link HarnessNarration.outcome}
  *   are not holes to be filled in; they are the difference between "the harness says it
@@ -75,9 +74,8 @@
  * ## The policy gate was part of the seam, and is gone
  *
  * `installGate` sat here, because the gate was the one thing that had to be harness-shaped
- * and must not be harness-specific at the call site: an OpenCode plugin in
- * `.opencode/opencode.json`, a Claude Code `PreToolUse` command hook in
- * `.claude/settings.local.json`. It was removed on 2026-11-06 at the operator's request, to
+ * and must not be harness-specific at the call site: a Claude Code `PreToolUse` command
+ * hook in `.claude/settings.local.json`, and a harness's own equivalent elsewhere. It was removed on 2026-11-06 at the operator's request, to
  * be redone; the plan's "Policy gate removed" entry names the last commit that had it.
  * V2(chat): a redone gate belongs back on this seam, for the same reason.
  */
@@ -90,6 +88,7 @@ import type {
   QuestionSettlement,
   SubagentView,
 } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   Context,
   type Effect,
@@ -112,10 +111,8 @@ export type HarnessFailure = HarnessTransportError | HarnessDecodeError;
 /**
  * The tag a harness puts on "no such session", so one reconciler covers every harness.
  *
- * It is the generated OpenCode client's own vocabulary
- * (`@opencode/protocol`'s `SessionNotFoundError`, surfaced through
- * `HarnessTransportError.tag`), named here and reused by the Claude Code client
- * deliberately. `recovery/harnessStatus.ts` has to tell "the harness has never heard of
+ * It is the vocabulary of the first harness client this seam was extracted from, surfaced
+ * through `HarnessTransportError.tag`, named here and reused by every driver deliberately. `recovery/harnessStatus.ts` has to tell "the harness has never heard of
  * this session" — which maps to `missing`, and after a restart is the *expected* answer —
  * from "we could not ask", which maps to `unreachable`. A second harness inventing a
  * second spelling would have meant a second branch there, and a missed one would have
@@ -133,8 +130,7 @@ export const SESSION_NOT_FOUND_TAG = "SessionNotFoundError";
  * turn's outcome is still uncertain, as any wait failure's is; what this adds is that a
  * message the driver accepted and the harness had not yet taken **will never run**: it lived
  * in that process's queue. A conversation marks such a message not delivered rather than
- * leave it drawn as sent. A harness whose queue outlives a broken wait (OpenCode keeps its
- * own in its database) never sets it.
+ * leave it drawn as sent. A harness whose queue outlives a broken wait would never set it.
  */
 export const SESSION_PROCESS_GONE_TAG = "SessionProcessGone";
 
@@ -155,8 +151,8 @@ export type TerminalOutcome = typeof TerminalOutcome.Type;
  * Whether a turn is in flight on a session, in the process that would be running it.
  *
  * **This is the field that stops "no outcome" being read as "still running", and that
- * mistake is why it exists.** `idle_outcome` on OpenCode and the pump's `outcome` on
- * Claude Code are both written only when a turn reaches a terminal event, so an absent
+ * mistake is why it exists.** The pump's `outcome` on Claude Code, like a terminal outcome
+ * on any harness, is written only when a turn reaches a terminal event, so an absent
  * outcome covers two states that could not be more different: a turn that is running, and
  * a turn whose process died without ever writing one. `recovery/harnessStatus.ts` used to
  * collapse them into `running`, which left the attempt row `running`, the write fence
@@ -183,8 +179,8 @@ export type SessionActivity = "running" | "idle";
 export interface ContextRead {
   /**
    * The model the session is on now, by the caller's record — which a model switch
-   * updates. OpenCode's window is this model's catalogue entry; Claude Code's comes from
-   * the live session and this is not read.
+   * updates. A harness that reads its window from the catalogue (Pi) reads this model's
+   * entry; Claude Code's comes from the live session and this is not read.
    */
   readonly model: string;
   /**
@@ -244,7 +240,7 @@ export interface SessionStatus {
    * **Beside {@link activity}, not part of it**: a turn is what `waitForIdle` and a run's
    * settlement wait for, and a background task can outlive every turn, so folding it in
    * would leave a conversation never idle. A screen that offers Stop reads both. Absent
-   * from a harness that does not report background work (OpenCode).
+   * from a harness that does not report background work.
    */
   readonly background?: boolean | undefined;
 }
@@ -277,9 +273,8 @@ export interface SessionRef {
  * running: it is not, on either driver, and nothing here says otherwise.
  *
  * `directory` is where the harness itself will resolve the session's work, and the caller
- * has to care about it for two reasons rather than one. OpenCode resolves a prompt through
- * the session's *stored* directory and answers `LocationNotFoundError` if it is gone; Claude
- * Code finds a transcript under the project its `cwd` hashes to. And that directory is the
+ * has to care about it for two reasons rather than one. Claude Code finds a transcript
+ * under the project its `cwd` hashes to, and Pi keeps its sessions per working directory. And that directory is the
  * one the role-directory check is asked about, so a resume into a directory we did not make
  * is an unchecked agent. A caller that cannot match this against the directory it is about
  * to check must open a fresh session instead of resuming.
@@ -346,9 +341,8 @@ export type SessionTitle =
  * So this is 120 characters, whitespace collapsed to single spaces, and a single `…` where it
  * cut.
  *
- * 120 is above what either harness writes on its own: OpenCode cuts generated titles at 100
- * (`packages/core/src/session/title.ts`, `MAX_LENGTH`), and the Claude Code `ai-title`s
- * observed on this machine's importer transcripts are four to six words. So it bites on a
+ * 120 is above what a harness writes on its own: the Claude Code `ai-title`s observed on
+ * this machine's importer transcripts are four to six words. So it bites on a
  * name nobody's generator wrote — a rename, or a third harness — which is the agent- or
  * person-authored text the cap is for.
  */
@@ -388,7 +382,7 @@ export type MessagePart = Extract<
 
 /** One entry of a session's message log, reduced to what this application reads. */
 export interface MessageEntry {
-  /** The harness's own word for the entry — `user`, `assistant`, OpenCode's `shell` … */
+  /** The harness's own word for the entry — `user`, `assistant` … */
   readonly type: string;
   /**
    * The entry's plain text: a `user` entry's words, an assistant's text blocks joined. What
@@ -398,13 +392,6 @@ export interface MessageEntry {
   readonly text: string;
   readonly error: string | undefined;
   /**
-   * {@link error} is the harness saying the entry was **cut off by a stop**, not that
-   * anything failed (A7-S review 2): OpenCode stores an interrupted step as
-   * `error: {type: "aborted", message: "Step interrupted"}`. Absent on every other entry.
-   * What lets a replay read the stop that ending a session made as part of that end.
-   */
-  readonly aborted?: true;
-  /**
    * The entry's blocks, in order, as the live stream narrates them (A6 F10). Empty for a
    * `user` entry that is only words — those are {@link text} — and for an entry with no
    * blocks a renderer could show.
@@ -412,7 +399,7 @@ export interface MessageEntry {
   readonly parts: readonly MessagePart[];
   /**
    * The model that produced an assistant entry, as the harness names it — Claude Code's
-   * `message.model`, OpenCode's `provider/model` — or `undefined` where it did not say.
+   * `message.model`, Pi's `provider/model` — or `undefined` where it did not say.
    */
   readonly model: string | undefined;
   /** When the harness recorded the entry, in epoch milliseconds, or `undefined`. */
@@ -422,11 +409,10 @@ export interface MessageEntry {
    * rather than per block (A6 U4 review), or absent where {@link at} already is the block's
    * own time.
    *
-   * OpenCode stores an assistant message's parts with the message's `time.created`, which is
-   * when the model started on it — so a replay that stamped its parts with that drew a turn
-   * that took 3 s as one that took 0 s. Its `time.completed` is when the last part was done,
-   * which is what a live item's time approximates. `null` is a message the harness never
-   * marked completed: its parts' end is unknown, and the replay says so on them
+   * A harness that stores a message's parts with the message's start time would draw a turn
+   * that took 3 s as one that took 0 s; its completion time is when the last part was
+   * done, which is what a live item's time approximates. `null` is a message the harness
+   * never marked completed: its parts' end is unknown, and the replay says so on them
    * (`LiveItem.endUnknown`) rather than give a time that is not one. Claude Code stores one
    * entry per block with its own `timestamp`, and leaves this absent.
    */
@@ -458,7 +444,7 @@ export interface MessageEntry {
    * On a `user` entry whose message carried files (A6 F9), the files, read from the
    * harness's own record of it: the prompt's `[Attached …]` lines naming files in the folder
    * the caller gave ({@link MessageRead.uploadsFolder}), which are taken out of {@link text},
-   * typed by OpenCode's file part or else by the stored name, and `missing` when no longer
+   * typed by the stored name, and `missing` when no longer
    * stored. Absent when the message carried none, or the caller named no folder.
    */
   readonly attachments?: readonly ReplayedAttachment[];
@@ -470,9 +456,8 @@ export interface MessageEntry {
    * entry (review 3): Claude Code does, under the last one's uuid alone.
    *
    * Read back from the id the harness **stored the entry under**, which each driver derived
-   * from ours when it delivered it (`harness/messageId.ts`): OpenCode's `msg_<hex>` is
-   * stripped back to the hex, and Claude Code's UUID is matched against the ids the session
-   * was delivered — that mapping is one-way, so a session this process no longer holds
+   * from ours when it delivered it (`harness/messageId.ts`): Claude Code's UUID is matched
+   * against the ids the session was delivered — that mapping is one-way, so a session this process no longer holds
    * (a restart) names none of its Claude Code steers. A caller joins a message it holds to
    * the transcript by this and never by its words or its time.
    */
@@ -532,7 +517,7 @@ export {
  * `opaque`, and that was true of the update both drivers publish most readily. It is not
  * true of the per-call figure underneath it. DECISIONS.md §24.4 measured which event
  * carries which, and `usage` is the one that survived; the cumulative ones are still
- * `opaque` and `openCodeNarration` says so at the line.
+ * `opaque`.
  *
  * **`toolResult.output` is the tool's own output, not a verdict about it.** `failed` is set
  * when the harness says the call failed; it says nothing about whether the action was
@@ -569,9 +554,9 @@ export type NarrationDetail =
       /**
        * The tool being called, when the harness has named it by now.
        *
-       * `undefined` is reachable for the same reason it is on `toolResult`: OpenCode names
-       * a tool on `session.tool.input.started` and the call's arguments arrive on a later
-       * event, so a stream joined between the two has an id and no name. Borrowing a name
+       * `undefined` is reachable for the same reason it is on `toolResult`: a harness that
+       * names a tool on one event and sends the call's arguments on a later one leaves a
+       * stream joined between the two with an id and no name. Borrowing a name
        * from somewhere would be the one mistake worth refusing here.
        */
       readonly tool: string | undefined;
@@ -586,9 +571,8 @@ export type NarrationDetail =
       /**
        * The tool this result is for, when the harness still remembers.
        *
-       * `undefined` is reachable: OpenCode names a tool on `session.tool.input.started`
-       * and not on the success or failure event, so a result that arrives for a call whose
-       * name was never seen — a reconnected stream, a dropped entry — has no name to carry
+       * `undefined` is reachable: a harness may name a tool on the call and not on its
+       * success or failure, so a result that arrives for a call whose name was never seen — a reconnected stream, a dropped entry — has no name to carry
        * and must not borrow one.
        */
       readonly tool: string | undefined;
@@ -602,9 +586,9 @@ export type NarrationDetail =
       /**
        * What the agent considered, as one complete block.
        *
-       * Claude Code's `thinking` content blocks and OpenCode's `session.reasoning.ended`,
-       * which carries the whole block's text exactly as `session.text.ended` does for a
-       * reply — so this is one entry per block on both drivers, never a delta.
+       * Claude Code's `thinking` content blocks and Pi's thinking blocks, each carried whole
+       * as a reply's text is — so this is one entry per block on both drivers, never a
+       * delta.
        *
        * **It is a record of what was considered, not of what happened**, and it is
        * streamed and never stored: no durable field, no evidence, no transcript artefact.
@@ -625,28 +609,23 @@ export type NarrationDetail =
        * How big the context was on one model call.
        *
        * **The numerator is per call and never a running total**, which is the whole of
-       * DECISIONS.md §24.4: the figures both drivers publish most readily —
-       * `session.usage.updated` and `session.tokens` on OpenCode, `result.usage`,
+       * DECISIONS.md §24.4: the figures a driver publishes most readily — `result.usage`,
        * `modelUsage` and `total_cost_usd` on Claude Code, and {@link SessionStatus.tokens}
-       * on either — are **spend totals**, because the cached prefix is re-counted on every
-       * call. Measured: 65 838 against a real context of 13 753 on OpenCode, 90 784
-       * against 23 179 on Claude Code. A meter fed from one of them reads four to five
+       * — are **spend totals**, because the cached prefix is re-counted on every call.
+       * Measured: 90 784 against a real context of 23 179 on Claude Code. A meter fed from one of them reads four to five
        * times high, which is worse than no meter.
        *
-       * The two events that are per call, and are what this is built from, are OpenCode's
-       * `session.step.ended` — durable, sequenced, carrying `assistantMessageID` — and
-       * Claude Code's `assistant` frames, topped up for the output count from the turn's
-       * `result.usage.iterations[0]`.
+       * What is per call, and what this is built from, is Claude Code's `assistant` frames,
+       * topped up for the output count from the turn's `result.usage.iterations[0]`, and
+       * Pi's assistant `message_end` usage.
        *
        * Cache read, cache write and reasoning are deliberately **not** fields. They cannot
-       * be filled on both drivers with the same meaning (`cache.write` is a constant 0 on
-       * the OpenCode provider measured, and `reasoning` sits beside `output` on one driver
-       * and inside it on the other), and the seam's rule is that a case exists only where
-       * both can fill it honestly.
+       * be filled on every driver with the same meaning, and the seam's rule is that a case
+       * exists only where each can fill it honestly.
        */
       readonly _tag: "usage";
       /**
-       * One model call: OpenCode's `assistantMessageID`, Claude Code's `message.id`.
+       * One model call: Claude Code's `message.id`, or the driver's own id for the call.
        *
        * The de-duplication key, and it is needed: Claude Code delivers one API call as
        * several `assistant` frames, one per content block, each repeating this id and the
@@ -663,14 +642,13 @@ export type NarrationDetail =
        * `undefined` rather than a number on Claude Code's `assistant` frames, whose
        * `output_tokens` is the `message_start` snapshot and is stale — the call that
        * produced 16 tokens reported 1. A later entry with the same {@link callId} states
-       * it from the turn's `result`. On OpenCode it is `output + reasoning`, so the field
-       * means "everything generated" on both.
+       * it from the turn's `result`. The field means "everything generated" on every driver.
        */
       readonly outputTokens: number | undefined;
       /**
        * The model's context window, when this driver has stated it by now.
        *
-       * Set from the catalogue on OpenCode (`HarnessModelView.contextLimit`) and from
+       * Set from the catalogue on Pi (`HarnessModelView.contextLimit`) and from
        * `getContextUsage().maxTokens` on Claude Code, which only exists once a session
        * does. `undefined` is reachable on both — an unreadable catalogue, a control request
        * that has not answered yet — and a consumer draws no percentage without it.
@@ -678,7 +656,7 @@ export type NarrationDetail =
       readonly contextLimit: number | undefined;
       /**
        * The model that made this call, as the harness spells it (Claude Code's
-       * `message.model`, OpenCode's step `provider/model`), or `undefined` where the stream
+       * `message.model`, Pi's `provider/model`), or `undefined` where the stream
        * did not say. A call running when a switch lands finishes on the old model.
        */
       readonly model: string | undefined;
@@ -687,9 +665,9 @@ export type NarrationDetail =
        *
        * Not a second limit and not a smaller one: {@link contextLimit} is what the provider
        * accepts, and this is the point at which the harness rewrites the conversation
-       * without being asked. OpenCode compacts bit's sessions by default at about 58 % of
-       * the window on bit's own default model, so a consumer that drew only the window
-       * would be implying nothing happens until it reads full.
+       * without being asked. A harness that compacts well before the window is full would
+       * otherwise have a consumer that drew only the window implying nothing happens until
+       * it reads full.
        *
        * It is **derived from the driver's own source, not reported by it** —
        * `HarnessModelView.compactionAt` has the formula, the file and line it came from, and
@@ -708,7 +686,7 @@ export type NarrationDetail =
        * What lets a chat draw a follow-up sent mid-turn as **queued** until it is read, and
        * keep the rest of the running turn's work above it. Claude Code says so on the first
        * frame whose `user_message_uuids` names the message (the turn that consumed it, or
-       * the running turn it was folded into); OpenCode on `session.inbox.delivered`. One
+       * the running turn it was folded into); Pi when the message ends as a `user` message. One
        * entry per take, each message in at most one per session.
        */
       readonly _tag: "taken";
@@ -718,7 +696,7 @@ export type NarrationDetail =
        * (A6 U4 review 3): Claude Code dequeues every steer waiting behind a turn at once,
        * names them all on the same frame, and stores them as one transcript entry — so they
        * are one message to the agent, answered by one reply, and a chat draws them as one
-       * turn. OpenCode takes one at a time.
+       * turn.
        */
       readonly messageIds: readonly string[];
     }
@@ -727,7 +705,7 @@ export type NarrationDetail =
        * The harness ended a turn with an error of its own (A6 U4): a provider refusing the
        * call ("Free usage limit reached"), a turn that ran out of turns. Not a tool's
        * failure, which is its `toolResult`, and not an interrupt this application asked
-       * for. OpenCode's `session.execution.failed`; Claude Code's error `result`.
+       * for. Claude Code's error `result`; Pi's last error at `agent_end`.
        *
        * `message` is the **harness's own sentence**, capped, and it is untrusted text: a
        * provider's error can quote anything.
@@ -779,28 +757,19 @@ export type NarrationDetail =
     }
   | {
       /**
-       * The driver's own connection to the harness's narration broke, or came back (U13
-       * review 5) — nothing the session did. OpenCode's event stream is one HTTP request
-       * that can fail (`harness/openCodeEvents.ts`); this is how a chat learns that what it
-       * shows may lack what was said while it was down.
-       *
-       * `reconnecting` once when it breaks, `restored` when it is open again, `lost` after
-       * failing for long enough that the operator should know. What was narrated in the gap
-       * is not sent again: on `restored` a chat reads the session's replay. `reason` is the
-       * transport's own words for the break, `""` on `restored`.
+       * The surface publishing a session's narration stopped holding the session (A7-Q), as
+       * the narration's last entry. Never a driver's: until goal port D1 a driver whose
+       * narration came over a connection that could fail (OpenCode) also said
+       * `reconnecting`, `restored` and `lost` here.
        */
       readonly _tag: "connection";
-      /**
-       * `closed` is never a driver's: the surface publishing a session's narration says it
-       * stopped holding the session (A7-Q), as the narration's last entry.
-       */
-      readonly state: "reconnecting" | "restored" | "lost" | "closed";
+      readonly state: "closed";
       readonly reason: string;
     }
   | {
       /**
        * The agent asked the operator something and is waiting on the answer (A7-Q): Claude
-       * Code's `AskUserQuestion`, caught before it runs; an OpenCode form of kind `question`.
+       * Code's `AskUserQuestion`, caught before it runs; bit's `ask_user_question` on Pi.
        * One entry per request, when it is made. {@link AgentHarness.pendingQuestions} is
        * what a reader that joined later asks instead.
        */
@@ -848,13 +817,18 @@ export type NarrationDetail =
  * caller's to add, because only the caller knows which import or goal holds the session.
  */
 export interface HarnessQuestion {
-  /** Claude Code's tool-use id; OpenCode's form id. */
+  /** Claude Code's tool-use id; Pi's tool call id. */
   readonly questionId: string;
   readonly fields: readonly [QuestionField, ...QuestionField[]];
   /** When it was asked, on this server's clock, when known. */
   readonly askedAt: number | undefined;
   /** The tool call that asked it, when the harness said: what a replay finds it by. */
   readonly callId: string | undefined;
+  /**
+   * Set only on bit's own question, never a harness's (goal-loop slice 6a): a critical
+   * action a goal-agent session asked the operator to approve, which the dock tags.
+   */
+  readonly tag?: "critical" | undefined;
 }
 
 /**
@@ -873,8 +847,7 @@ export type SubagentStatus = SubagentView["status"];
  * (E7): its task, timing, call count, last tool lines, what it is doing now, what it
  * returned and why it failed (`SubagentView`, the contract).
  *
- * A harness's sub-agent tool (Claude Code's `Agent`, formerly `Task`; OpenCode's
- * `subagent`, formerly `task`) starts another agent with its own context, and that agent's
+ * A harness's sub-agent tool (Claude Code's `Agent`, formerly `Task`) starts another agent with its own context, and that agent's
  * reasoning, tool calls and replies are not the calling agent's. Narrated as the caller's
  * rows they read as if the caller wrote them, and on Claude Code they also vanished on a
  * reload, since its transcript keeps them elsewhere. So a driver narrates a sub-agent's
@@ -886,7 +859,7 @@ export type SubagentStatus = SubagentView["status"];
  * V2(chat): a sub-agent's own thread is not shown — its card carries its last
  * `SUBAGENT_LINES_KEPT` tool lines and its result, not its whole transcript, and "Open its
  * thread" is disabled. Proper V2: replay its transcript (Claude Code's
- * `getSubagentMessages`, OpenCode's child session) as a thread of its own, labelled as the
+ * `getSubagentMessages`) as a thread of its own, labelled as the
  * sub-agent's, and list sub-agents in Agent sessions (E7's note).
  */
 export type SubagentState = {
@@ -1016,8 +989,8 @@ export type BlockChannel = "reply" | "thinking";
 /**
  * A piece of a reply or thinking block **while it is being written** — a token delta.
  *
- * Produced by a driver that streams (A6 F7 and F8 make OpenCode's `session.text.delta` /
- * reasoning deltas and Claude Code's `text_delta` / `thinking_delta` into these). It is
+ * Produced by a driver that streams (A6 F7 and F8 make Claude Code's `text_delta` /
+ * `thinking_delta` into these; Pi's `text_delta` / `thinking_delta` likewise). It is
  * never shown as it is: the importer and goal conversations hand it to
  * `run/streamingCoalescer.ts`, which turns a block's pieces into at most one
  * {@link BlockPartial} per ~50 ms carrying the block's whole text so far. Anywhere else —
@@ -1032,14 +1005,14 @@ export interface BlockDelta {
   readonly _tag: "delta";
   /**
    * The harness's own id for the block, stable from its first piece to the finished block:
-   * an OpenCode block's assistant message id, channel and ordinal (`openCodeBlockId`), a
-   * Claude Code call's message id with the block's stream index (`claudeCodeBlockId`).
+   * a Claude Code call's message id with the block's stream index (`claudeCodeBlockId`), or
+   * the driver's own equivalent.
    * Unique within one session.
    */
   readonly blockId: string;
   /**
-   * The model call the block belongs to — Claude Code's `message.id`, OpenCode's
-   * `assistantMessageID` — the same on every block of one call (A6 U5 review). What the live
+   * The model call the block belongs to — Claude Code's `message.id`, or the driver's own
+   * id for the call — the same on every block of one call (A6 U5 review). What the live
    * item's `blockCall` is made from, so a reader that needs "the same call" never has to
    * read it out of {@link blockId}. Optional only so a driver that cannot name the call
    * still streams.
@@ -1075,8 +1048,8 @@ export interface BlockPartial {
  * One struct rather than two parameters threaded side by side, because they come from the
  * same catalogue entry at the same moment and a call site that had one and not the other
  * would be a meter drawn against a window with no idea what the harness will do to it.
- * Both are the *model's*, so neither can be read off a narration event — see
- * `openCodeClient.ts`'s per-session map for the join.
+ * Both are the *model's*, so neither can be read off a narration event: a driver joins
+ * them to a session by the model it is on.
  */
 export interface SessionWindow {
   /** What the provider accepts. `HarnessModelView.contextLimit`. */
@@ -1088,8 +1061,8 @@ export interface SessionWindow {
 /**
  * One narrated moment of a session, reduced to what this application reads.
  *
- * `type` is a plain `string` and carries the harness's own event name verbatim — OpenCode's
- * `session.text.delta`, Claude Code's `assistant`. Which names exist is the harness's
+ * `type` is a plain `string` and carries the harness's own event name verbatim — Claude
+ * Code's `assistant`, Pi's `message_end`. Which names exist is the harness's
  * business and the set grows with its releases; a union here would make an upgrade a
  * compile error in a module that only forwards the value, and would make the two harnesses
  * have to agree on a vocabulary neither of them owns.
@@ -1119,12 +1092,11 @@ export interface HarnessNarration {
  * Which of the two injection timings a second message asks for.
  *
  * **Both drivers offer exactly two, and the difference is not academic** (DECISIONS.md
- * §24.1, measured on both). `preemptive` is OpenCode's `delivery: "steer"` and Claude
- * Code's `priority: "now"`: the directive is promoted at the next step boundary and the
- * rest of the work in flight is thrown away. In the probe that cost seven of eight file
- * reads on OpenCode and 59 of 60 lines on Claude Code. `queued` is OpenCode's
- * `delivery: "queue"` and Claude Code's `priority: "later"`: the work in flight finishes,
- * then the directive runs.
+ * §24.1). `preemptive` is Claude Code's `priority: "now"` (Pi's `steer`): the directive is
+ * promoted at the next step boundary and, on Claude Code, the rest of the work in flight is
+ * thrown away — in the probe that cost 59 of 60 lines. `queued` is Claude Code's
+ * `priority: "later"` (Pi's `follow_up`): the work in flight finishes, then the directive
+ * runs.
  *
  * `queued` is the default everywhere in this application, and the spec's ruling 5 says so:
  * a planner round part-way through writing intents should finish them, and `preemptive` is
@@ -1149,9 +1121,8 @@ export type SteerUrgency = "queued" | "preemptive";
  * application-chosen message id and the harness is required to drop a repeat of it.
  *
  * `messageId` is the application's own, derived deterministically by the caller from the
- * operation it belongs to (`plan/steerId.ts`), and it is **not** in either driver's format:
- * OpenCode wants `msg_…` and Claude Code wants a UUID, so each implementation maps this
- * value into its own id space and the mapping has to be total and stable. The seam's
+ * operation it belongs to (`plan/steerId.ts`), and it is **not** in a driver's format:
+ * Claude Code wants a UUID, so each implementation maps this value into its own id space and the mapping has to be total and stable. The seam's
  * promise is the one the caller needs — *the same message id is delivered at most once* —
  * and it is kept by this layer rather than inherited from a driver.
  */
@@ -1233,17 +1204,16 @@ export class AgentHarness extends Context.Service<
      * exists, and the worst case becomes a recorded id for a session that was never
      * created — which recovery already handles.
      *
-     * It is on the harness because the formats differ and neither is ours to invent:
-     * OpenCode brands `ses_`-prefixed ids, and the Claude Agent SDK documents `sessionId`
-     * as "must be a valid UUID".
+     * It is on the harness because the format is the harness's and not ours to invent: the
+     * Claude Agent SDK documents `sessionId` as "must be a valid UUID".
      */
     readonly newSessionId: () => string;
     /**
      * Which provider and model an attempt row should record for this model name.
      *
      * Pure, and asked *before* the session is created, because `seedAttempt` runs first.
-     * Harness-specific because the split is: OpenCode names a provider per model, Claude
-     * Code has exactly one.
+     * Harness-specific because the split is: Pi names a provider per model
+     * (`provider/model`), a Claude Code instance has exactly one.
      */
     readonly modelProvenance: (model: string) => ModelProvenance;
     /**
@@ -1269,8 +1239,8 @@ export class AgentHarness extends Context.Service<
        * choices. What an implementation still owns is the *translation* — which request
        * field the value belongs in, and what to do with
        * `MODEL_OPTION_DEFAULT_CHOICE` — because that is the part the two harnesses do not
-       * share: OpenCode carries a variant id on the session's model reference, and the
-       * Claude Agent SDK takes an `effort` level in the query's options.
+       * share: Pi takes a thinking level, and the Claude Agent SDK takes an `effort` level
+       * in the query's options.
        *
        * Absent means "nothing was chosen", which is **not** the same as the default: a
        * harness that is told nothing applies its own default and may change what that is,
@@ -1285,9 +1255,8 @@ export class AgentHarness extends Context.Service<
        * operator may say something else at any time, so the session must survive going
        * idle and be promptable again.
        *
-       * **It exists because of what it costs on one driver and nothing on the other.** An
-       * OpenCode session lives in the harness's own server and outlives every turn
-       * regardless, so this changes nothing there. A Claude Code session *is* an open
+       * **It exists because of what it costs on Claude Code.** A Claude Code session *is* an
+       * open
        * `query()` held by this process, and the pump closes it when the last accepted
        * message has produced its `result` — which is right for a round and would make a
        * conversation unanswerable from its second message on.
@@ -1299,25 +1268,43 @@ export class AgentHarness extends Context.Service<
        *
        * **Claude Code**: only a session that says yes is offered `AskUserQuestion` at all
        * (`claudeCodeClient.ts`, `answerHook`); one that does not would park its agent on a
-       * question nothing shows for up to a day. **OpenCode** offers its `question` tool to
-       * every session whatever this says, as it did before A7-Q; a question the operator
-       * cannot see is the V2 note on the goal chat (`plan/goalConversation.ts`).
+       * question nothing shows for up to a day. **Pi**: bit's `ask_user_question` is offered
+       * only to a session that says yes, likewise (`piBitTools.extension.ts`).
        */
       readonly operatorQuestions?: boolean | undefined;
       /**
        * Whether the session's role reads web pages with the harness's own fetch tool (the
        * importer). **Claude Code**: `WebFetch` is pre-approved for it, as bit's MCP tools
        * are for every session; everything else is the operator's settings
-       * (`claudeCodeClient.ts`, `preapprovedTools`). **OpenCode**: nothing, since bit sets
-       * no permission there and the operator's `opencode.json` decides.
+       * (`claudeCodeClient.ts`, `preapprovedTools`). **Pi**: nothing, since Pi has no
+       * permission gate.
        */
       readonly fetchesPages?: boolean | undefined;
+      /**
+       * What the session may do beyond its bit tools: its role's entry in `@bit/prompts`'
+       * `ROLE_PERMISSIONS` (goal-loop slice 6b), which is the one place that decides it — a
+       * caller passes its role's entry and decides nothing itself. Absent is `preapproved`.
+       *
+       * **Claude Code**: `full` runs the session under `bypassPermissions`; `preapproved`
+       * under `dontAsk`, where only the operator's settings and bit's own tools allow a call
+       * (`claudeCodeClient.ts`). **Pi**: nothing, since Pi has no permission gate (D5).
+       */
+      readonly permissions?: RolePermissions | undefined;
+      /**
+       * Text appended to the harness's own system prompt (goal port slice F): the agent's
+       * persona from its file, bit's role protocol and the line pointing at `bit_read_task`.
+       * **Claude Code**: `systemPrompt: { type: "preset", preset: "claude_code", append }`.
+       * **Pi**: `--append-system-prompt`, on every process start of the session, a resume's
+       * included. A caller resuming a session passes the text it was opened with.
+       * Absent: nothing is appended.
+       */
+      readonly systemPrompt?: string | undefined;
       /**
        * Continue this existing session of this harness instead of creating one.
        *
        * **The conversation was never ours and was never in memory** (S2.5): Claude Code
-       * keeps a JSONL transcript on disk and OpenCode a row in one SQLite file, so both can
-       * be talked to again by a process that did not open them. What died with the old
+       * keeps a JSONL transcript on disk and Pi a session file, so both can be talked to
+       * again by a process that did not open them. What died with the old
        * process is the live handle and the credential — so a resume is: this call, then the
        * credential, then the MCP registration, then a prompt. The acquire order is unchanged
        * and `harness/liveAgentSessions.ts` is still the only thing that runs it.
@@ -1352,9 +1339,8 @@ export class AgentHarness extends Context.Service<
      * `options` follows that operation's rules exactly. It is **already resolved against the
      * new model's descriptors by the caller** (`harness/modelOptions.ts`), so every id here
      * is one this harness reported for `model` and every value is one of that descriptor's
-     * choices. What each implementation owns is the translation — OpenCode puts the variant
-     * on the session's model reference, the Claude Agent SDK takes an `effortLevel` flag
-     * setting — and what to do with `MODEL_OPTION_DEFAULT_CHOICE`. **Absent options mean
+     * choices. What each implementation owns is the translation — Pi takes `set_model` and a
+     * thinking level, the Claude Agent SDK takes an `effortLevel` flag setting — and what to do with `MODEL_OPTION_DEFAULT_CHOICE`. **Absent options mean
      * "nothing chosen" for the new model**: a reasoning level chosen for the old model is
      * not carried across, because it was resolved against the old model's descriptors and
      * the new one may not offer it.
@@ -1369,13 +1355,6 @@ export class AgentHarness extends Context.Service<
      *
      * ## Per harness
      *
-     * - **OpenCode** — `session.switchModel` with the variant on the `Model.Ref`, bounded
-     *   like every control call. The session's stored model reference is what changes, so
-     *   it applies whether or not this process (or any process) is running a turn on it, and
-     *   it outlives this process. A session OpenCode does not have fails with status 404.
-     *   The generated client does not put {@link SESSION_NOT_FOUND_TAG} on this route's
-     *   404, so a caller tests `tag === SESSION_NOT_FOUND_TAG || status === 404`, as every
-     *   other not-found reader on this seam already does.
      * - **Claude Code** — `Query.setModel` and then `Query.applyFlagSettings({ effortLevel })`
      *   on the live query, each bounded by the control timeout. The session's record is
      *   updated after each answer, and it is what makes a repeat send nothing. It is not
@@ -1403,23 +1382,12 @@ export class AgentHarness extends Context.Service<
      *
      * ## Measured
      *
-     * By `spike/modelSwitchProbe.ts` on 2026-11-03, through this seam's own implementations
-     * against the real harnesses. **Both take a switch at the next model call of the turn
-     * already running.** Neither holds it until the turn ends, so neither implementation
-     * defers anything or refuses mid-turn.
+     * On 2026-11-03, through this seam's own implementations against the real harnesses
+     * (the probe was removed with the harness it also measured, goal port C1). **Claude
+     * Code takes a switch at the next model call of the turn already running.** It does not
+     * hold it until the turn ends, so the implementation defers nothing and refuses nothing
+     * mid-turn.
      *
-     * - **OpenCode** — `opencode` 2.2.5 server, `@opencode/client` 2.1.0, Z.AI Coding Plan
-     *   `glm-5.3-flash` → `glm-5.3`. (The free `opencode/*-free` models were all answering
-     *   429 `provider.free-limit` that day, which is a quota and not a switch result.) One
-     *   long turn of seven model calls, switched after the first tool result: the switch
-     *   was acknowledged in 8 ms, the next step began 28 ms later on `glm-5.3`, and all six
-     *   remaining steps ran on it. The step before the switch stayed on `glm-5.3-flash`.
-     *   OpenCode writes a `model-switched` entry into the transcript (`model` and
-     *   `previous`), publishes `session.model.selected`, and re-sends its instruction
-     *   catalogue as a `system` entry before the next step. Sending the same switch again
-     *   was acknowledged and wrote **no** second `model-switched` entry. Between turns, the
-     *   next turn ran on the new model with variant `high` recorded on its assistant
-     *   message. A reference sent with no variant is recorded as `variant: "default"`.
      * - **Claude Code** — CLI 2.1.310, `@anthropic-ai/claude-agent-sdk` 0.3.310,
      *   `claude-haiku-4-5` → `claude-sonnet-4-5` mid-turn, `claude-sonnet-5` and back to
      *   `claude-haiku-4-5` between turns. Three runs. `setModel` took 1.0–1.2 s to be
@@ -1445,19 +1413,10 @@ export class AgentHarness extends Context.Service<
     /**
      * Makes our MCP endpoint reachable from one session, under one credential.
      *
-     * **`sessionId` is a parameter because the second harness needed it to be.** OpenCode
-     * registers an MCP server into a *directory* — `api.experimental.mcp.add({ server, location: {
-     * directory } })` — so the session is implicit and the original signature had no room
-     * for it. Claude Code registers into a *session*, over that session's own control
-     * channel, and has no directory-scoped equivalent. Taking the session id explicitly is
-     * the only signature both can honour, and it also makes the narrower guarantee
-     * sayable: one attempt's credential reaches one attempt's session.
-     *
-     * OpenCode's implementation still registers per directory and so is *wider* than this
-     * signature promises: two attempts running concurrently in the same workspace would
-     * each see the other's `bit-<attemptId>` server. That is a property of the OpenCode
-     * API rather than of this seam, it predates this interface, and it is recorded here
-     * because the signature is now the place a reader would expect to find it.
+     * **`sessionId` is a parameter because the second harness needed it to be.** Claude Code
+     * registers into a *session*, over that session's own control channel; Pi's bit tools
+     * are an extension of that session's own process. Taking the session id explicitly makes
+     * the narrow guarantee sayable: one attempt's credential reaches one attempt's session.
      *
      * `name` is unique per attempt, which is what keeps the two registrations
      * distinguishable wherever they land.
@@ -1471,22 +1430,15 @@ export class AgentHarness extends Context.Service<
      * Removes a registration this seam made, so a revoked credential leaves no entry
      * behind.
      *
-     * **Why this exists.** DECISIONS.md §24.2 (Spike B, caveat 3) measured that nothing
-     * ever calls OpenCode's `mcp.remove`: after a credential is revoked the entry stays
-     * in the directory's registry, reported `connected`, until the OpenCode server dies.
-     * That is **not an authority leak**: our endpoint refuses the dead token with a 401,
-     * which `mcp/server.test.ts` tests directly ("an unknown bearer token is rejected",
-     * and the auth middleware runs before any protocol handling). The spike is **not** the
-     * evidence for that and says the opposite about its own runs — it saw "no 401" —
-     * because it revoked each token before anything presented it. What the spike does say
-     * is that the entry stays: it is misleading to anybody reading the registry, and in a
-     * shared directory it accumulates one dead entry per attempt.
+     * **Why this exists.** DECISIONS.md §24.2 (Spike B, caveat 3) measured that a
+     * registration nothing removes stays in a harness's registry, reported `connected`,
+     * after its credential is revoked. That is **not an authority leak**: our endpoint
+     * refuses the dead token with a 401, which `mcp/server.test.ts` tests directly ("an
+     * unknown bearer token is rejected", and the auth middleware runs before any protocol
+     * handling). It is misleading to anybody reading the registry, and it accumulates.
      *
-     * No directory parameter, deliberately. The registration already established which
-     * directory the entry is in; making a caller re-state it would put an
-     * implementation's own fact in the caller's hands, and a caller that remembered the
-     * *wrong* directory would quietly remove nothing. An implementation that needs it
-     * remembers it.
+     * Nothing but the session and the name, deliberately: the registration already
+     * established where the entry is, and an implementation that needs more remembers it.
      *
      * **Idempotent, and never the reason a run fails.** Removing a name that was never
      * registered, or was already removed, succeeds. It is called from the release side of
@@ -1505,7 +1457,7 @@ export class AgentHarness extends Context.Service<
      *
      * **A `steer` into a session that has already settled must fail rather than start
      * fresh work**, and that is the one requirement of this operation that is not obvious
-     * from its shape. DECISIONS.md §24.1 measured that OpenCode never refuses a prompt for
+     * from its shape. DECISIONS.md §24.1 measured a harness that never refuses a prompt for
      * being busy *or* for being finished: prompting an idle session starts a **new
      * execution**, with no supervisor, no round record and no disposition. So the race a
      * steer can lose — the round settling between the decision to steer and the prompt
@@ -1523,8 +1475,7 @@ export class AgentHarness extends Context.Service<
        *
        * Every implementation appends one path line per file after `text`, T3 Code's format
        * (`harness/attachments.ts`'s `withAttachmentLines`), and gives inline what its
-       * harness takes inline: Claude Code an image block per image, OpenCode a file part per
-       * image or PDF. A replay takes the lines off again.
+       * harness takes inline: Claude Code an image block per image, Pi an image per image. A replay takes the lines off again.
        */
       files?: MessageFiles,
     ) => Effect.Effect<PromptAccepted, HarnessFailure>;
@@ -1575,9 +1526,9 @@ export class AgentHarness extends Context.Service<
      * Claude Code answers a session this process holds from the CLI's own
      * `getContextUsage()`: the last call's exact usage, the model's window, and — when
      * `read.breakdown` — the CLI's category counts. One it does not hold is read from the
-     * stored transcript, with no window and no categories. OpenCode answers from the
-     * session's newest stored call and the catalogue's window for `read.model`, and has no
-     * categories to give. See {@link HarnessContextUsage}.
+     * stored transcript, with no window and no categories. Pi answers from the session's
+     * newest call and the catalogue's window for `read.model`, and has no categories to
+     * give. See {@link HarnessContextUsage}.
      */
     readonly contextUsage: (
       sessionId: string,
@@ -1591,7 +1542,7 @@ export class AgentHarness extends Context.Service<
      * session from a dead process — which is a recorded defect in worker and round recovery,
      * and is S7's to fix. This asks only whether the conversation is still there to be
      * talked to, which both drivers answer precisely: Claude Code from the transcript's own
-     * metadata, OpenCode from the session row. Nothing here reads an outcome, and a caller
+     * metadata, Pi from its session file. Nothing here reads an outcome, and a caller
      * of this learns nothing about whether a turn is running.
      *
      * Never used to decide that a session *is* live. A session this process holds is live
@@ -1604,10 +1555,7 @@ export class AgentHarness extends Context.Service<
      * What the harness currently calls one session (S9). See {@link SessionTitle}.
      *
      * **One session per call, on both drivers, and that is the cost shape a caller plans
-     * around.** It looks as though OpenCode could answer a whole list at once — `session.list`
-     * carries `title` — but that endpoint is a newest-first page over *every* session the
-     * server holds, not a lookup by id, so finding a handful of named sessions in it means
-     * paging until they turn up. `session.get` is one bounded round trip per id. Claude Code's
+     * around.** Claude Code's
      * `getSessionInfo` is one file read per id, and its `listSessions` is per project
      * directory, which for the importer is one per import. So neither driver is cheaper in
      * bulk for the question callers ask, and the seam does not pretend otherwise: a caller
@@ -1629,22 +1577,17 @@ export class AgentHarness extends Context.Service<
      * them.**
      *
      * That order and that completeness are this interface's promise, and each
-     * implementation has to make it true rather than inherit it, because neither
-     * harness's bare read does:
+     * implementation has to make it true rather than inherit it:
      *
-     * - OpenCode's `message.list` answers the newest 50, newest first, unless told
-     *   otherwise. `openCodeHarness` asks for `order: "asc"` and follows `cursor.next`
-     *   until a page comes back empty.
      * - Claude Code's `getSessionMessages` returns the conversation chain from its root
      *   to its leaf, which is chronological, and has no default limit; `claudeCodeHarness`
      *   passes none.
      *
-     * "All of them" means all the harness *holds*: the two retain very differently —
-     * OpenCode answers from a running server's store, Claude Code from a transcript on
-     * disk that outlives the process — and what a harness has deleted or never kept is
-     * not here. It also means the harness's own notion of a message: Claude Code's list
-     * is user and assistant messages only, OpenCode's carries its `idle`, `shell` and
-     * `synthetic` entries too, so a caller counts neither as "turns".
+     * "All of them" means all the harness *holds*: Claude Code answers from a transcript on
+     * disk that outlives the process, Pi from its session file — and what a harness has
+     * deleted or never kept is not here. It also means the harness's own notion of a
+     * message: Claude Code's list is user and assistant messages only, and a harness that
+     * stores entries of its own as well leaves a caller counting neither as "turns".
      *
      * Callers lean on the order: {@link lastAssistantText} scans from the end, and the
      * transcript and the round and goal narrations replay it as it stands. A new
@@ -1678,7 +1621,7 @@ export class AgentHarness extends Context.Service<
      * turn in flight ends `interrupted`, and the conversation's next message is an ordinary
      * steer into the same session. A single-turn session is over, as it always was.
      *
-     * ## What an interrupt does, measured (2026-11-04, `spike/interruptProbe.ts`)
+     * ## What an interrupt does, measured (2026-11-04, by a probe since removed)
      *
      * One long turn, a `queued` steer sent while it ran, an interrupt half a second later,
      * thirty seconds of quiet, then a third message.
@@ -1693,13 +1636,6 @@ export class AgentHarness extends Context.Service<
      *   it answered, so the driver's count of unanswered messages stays true across an
      *   interrupt, and the implementation only has to keep the query open
      *   rather than close it (it used to close it, which made Stop end the conversation).
-     * - **OpenCode 2.2.5, `zai-coding-plan/glm-5.3-flash`.** `session.interrupt` answers
-     *   `interrupted: true` in ~20 ms and the session is idle with `outcome: "interrupted"`
-     *   ~50 ms after. **The queued message does not run**: OpenCode's run coordinator claims
-     *   the interrupted execution's pending wakes, so the message stays in the session's
-     *   inbox — not in its transcript — until something wakes the session again. The third
-     *   message did, and both then ran in one execution: the queued message first, then the
-     *   new one, one `idle` at the end. The session is promptable throughout.
      *
      * The two harnesses disagree about a queued follow-up, and the seam does not hide it:
      * there is no app-owned queue to hold such a message back (`V2(chat):` at
@@ -1720,9 +1656,6 @@ export class AgentHarness extends Context.Service<
      * - **Claude Code**: `stopTask(<its task id>)` on a background sub-agent: its
      *   `task_notification` (`stopped`) comes in ~5 ms, its tool call in flight is rejected,
      *   and the CLI then opens a turn of its own to tell the agent.
-     * - **OpenCode**: `session.interrupt` of its child session: `interrupted: true` in
-     *   ~10 ms; a foreground call fails `Subagent cancelled (…)` and the parent's turn goes
-     *   on, a background one's `cancelled` notice wakes the parent.
      */
     readonly stopSubagent: (
       sessionId: string,
@@ -1745,7 +1678,7 @@ export class AgentHarness extends Context.Service<
      * What a `queued` steer still waiting behind a turn does when that turn is interrupted,
      * as measured above: `runs` — the harness runs it at once, as a turn of its own (Claude
      * Code); `held` — the harness keeps it and runs it with the session's next message
-     * (OpenCode). A value, because it is a property of the harness rather than of a call,
+     * (Pi). A value, because it is a property of the harness rather than of a call,
      * and the Stop answer has to tell the operator which one happened to their message.
      */
     readonly queuedOnInterrupt: "runs" | "held";
@@ -1754,10 +1687,10 @@ export class AgentHarness extends Context.Service<
      * only with the session's next message — what a Stop has to tell the operator about.
      *
      * Asked after an interrupt, and only of a `held` harness: the spine cannot infer it,
-     * because on OpenCode a queued message starts the moment the turn ahead of it finishes,
-     * with no idle between, so "delivered while busy and not idle since" also describes the
-     * message that *became* the stopped turn (A6 F5 review). OpenCode answers from the
-     * session's inbox. A `runs` harness holds nothing after an interrupt by definition — what
+     * because a queued message can start the moment the turn ahead of it finishes, with no
+     * idle between, so "delivered while busy and not idle since" also describes the message
+     * that *became* the stopped turn (A6 F5 review). Pi answers from the messages it was
+     * sent and has not taken. A `runs` harness holds nothing after an interrupt by definition — what
      * was queued is already running — and answers `false`.
      */
     readonly holding: (
@@ -1769,9 +1702,8 @@ export class AgentHarness extends Context.Service<
      * What a page that loaded after the `question` narration reads instead: the request is
      * re-read from where the harness keeps it. **Claude Code** answers from this process's
      * own map of `AskUserQuestion` calls it is holding (`[]` for a session it does not hold:
-     * a request lives only as long as the CLI that made it); **OpenCode** asks the server
-     * (`session.form.list`), which keeps forms in memory, so a restarted OpenCode server
-     * answers `[]` for a question it was holding.
+     * a request lives only as long as the CLI that made it); **Pi** from the question dialogs
+     * this driver is holding for the session's process, likewise.
      */
     readonly pendingQuestions: (
       sessionId: string,
@@ -1783,7 +1715,7 @@ export class AgentHarness extends Context.Service<
      * (`questionAnswersProblem`). Fails with {@link QuestionNotPending} when the harness is no
      * longer waiting on it. **Claude Code**: the held `AskUserQuestion` is allowed with the
      * answers as its input (multi-select answers comma-joined, as the CLI's own dialog does);
-     * **OpenCode**: `session.form.reply`.
+     * **Pi**: the held dialog's value is the answer.
      */
     readonly answerQuestion: (
       sessionId: string,
@@ -1822,16 +1754,27 @@ export class AgentHarness extends Context.Service<
      *   the query alone is not enough: SDK 0.3.310's `close()` only ends the CLI's stdin and
      *   signals it 2 s later, and a review watched an ended import run a tool in that
      *   window. The tool processes the CLI started are in its group and go with it.
-     * - **OpenCode** keeps a session for ever by design, so ending one means emptying it:
-     *   every message waiting in the session's inbox is cancelled, then the execution in
-     *   flight is interrupted. Cancelled first, so a turn that finishes between the two
-     *   calls has nothing to go straight on to. A ref superseded by a later `createSession`
-     *   for the same id is left alone: OpenCode runs one execution per session, and that
-     *   execution is the later opening's.
      */
     readonly endSession: (
       session: SessionRef,
     ) => Effect.Effect<void, HarnessFailure>;
+    /**
+     * Stops one session's process **by force**, asking it nothing (goal port slice F, P8
+     * review F2): `SIGKILL` to the process and everything it started — Pi's scope, Claude
+     * Code's CLI and its process group — and a bounded wait for them to be gone. For when
+     * {@link endSession} failed or did not finish in time, so a caller can tell a process
+     * it knows is gone from one that may still be running in the folder it was given.
+     *
+     * - `gone` — it was stopped, or had already exited.
+     * - `none` — this harness holds no process for the session (never started, or ended).
+     * - `survived` — still alive after `SIGKILL` and the wait.
+     *
+     * Optional: a harness without one (test stubs) is taken as `survived` by a
+     * caller that needs certainty.
+     */
+    readonly forceEnd?: (
+      session: SessionRef,
+    ) => Effect.Effect<"gone" | "none" | "survived">;
     /**
      * The harness's narration for one session, from now on.
      *
@@ -1866,10 +1809,8 @@ export const finalAssistantText = (entries: readonly MessageEntry[]): string =>
  * spikes on sessions that produce exactly one. {@link AgentHarness.messages} promises
  * oldest first and complete, so a session that spoke more than once — and the scope
  * importer works through up to eight pages in one turn — has its report at the *end* of
- * the list. That is a guarantee each driver makes, not a property of the harnesses:
- * OpenCode's own default is the newest 50 *newest-first*, and this scan read the oldest
- * reply on such a list until `openCodeHarness.messages` asked for `order: "asc"` and
- * followed the cursor. It trusts the order it is given and does not re-sort.
+ * the list. That is a guarantee each driver makes, not a property of the harnesses. It
+ * trusts the order it is given and does not re-sort.
  *
  * Empty entries are skipped: a harness can record an assistant message whose text is
  * entirely tool calls, and "the last thing it said" means the last thing it said in words.

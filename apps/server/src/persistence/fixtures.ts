@@ -177,6 +177,10 @@ export const multiCaseWireArgs = (
   limitations: ["A request header is not a network address."],
   untested_dimensions: ["The per-account limit was never approached."],
   addresses_dimensions: [],
+  // At least one link is required over MCP (goal port G2): the endpoint its cases call.
+  assets: [
+    { url: "http://127.0.0.1:9/login", method: "POST", relation: "tested" },
+  ],
   ...overrides,
 });
 
@@ -250,7 +254,7 @@ export const writeSummaryFormatDatabase = (filename: string): Promise<void> =>
       Effect.gen(function* () {
         yield* migrate;
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO goals (id, target_id, description, created_at)
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
           VALUES ('goal-ratelimit', 'fixture-local',
                   'Can auth rate limits be bypassed?', 1)`;
         yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)

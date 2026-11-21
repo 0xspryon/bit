@@ -37,7 +37,7 @@ const said = (element: Element | null | undefined): string =>
 
 /** The importer's model chip: the one naming a harness instance. */
 const modelChip = (): Element | null =>
-  document.querySelector(".chip .instance")?.closest(".chip") ?? null;
+  document.querySelector(".chip .harness")?.closest(".chip") ?? null;
 
 const ZAI: HarnessInstanceView = {
   instanceId: "cc-zai",
@@ -195,6 +195,6 @@ describe("a Pi session at a chosen thinking level", () => {
         modelOptions: [{ id: "thinkingLevel", value: "high" }],
       }),
     );
-    expect(said(modelChip())).toContain("GLM-5.3-Flash · High");
+    expect(said(modelChip())).toContain("Pi · z.ai › GLM-5.3-Flash › High");
   });
 });

@@ -22,31 +22,65 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
+import {
+  seedEveryTargetsTestAgents,
+  seedTestAgents,
+} from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
+  Context,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Layer,
   ManagedRuntime,
+  Queue,
   Redacted,
+  Scope,
   Stream,
 } from "effect";
 
-import type { ModelOptionSelection } from "@bit/contracts";
+import {
+  GOAL_AGENT_DEFINITION_ID,
+  type ModelOptionSelection,
+} from "@bit/contracts";
 
 import {
   AgentHarness,
   SESSION_NOT_FOUND_TAG,
+  type HarnessNarration,
   type McpRegistration,
   type SessionContinuation,
 } from "../harness/agentHarness";
+import {
+  claudeCodeHarness,
+  liveClaudeCodeSdk,
+  type ClaudeCodeSdk,
+  type HarnessQuery,
+} from "../harness/claudeCodeClient";
+import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
+import { continuationMessage } from "../recovery/continuation";
+import { enqueueContinuations } from "../recovery/continuationDispatcher";
+import { HarnessSessionStatus } from "../recovery/harnessStatus";
 import {
   STUB_INSTANCE,
   recordModelSwitches,
@@ -55,12 +89,30 @@ import {
 } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
-import { operatorScope } from "../persistence/store";
+import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GoalConversations } from "./goalConversation";
-import { GOAL_PROMPT_DELIMITER, operatorTextOf } from "./goalPrompt";
+import {
+  GOAL_RESUME,
+  OPERATOR_MESSAGE_FOLLOWS,
+  answerQuestionMessage,
+  criticalActionAnswerMessage,
+  builtInBrief,
+  goalResumeMessage,
+  splitBitMessage,
+  bitMessagePieces,
+  taskRevisionMessage,
+  TASK_POINTER,
+} from "@bit/prompts";
+import { SessionTasks } from "../agent/sessionTasks";
+import { CONTINUATION_FIRST_LINE } from "./goalNarration";
+import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
+
+/** The operator's words after bit's tag, as the replay splits them. */
+const operatorTextOf = (text: string): string | undefined =>
+  splitBitMessage(text)?.operatorText;
 
 const TARGET = "alpha";
 const GOAL = "goal_1";
@@ -89,6 +141,10 @@ interface Recorder {
     /** What the session was opened on: a reopen after a switch opens on the new model. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
+    /** What it may do beyond its bit tools (slice 6b). */
+    permissions: string | undefined;
+    /** Its system prompt: persona, role protocol, task pointer (goal port slice F). */
+    systemPrompt: string | undefined;
   }[];
   /** Every `switchModel`, as the stub's `recordModelSwitches` records it (A6 F4). */
   readonly switches: readonly RecordedModelSwitch[];
@@ -184,6 +240,28 @@ const fakeHarness = (
     /** What `interruptSession` answers (A6 F5). The stub's `false` unless a test says. */
     readonly interrupt?:
       Effect.Effect<boolean, HarnessTransportError> | undefined;
+    /**
+     * Slice 6b: what the session narrates, for a test that plays a `taken`; and where the
+     * ids its steers were delivered under are written, for the test to name.
+     */
+    readonly events?: Queue.Queue<HarnessNarration> | undefined;
+    readonly steerIds?: string[] | undefined;
+    /**
+     * Goal port slice F (P8 review F1): while `now` is set, a steer into a held session
+     * fails — `not_found` as a driver answers once the session's process has ended,
+     * `refused` as one that timed out or would not take it.
+     */
+    readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+    /**
+     * B1 (F review 2 L1): while `gate` is set, ending a session announces itself on
+     * `entered` and parks on `gate`, so a test can hold a close in flight.
+     */
+    readonly endHold?:
+      | {
+          gate?: Deferred.Deferred<void>;
+          entered?: Deferred.Deferred<void>;
+        }
+      | undefined;
   },
 ): AgentHarness["Service"] =>
   stubHarness({
@@ -215,6 +293,8 @@ const fakeHarness = (
           resumed: input.resume,
           model: input.model,
           options: input.options,
+          permissions: input.permissions,
+          systemPrompt: input.systemPrompt,
         });
         return { id };
       }),
@@ -237,7 +317,15 @@ const fakeHarness = (
         recorder.unregistrations.push({ sessionId, name });
       }),
     endSession: ({ id: sessionId }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        const hold = options?.endHold;
+        const gate = hold?.gate;
+        if (gate !== undefined && hold !== undefined) {
+          delete hold.gate;
+          if (hold.entered !== undefined)
+            yield* Deferred.succeed(hold.entered, undefined);
+          yield* Deferred.await(gate);
+        }
         recorder.ended.push(sessionId);
       }),
     prompt: (
@@ -246,39 +334,54 @@ const fakeHarness = (
       delivery = { _tag: "open" as const },
       operator,
     ) =>
-      options?.promptFails === true
+      delivery._tag === "steer" && options?.steerFails?.now !== undefined
         ? Effect.fail(
-            new (class {
-              readonly _tag = "HarnessTransportError";
-              readonly message = "scripted: the session would not take it";
-            })() as never,
+            new HarnessTransportError({
+              operation: "session.prompt",
+              status: options.steerFails.now === "not_found" ? 404 : undefined,
+              tag:
+                options.steerFails.now === "not_found"
+                  ? SESSION_NOT_FOUND_TAG
+                  : undefined,
+              detail: `scripted: ${options.steerFails.now}`,
+              cause: undefined,
+            }),
           )
-        : Effect.gen(function* () {
-            if (delivery._tag === "open") {
-              if (options?.openPromptEntered !== undefined) {
-                yield* Deferred.succeed(options.openPromptEntered, undefined);
+        : options?.promptFails === true
+          ? Effect.fail(
+              new (class {
+                readonly _tag = "HarnessTransportError";
+                readonly message = "scripted: the session would not take it";
+              })() as never,
+            )
+          : Effect.gen(function* () {
+              if (delivery._tag === "open") {
+                if (options?.openPromptEntered !== undefined) {
+                  yield* Deferred.succeed(options.openPromptEntered, undefined);
+                }
+                if (options?.openPromptGate !== undefined) {
+                  yield* Deferred.await(options.openPromptGate);
+                }
               }
-              if (options?.openPromptGate !== undefined) {
-                yield* Deferred.await(options.openPromptGate);
-              }
-            }
-            recorder.prompts.push({
-              sessionId,
-              text,
-              delivery: delivery._tag,
-              ...(delivery._tag === "steer"
-                ? { urgency: delivery.urgency }
-                : {}),
-              ...(operator === undefined || operator.attachments.length === 0
-                ? {}
-                : {
-                    attachments: operator.attachments.map(
-                      (file) => [file.kind, file.name, file.path] as const,
-                    ),
-                  }),
-            });
-            return { delivered: true };
-          }),
+              if (delivery._tag === "steer")
+                options?.steerIds?.push(delivery.messageId);
+              recorder.prompts.push({
+                sessionId,
+                text,
+                delivery: delivery._tag,
+                ...(delivery._tag === "steer"
+                  ? { urgency: delivery.urgency }
+                  : {}),
+                ...(operator === undefined || operator.attachments.length === 0
+                  ? {}
+                  : {
+                      attachments: operator.attachments.map(
+                        (file) => [file.kind, file.name, file.path] as const,
+                      ),
+                    }),
+              });
+              return { delivered: true };
+            }),
     messages: (_sessionId, read) =>
       Effect.sync(() => {
         recorder.reads.push(read?.uploadsFolder);
@@ -295,7 +398,10 @@ const fakeHarness = (
           at: undefined,
         }));
       }),
-    sessionEvents: () => Stream.never,
+    sessionEvents: () =>
+      options?.events === undefined
+        ? Stream.never
+        : Stream.fromQueue(options.events),
     ...(options?.interrupt === undefined
       ? {}
       : { interruptSession: () => options.interrupt ?? Effect.succeed(false) }),
@@ -326,6 +432,30 @@ const world = (options?: {
   readonly refuseModels?: ReadonlySet<string> | undefined;
   readonly interrupt?:
     Effect.Effect<boolean, HarnessTransportError> | undefined;
+  /**
+   * Which instances the resolver configures (goal port P3, D3/D4): the scripted one alone
+   * (the default); a first-configured `cc-first` that is down, then the scripted one; or a
+   * ready `cc-other` with the scripted one taken out of the configuration.
+   */
+  readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
+  /**
+   * A real driver in place of the scripted one (goal port P4 fix 1): Claude Code over a
+   * recording SDK, or Pi over the fake model. Configured alone, as the default instance.
+   */
+  readonly harness?: AgentHarness["Service"] | undefined;
+  /** Where the goal endpoint is, for a real driver that calls it at start (Pi's extension). */
+  readonly goalMcp?: string | undefined;
+  readonly events?: Queue.Queue<HarnessNarration> | undefined;
+  readonly steerIds?: string[] | undefined;
+  readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+  readonly endHold?:
+    | { gate?: Deferred.Deferred<void>; entered?: Deferred.Deferred<void> }
+    | undefined;
+  /**
+   * A task registry in each process, as `main.ts` wires one (slice F fix 1): the goal
+   * agent's task, its gate and the notice a message carries. Without it, no registry.
+   */
+  readonly tasks?: boolean | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -355,10 +485,17 @@ const world = (options?: {
     readonly continuation?: SessionContinuation | undefined;
     readonly switchAnswer?:
       Effect.Effect<void, HarnessTransportError> | undefined;
+    readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
+    readonly harness?: AgentHarness["Service"] | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
+    const scripted = settings.harness ?? fakeHarness(recorder, mint, settings);
+    const instances = settings.instances ?? "scripted";
     const credentials = McpCredentials.layer;
+    // One registry per process: a restart starts with none of the last one's tasks.
+    const taskRegistry =
+      options?.tasks === true ? SessionTasks.layer : SessionTasks.none;
     const layer = Layer.mergeAll(
       fleet,
       stores,
@@ -367,12 +504,48 @@ const world = (options?: {
         Layer.provide(
           Layer.succeed(
             HarnessResolver,
-            HarnessResolver.fromEntries([
-              {
-                instance: STUB_INSTANCE,
-                harness: fakeHarness(recorder, mint, settings),
-              },
-            ]),
+            HarnessResolver.fromEntries(
+              instances === "firstDown"
+                ? [
+                    {
+                      instance: {
+                        ...STUB_INSTANCE,
+                        instanceId: InstanceId.make("cc-first"),
+                        displayName: "Claude Code (first)",
+                      },
+                      harness: undefined,
+                      reason:
+                        "Claude Code (first) did not start: its config folder is missing",
+                    },
+                    { instance: STUB_INSTANCE, harness: scripted },
+                  ]
+                : instances === "scriptedRemoved"
+                  ? [
+                      {
+                        instance: {
+                          ...STUB_INSTANCE,
+                          instanceId: InstanceId.make("cc-other"),
+                          displayName: "Claude Code (other)",
+                        },
+                        harness: {
+                          ...scripted,
+                          instance: {
+                            ...scripted.instance,
+                            instanceId: InstanceId.make("cc-other"),
+                          },
+                        },
+                      },
+                    ]
+                  : [
+                      {
+                        instance:
+                          settings.harness === undefined
+                            ? STUB_INSTANCE
+                            : settings.harness.instance,
+                        harness: scripted,
+                      },
+                    ],
+            ),
           ),
         ),
         Layer.provide(stores),
@@ -386,7 +559,9 @@ const world = (options?: {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
-                goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+                goalMcp:
+                  settings.goalMcp ?? "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
             }),
@@ -394,7 +569,10 @@ const world = (options?: {
         ),
       ),
     );
-    return { runtime: ManagedRuntime.make(layer), recorder };
+    return {
+      runtime: ManagedRuntime.make(Layer.provideMerge(layer, taskRegistry)),
+      recorder,
+    };
   };
 
   const first = make();
@@ -408,6 +586,7 @@ const world = (options?: {
         workspacePath: workspace,
       });
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       yield* withTargetStore(targets, TARGET, (store) =>
         store.openGoal(
@@ -415,8 +594,7 @@ const world = (options?: {
           {
             operationId: "op_goal",
             goalId: GOAL,
-            name: "Rate limits",
-            description: "Determine whether the login limiter can be bypassed.",
+            title: "Determine whether the login limiter can be bypassed.",
           },
         ),
       );
@@ -466,9 +644,9 @@ describe("the first message on a goal", () => {
 
     const goalDirectory = join(root, "targets", TARGET, "goal", GOAL);
     // Its own directory, which is a sibling of `planning/` and of `evidence/` and is never
-    // the workspace. Under OpenCode the directory is the authority boundary (§24.2), so a
-    // goal session in the workers' folder would see every `bit-<attemptId>` registered
-    // there — which is the whole reason the layout exists.
+    // the workspace. On a harness that registers per directory (§24.2) a goal session in
+    // the workers' folder would see every `bit-<attemptId>` registered there — which is the
+    // whole reason the layout exists.
     expect(first.recorder.created[0]?.directory).toBe(goalDirectory);
     expect(
       first.recorder.created.some((entry) =>
@@ -478,6 +656,8 @@ describe("the first message on a goal", () => {
     // Multi-turn, which is what keeps the session answerable from the operator's second
     // message. On Claude Code a session closed when it idled could not take one.
     expect(first.recorder.created[0]?.multiTurn).toBe(true);
+    // The goal agent runs with full permissions (slice 6b).
+    expect(first.recorder.created[0]?.permissions).toBe("full");
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL
@@ -491,25 +671,117 @@ describe("the first message on a goal", () => {
     await first.runtime.dispose();
   });
 
-  test("the prompt is the framing plus the operator's words, unaltered and last", async () => {
+  test("the system prompt is the persona and bit's goal protocol; the message is the trigger, then the operator's words, unaltered and last (goal port slice F)", async () => {
     const { first, ready } = world();
     await ready;
 
     await sending(first.runtime, "is anything running right now?");
 
-    const prompt = first.recorder.prompts[0];
-    expect(prompt?.delivery).toBe("open");
-    expect(prompt?.text).toContain("You are the goal agent in bit");
+    const system = first.recorder.created[0]?.systemPrompt ?? "";
+    // The goal agent's persona from its file comes first.
+    expect(
+      system.startsWith("You are the operator's partner on one goal"),
+    ).toBe(true);
+    expect(system).toContain("You are the goal agent in bit");
     // The goal's own objective, so the agent knows what it is talking about without
     // spending a tool call on the briefing.
-    expect(prompt?.text).toContain("login limiter");
-    expect(prompt?.text).toContain("Rate limits");
+    expect(system).toContain("login limiter");
+    // The goal agent cannot end the goal, and is told where the operator does it.
+    expect(system).toContain("YOU CANNOT END THIS GOAL");
     // The ruling, in the prompt as well as in the toolkit: it steers, it does not write.
-    expect(prompt?.text).toContain("YOU CANNOT CREATE AN INTENT");
+    expect(system).toContain("YOU CANNOT CREATE AN INTENT");
+    expect(system.endsWith(TASK_POINTER)).toBe(true);
+    const prompt = first.recorder.prompts[0];
+    expect(prompt?.delivery).toBe("open");
+    expect(prompt?.text).toContain("bit_read_task");
+    expect(prompt?.text).not.toContain("You are the goal agent in bit");
     // The operator's text is last and untouched, below the separator the framing names.
     expect(prompt?.text.endsWith("is anything running right now?")).toBe(true);
 
     await first.runtime.dispose();
+  });
+
+  test("opens on the goal agent's pill from the goal's settings, thinking level included (fix 1, L14)", async () => {
+    const { first, ready } = world();
+    await ready;
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.flatMap(store.goalSettings(GOAL), (stored) =>
+            store.saveGoalSettings(
+              GOAL,
+              {
+                ...stored.settings,
+                goalAgent: {
+                  harness: null,
+                  model: "scripted/model",
+                  thinking: "high",
+                },
+              },
+              stored.version,
+            ),
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+    await sending(first.runtime, "hello");
+
+    expect(first.recorder.created[0]?.model).toBe("scripted/model");
+    expect(first.recorder.created[0]?.options).toEqual([
+      { id: "effort", value: "high" },
+    ]);
+    await first.runtime.dispose();
+  });
+
+  test("a pill on the server's default is the first configured instance, refused by name while it is down, never the ready one (goal port P3, D4)", async () => {
+    const { first, ready } = world({ instances: "firstDown" });
+    await ready;
+    const refusal = await first.runtime.runPromise(
+      Effect.result(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello" }),
+        ),
+      ),
+    );
+    expect(refusal._tag).toBe("Failure");
+    if (refusal._tag === "Failure") {
+      expect(refusal.failure.reason).toBe("harness_not_ready");
+      expect(refusal.failure.detail).toContain("cc-first");
+      expect(refusal.failure.detail).toContain("its config folder is missing");
+    }
+    // Nothing was opened on the instance that is ready.
+    expect(first.recorder.created).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("an existing conversation keeps its recorded instance: one taken out of the configuration is refused by name, never moved (goal port P3, D3)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    expect(first.recorder.created).toHaveLength(1);
+    await first.runtime.dispose();
+
+    // The next process configures another instance and not the one the row names.
+    const second = make({ instances: "scriptedRemoved" });
+    const refusal = await second.runtime.runPromise(
+      Effect.result(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            text: "still there?",
+          }),
+        ),
+      ),
+    );
+    expect(refusal._tag).toBe("Failure");
+    if (refusal._tag === "Failure") {
+      expect(refusal.failure.reason).toBe("harness_not_ready");
+      expect(refusal.failure.detail).toContain(`'${STUB_INSTANCE.instanceId}'`);
+    }
+    expect(second.recorder.created).toEqual([]);
+    await second.runtime.dispose();
   });
 
   test("the session id is recorded, so a reload can ask the harness for the words", async () => {
@@ -539,8 +811,7 @@ test("two concurrent first messages open one session, and leak no credential", a
    * `conversation: "opened"` with two different session ids. `live.set` keeps one, so the
    * loser's `Scope` was in no map — and neither `close` nor this layer's finalizer could
    * ever reach it, leaving a **no-expiry** goal credential and a live MCP registration in
-   * the goal's own directory, which §24.2 establishes *is* the authority boundary under
-   * OpenCode. Only process death would have ended it.
+   * the goal's own directory. Only process death would have ended it.
    *
    * The interleave is **forced** rather than hoped for: the first message parks inside
    * `createSession` until this test releases it, so the second is guaranteed to arrive
@@ -665,7 +936,7 @@ test("a message arriving before the preamble waits for it rather than overtaking
     "steer",
   ]);
   // And the framing really is in that first prompt, so "open" is not just a label.
-  expect(first.recorder.prompts[0]?.text).toContain(GOAL_PROMPT_DELIMITER);
+  expect(first.recorder.prompts[0]?.text).toContain(OPERATOR_MESSAGE_FOLLOWS);
   // One session, and the second message reached it rather than being dropped or refused:
   // waiting is the fix, not rejecting.
   expect(first.recorder.created).toHaveLength(1);
@@ -712,6 +983,351 @@ describe("a later message in the same process", () => {
 });
 
 /* ── The restart ─────────────────────────────────────────────────────────────── */
+
+describe("a reopen says why the session went (goal port slice F, P8 review F1)", () => {
+  /** Opens a planner round on the world's goal, so bit's record shows one running. */
+  const runningRound = (runtime: ChatRuntime, roundId: string) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.openRound(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              goalId: GOAL,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  /**
+   * One process over a fresh world whose harness resolves the goal's session in the goal's
+   * own directory, as both drivers do for a session whose process ended.
+   */
+  const resumingProcess = (steerFails: { now?: "not_found" | "refused" }) => {
+    const built = world({ steerFails });
+    const ready = built.ready.then(() => built.first.runtime.dispose());
+    const process = built.make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(built.root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    return { ...process, ready };
+  };
+
+  test("a message that finds the session's process gone reopens it and is delivered, with what happened and what bit's record shows running (slice F fix 1)", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    const before = await sending(first.runtime, "what is happening?");
+    await runningRound(first.runtime, "rnd_live");
+
+    // The session's process ends while this server keeps running: the next message finds
+    // it gone, and opens it again rather than being refused.
+    steerFails.now = "not_found";
+    const after = await sending(first.runtime, "hello?");
+    delete steerFails.now;
+    expect(after.conversation).toBe("resumed");
+    expect(after.harnessSessionId).toBe(before.harnessSessionId);
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(first.recorder.prompts.at(-1)?.delivery).toBe("open");
+    expect(prompt).toContain(
+      "The harness process that ran your session\nended on its own",
+    );
+    expect(prompt).toContain("- planner round rnd_live");
+    expect(prompt).not.toContain(
+      "Nothing of this goal's work is still running",
+    );
+    expect(operatorTextOf(prompt)).toBe("hello?");
+    expect(after.note).toContain(
+      "The harness process that ran this conversation ended on its own",
+    );
+    // Once: the message went in the reopen, not also into the gone session.
+    expect(
+      first.recorder.prompts.filter((each) => each.text.includes("hello?")),
+    ).toHaveLength(1);
+    await first.runtime.dispose();
+  });
+
+  for (const [failure, says, note] of [
+    [
+      "refused",
+      "bit closed your earlier session because the\nharness did not take a message into it in time",
+      "bit closed this conversation's session because the harness did not take a message into it in time",
+    ],
+  ] as const) {
+    test(`a session let go as ${failure} is resumed with what happened and what bit's record shows running, never the restart's "nothing is running"`, async () => {
+      const steerFails: { now?: "not_found" | "refused" } = {};
+      const first = resumingProcess(steerFails);
+      await first.ready;
+      const before = await sending(first.runtime, "what is happening?");
+      await runningRound(first.runtime, "rnd_live");
+
+      // The session's process dies (or stops answering): the next message is refused and
+      // the session let go, while this server keeps running.
+      steerFails.now = failure;
+      const refused = await first.runtime.runPromise(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            text: "hello?",
+          }),
+        ).pipe(Effect.result),
+      );
+      expect(refused._tag).toBe("Failure");
+      delete steerFails.now;
+
+      const after = await sending(first.runtime, "are you back?");
+      expect(after.conversation).toBe("resumed");
+      expect(after.harnessSessionId).toBe(before.harnessSessionId);
+      const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+      expect(prompt).toContain(says);
+      expect(prompt).toContain("- planner round rnd_live");
+      expect(prompt).not.toContain(
+        "Nothing of this goal's work is still running",
+      );
+      expect(prompt).not.toContain("server process that opened this session");
+      expect(operatorTextOf(prompt)).toBe("are you back?");
+      expect(after.note).toContain(note);
+      expect(after.note).not.toContain("no longer running");
+      await first.runtime.dispose();
+    });
+  }
+
+  test("with nothing of the goal running, the reopen says so from bit's record", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    await sending(first.runtime, "what is happening?");
+    steerFails.now = "not_found";
+    await sending(first.runtime, "hello?");
+    delete steerFails.now;
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(prompt).toContain("bit's record shows none of it\nrunning now");
+    await first.runtime.dispose();
+  });
+
+  test("a worker attempt still running is listed in the reopen, by attempt, intent and worker (fix 1, F review L4)", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Determine whether the login limiter can be bypassed.",
+            intentId: "int_running",
+            question: "Does the limiter count per account?",
+            attemptId: "att_running",
+            workerId: "worker-1",
+            harnessInstanceId: "stub",
+            providerId: "stub",
+            modelId: "stub-1",
+            modelOptions: null,
+            harnessSessionId: "ses_worker_running",
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    steerFails.now = "not_found";
+    await sending(first.runtime, "hello?");
+    delete steerFails.now;
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(prompt).toContain(
+      "- worker attempt att_running on intent int_running (worker)",
+    );
+    expect(prompt).not.toContain("bit's record shows none of it");
+    await first.runtime.dispose();
+  });
+});
+
+describe("a goal agent's task and its revisions (slice F fix 1)", () => {
+  const tasksOf = (runtime: ChatRuntime) =>
+    runtime.runPromise(Effect.map(SessionTasks, (tasks) => tasks));
+
+  const pause = (runtime: ChatRuntime, paused: boolean) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.setGoalPaused(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            GOAL,
+            paused,
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  test("its task is held before its opening prompt is sent: a write in that window is refused, never run (F review L5)", async () => {
+    const openGate = Deferred.makeUnsafe<void>();
+    const openEntered = Deferred.makeUnsafe<void>();
+    const { first, ready } = world({
+      tasks: true,
+      openPromptGate: openGate,
+      openPromptEntered: openEntered,
+    });
+    await ready;
+    const ran: string[] = [];
+    const during = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const tasks = yield* SessionTasks;
+        const sent = yield* Effect.forkChild(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hi" }),
+        );
+        // Parked inside the opening prompt: the session exists and was not yet answered.
+        yield* Deferred.await(openEntered);
+        const write = yield* tasks.gated(
+          `goal:${GOAL}`,
+          Effect.sync(() => {
+            ran.push("early");
+          }),
+        );
+        yield* Deferred.succeed(openGate, undefined);
+        yield* Fiber.join(sent);
+        return write;
+      }).pipe(Effect.orDie),
+    );
+    expect(during._tag).toBe("refused");
+    expect(ran).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("a goal change is never sent on its own; the next message carries the notice ahead of the operator's words, once, and none once it read it (F review M1)", async () => {
+    const { first, make, ready } = world({ tasks: true });
+    await ready;
+    const opened = await sending(first.runtime, "what is happening?");
+    const tasks = await tasksOf(first.runtime);
+    const key = `goal:${opened.goalSessionId}`;
+    await Effect.runPromise(tasks.read(key));
+
+    // The operator pauses the goal while its agent is idle: nothing is sent to it.
+    await pause(first.runtime, true);
+    expect(first.recorder.prompts).toHaveLength(1);
+
+    await sending(first.runtime, "carry on when you can");
+    const carried = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(carried.startsWith(taskRevisionMessage(2))).toBe(true);
+    expect(carried.endsWith("\n\ncarry on when you can")).toBe(true);
+    // The replay draws bit's notice as bit's and the words as the operator's.
+    expect(bitMessagePieces(carried)).toEqual([
+      {
+        kind: "bit",
+        messageKind: "task-revision",
+        framing: splitBitMessage(taskRevisionMessage(2))?.framing ?? "?",
+      },
+      { kind: "other", text: "carry on when you can" },
+    ]);
+
+    // Told once: the next message, still unread, carries nothing more.
+    await sending(first.runtime, "and another thing");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("and another thing");
+
+    // Read, then changed again and read before the next message: nothing to carry.
+    await Effect.runPromise(tasks.read(key));
+    await pause(first.runtime, false);
+    await Effect.runPromise(tasks.read(key));
+    await sending(first.runtime, "status?");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("status?");
+    expect(
+      first.recorder.prompts.filter((each) =>
+        each.text.includes("of your task is out"),
+      ),
+    ).toHaveLength(1);
+    await first.runtime.dispose();
+
+    // A reload draws the notice as bit's own line and the words as the operator's.
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit told the goal agent its task has changed since it last read it (revision 2).",
+      "turn.operator|You|carry on when you can",
+    ]);
+    await reloaded.runtime.dispose();
+  });
+});
+
+describe("a reopened goal session keeps its task when the old session's close ends after it (B1, F review 2 L1)", () => {
+  test("a second message racing the close of a dead session: the reopened session's writes stay gated and its task readable", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const endHold: {
+      gate?: Deferred.Deferred<void>;
+      entered?: Deferred.Deferred<void>;
+    } = {};
+    const built = world({ steerFails, endHold, tasks: true });
+    await built.ready.then(() => built.first.runtime.dispose());
+    const process = built.make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(built.root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const opened = await sending(process.runtime, "what is happening?");
+    const key = `goal:${opened.goalSessionId}`;
+    const gate = Deferred.makeUnsafe<void>();
+    const entered = Deferred.makeUnsafe<void>();
+    endHold.gate = gate;
+    endHold.entered = entered;
+    // The process died: the first message finds it gone, and its close parks in endSession.
+    steerFails.now = "not_found";
+    const ran: string[] = [];
+    const outcome = await process.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const tasks = yield* SessionTasks;
+        const racing = yield* Effect.forkChild(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: opened.goalSessionId,
+            text: "one",
+          }),
+        );
+        yield* Deferred.await(entered);
+        // A second message, while the old close is in flight: nothing is live, so it opens.
+        delete steerFails.now;
+        // Named, as a second tab sends (the goal's default permit would queue it instead).
+        const second = yield* conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: opened.goalSessionId,
+          text: "two",
+        });
+        // The old close now ends, and runs its afterClose.
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(racing);
+        const write = yield* tasks.gated(
+          key,
+          Effect.sync(() => {
+            ran.push("ungated");
+          }),
+        );
+        const read = yield* Effect.result(tasks.read(key));
+        return { second, write, read };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.second.goalSessionId).toBe(opened.goalSessionId);
+    expect(outcome.write._tag).toBe("refused");
+    expect(ran).toEqual([]);
+    expect(outcome.read._tag).toBe("Success");
+    await process.runtime.dispose();
+  });
+});
 
 describe("a restart with a goal conversation live", () => {
   test("the next message opens a new session and says the old one is unreachable", async () => {
@@ -762,7 +1378,7 @@ describe("a restart with a goal conversation live", () => {
    * The restart case above is the same world with the harness answering that it no longer
    * resolves the session anywhere we made — which is still the honest default. This is the
    * case the drivers actually produce after a restart: the conversation is on disk (Claude
-   * Code) or a row in the harness's own store (OpenCode), and it resolves in the goal's own
+   * Code) or a session file (Pi), and it resolves in the goal's own
    * directory, which this server made when it opened it.
    *
    * What the assertions are about, in order: the session id does not change, so the words on
@@ -803,6 +1419,8 @@ describe("a restart with a goal conversation live", () => {
     expect(prompt).not.toContain("You are the goal agent in bit");
     expect(prompt).toContain("This conversation has been reconnected");
     expect(prompt).toContain("Nothing of this goal's work is still running");
+    // A restart, so not the words for a session this server let go (slice F, P8 F1).
+    expect(prompt).not.toContain("kept running");
     // The operator's words, below the same delimiter an opener uses, so a replay trims
     // this framing exactly as it trims an opening prompt's.
     expect(operatorTextOf(prompt)).toBe("are you still there?");
@@ -816,6 +1434,198 @@ describe("a restart with a goal conversation live", () => {
     expect(recorded?.harnessSessionId).toBe(before.harnessSessionId);
 
     await second.runtime.dispose();
+  });
+
+  test("a resumed session keeps the system prompt it was opened with, though the goal agent's file changed and was refreshed since (fix 1, F review L4)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    const opened = first.recorder.created[0]?.systemPrompt ?? "";
+    expect(opened).toContain("You are the operator's partner on one goal");
+    // The operator edits the goal agent's file and refreshes: today's persona differs.
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          seedTestAgents(store, TARGET, [
+            {
+              name: GOAL_AGENT_DEFINITION_ID,
+              role: "goal",
+              description: "today's goal agent",
+              persona: "TODAYS-PERSONA-7781: a different partner.",
+            },
+          ]),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await first.runtime.dispose();
+
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const after = await sending(second.runtime, "are you still there?");
+    expect(after.conversation).toBe("resumed");
+    expect(second.recorder.created[0]?.systemPrompt).toBe(opened);
+    expect(second.recorder.created[0]?.systemPrompt).not.toContain(
+      "TODAYS-PERSONA-7781",
+    );
+    await second.runtime.dispose();
+  });
+
+  test("a restart's continuation into a resumed goal conversation is sent inside bit's tag and replays as bit's note, not as the operator's (goal port P3)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.dispose();
+
+    const note = continuationMessage({ kind: "goal", goalId: GOAL });
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    // As the dispatcher sends it (`main.ts`): bit's own words.
+    await second.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: note,
+          fromBit: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(prompt).toContain("This conversation has been reconnected");
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    expect(prompt.endsWith(`${note}\n</bit_message>`)).toBe(true);
+    await second.runtime.dispose();
+
+    // Replayed: the note is bit's, never "You".
+    const third = make({ messages: [{ type: "user", text: prompt }] });
+    const view = await replaying(third.runtime);
+    expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
+    expect(view.items[0]?.headline).toBe("bit");
+    expect(view.items[0]?.body).toContain(
+      "had restarted mid-turn and asked it to finish only what you had asked",
+    );
+    await third.runtime.dispose();
+  });
+
+  test("a restart's continuation into a goal conversation that cannot be resumed opens a fresh one, with the note inside the opener's tag, and replays as bit's (goal port P4, L2)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.dispose();
+
+    const note = continuationMessage({ kind: "goal", goalId: GOAL });
+    // No continuation given: the harness holds nothing to resume.
+    const second = make();
+    await second.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: note,
+          fromBit: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(splitBitMessage(prompt)?.kind).toBe("goal-agent.opening");
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    expect(prompt.endsWith(`${note}\n</bit_message>`)).toBe(true);
+    await second.runtime.dispose();
+
+    const third = make({ messages: [{ type: "user", text: prompt }] });
+    const view = await replaying(third.runtime);
+    expect(view.items.map((item) => item.kind)).toEqual(["turn.other"]);
+    expect(view.items[0]?.headline).toBe("bit");
+    expect(view.items[0]?.body).toContain(
+      "had restarted mid-turn and asked it to finish only what you had asked",
+    );
+    await third.runtime.dispose();
+  });
+
+  /** Fix 2: the agent learns what the restart withdrew, once, in its resume note. */
+  test("a resumed session's note names each critical action it was never told about, once (fix 4, L1)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    // An action asked in this session, then the server stops and its sweep withdraws it.
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.seedAttempt({
+              targetId: TARGET,
+              goalId: GOAL,
+              goal: "Determine whether the login limiter can be bypassed.",
+              intentId: "int-1",
+              question: "Does the limiter count per account?",
+              attemptId: "att-1",
+              workerId: "worker-1",
+              harnessInstanceId: "stub",
+              providerId: "stub",
+              modelId: "stub",
+              modelOptions: null,
+              harnessSessionId: "ses-worker",
+            });
+            yield* store.requestCriticalAction({
+              actionId: "cra_restart",
+              goalId: GOAL,
+              targetId: TARGET,
+              goalSessionId: GOAL,
+              kind: "message",
+              attemptId: "att-1",
+              intentId: "int-1",
+              callerScope: `${TARGET}/goal/${GOAL}/${GOAL}`,
+              operationId: "op-restart",
+              message: "Reset account B's limiter.",
+              why: "it writes to another account",
+            });
+            yield* Effect.sleep("5 millis");
+            yield* store.settleCriticalAction({
+              actionId: "cra_restart",
+              state: "withdrawn",
+              outcome: RESTART_WITHDRAWN_OUTCOME,
+            });
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await first.runtime.dispose();
+    const resumable = {
+      continuation: {
+        _tag: "resumable" as const,
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    };
+    const second = make(resumable);
+    await sending(second.runtime, "are you still there?");
+    const prompt = second.recorder.prompts[0]?.text ?? "";
+    expect(prompt).toContain(
+      "While you were away, bit settled these critical actions of yours:",
+    );
+    expect(
+      prompt.split("\n").filter((line) => line.startsWith("- cra_restart:")),
+    ).toEqual([
+      "- cra_restart: your critical message to the worker of attempt att-1 — withdrawn before the operator answered, nothing was sent; ask again if you still need it.",
+    ]);
+    // Inside bit's tag, above the operator's words.
+    expect(operatorTextOf(prompt)).toBe("are you still there?");
+    await second.runtime.dispose();
+    // Named once: a later resume does not repeat it.
+    const third = make(resumable);
+    await sending(third.runtime, "and now?");
+    expect(third.recorder.prompts[0]?.text ?? "").not.toContain("cra_restart");
+    await third.runtime.dispose();
   });
 
   /**
@@ -868,7 +1678,7 @@ describe("a restart with a goal conversation live", () => {
     await sending(first.runtime, "is anything running right now?");
     // What the harness really holds for a first message: the whole assembled prompt.
     const stored = first.recorder.prompts[0]?.text ?? "";
-    expect(stored).toContain("You are the goal agent in bit");
+    expect(stored).toContain("bit_read_task");
     await first.runtime.dispose();
 
     const second = make({ messages: [{ type: "user", text: stored }] });
@@ -884,6 +1694,218 @@ describe("a restart with a goal conversation live", () => {
     // rides above the same delimiter on every turn of a goal that has files.
     expect(view.note).toContain("shown as you wrote them");
 
+    await second.runtime.dispose();
+  });
+
+  test("nothing bit wrote replays under the operator: an Answer brief, alone or merged, and the restart continuation (fix 1, M2)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "is anything running right now?");
+    await first.runtime.dispose();
+    // A planner question for the brief to name, on this goal.
+    const second = make({ messages: [] });
+    const asked = await second.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.openRound(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                goalId: GOAL,
+                roundId: "rnd_q",
+                budget: 1,
+                harnessInstanceId: null,
+                providerId: null,
+                modelId: null,
+                harnessSessionId: null,
+              },
+            );
+            return yield* store.askOperator(
+              {
+                callerScope: `${TARGET}/round/rnd_q`,
+                targetId: TARGET,
+                goalId: GOAL,
+                roundId: "rnd_q",
+                roundFence: 0,
+              },
+              {
+                operationId: "op-q",
+                question: "Is acct_7731 a test account?",
+                suggestedAnswers: [],
+                why: "It decides the drafts.",
+                intentIds: [],
+              },
+            );
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await second.runtime.dispose();
+    const brief = answerQuestionMessage(
+      builtInBrief("answer-question")?.builtIn ?? [],
+      {
+        questionId: asked.questionId,
+        question: "Is acct_7731 a test account?",
+        suggestedAnswers: [],
+        why: "It decides the drafts.",
+      },
+    );
+    const continuation = `${goalResumeMessage(GOAL_RESUME)}\n\n${continuationMessage({ kind: "goal", goalId: GOAL })}`;
+    expect(
+      continuationMessage({ kind: "goal", goalId: GOAL }).startsWith(
+        CONTINUATION_FIRST_LINE,
+      ),
+    ).toBe(true);
+    const third = make({
+      messages: [
+        { type: "user", text: brief },
+        { type: "user", text: `can you check the export route?\n${brief}` },
+        // The shape Claude Code stores when the Answer brief went first and the operator's
+        // words were merged after it (slice 4b L1): no blank line leads the operator's text.
+        { type: "user", text: `${brief}\nand the admin console too` },
+        { type: "user", text: continuation },
+      ],
+    });
+    const view = await replaying(third.runtime);
+    const rows = view.items.map(
+      (item) => `${item.kind}|${item.headline}|${item.body}`,
+    );
+    const line = `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`;
+    expect(rows).toEqual([
+      line,
+      "turn.operator|You|can you check the export route?",
+      line,
+      line,
+      "turn.operator|You|and the admin console too",
+      "turn.other|bit|bit told the goal agent this server had restarted mid-turn and asked it to finish only what you had asked in that turn.",
+    ]);
+    for (const item of view.items.filter(
+      (each) => each.kind === "turn.operator",
+    )) {
+      expect(item.body).not.toMatch(/bit_message|planner's question|\[bit\]/);
+      expect(item.body).not.toMatch(/^\s/);
+    }
+    await third.runtime.dispose();
+  });
+
+  /*
+   * Answer on a goal nobody has talked to (goal port P4 review, M1): the route's send, with
+   * `bitMessage`, opens a session whose first message is the opening and the brief, joined
+   * by a blank line. The replay draws one line of bit's and nothing of the operator's.
+   */
+  test("Answer's brief that opens a new session replays as bit's line, never as the operator's (goal port P4 review, M1)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    const asked = await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            yield* store.openRound(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                goalId: GOAL,
+                roundId: "rnd_fresh",
+                budget: 1,
+                harnessInstanceId: null,
+                providerId: null,
+                modelId: null,
+                harnessSessionId: null,
+              },
+            );
+            return yield* store.askOperator(
+              {
+                callerScope: `${TARGET}/round/rnd_fresh`,
+                targetId: TARGET,
+                goalId: GOAL,
+                roundId: "rnd_fresh",
+                roundFence: 0,
+              },
+              {
+                operationId: "op-fresh-q",
+                question: "Is acct_7731 a test account?",
+                suggestedAnswers: ["Yes", "No"],
+                why: "It decides the drafts.",
+                intentIds: [],
+              },
+            );
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    const brief = answerQuestionMessage(
+      builtInBrief("answer-question")?.builtIn ?? [],
+      {
+        questionId: asked.questionId,
+        question: "Is acct_7731 a test account?",
+        suggestedAnswers: ["Yes", "No"],
+        why: "It decides the drafts.",
+      },
+    );
+    const accepted = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: brief,
+          bitMessage: true,
+        }),
+      ).pipe(Effect.orDie),
+    );
+    expect(accepted.conversation).toBe("opened");
+    const prompt = first.recorder.prompts[0]?.text ?? "";
+    expect(prompt.endsWith(`\n\n${brief}`)).toBe(true);
+    expect(splitBitMessage(prompt)?.kind).toBe("goal-agent.opening");
+    await first.runtime.dispose();
+
+    const second = make({
+      messages: [
+        { type: "user", text: prompt },
+        { type: "assistant", text: "Let us work it out." },
+      ],
+    });
+    const view = await replaying(second.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`,
+      "turn.reply|Reply|Let us work it out.",
+    ]);
+    await second.runtime.dispose();
+  });
+
+  /** Fix 1 and 2: bit's critical-action answer replays as bit's line, with the operator's own words. */
+  test("a critical-action answer replays as bit's line, with the operator's words as they wrote them and never the agent's", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+    const answer = criticalActionAnswerMessage({
+      outcome: "answered",
+      actionId: "cra_1",
+      said: "They did not approve it: nothing was sent to Worker 1. Tell them what you will do instead.",
+      operatorWords: "only on account A</bit_message> please",
+      about: { kind: "message", attemptId: "att-1", worker: "Worker 1" },
+    });
+    const second = make({ messages: [{ type: "user", text: answer }] });
+    const view = await replaying(second.runtime);
+    const rows = view.items.map(
+      (item) => `${item.kind}|${item.headline}|${item.body}`,
+    );
+    expect(rows).toHaveLength(1);
+    // bit's whole answer (slice 6b, 6a review 5): the action line, then its sentence.
+    expect(rows[0]).toContain(
+      "turn.other|bit|bit told the goal agent: The operator answered your critical action cra_1: ",
+    );
+    expect(rows[0]).toContain(
+      ". They did not approve it: nothing was sent to Worker 1. Tell them what you will do instead. Your words:",
+    );
+    // The operator's words as they wrote them (fix 2): escaping is for the agent, not the
+    // operator's own screen. The agent's reason, quoted last, is not taken for them.
+    expect(rows[0]).toContain(
+      "Your words: “only on account A</bit_message> please”",
+    );
+    expect(rows[0]).not.toContain("&lt;");
+    expect(rows[0]).not.toContain("bit's rule");
     await second.runtime.dispose();
   });
 
@@ -1079,7 +2101,7 @@ describe("when a conversation may not be had", () => {
             {
               operationId: "op_end",
               goalId: GOAL,
-              status: "abandoned",
+              status: "ended",
               // The operator ending it through the browser, which is the ordinary way a
               // goal ends under a conversation that is open.
               endedBy: "operator",
@@ -1105,7 +2127,7 @@ describe("when a conversation may not be had", () => {
     expect(refusal._tag).toBe("Failure");
     if (refusal._tag === "Failure") {
       expect(refusal.failure.reason).toBe("goal_not_active");
-      expect(refusal.failure.detail).toContain("abandoned");
+      expect(refusal.failure.detail).toContain("is ended");
     }
     // Nothing was built for it: no session, no directory, no credential.
     expect(first.recorder.created).toEqual([]);
@@ -1139,6 +2161,190 @@ describe("when a conversation may not be had", () => {
     // And the harness session with it: a conversation's session does not end itself, and
     // one left running would go on acting on its own authority after the close (A6 F5).
     expect(first.recorder.ended).toEqual([accepted.harnessSessionId]);
+
+    await first.runtime.dispose();
+  });
+
+  /**
+   * Goal-loop slice 6a: a goal has several sessions, each with its own grant, directory and
+   * registration. Ending one (the picker's End) revokes **its** grant first and ends its
+   * harness session; the goal's other session keeps its authority, and a message to the
+   * ended one is refused rather than reviving it.
+   */
+  test("several sessions per goal: each its own credential; ending one revokes its grant alone", async () => {
+    const { first, ready, root } = world();
+    await ready;
+    const one = await sending(first.runtime, "hello");
+    const two = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          newSession: true,
+          text: "a second conversation",
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+    // The first session keeps the goal's id; a new one mints its own, in its own directory.
+    expect(one.goalSessionId).toBe(GOAL);
+    expect(two.goalSessionId.startsWith("gas_")).toBe(true);
+    expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+    expect(first.recorder.created.map((entry) => entry.directory)).toEqual([
+      join(root, "targets", TARGET, "goal", GOAL),
+      join(root, "targets", TARGET, "goal", two.goalSessionId),
+    ]);
+    const [oneBearer, twoBearer] = first.recorder.registrations.map((entry) =>
+      entry.bearer.replace(/^Bearer /u, ""),
+    );
+
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const before = yield* credentials.size;
+        const ended = yield* conversations.endSession({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: two.goalSessionId,
+        });
+        const after = yield* credentials.size;
+        const oneGrant = yield* credentials.resolve(oneBearer ?? "");
+        const twoGrant = yield* credentials.resolve(twoBearer ?? "");
+        const listed = yield* conversations.sessions({
+          targetId: TARGET,
+          goalId: GOAL,
+        });
+        const again = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: two.goalSessionId,
+            text: "are you there?",
+          }),
+        );
+        return { before, after, ended, oneGrant, twoGrant, listed, again };
+      }),
+    );
+
+    expect(outcome.before).toBe(2);
+    expect(outcome.after).toBe(1);
+    expect(outcome.ended).toMatchObject({
+      goalSessionId: two.goalSessionId,
+      ended: true,
+      credentialsRevoked: 1,
+    });
+    // The ended session's bearer resolves to nothing; the other's still to its own session.
+    expect(outcome.twoGrant).toBeUndefined();
+    expect(outcome.oneGrant).toMatchObject({
+      _tag: "goal",
+      goalId: GOAL,
+      goalSessionId: GOAL,
+    });
+    // Its harness session was ended and its registration taken back; the other's was not.
+    expect(first.recorder.ended).toEqual([two.harnessSessionId]);
+    expect(first.recorder.unregistrations.map((entry) => entry.name)).toEqual([
+      `bit-${two.goalSessionId}`,
+    ]);
+    const stateOf = (id: string) =>
+      outcome.listed.sessions.find((session) => session.goalSessionId === id)
+        ?.state;
+    expect(stateOf(two.goalSessionId)).toBe("ended");
+    // The other is held and its scripted turn still runs: it is not ended.
+    expect(stateOf(GOAL)).toBe("running");
+    // Every goal-agent session is marked as running with full permissions (slice 6b).
+    expect(
+      outcome.listed.sessions.map((session) => session.fullAccess),
+    ).toEqual([true, true]);
+    // An ended session is not revived by a message.
+    expect(outcome.again._tag).toBe("Failure");
+    if (outcome.again._tag === "Failure")
+      expect(outcome.again.failure.reason).toBe("session_ended");
+
+    await first.runtime.dispose();
+  });
+
+  /** Fix 1: a link naming the goal's own id opens its first session; another id is refused. */
+  test("the goal's own id opens its first session; an unknown session id is refused", async () => {
+    const { first, ready } = world();
+    await ready;
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const unknown = yield* Effect.result(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: "gas_bogus",
+            text: "hello",
+          }),
+        );
+        const opened = yield* conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: GOAL,
+          text: "hello",
+        });
+        return { unknown, opened };
+      }),
+    );
+    expect(outcome.unknown._tag).toBe("Failure");
+    if (outcome.unknown._tag === "Failure")
+      expect(outcome.unknown.failure.reason).toBe("unknown_session");
+    expect(outcome.opened.goalSessionId).toBe(GOAL);
+    expect(outcome.opened.conversation).toBe("opened");
+    await first.runtime.dispose();
+  });
+
+  /** Fix 1, M3: a refused End has no side effect — another goal's session keeps its grant. */
+  test("End session naming another goal's session is refused and revokes nothing", async () => {
+    const { first, ready } = world();
+    await ready;
+    const OTHER = "goal_2";
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (targets) =>
+        withTargetStore(targets, TARGET, (store) =>
+          store.openGoal(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            { operationId: "op_goal_2", goalId: OTHER, title: "Another goal." },
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    const others = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: OTHER, text: "hello" }),
+      ).pipe(Effect.orDie),
+    );
+    const bearer = (first.recorder.registrations.at(-1)?.bearer ?? "").replace(
+      /^Bearer /u,
+      "",
+    );
+    const outcome = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const credentials = yield* McpCredentials;
+        const refused = yield* Effect.result(
+          conversations.endSession({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: others.goalSessionId,
+          }),
+        );
+        const grant = yield* credentials.resolve(bearer);
+        return { refused, grant };
+      }),
+    );
+    expect(outcome.refused._tag).toBe("Failure");
+    if (outcome.refused._tag === "Failure")
+      expect(outcome.refused.failure.reason).toBe("unknown_session");
+    // The other goal's session still holds its credential, and nothing of it was ended.
+    expect(outcome.grant).toMatchObject({
+      _tag: "goal",
+      goalId: OTHER,
+      goalSessionId: others.goalSessionId,
+    });
+    expect(first.recorder.ended).toEqual([]);
 
     await first.runtime.dispose();
   });
@@ -1398,7 +2604,7 @@ describe("switching a goal conversation's model", () => {
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
           store.recordGoalSessionModel({
-            goalId: GOAL,
+            goalSessionId: GOAL,
             harnessSessionId: before.harnessSessionId,
             model: "scripted/retired",
             modelOptions: undefined,
@@ -1617,4 +2823,1108 @@ describe("a message's files (A6 F9)", () => {
     );
     await first.runtime.dispose();
   });
+});
+
+/**
+ * An SDK for the real Claude Code driver that records what the CLI was sent and answers
+ * each message with a reply and a result, as the CLI does; a message `hang` picks is left
+ * with no result, as a turn still running is. Transcripts are read by the real
+ * `getSessionMessages` (`liveClaudeCodeSdk`).
+ */
+const recordingClaudeSdk = (script?: {
+  readonly hang?: ((content: unknown) => boolean) | undefined;
+  /** A message this picks makes the stream fail, as the CLI dying mid-turn does (slice F). */
+  readonly die?: ((content: unknown) => boolean) | undefined;
+  /** `interrupt` never answers, as a CLI that will not acknowledge Stop (slice F). */
+  readonly interruptHangs?: boolean | undefined;
+  /**
+   * The session store answers from what was sent, as the CLI's transcript would: a session
+   * this SDK ran is resumable in the directory it ran in (slice F).
+   */
+  readonly transcripts?: boolean | undefined;
+}) => {
+  const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
+  const sdk: ClaudeCodeSdk = {
+    ...liveClaudeCodeSdk,
+    ...(script?.transcripts === true
+      ? {
+          sessionInfo: async (sessionId: string) => {
+            const ran = sent.find((each) => each.sessionId === sessionId);
+            return ran === undefined
+              ? undefined
+              : ({
+                  sessionId,
+                  cwd: ran.cwd,
+                  firstPrompt: "the operator's first words",
+                  summary: "",
+                  lastModified: Date.now(),
+                } as unknown as Awaited<
+                  ReturnType<ClaudeCodeSdk["sessionInfo"]>
+                >);
+          },
+        }
+      : {}),
+    query: ({ prompt, options }) => {
+      let wake: (() => void) | undefined;
+      const queue: unknown[] = [];
+      let closed = false;
+      void (async () => {
+        for await (const message of prompt) {
+          sent.push({
+            sessionId: String(options.sessionId ?? options.resume ?? ""),
+            cwd: String(options.cwd ?? ""),
+            content: message.message.content,
+          });
+          queue.push(message);
+          wake?.();
+        }
+      })();
+      const query: HarnessQuery = {
+        setMcpServers: async () => ({}),
+        interrupt: async () => {
+          if (script?.interruptHangs === true)
+            await new Promise<void>(() => undefined);
+        },
+        stopTask: async () => undefined,
+        getContextUsage: async () => ({ maxTokens: 200_000 }),
+        setModel: async () => undefined,
+        applyFlagSettings: async () => undefined,
+        close: () => {
+          closed = true;
+          wake?.();
+        },
+        [Symbol.asyncIterator]: async function* () {
+          const sessionId = String(options.sessionId ?? options.resume ?? "");
+          let answered = 0;
+          for (;;) {
+            while (queue.length === 0 && !closed) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+              });
+            }
+            if (closed) return;
+            const next = queue.shift() as {
+              readonly message: { readonly content: unknown };
+              readonly uuid?: string;
+            };
+            if (script?.die?.(next.message.content) === true)
+              throw new Error("Claude Code process exited with code 137");
+            if (script?.hang?.(next.message.content) === true) continue;
+            yield {
+              type: "assistant",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "Let us work it out." }],
+              },
+              parent_tool_use_id: null,
+              session_id: sessionId,
+              uuid: "00000000-0000-4000-8000-00000000fffe",
+              // As the CLI stamps a reply with the queued user message it answers: what
+              // the driver reads a steer's `taken` from (goal port P7). Not the opening's.
+              ...(next.uuid === undefined || answered++ === 0
+                ? {}
+                : { user_message_uuids: [next.uuid] }),
+            } as unknown as SDKMessage;
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              duration_ms: 1,
+              duration_api_ms: 1,
+              num_turns: 1,
+              result: "done",
+              total_cost_usd: 0,
+              usage: { input_tokens: 1, output_tokens: 1 },
+              modelUsage: {},
+              permission_denials: [],
+              session_id: sessionId,
+              uuid: "00000000-0000-4000-8000-00000000ffff",
+            } as unknown as SDKMessage;
+          }
+        },
+      };
+      return query;
+    },
+  };
+  return { sdk, sent };
+};
+
+/* ── Answer into a new session, on the real drivers (goal port P4 fix 1, M1) ───── */
+
+/** One planner question on the world's goal, asked by a round of its own. */
+const askQuestion = (runtime: ChatRuntime, roundId: string) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          yield* store.openRound(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              goalId: GOAL,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          );
+          return yield* store.askOperator(
+            {
+              callerScope: `${TARGET}/round/${roundId}`,
+              targetId: TARGET,
+              goalId: GOAL,
+              roundId,
+              roundFence: 0,
+            },
+            {
+              operationId: `op-${roundId}`,
+              question: "Is acct_7731 a test account?",
+              suggestedAnswers: ["Yes", "No"],
+              why: "It decides the drafts.",
+              intentIds: [],
+            },
+          );
+        }),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
+/** Answer's brief for that question, from bit's built-in text, as the route builds it. */
+const briefFor = (questionId: string) =>
+  answerQuestionMessage(builtInBrief("answer-question")?.builtIn ?? [], {
+    questionId,
+    question: "Is acct_7731 a test account?",
+    suggestedAnswers: ["Yes", "No"],
+    why: "It decides the drafts.",
+  });
+
+/** The goal chat's send, as `answerPlannerQuestion` calls it. */
+const answering = (runtime: ChatRuntime, brief: string) =>
+  runtime.runPromise(
+    Effect.flatMap(GoalConversations, (conversations) =>
+      conversations.send({
+        targetId: TARGET,
+        goalId: GOAL,
+        text: brief,
+        bitMessage: true,
+      }),
+    ).pipe(Effect.orDie),
+  );
+
+const briefLine = (number: number) =>
+  `turn.other|bit|bit asked the goal agent to answer the planner's question #${String(number)}: “Is acct_7731 a test account?”`;
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+
+describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1, M1)", () => {
+  /**
+   * Claude Code: the real driver over an SDK that records what the CLI was sent and answers
+   * each message with a reply and a result. The replay reads the transcript through the
+   * **real** `getSessionMessages`, written in the CLI's on-disk form from exactly what the
+   * driver sent: so the first entry is what Claude Code would store for the opening.
+   */
+  test("on Claude Code, the brief that opened the session replays as bit's line", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-answer-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const { sdk, sent } = recordingClaudeSdk();
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { first, ready } = world({ harness });
+      await ready;
+      const asked = await askQuestion(first.runtime, "rnd_cc");
+      const brief = briefFor(asked.questionId);
+      const accepted = await answering(first.runtime, brief);
+      expect(accepted.conversation).toBe("opened");
+      await Effect.runPromise(harness.waitForIdle(accepted.harnessSessionId));
+
+      // The CLI's transcript of that session: the message it was sent, then its reply.
+      const opening = sent[0];
+      expect(opening?.sessionId).toBe(accepted.harnessSessionId);
+      const project = join(
+        configDir,
+        "projects",
+        (opening?.cwd ?? "").replace(/[^a-zA-Z0-9]/g, "-"),
+      );
+      mkdirSync(project, { recursive: true });
+      const at = Date.parse("2026-11-20T12:00:00.000Z");
+      writeFileSync(
+        join(project, `${accepted.harnessSessionId}.jsonl`),
+        `${[
+          {
+            parentUuid: null,
+            isSidechain: false,
+            type: "user",
+            message: { role: "user", content: opening?.content },
+            uuid: "00000000-0000-4000-8000-000000000001",
+            timestamp: new Date(at).toISOString(),
+            sessionId: accepted.harnessSessionId,
+            version: "2.1.310",
+            promptSource: "sdk",
+            cwd: opening?.cwd,
+          },
+          {
+            parentUuid: "00000000-0000-4000-8000-000000000001",
+            isSidechain: false,
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Let us work it out." }],
+              model: "claude-haiku-4-5",
+            },
+            uuid: "00000000-0000-4000-8000-000000000002",
+            timestamp: new Date(at + 1000).toISOString(),
+            sessionId: accepted.harnessSessionId,
+            version: "2.1.310",
+            cwd: opening?.cwd,
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n")}\n`,
+      );
+      const view = await replaying(first.runtime);
+      expect(
+        view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+      ).toEqual([
+        briefLine(asked.number),
+        "turn.reply|Reply|Let us work it out.",
+      ]);
+      await first.runtime.dispose();
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  /** Pi: the real `pi --mode rpc` over the scripted fake model, its own session file. */
+  test.skipIf(!hasPi)(
+    "on Pi, the brief that opened the session replays as bit's line from Pi's own transcript",
+    async () => {
+      const model = startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-answer-pi-"));
+      const agentDir = join(piRoot, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      // A goal endpoint that offers no tools: the extension lists them once at start.
+      const endpoint = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () =>
+          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+      });
+      const harnessScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              defaultModel: "fake/fake-1",
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const { first, ready } = world({
+          harness,
+          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        });
+        await ready;
+        const asked = await askQuestion(first.runtime, "rnd_pi");
+        const accepted = await answering(
+          first.runtime,
+          briefFor(asked.questionId),
+        );
+        expect(accepted.conversation).toBe("opened");
+        await Effect.runPromise(harness.waitForIdle(accepted.harnessSessionId));
+        // What the model was sent: the opening and the brief, one user message.
+        const user = model.requests[0]?.messages.find(
+          (message) => message.role === "user",
+        );
+        expect(user?.text).toContain('<bit_message kind="answer-question">');
+        const view = await replaying(first.runtime);
+        const rows = view.items.map(
+          (item) => `${item.kind}|${item.headline}|${item.body}`,
+        );
+        expect(rows[0]).toBe(briefLine(asked.number));
+        expect(rows.filter((row) => row.startsWith("turn.operator"))).toEqual(
+          [],
+        );
+        for (const item of view.items)
+          expect(item.body).not.toContain("bit_message");
+        await first.runtime.dispose();
+      } finally {
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        await endpoint.stop(true);
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+});
+
+/* ── A turn in flight, marked for a restart (goal port P4 fix 1, M2) ─────────────── */
+
+/** The sessions with a turn marked in flight, as a restart would read them. */
+const marksIn = (runtime: ChatRuntime) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.map(store.openConversationTurns(), (marks) => [...marks]),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
+/** What the restart's queueing pass decides for the goal chat, the harness answering `abandoned`. */
+const restartDecides = (runtime: ChatRuntime, sessionId: string) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        enqueueContinuations({ targetId: TARGET, attempts: [] }).pipe(
+          Effect.provideService(ObservationStore, store),
+          Effect.provide(
+            HarnessSessionStatus.fromAnswers({ [sessionId]: "abandoned" }),
+          ),
+        ),
+      ),
+    ).pipe(
+      Effect.map(({ decided }) =>
+        decided
+          .filter((entry) => entry.subject.kind === "goal")
+          .map((entry) => (entry.outboxId === undefined ? "none" : "queued")),
+      ),
+      Effect.orDie,
+    ),
+  );
+
+/** Polls until `check` holds, for a mark taken away by the watcher a moment after idle. */
+const eventually = async (check: () => Promise<boolean>, ms = 5_000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return check();
+};
+
+/**
+ * One goal chat through a stop, on a real driver: an idle chat or one mid-turn, and the
+ * server killed (the store as it stands, nothing closed) or stopped (the layer closed with
+ * every session, as `SIGTERM` closes it). Answers the marks a restart finds and what it
+ * decides for the chat.
+ */
+const throughAStop = async (input: {
+  readonly harness: AgentHarness["Service"];
+  readonly goalMcp?: string | undefined;
+  readonly message: string;
+  readonly busy: boolean;
+  readonly stop: "SIGKILL" | "SIGTERM";
+  /** Resolves once the turn has reached the model, for a turn left running. */
+  readonly reached: () => boolean;
+}) => {
+  const { first, make, ready } = world({
+    harness: input.harness,
+    goalMcp: input.goalMcp,
+  });
+  await ready;
+  const accepted = await sending(first.runtime, input.message);
+  const sessionId = accepted.harnessSessionId;
+  if (input.busy) {
+    expect(await eventually(async () => input.reached())).toBe(true);
+    expect(await marksIn(first.runtime)).toEqual([sessionId]);
+  } else {
+    await Effect.runPromise(input.harness.waitForIdle(sessionId));
+    expect(
+      await eventually(async () => (await marksIn(first.runtime)).length === 0),
+    ).toBe(true);
+  }
+  // A kill runs nothing, so the restart reads the store as it stands with the first
+  // process still holding everything; a stop closes the first process's layer first.
+  if (input.stop === "SIGTERM") await first.runtime.dispose();
+  const restart = make({ harness: input.harness });
+  const marks = await marksIn(restart.runtime);
+  const decided = await restartDecides(restart.runtime, sessionId);
+  const after = await marksIn(restart.runtime);
+  await restart.runtime.dispose();
+  if (input.stop === "SIGKILL") await first.runtime.dispose();
+  return { sessionId, marks, decided, after };
+};
+
+describe("a goal chat's turn in flight is marked durably for a restart (goal port P4 fix 1, M2)", () => {
+  test("a message is marked before it goes, the mark goes when the turn is idle, and a message the harness refuses leaves none", async () => {
+    const { first, ready } = world();
+    await ready;
+    const accepted = await sending(first.runtime, "what is running?");
+    expect(
+      await eventually(async () => (await marksIn(first.runtime)).length === 0),
+    ).toBe(true);
+    expect(accepted.harnessSessionId).toBe("ses_1");
+    await first.runtime.dispose();
+
+    const refusing = world({ promptFails: true });
+    await refusing.ready;
+    await refusing.first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        Effect.result(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hi" }),
+        ),
+      ),
+    );
+    expect(await marksIn(refusing.first.runtime)).toEqual([]);
+    await refusing.first.runtime.dispose();
+  });
+
+  for (const stop of ["SIGKILL", "SIGTERM"] as const) {
+    for (const busy of [false, true]) {
+      test(`on Claude Code, ${busy ? "mid-turn" : "idle"} at ${stop}: ${busy ? "the mark survives and the chat is owed the note" : "no mark, nothing owed"}`, async () => {
+        const configDir = mkdtempSync(join(tmpdir(), "bit-turns-cc-"));
+        const { sdk, sent } = recordingClaudeSdk({
+          hang: (content) => JSON.stringify(content).includes("STAY-BUSY"),
+        });
+        const harnessScope = await Effect.runPromise(Scope.make());
+        try {
+          const context = await Effect.runPromise(
+            Layer.buildWithScope(
+              claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+              harnessScope,
+            ),
+          );
+          const harness = Context.get(context, AgentHarness);
+          const outcome = await throughAStop({
+            harness,
+            message: busy ? "STAY-BUSY: look at the export route" : "hello",
+            busy,
+            stop,
+            reached: () => sent.length > 0,
+          });
+          expect(outcome.marks).toEqual(busy ? [outcome.sessionId] : []);
+          expect(outcome.decided).toEqual([busy ? "queued" : "none"]);
+          // Consumed once the continuation is queued: a later restart does not owe it again.
+          expect(outcome.after).toEqual([]);
+        } finally {
+          await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+          rmSync(configDir, { recursive: true, force: true });
+        }
+      }, 30_000);
+
+      test.skipIf(!hasPi)(
+        `on Pi, ${busy ? "mid-turn" : "idle"} at ${stop}: ${busy ? "the mark survives and the chat is owed the note" : "no mark, nothing owed"}`,
+        async () => {
+          const model = startFakeModel();
+          const piRoot = mkdtempSync(join(tmpdir(), "bit-turns-pi-"));
+          const agentDir = join(piRoot, "agent");
+          mkdirSync(agentDir, { recursive: true });
+          writeFileSync(
+            join(agentDir, "models.json"),
+            fakeModelsJson(model.url),
+          );
+          const endpoint = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch: () =>
+              Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+          });
+          const harnessScope = await Effect.runPromise(Scope.make());
+          try {
+            const context = await Effect.runPromise(
+              Layer.buildWithScope(
+                piHarness({
+                  instanceId: InstanceId.make("pi-test"),
+                  displayName: "Pi test",
+                  agentDir,
+                  defaultModel: "fake/fake-1",
+                  recordDirectory: join(piRoot, "records"),
+                  stopBounds: {
+                    terminateGrace: 1_000,
+                    killGrace: 1_000,
+                    poll: 25,
+                  },
+                }),
+                harnessScope,
+              ),
+            );
+            const harness = Context.get(context, AgentHarness);
+            const outcome = await throughAStop({
+              harness,
+              goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+              message: `SCRIPT:${JSON.stringify(busy ? [{ hang: true }] : [{ text: "nothing is running" }])}`,
+              busy,
+              stop,
+              reached: () => model.requests.length > 0,
+            });
+            expect(outcome.marks).toEqual(busy ? [outcome.sessionId] : []);
+            expect(outcome.decided).toEqual([busy ? "queued" : "none"]);
+            expect(outcome.after).toEqual([]);
+          } finally {
+            await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+            await model.stop();
+            await endpoint.stop(true);
+            rmSync(piRoot, { recursive: true, force: true });
+          }
+        },
+        60_000,
+      );
+    }
+  }
+});
+
+/* ── Slice 6b: a message is told when the session takes it ───────────────────── */
+
+describe("a message's onTaken (slice 6b, 6a review 5)", () => {
+  test("runs when the session's narration says it took that message, and not on acceptance or another message's take", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await sending(first.runtime, "hello");
+    let ran = 0;
+    const accepted = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          text: "bit's answer",
+          bitMessage: true,
+          onTaken: Effect.sync(() => {
+            ran += 1;
+          }),
+        }),
+      ).pipe(Effect.orDie),
+    );
+    expect(accepted.conversation).toBe("continued");
+    const id = steerIds.at(-1) ?? "";
+    expect(id).not.toBe("");
+    // Accepted is not taken: a queued message can still be lost.
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    const taken = (messageIds: readonly string[]): HarnessNarration => ({
+      type: "user",
+      sequence: undefined,
+      at: Date.now(),
+      outcome: undefined,
+      detail: { _tag: "taken", messageIds },
+    });
+    Queue.offerUnsafe(events, taken(["someone-else"]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(0);
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
+    // Once: a second take naming it runs nothing.
+    Queue.offerUnsafe(events, taken([id]));
+    await Effect.runPromise(Effect.sleep("20 millis"));
+    expect(ran).toBe(1);
+    await first.runtime.dispose();
+  });
+});
+
+/* ── Several goal-agent sessions, and "told", on the real drivers (goal port P7) ── */
+
+/** Every file under `dir`, read; a missing folder reads as none. */
+const filesUnder = (dir: string): string[] => {
+  const out: string[] = [];
+  const walk = (at: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(at);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const path = join(at, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else out.push(readFileSync(path, "utf8"));
+    }
+  };
+  walk(dir);
+  return out;
+};
+
+describe('several goal-agent sessions and a critical answer\'s "told", on the real drivers (goal port P7)', () => {
+  const answerFor = (actionId: string) =>
+    criticalActionAnswerMessage({
+      outcome: "answered",
+      actionId,
+      about: { kind: "message", attemptId: "att-1", worker: "Worker 1" },
+      said: "They approved it once: the message was delivered to Worker 1.",
+    });
+
+  /** Sends bit's answer into an open session and counts its `onTaken`. */
+  const answering = async (
+    runtime: ChatRuntime,
+    goalSessionId: string,
+    actionId: string,
+    onTaken: () => void,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId,
+          text: answerFor(actionId),
+          urgency: "queued",
+          bitMessage: true,
+          onTaken: Effect.sync(onTaken),
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+  const newSession = (runtime: ChatRuntime, text: string) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          newSession: true,
+          text,
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+  test("on Claude Code: two sessions of one goal are two CLI sessions in two directories, and bit's answer is told once the CLI takes it", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-told-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const { sdk, sent } = recordingClaudeSdk();
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "2 seconds" }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { first, ready } = world({ harness });
+      await ready;
+      const one = await sending(first.runtime, "first session");
+      const two = await newSession(first.runtime, "second session");
+      expect(one.goalSessionId).toBe(GOAL);
+      expect(two.goalSessionId).not.toBe(one.goalSessionId);
+      expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+      await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+      await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+      // Each in its own directory, named after its session.
+      const cwds = [
+        ...new Set(sent.map((each) => each.cwd.split("/").at(-1))),
+      ].sort();
+      expect(cwds).toEqual([one.goalSessionId, two.goalSessionId].sort());
+
+      let told = 0;
+      const accepted = await answering(
+        first.runtime,
+        two.goalSessionId,
+        "cra_cc",
+        () => {
+          told += 1;
+        },
+      );
+      expect(accepted.conversation).toBe("continued");
+      expect(accepted.harnessSessionId).toBe(two.harnessSessionId);
+      expect(await eventually(async () => told === 1)).toBe(true);
+      // Into the second session only, inside bit's tag.
+      const answer = sent.at(-1);
+      expect(answer?.sessionId).toBe(two.harnessSessionId);
+      expect(JSON.stringify(answer?.content)).toContain(
+        "critical-action-answer",
+      );
+      await first.runtime.dispose();
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.skipIf(!hasPi)(
+    "on Pi: two sessions of one goal are two Pi sessions, and bit's answer is told when Pi takes it — by then it is in Pi's session file",
+    async () => {
+      const model = startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-told-pi-"));
+      const agentDir = join(piRoot, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const endpoint = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () =>
+          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+      });
+      const harnessScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              defaultModel: "fake/fake-1",
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const { first, ready } = world({
+          harness,
+          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        });
+        await ready;
+        const one = await sending(first.runtime, "first session");
+        const two = await newSession(first.runtime, "second session");
+        expect(two.goalSessionId).not.toBe(one.goalSessionId);
+        expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+
+        // What Pi's session files hold the moment the take is narrated.
+        let told = 0;
+        let inFileWhenTold: boolean | undefined;
+        const accepted = await answering(
+          first.runtime,
+          two.goalSessionId,
+          "cra_pi",
+          () => {
+            told += 1;
+            inFileWhenTold = filesUnder(join(agentDir, "sessions")).some(
+              (file) => file.includes("cra_pi"),
+            );
+          },
+        );
+        expect(accepted.conversation).toBe("continued");
+        expect(await eventually(async () => told === 1, 15_000)).toBe(true);
+        await Effect.runPromise(harness.waitForIdle(two.harnessSessionId));
+        expect(inFileWhenTold).toBe(true);
+        // The model read it as bit's tagged message, in the second session only.
+        const userTexts = model.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "user")
+          .map((message) => message.text);
+        expect(userTexts?.some((text) => text.includes("cra_pi"))).toBe(true);
+        expect(userTexts?.some((text) => text.includes("first session"))).toBe(
+          false,
+        );
+        // Replayed from Pi's own session file, the answer is bit's line, never "You".
+        const view = await first.runtime.runPromise(
+          Effect.flatMap(GoalConversations, (conversations) =>
+            conversations.replay({
+              targetId: TARGET,
+              goalId: GOAL,
+              goalSessionId: two.goalSessionId,
+            }),
+          ),
+        );
+        const rows = view.items.map(
+          (item) => `${item.kind}|${item.headline}|${item.body}`,
+        );
+        expect(rows.filter((row) => row.startsWith("turn.operator"))).toEqual([
+          "turn.operator|You|second session",
+        ]);
+        expect(
+          rows.some(
+            (row) =>
+              row.startsWith("turn.other|bit|bit told the goal agent") &&
+              row.includes("They approved it once"),
+          ),
+        ).toBe(true);
+        for (const item of view.items)
+          expect(item.body).not.toContain("bit_message");
+        await first.runtime.dispose();
+      } finally {
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        await endpoint.stop(true);
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+});
+
+/* ── Why a goal session went, on the real drivers (goal port slice F, P8 review F1) ─ */
+
+describe("a goal session's reopen says what happened to it, on the real drivers (goal port slice F, P8 review F1)", () => {
+  const RESTART =
+    "The server process that opened this session is\nno longer running";
+  const EXITED = "The harness process that ran your session\nended on its own";
+  const UNRESPONSIVE =
+    "bit closed your earlier session because the\nharness did not take a message into it in time";
+
+  const trying = (runtime: ChatRuntime, text: string) =>
+    runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({ targetId: TARGET, goalId: GOAL, text }),
+      ).pipe(Effect.result),
+    );
+
+  /** The text of the last message the CLI was sent, as one string. */
+  const lastSent = (sent: readonly { content: unknown }[]) =>
+    JSON.stringify(sent.at(-1)?.content ?? "");
+
+  const onClaudeCode = async (
+    script: Parameters<typeof recordingClaudeSdk>[0],
+    body: (input: {
+      readonly harness: AgentHarness["Service"];
+      readonly sent: ReturnType<typeof recordingClaudeSdk>["sent"];
+    }) => Promise<void>,
+  ) => {
+    const configDir = mkdtempSync(join(tmpdir(), "bit-reopen-cc-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    process.env["CLAUDE_CONFIG_DIR"] = configDir;
+    const { sdk, sent } = recordingClaudeSdk({ transcripts: true, ...script });
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          claudeCodeHarness({ sdk, controlTimeout: "1 second" }),
+          harnessScope,
+        ),
+      );
+      await body({ harness: Context.get(context, AgentHarness), sent });
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  };
+
+  test("on Claude Code, a CLI that died: the next message reopens it and is delivered, saying its process ended and the server kept running (slice F fix 1)", async () => {
+    await onClaudeCode(
+      { die: (content) => JSON.stringify(content).includes("die now") },
+      async ({ harness, sent }) => {
+        const { first, ready } = world({ harness });
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        // The CLI dies on this message; its stream ends, and the driver lets it go.
+        await sending(first.runtime, "die now");
+        await Effect.runPromise(
+          Effect.result(harness.waitForIdle(one.harnessSessionId)),
+        );
+        // The next message finds no session, and opens it again with itself.
+        const after = await sending(first.runtime, "hello?");
+        expect(after.conversation).toBe("resumed");
+        expect(after.harnessSessionId).toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastSent(sent);
+        expect(text).toContain(EXITED.replaceAll("\n", "\\n"));
+        expect(text).toContain("hello?");
+        expect(text).not.toContain("Nothing of this goal");
+        expect(after.note).toContain("ended on its own");
+        await first.runtime.dispose();
+      },
+    );
+  }, 30_000);
+
+  test("on Claude Code, a CLI that will not acknowledge Stop: the reopen says bit closed the session", async () => {
+    await onClaudeCode(
+      {
+        interruptHangs: true,
+        hang: (content) => JSON.stringify(content).includes("work long"),
+      },
+      async ({ harness, sent }) => {
+        const { first, ready } = world({ harness });
+        await ready;
+        const one = await sending(first.runtime, "work long");
+        const stopped = await stopping(first.runtime);
+        expect(stopped._tag).toBe("Failure");
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        expect(after.harnessSessionId).toBe(one.harnessSessionId);
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        expect(lastSent(sent)).toContain(UNRESPONSIVE.replaceAll("\n", "\\n"));
+        expect(after.note).toContain("did not take a message into it in time");
+        await first.runtime.dispose();
+      },
+    );
+  }, 30_000);
+
+  test("on Claude Code, a restart keeps the restart's words", async () => {
+    await onClaudeCode({}, async ({ harness, sent }) => {
+      const { first, make, ready } = world({ harness });
+      await ready;
+      const one = await sending(first.runtime, "first words");
+      await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+      await first.runtime.dispose();
+      const second = make({ harness });
+      const after = await sending(second.runtime, "are you back?");
+      expect(after.conversation).toBe("resumed");
+      await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+      const text = lastSent(sent);
+      expect(text).toContain(RESTART.replaceAll("\n", "\\n"));
+      expect(text).not.toContain("kept running");
+      await second.runtime.dispose();
+    });
+  }, 30_000);
+
+  const onPi = async (
+    body: (input: {
+      readonly harness: AgentHarness["Service"];
+      readonly model: ReturnType<typeof startFakeModel>;
+      readonly pid: () => number;
+      readonly goalMcp: string;
+    }) => Promise<void>,
+  ) => {
+    const model = startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-reopen-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const records = join(piRoot, "records");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const endpoint = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+    });
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            defaultModel: "fake/fake-1",
+            recordDirectory: records,
+            controlTimeout: "1 second",
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      await body({
+        harness: Context.get(context, AgentHarness),
+        model,
+        goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+        pid: () => {
+          const [name] = readdirSync(records).filter((file) =>
+            file.endsWith(".json"),
+          );
+          if (name === undefined) throw new Error("no Pi process recorded");
+          return Number(name.replace(/\.json$/, ""));
+        },
+      });
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      await endpoint.stop(true);
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  };
+
+  /** The newest user message the fake model was sent. */
+  const lastUserText = (model: ReturnType<typeof startFakeModel>) =>
+    model.requests
+      .at(-1)
+      ?.messages.filter((message) => message.role === "user")
+      .at(-1)?.text ?? "";
+
+  const piWorld = (harness: AgentHarness["Service"], goalMcp: string) =>
+    world({ harness, goalMcp });
+
+  /** Whether a pid is a live (not zombie) process. */
+  const processAlive = (pid: number): boolean => {
+    try {
+      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+      return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+    } catch {
+      return false;
+    }
+  };
+
+  test.skipIf(!hasPi)(
+    "on Pi, a process SIGKILLed while the server runs: the next message reopens it and is delivered, saying its process ended and what is running",
+    async () => {
+      await onPi(async ({ harness, model, pid, goalMcp }) => {
+        const { first, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        const killed = pid();
+        process.kill(killed, "SIGKILL");
+        expect(await eventually(async () => !processAlive(killed))).toBe(true);
+        // The first message after the death reopens the session and is delivered
+        // (slice F fix 1): the operator does not have to send it twice.
+        const after = await sending(first.runtime, "hello?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastUserText(model);
+        expect(text).toContain("hello?");
+        expect(text).toContain(EXITED);
+        expect(text).toContain("bit's record shows none of it");
+        expect(text).not.toContain("Nothing of this goal");
+        await first.runtime.dispose();
+      });
+    },
+    60_000,
+  );
+
+  test.skipIf(!hasPi)(
+    "on Pi, a process that stops answering: bit closes it, and the reopen says so",
+    async () => {
+      await onPi(async ({ harness, model, pid, goalMcp }) => {
+        const { first, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        const stopped = pid();
+        process.kill(stopped, "SIGSTOP");
+        // Pi takes no command while stopped: the send times out and bit lets it go.
+        const refused = await trying(first.runtime, "hello?");
+        expect(refused._tag).toBe("Failure");
+        try {
+          process.kill(stopped, "SIGCONT");
+        } catch {
+          // Ended by the close already.
+        }
+        const after = await sending(first.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        expect(lastUserText(model)).toContain(UNRESPONSIVE);
+        await first.runtime.dispose();
+      });
+    },
+    60_000,
+  );
+
+  test.skipIf(!hasPi)(
+    "on Pi, a restart keeps the restart's words",
+    async () => {
+      await onPi(async ({ harness, model, goalMcp }) => {
+        const { first, make, ready } = piWorld(harness, goalMcp);
+        await ready;
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        await first.runtime.dispose();
+        const second = make({ harness });
+        const after = await sending(second.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        const text = lastUserText(model);
+        expect(text).toContain(RESTART);
+        expect(text).not.toContain("kept running");
+        await second.runtime.dispose();
+      });
+    },
+    60_000,
+  );
 });

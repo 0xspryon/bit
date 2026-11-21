@@ -3,7 +3,8 @@
  *
  * `mock.ts`'s pattern: what has no server behind it yet. There is no importer endpoint, no
  * session list and no feed for one, so every session below is declared, and the state
- * picker (`ScenarioBar`) loads them. Nothing outside the prototype may import this file.
+ * picker (`ScenarioBar`) loads them. Nothing outside the prototype may
+ * import this file.
  *
  * The content is deliberately a real-looking import — a program page read, entries written
  * in and out, assets recorded, an operator correcting it — because the point of building
@@ -40,6 +41,7 @@ import {
   type LiveItem,
   type ScopeImportTool,
 } from "@bit/contracts";
+import { IMPORTER_DEFINITION_ID, roleSpec } from "@bit/prompts";
 
 import { operatorTurn } from "./chat";
 import { NO_HISTORY } from "./conversationChat";
@@ -327,7 +329,7 @@ const todaySession = (now: number, stage: Stage): ImporterSession => {
       id: "ses_today",
       startedAt,
       model: IMPORTER_MODEL,
-      harness: "OpenCode",
+      harness: "Pi",
       history: NO_HISTORY,
       items,
       working: true,
@@ -451,7 +453,7 @@ const todaySession = (now: number, stage: Stage): ImporterSession => {
     // D5's names, as a harness would title them after the first turn (S9).
     ...(stage === "complete" ? { title: "Full policy sweep" } : {}),
     model: IMPORTER_MODEL,
-    harness: "OpenCode",
+    harness: "Pi",
     history: NO_HISTORY,
     items:
       stage === "records-only"
@@ -508,7 +510,7 @@ export const mockAwaitingSession = (now: number): ImporterSession => {
     id: "ses_awaiting",
     startedAt: now - 20_000,
     model: IMPORTER_MODEL,
-    harness: "OpenCode",
+    harness: "Pi",
     history: NO_HISTORY,
     items: [
       f.operator(
@@ -531,7 +533,7 @@ export const mockNewSession = (
   id,
   startedAt: now,
   model: IMPORTER_MODEL,
-  harness: "OpenCode",
+  harness: "Pi",
   history: NO_HISTORY,
   items: [],
   working: false,
@@ -622,7 +624,7 @@ export const mockForgottenSession = (now: number): ImporterSession => {
     // No title: the harness swept the session, and its name went with it (S9's first
     // constraint). The row is named by its date instead.
     model: "openai/gpt-5.5",
-    harness: "OpenCode",
+    harness: "Pi",
     history: {
       source: "forgotten",
       note: "The harness no longer has this session, so what was said in it is gone. What it recorded is below, and on the Assets page.",
@@ -672,7 +674,7 @@ export const mockImporterIndex = (now: number): ImporterSessionView[] => [
   },
   {
     sessionId: "ses_indexed_wrote",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi",
     model: "openai/gpt-5.5",
     openedAt: now - 12 * DAY,
     title: null,
@@ -694,28 +696,28 @@ export const mockImporterIndex = (now: number): ImporterSessionView[] => [
  */
 export const mockHarnesses = (): HarnessInstanceView[] => [
   {
-    instanceId: "opencode",
-    driver: "opencode",
-    displayName: "OpenCode",
-    version: "2.1.2",
+    instanceId: "pi",
+    driver: "pi",
+    displayName: "Pi",
+    version: "1.5.2",
     ready: true,
     auth: "authenticated",
     isDefault: true,
     defaultModel: IMPORTER_MODEL,
     models: [
-      // The `variant` descriptor `openCodeClient.ts` builds for a reasoning model: a Default
-      // row first, then the effort ladder under its labels. So the chip's Reasoning column
-      // has something to show while there is no server to ask.
+      // The thinking descriptor `piThinking.ts` builds for a reasoning model: "Pi's default"
+      // first, then the levels Pi offers for it. So the chip's Reasoning column has
+      // something to show while there is no server to ask.
       {
         id: "openai/gpt-5.6-sol",
         optionDescriptors: [
           {
-            id: "variant",
-            label: "Reasoning",
+            id: "thinkingLevel",
+            label: "Thinking",
             type: "select",
             options: [
-              { id: "default", label: "Default", isDefault: true },
-              { id: "none", label: "None" },
+              { id: "default", label: "Pi's default", isDefault: true },
+              { id: "off", label: "Off" },
               { id: "low", label: "Low" },
               { id: "medium", label: "Medium" },
               { id: "high", label: "High" },
@@ -748,23 +750,23 @@ export const mockHarnesses = (): HarnessInstanceView[] => [
 
 /** What the server would say an import runs on, resolved against `mockHarnesses`. */
 export const mockImporterModel = (): ImporterModelView => ({
-  instanceId: "opencode",
+  instanceId: "pi",
   model: IMPORTER_MODEL,
   origin: "preferred",
-  detail: `OpenCode offers ${IMPORTER_MODEL}`,
+  detail: `Pi offers ${IMPORTER_MODEL}`,
 });
 
 /**
- * The agent registry the composer's chip lists while there is no server to ask: the
- * server's own one entry (`apps/server/src/agent/registry.ts`), as `GET /agents` answers.
+ * The agents the composer's chip lists while there is no server to ask: a target with no
+ * definitions of its own has bit's importer and nothing else, as `GET /targets/:id/agents`
+ * answers. Its label and what it writes come from the importer's role (`@bit/prompts`).
  */
 export const mockAgents = (): AgentsView => ({
   agents: [
     {
-      id: "importer",
-      label: "Importer",
-      writes:
-        "Scope entries and the hosts they name, from the program pages you give it",
+      id: IMPORTER_DEFINITION_ID,
+      label: roleSpec("importer").label,
+      writes: roleSpec("importer").writes,
     },
   ],
   defaultAgentId: "importer",

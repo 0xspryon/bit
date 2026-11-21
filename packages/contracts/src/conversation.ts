@@ -73,7 +73,7 @@ export type ConversationMessageDraft = typeof ConversationMessageDraft.Type;
  *   harness swept its transcript, or holds one that was killed before its first prompt was
  *   saved). The agent in it has read nothing of what came before.
  * - `resumed` — the session this process no longer held was **continued** (S6): a fresh
- *   `query({ resume })` on Claude Code, an ordinary prompt on OpenCode. The conversation
+ *   `query({ resume })` on Claude Code, `--session-id` on a fresh Pi process. The conversation
  *   keeps its identity — `harnessSessionId` is the same session id as before — and the agent
  *   in it has its own history back.
  * - `continued` — the session was live in this process and the message was delivered into
@@ -135,7 +135,8 @@ export const conversationTurnAcceptedFields = {
  *   The first second of the first message.
  * - `forgotten` — the harness no longer holds the session, or cannot be asked about it.
  *   **A note, never an error**: Claude Code sweeps its transcripts on `cleanupPeriodDays`
- *   and OpenCode's retention is its own, so for a session opened weeks ago this is the
+ *   and Pi's session files are deleted by the operator, so for a session opened weeks ago
+ *   this is the
  *   expected answer. What the session *wrote* is unaffected (DECISIONS.md §8).
  * - `none` — the harness still knows the session and holds nothing under it. The session
  *   really produced nothing.

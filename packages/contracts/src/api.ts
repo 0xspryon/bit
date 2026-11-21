@@ -40,6 +40,11 @@ import {
 
 import { AgentsView } from "./agents";
 import {
+  AgentFolderDraft,
+  AgentFolderInvalid,
+  AgentFolderView,
+} from "./agentFiles";
+import {
   ConversationModelDraft,
   ConversationModelRefused,
   ConversationModelSwitched,
@@ -52,11 +57,27 @@ import {
 import { ConversationContext } from "./conversationContext";
 import { AssetView } from "./asset";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
-import { GoalDraft, GoalEndDraft, GoalView } from "./goal";
+import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
+import {
+  BriefingCeilingView,
+  GoalDefaultsView,
+  TargetRunLimitDraft,
+  TargetRunLimitView,
+  SettingsProblem,
+  GoalPinDraft,
+  GoalSettingsDraft,
+  GoalSettingsResetDraft,
+  GoalSettingsView,
+  SaveAsDefaultsDraft,
+  SaveAsDefaultsResult,
+} from "./goalSettings";
 import {
   GoalConversationRefused,
   GoalConversationView,
   GoalMessageDraft,
+  GoalSessionEnded,
+  GoalSessionRefused,
+  GoalSessionsView,
   GoalTurnAccepted,
 } from "./goalAgent";
 import {
@@ -67,19 +88,29 @@ import {
 } from "./messageUpload";
 import {
   GoalObservationView,
-  IntentAbandonDraft,
   IntentDraft,
+  IntentRejectDraft,
+  ResumeIntentDraft,
+  StopWorkerDraft,
+  SuggestWorkerDraft,
   IntentView,
+  GoalGlanceView,
 } from "./intent";
 import { API_PREFIX, apiPath } from "./http";
 import {
-  GoalNarrationView,
   PlanRefused,
   PlanRoundStarted,
   PlanRoundView,
+  RoundDraftView,
+  RoundNarration,
   RoundNotFound,
+  StageBriefingView,
   RunningRound,
 } from "./plan";
+import {
+  GoalPlannerChannelsView,
+  PlannerQuestionRefused,
+} from "./plannerChannels";
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
 import { LiveFrame } from "./live";
 import {
@@ -118,7 +149,8 @@ export const HARNESSES_PATH = apiPath("harnesses");
 /** Which model the scope importer will run on, resolved against the live catalogue. */
 export const IMPORTER_MODEL_PATH = apiPath("importer-model");
 /** The agents a conversation can run as: the registry, as a chip lists it. */
-export const AGENTS_PATH = apiPath("agents");
+export const agentsPath = (targetId: string) =>
+  apiPath(`targets/${encodeURIComponent(targetId)}/agents`);
 
 /* ── Session ─────────────────────────────────────────────────────────────────── */
 
@@ -725,7 +757,7 @@ export const RunDraft = Schema.Struct({
   /**
    * Which model, inside that instance. Absent means the instance's default.
    *
-   * Meaningful only against an instance: `gpt-5.6-sol` is a name OpenCode's catalogue
+   * Meaningful only against an instance: `openai/gpt-5.6-luna` is a name Pi's catalogue
    * gives and `claude-sonnet-5` is one Claude Code's does, and neither resolves without
    * knowing which harness was asked. Not validated against the instance's listed models —
    * that list is what the picker *offers*, and whether a model can run is the harness's
@@ -735,8 +767,8 @@ export const RunDraft = Schema.Struct({
   /**
    * What was chosen *of* that model: reasoning depth, and whatever else a model offers.
    *
-   * Each entry names an option by the harness's own id — `variant` on OpenCode, `effort`
-   * on Claude Code — and carries one value. `@bit/contracts`'s `modelOption.ts` holds the
+   * Each entry names an option by the harness's own id — `effort` on Claude Code,
+   * `thinkingLevel` on Pi — and carries one value. `@bit/contracts`'s `modelOption.ts` holds the
    * shapes and the resolution rules, and both this field's producer and its consumer use
    * them, so a browser cannot normalise a value differently from the server that runs it.
    *
@@ -771,20 +803,20 @@ export const RunStarted = Schema.Struct({
    * Which configured harness ran it — one account or configuration of one agent harness.
    *
    * The identity everything routes by, and what the attempt row is pinned to: changing
-   * harness is a new attempt, not a retarget. The *driver* (`opencode`, `claude-code`) is
+   * harness is a new attempt, not a retarget. The *driver* (`claude-code`, `pi`) is
    * deliberately not here and is not stored either; it is derived from this id against the
    * server's current configuration, so a reconfigured instance cannot leave two copies of
    * the same fact disagreeing.
    *
    * A stock single-account installation reports the driver's own slug here, which is why
-   * this reads as `opencode` or `claude-code` today.
+   * this reads as `claude-code` for the stock instance today.
    */
   instanceId: Schema.String,
   /**
    * The *model's* provider and the model, inside that instance.
    *
-   * Not the harness: OpenCode can route Anthropic models too, so `anthropic` here does not
-   * mean Claude Code ran it. `instanceId` is the field that says which harness did.
+   * Not the harness: more than one harness can route Anthropic models, so `anthropic` here
+   * does not mean Claude Code ran it. `instanceId` is the field that says which harness did.
    */
   providerId: Schema.String,
   modelId: Schema.String,
@@ -844,6 +876,12 @@ export const RunStopped = Schema.Struct({
   /** Live MCP grants dropped for this attempt. Zero is normal on a second stop. */
   credentialsRevoked: Schema.Int,
   stoppedAt: EpochMillis,
+  /**
+   * Set when the goal agent's stop request, approved by the operator, had already stopped
+   * it (slice 6a fix 4, L4): when they approved it. This stop and its reason were not
+   * recorded — the first stop recorded on an attempt is its stop.
+   */
+  alreadyStoppedAtGoalAgentRequest: Schema.optional(EpochMillis),
 });
 export type RunStopped = typeof RunStopped.Type;
 
@@ -854,14 +892,14 @@ export type RunStopped = typeof RunStopped.Type;
  * with all of them — shows the sentence next to the compose box — and the reasons differ
  * only in what an operator does next:
  *
- * - `no_harness` — this server has no `opencode` to run a worker in. It still serves
+ * - `no_harness` — this server has no harness to run a worker in. It still serves
  *   everything else, which is why this is a refused request rather than a server that
  *   would not boot.
  * - `target_unavailable` — that target's own database could not be opened. The same
  *   condition {@link TargetUnavailable} describes, reached from the write side.
  * - `harness_not_ready` — the instance the run named is not configured on this server, or
- *   is configured and would not start. Nothing at all was written: not a folder claim, not
- *   a row. The operator picks a different harness, or installs the one they picked.
+ *   is configured and would not start. Nothing at all was written: not a row, not an
+ *   attempt folder. The operator picks a different harness, or installs the one they picked.
  * - `harness_unreachable` — the harness did not answer while the run was being set up.
  *   Nothing was prompted; if an attempt row was written it is left for the startup sweep.
  * - `store_unavailable` — the target's database could not be written to.
@@ -884,20 +922,18 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
       "no_harness",
       "target_unavailable",
       /**
-       * Another run is already going in this engagement's folder.
-       *
-       * **Refused rather than queued, and refused rather than permitted**, because two
-       * workers in one directory can misattribute each other's writes. OpenCode registers
-       * an MCP server per *directory*, so each worker would see the
-       * other's `bit-<attemptId>` server and a call through the wrong one would record an
-       * observation under an attempt that never made it. Provenance is the thing this
-       * system exists to get right, so a path that can silently misattribute a write is
-       * worse than one that refuses.
-       *
-       * Two workers cooperating on one engagement is later work. Until the MCP
-       * registration is per attempt, this is the honest answer.
+       * **Historical** (goal port W1): another run held this engagement's folder. The
+       * one-worker-per-folder rule existed for OpenCode's per-folder MCP registration and the
+       * removed policy gate; each attempt now works in a folder of its own and nothing
+       * produces this reason. Kept so refusals stored before W1 still decode.
        */
       "workspace_busy",
+      /**
+       * The target already runs as many attempts as its "Run at most (whole target)" allows
+       * (goal port W1), across all its goals. The detail names the running attempts. A chain's
+       * next worker is never refused it: it takes its finishing worker's place.
+       */
+      "target_at_capacity",
       /**
        * The harness instance this run named is not one this server can give it.
        *
@@ -929,8 +965,27 @@ export class RunRefused extends Schema.TaggedError<RunRefused>()(
        * does not interrupt a run already going; the detail names the goal's status.
        */
       "goal_not_active",
+      /**
+       * The operator stopped the attempt while it was still starting (slice 5a fix 3, F1):
+       * its row, if one was written, is settled `interrupted` and its place under the
+       * target's "Run at most (whole target)" is given back.
+       */
+      "stopped",
+      /**
+       * Resume in another worker… named a worker definition this target cannot run it as
+       * (goal-loop slice 5b): not a worker definition here, or archived and not the chain
+       * worker's own. Nothing was claimed.
+       */
+      "definition_unavailable",
     ]),
     detail: Schema.String,
+    /**
+     * On an `unknown_attempt` for a worker the goal agent's approved stop request had
+     * already stopped (slice 6a fix 4, L4): when the operator approved it, in epoch
+     * milliseconds, for the browser to say in its own time zone (slice 6b). The detail
+     * says the same without the time.
+     */
+    alreadyStoppedAtGoalAgentRequest: Schema.optionalKey(EpochMillis),
   },
   { httpApiStatus: 409 },
 ) {
@@ -965,9 +1020,10 @@ export class GoalNotFound extends Schema.TaggedError<GoalNotFound>()(
 /**
  * A goal change the server will not make.
  *
- * - `already_ended` — the goal is `met` or `abandoned` already. Ending is one-way, so this
- *   is a refusal and never an overwrite; `detail` names the status it holds and who ended
- *   it, which is the sentence a second tab's operator needs to see.
+ * - `already_ended` — the goal has ended already (completed or ended by the operator).
+ *   Ending is one-way, so this is a refusal and never an overwrite; `detail` names the
+ *   status it holds and who ended it, which is the sentence a second tab's operator needs
+ *   to see. Pausing or resuming an ended goal is refused the same way.
  *
  * `409`, like {@link RunRefused}: the request is well formed and the state of the world is
  * what stops it.
@@ -983,6 +1039,60 @@ export class GoalRefused extends Schema.TaggedError<GoalRefused>()(
 ) {
   override get message(): string {
     return `${this.reason} (${this.goalId}): ${this.detail}`;
+  }
+}
+
+/**
+ * A settings save the server will not store, with every problem named (goal-loop slice 2).
+ *
+ * The record's shape decoded, but it breaks the settings' rules (`goalSettingsProblems`):
+ * a definition the target does not have, a harness, model or thinking level this server
+ * does not offer, a challenger with no brief. Each problem carries the field it is about,
+ * so the form shows the sentence next to that field. `400`: the request is what is wrong.
+ */
+export class GoalSettingsInvalid extends Schema.TaggedError<GoalSettingsInvalid>()(
+  "GoalSettingsInvalid",
+  {
+    /** `"defaults"` for the target's defaults, else the goal's id. */
+    record: Schema.String,
+    problems: Schema.Array(SettingsProblem),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return `invalid settings (${this.record}): ${this.detail}`;
+  }
+}
+
+/**
+ * A settings save made over a version that is no longer the latest.
+ *
+ * `version` guards concurrent edits of one settings record — a target's goal defaults, or
+ * one goal's settings — so two tabs editing the same record cannot overwrite each other
+ * silently: the second save is refused naming the version it started from and the one that
+ * is current, and the operator reloads the record before saving again. `409`, like
+ * {@link GoalRefused}: the request is well formed and the state of the world refuses it.
+ *
+ * - `stale` — the record moved on since the edit started.
+ * - `goal_ended` — a goal that has ended keeps the settings it ended with.
+ */
+export class GoalSettingsConflict extends Schema.TaggedError<GoalSettingsConflict>()(
+  "GoalSettingsConflict",
+  {
+    reason: Schema.Literals(["stale", "goal_ended"]),
+    /** `"defaults"` for the target's defaults, else the goal's id. */
+    record: Schema.String,
+    /** The version the save started from. */
+    expected: Schema.Int,
+    /** The version the record is at now. */
+    current: Schema.Int,
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return `${this.reason} (${this.record}): ${this.detail}`;
   }
 }
 
@@ -1035,7 +1145,11 @@ export class ScopeRefused extends Schema.TaggedError<ScopeRefused>()(
 export const GoalBriefingView = Schema.Struct({
   targetId: Schema.String,
   goalId: Schema.String,
-  /** The exact text a planner round receives. */
+  /**
+   * The text a planner round receives, built by the same renderer (goal port G2): what
+   * changed since the previous round sits in it, where a round's own opening sits — only
+   * the round's "why it started" line is the round's, decided when it starts.
+   */
   rendered: Schema.String,
   /** Its length in characters. An approximation of cost: see the server's module note. */
   sizeChars: Schema.Int,
@@ -1045,15 +1159,13 @@ export const GoalBriefingView = Schema.Struct({
   preparedAtSequence: Schema.Number,
   /** How many intents the text carries. */
   intentCount: Schema.Int,
-  /** How many observations it carries, which is every one the goal holds. */
+  /** How many observations it names, which is every one the goal holds. */
   observationCount: Schema.Int,
   /**
-   * Always empty, and on the wire for that reason: an empty list is the checkable form of
-   * "nothing was dropped", where an absent field would make completeness unfalsifiable.
+   * The observations named but condensed to their line, not printed in full (goal port
+   * G2): `read_observation` returns each to a planner. Every other one is in Records.
    */
-  omittedObservationIds: Schema.Array(Schema.String),
-  /** Always false, kept for the same reason. */
-  truncated: Schema.Boolean,
+  condensedObservationIds: Schema.Array(Schema.String),
 });
 export type GoalBriefingView = typeof GoalBriefingView.Type;
 
@@ -1113,15 +1225,17 @@ export class IntentNotFound extends Schema.TaggedError<IntentNotFound>()(
  *   (what the id actually is, why that cannot anchor an intent, how to express a new
  *   direction); a client shows it as written. This is the only thing `invalid` is claimed
  *   to mean — the store gives no finer reason.
- * - `not_abandonable` — the intent is not `open`: a run holds it, or it is answered or
- *   already abandoned. `detail` says which and what to do about it.
+ * - `not_rejectable` — Reject… was asked of an intent that is not proposed or open: its
+ *   chain is running, it has an outcome, or it is already rejected. `detail` says which.
+ * - `not_allowed` — another row action the intent's status does not allow (Approve,
+ *   Reopen, Suggest a worker…, Resume in another worker…). `detail` says which status it is.
  *
  * `409`, like {@link GoalRefused}.
  */
 export class IntentRefused extends Schema.TaggedError<IntentRefused>()(
   "IntentRefused",
   {
-    reason: Schema.Literals(["invalid", "not_abandonable"]),
+    reason: Schema.Literals(["invalid", "not_rejectable", "not_allowed"]),
     detail: Schema.String,
   },
   { httpApiStatus: 409 },
@@ -1145,13 +1259,12 @@ export class IntentRefused extends Schema.TaggedError<IntentRefused>()(
  * travels is the stronger answer plus its reason.
  *
  * **The consequence is the rule: an unusable instance stays listed.** A picker that dropped
- * a harness the operator had configured would answer "why is OpenCode missing?" with
+ * a harness the operator had configured would answer "why is Pi missing?" with
  * silence. So an instance that will not start is here, not offered, and says what it said.
  *
  * ## What `ready` can honestly mean
  *
- * **Not "authenticated".** `opencode serve` starts with no provider credentials and only
- * fails at prompt time; the Claude Agent SDK's `accountInfo()` needs a live session. So
+ * **Not "authenticated".** Pi fails only at prompt time on a stale provider login; the Claude Agent SDK's `accountInfo()` needs a live session. So
  * `auth` is `unknown` on every instance today and folding it into `ready` would make every
  * working installation read as broken. `ready` means the server built the harness and is
  * holding it: the binary is there, the version floor is met, and a run can be handed over.
@@ -1165,7 +1278,7 @@ export const HarnessInstanceView = Schema.Struct({
   /** What a run names, and what an attempt row is pinned to. */
   instanceId: Schema.String,
   /**
-   * Which implementation this is a configuration of: `opencode`, `claude-code`.
+   * Which implementation this is a configuration of: `claude-code`, `pi`.
    *
    * Shown, never routed by. It is re-derived from the instance against this server's
    * current configuration and is deliberately not stored against a run (migration `0014`),
@@ -1209,8 +1322,8 @@ export const HarnessInstanceView = Schema.Struct({
    *
    * Each entry carries its own `optionDescriptors`: what that model can be asked for
    * beyond itself. They are per *model* rather than per instance because that is where
-   * they come from — OpenCode reports a variant list per model and two models of one
-   * provider genuinely differ — see `modelOption.ts`.
+   * they come from — a harness reports options per model and two models of one provider
+   * genuinely differ — see `modelOption.ts`.
    */
   models: Schema.Array(HarnessModelView),
   /**
@@ -1219,6 +1332,13 @@ export const HarnessInstanceView = Schema.Struct({
    * nothing to say.
    */
   notice: Schema.optional(Schema.String),
+  /**
+   * Whether {@link models} is this instance's catalogue as read. False for an instance that
+   * is not ready (its listing is a placeholder) or whose catalogue could not be read: its
+   * models are then not known right now, which is not the same as "not listed". Absent on
+   * older answers, and read as true.
+   */
+  catalogueKnown: Schema.optional(Schema.Boolean),
 });
 export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 
@@ -1259,8 +1379,8 @@ export type TranscriptEntry = typeof TranscriptEntry.Type;
  * One attempt's transcript, with what asking for it found attached.
  *
  * **The harness is the only source, and it deletes.** Claude Code removes its local
- * transcripts after `cleanupPeriodDays` — 30 by default — and an OpenCode session lives in
- * a server process that restarts. This application keeps no copy, so for any old attempt
+ * transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session files
+ * until they are deleted. This application keeps no copy, so for any old attempt
  * the transcript is simply gone and that is the ordinary end of every attempt. {@link
  * ephemeral} is the field that keeps a screen from presenting what is shown as permanent.
  *
@@ -1644,8 +1764,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      *
      * `callId` is the calling tool call's id ({@link SubagentView.callId}). Only a sub-agent
      * whose view says `stop: "own"` can be stopped this way: a Claude Code background
-     * sub-agent (its task is stopped; the CLI then opens a turn to tell the agent), or an
-     * OpenCode one (its child session is interrupted; the agent is told by the harness).
+     * sub-agent (its task is stopped; the CLI then opens a turn to tell the agent).
      * One that runs inside the turn, has ended, or this server cannot reach is
      * {@link SubagentStopRefused}. Applied to the import holding the session now, as a Stop
      * is; an id this target does not hold is a `404`.
@@ -1769,7 +1888,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      *
      * `breakdown=1` asks for the categories too, which on Claude Code costs a token count
      * per category (about a second, measured): the chat asks for them when the operator
-     * opens the meter. OpenCode gives no breakdown either way. Answered for the import
+     * opens the meter. Pi gives no breakdown either way. Answered for the import
      * holding the session now, as {@link importerActivity} is. A read: a harness that
      * cannot answer is reported as a reading with nothing measured, not refused. An id this
      * target does not hold is a `404`.
@@ -1787,8 +1906,8 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * One importer session's conversation, replayed from the harness (S6).
      *
-     * **Oldest first and all of them**, which is what `AgentHarness.messages` promises after
-     * the `openCodeClient` fix (`order: "asc"`, following the cursor): a conversation is read
+     * **Oldest first and all of them**, which is what `AgentHarness.messages` promises: a
+     * conversation is read
      * to pick up where it left off, and a replay that started at the newest would hand an
      * operator the end of a thread with no beginning. `truncated` says when the answer
      * stopped short, and it stops short of the **oldest**.
@@ -1856,15 +1975,18 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       error: [ImporterModelUnavailable],
     }),
     /**
-     * The agents a conversation can run as, for the agent chip.
+     * The agents a conversation can run as, for the agent chip: **this target's**
+     * definitions for the role the importer's conversation admits (goal-loop slice 3).
      *
      * A request rather than a list in the browser bundle, for `importerModel`'s reason: the
      * registry is the server's, and a list compiled into the screen would go on offering an
      * agent after the server stopped defining it. Each entry is its label and what it can
      * write; its prompt and its grant stay on the server, which applies them.
      */
-    HttpApiEndpoint.get("agents", "/agents", {
+    HttpApiEndpoint.get("agents", "/targets/:targetId/agents", {
+      params: { targetId: Schema.String },
       success: AgentsView,
+      error: [TargetNotFound, TargetUnavailable],
     }),
     HttpApiEndpoint.get("folders", "/folders", {
       query: { path: Schema.optional(Schema.String) },
@@ -1900,6 +2022,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.post("stopRun", "/targets/:targetId/runs/:attemptId/stop", {
       params: { targetId: Schema.String, attemptId: Schema.String },
+      // Stop worker…'s optional reason (goal-loop slice 5a, H4g). An empty body is a stop
+      // with no reason, as before.
+      payload: Schema.UndefinedOr(StopWorkerDraft),
       success: RunStopped,
       error: [RunRefused],
     }),
@@ -1931,6 +2056,14 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.get("harnesses", "/harnesses", {
       success: Schema.Array(HarnessInstanceView),
+    }),
+    /**
+     * The server's ceiling on a rendered goal briefing, in characters: a fact about the
+     * process, like `harnesses`, read from `@bit/env`. Goal settings show it read-only (A9
+     * H6, A10 T1). Before this route the number appeared only inside a refusal.
+     */
+    HttpApiEndpoint.get("briefingCeiling", "/briefing-ceiling", {
+      success: BriefingCeilingView,
     }),
     /**
      * One past attempt's transcript: ours if we kept one, the harness's if we did not.
@@ -2085,12 +2218,164 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * stop an attempt. A goal that is already ended is refused as {@link GoalRefused}, naming
      * what ended it.
      */
+    /** The target's goal defaults: what a new goal copies. */
+    HttpApiEndpoint.get("goalDefaults", "/targets/:targetId/goal-defaults", {
+      params: { targetId: Schema.String },
+      success: GoalDefaultsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * Saves the target's goal defaults over the version the edit started from. Each save
+     * bumps the version and is recorded on the target's event log as `goal.defaults.saved`.
+     */
+    HttpApiEndpoint.put(
+      "saveGoalDefaults",
+      "/targets/:targetId/goal-defaults",
+      {
+        params: { targetId: Schema.String },
+        payload: GoalSettingsDraft,
+        success: GoalDefaultsView,
+        error: [
+          GoalSettingsInvalid,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Saves the target's "Run at most (whole target)" (goal port W1): how many attempts of
+     * all its goals run at once. Takes effect at the next start; nothing running is stopped.
+     */
+    HttpApiEndpoint.put("saveTargetRunLimit", "/targets/:targetId/run-limit", {
+      params: { targetId: Schema.String },
+      payload: TargetRunLimitDraft,
+      success: TargetRunLimitView,
+      error: [GoalSettingsInvalid, TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * Target settings › Agents (goal port slice F): the folder this target reads its agent
+     * definition files from, the set it last loaded, and the files it refused. A read of
+     * what bit holds — the folder itself is read only by a Refresh or a new path.
+     */
+    HttpApiEndpoint.get("agentFolder", "/targets/:targetId/agent-definitions", {
+      params: { targetId: Schema.String },
+      success: AgentFolderView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /** Points this target at another folder and loads it at once, as Refresh does. */
+    HttpApiEndpoint.put(
+      "setAgentFolder",
+      "/targets/:targetId/agent-definitions/folder",
+      {
+        params: { targetId: Schema.String },
+        payload: AgentFolderDraft,
+        success: AgentFolderView,
+        error: [AgentFolderInvalid, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Refresh: reads the folder again — the only read. A folder that cannot be read keeps the
+     * last loaded set and says why beside the field.
+     */
+    HttpApiEndpoint.post(
+      "refreshAgents",
+      "/targets/:targetId/agent-definitions/refresh",
+      {
+        params: { targetId: Schema.String },
+        success: AgentFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One goal's settings, with where they came from and what changed since. */
+    HttpApiEndpoint.get(
+      "goalSettings",
+      "/targets/:targetId/goals/:goalId/settings",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalSettingsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** Saves one goal's settings over the version the edit started from. */
+    HttpApiEndpoint.put(
+      "saveGoalSettings",
+      "/targets/:targetId/goals/:goalId/settings",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalSettingsDraft,
+        success: GoalSettingsView,
+        error: [
+          GoalSettingsInvalid,
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Copies the target's current defaults over one goal's settings, and re-stamps it. */
+    HttpApiEndpoint.post(
+      "resetGoalSettings",
+      "/targets/:targetId/goals/:goalId/settings/reset",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalSettingsResetDraft,
+        success: GoalSettingsView,
+        error: [
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Makes one goal's saved settings the target's goal defaults. */
+    HttpApiEndpoint.post(
+      "saveGoalSettingsAsDefaults",
+      "/targets/:targetId/goals/:goalId/settings/save-as-defaults",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: SaveAsDefaultsDraft,
+        success: SaveAsDefaultsResult,
+        error: [
+          GoalSettingsInvalid,
+          GoalNotFound,
+          GoalSettingsConflict,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Pins a goal to the top of the list, or unpins it. */
+    HttpApiEndpoint.post("pinGoal", "/targets/:targetId/goals/:goalId/pin", {
+      params: { targetId: Schema.String, goalId: Schema.String },
+      payload: GoalPinDraft,
+      success: GoalView,
+      error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+    }),
     HttpApiEndpoint.post("endGoal", "/targets/:targetId/goals/:goalId/end", {
       params: { targetId: Schema.String, goalId: Schema.String },
       payload: GoalEndDraft,
       success: GoalView,
       error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * Pauses a running goal or resumes a paused one: the row's Pause/Resume slot and the
+     * goal page's Pause. Paused means no new planner rounds and no new attempts start;
+     * Resume clears that. Idempotent: pausing a paused goal answers it as it is. An ended
+     * goal is refused as {@link GoalRefused}.
+     */
+    HttpApiEndpoint.post(
+      "pauseGoal",
+      "/targets/:targetId/goals/:goalId/pause",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalPauseDraft,
+        success: GoalView,
+        error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The intents under one goal, oldest first, each with its anchors, status and attempt
      * count.
@@ -2103,6 +2388,21 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: Schema.Struct({ intents: Schema.Array(IntentView) }),
       error: [GoalNotFound, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * Overview's At a glance (goal-loop slice 5b, A9 H1): a count per intent status, the
+     * totals of attempts and observations, and the intents whose status changed last. One
+     * derivation (`goalGlance`) over the same intent views {@link intents} answers, so
+     * Overview and the Intents tab never disagree.
+     */
+    HttpApiEndpoint.get(
+      "goalGlance",
+      "/targets/:targetId/goals/:goalId/glance",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalGlanceView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The observations recorded under one goal, as a digest an anchor can be chosen from.
      *
@@ -2167,19 +2467,88 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
-     * Abandons an open intent, as the operator.
-     *
-     * A `POST` to a sub-resource for the reason `endGoal` is. Refused as
-     * {@link IntentRefused} when the intent is claimed, answered or already abandoned, and
-     * as {@link IntentNotFound} when this target has no such intent. It stops nothing: a
-     * claimed intent is refused, because stopping its attempt is the stop control's job.
+     * Rejects a proposed or open intent, as the operator (goal-loop slice 5a): it must not be
+     * tested. The reason is required. Refused as {@link IntentRefused} `not_rejectable` for
+     * any other status, and as {@link IntentNotFound} when this target has no such intent.
      */
     HttpApiEndpoint.post(
-      "abandonIntent",
-      "/targets/:targetId/intents/:intentId/abandon",
+      "rejectIntent",
+      "/targets/:targetId/intents/:intentId/reject",
       {
         params: { targetId: Schema.String, intentId: Schema.String },
-        payload: IntentAbandonDraft,
+        payload: IntentRejectDraft,
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Suggest a worker… (H4f): adds a worker to the end of a proposed, open or claimed
+     * intent's chain, recorded in its history as suggested by you. A claimed intent's
+     * running attempt is not touched; the new worker runs when the chain reaches it.
+     */
+    HttpApiEndpoint.post(
+      "suggestWorker",
+      "/targets/:targetId/intents/:intentId/workers",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        payload: SuggestWorkerDraft,
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Resume in another worker… (H4g): starts a new attempt on an open intent from a stopped
+     * or uncertain attempt, as the chosen chain worker, with the "Next-worker handoff" brief
+     * and read-only access to the earlier attempts. The chain then carries on after it.
+     */
+    HttpApiEndpoint.post(
+      "resumeIntent",
+      "/targets/:targetId/intents/:intentId/resume",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        payload: ResumeIntentDraft,
+        success: RunStarted,
+        error: [RunRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Approves a proposed intent, as the operator: it becomes `open` and may run (goal-loop
+     * slice 4a). Anything not `proposed` is refused `not_abandonable`'s sibling, `invalid`.
+     */
+    HttpApiEndpoint.post(
+      "approveIntent",
+      "/targets/:targetId/intents/:intentId/approve",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
+        success: IntentView,
+        error: [
+          IntentNotFound,
+          IntentRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Reopens an intent, as the operator: a completed, rejected or planner-closed intent
+     * becomes `open` again (goal-loop slice 5a). Its history, its attempts and its earlier
+     * outcome stay on record.
+     */
+    HttpApiEndpoint.post(
+      "reopenIntent",
+      "/targets/:targetId/intents/:intentId/reopen",
+      {
+        params: { targetId: Schema.String, intentId: Schema.String },
         success: IntentView,
         error: [
           IntentNotFound,
@@ -2236,7 +2605,28 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/rounds",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
-        success: Schema.Struct({ rounds: Schema.Array(PlanRoundView) }),
+        /**
+         * How many of the newest rounds to read (goal port G2, G1 review L4): 50 when
+         * absent, at most 1000. The list is polled while a round runs.
+         */
+        query: { limit: Schema.optional(Schema.FiniteFromString) },
+        success: Schema.Struct({
+          rounds: Schema.Array(PlanRoundView),
+          /** How many rounds the goal has, listed or not (goal port G2). */
+          total: Schema.optional(Schema.Int),
+          /**
+           * A round "Plan automatically" could not start since the goal's last round began
+           * (goal port B1): bit's sentence, which names a down or removed instance. The loop
+           * tries again on its next check. Absent when there is none.
+           */
+          loopRefusal: Schema.optional(
+            Schema.Struct({
+              at: Schema.Number,
+              detail: Schema.String,
+              trigger: Schema.optional(Schema.String),
+            }),
+          ),
+        }),
         error: [GoalNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
@@ -2272,22 +2662,67 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * {@link RoundNarration.promptOmitted} — because an omission a reader cannot count is
      * indistinguishable from a round that said less than it did.
      */
+    /**
+     * One round's drafts, each with its suggestions and the intent it became, and the intents
+     * its main agent promoted or closed (goal-loop slice 4a: Drafts and Promoted, H3/H3b).
+     */
     HttpApiEndpoint.get(
-      "goalNarration",
-      "/targets/:targetId/goals/:goalId/narration",
+      "roundDrafts",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/drafts",
       {
-        params: { targetId: Schema.String, goalId: Schema.String },
-        success: GoalNarrationView,
-        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+        },
+        success: Schema.Struct({
+          roundId: Schema.String,
+          drafts: Schema.Array(RoundDraftView),
+          promoted: Schema.Array(IntentView),
+        }),
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One stage's exact message, stored when it was sent: the Briefing button (H3). */
+    HttpApiEndpoint.get(
+      "stageBriefing",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/stages/:stage/briefing",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+          stage: Schema.NumberFromString,
+        },
+        success: StageBriefingView,
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * One stage's transcript, replayed from its harness session (read-only, H3). `200` in
+     * every case: a stage the harness forgot says so, which is a state and not an error.
+     */
+    HttpApiEndpoint.get(
+      "stageNarration",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/stages/:stage/narration",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+          stage: Schema.NumberFromString,
+        },
+        success: RoundNarration,
+        error: [RoundNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
     /**
      * One goal's conversation, replayed from the harness.
      *
-     * The goal agent's half of what {@link goalNarration} does for planner rounds, and it
-     * is the **only** way a reloaded tab sees a word of it: operator messages and agent
-     * turns are not stored (the goal and planner flow's decision 15). What is durable is
-     * the graph the conversation moved — the rounds it woke, the intents those added, the
+     * The goal agent's prose, replayed from its harness session, and it is the **only** way
+     * a reloaded tab sees a word of it: operator messages and agent turns are not stored
+     * (the goal and planner flow's decision 15). What is durable is the graph the
+     * conversation moved — the rounds it woke, the intents those added, the
      * goal's own ending — and every one of those is on the same page from rows.
      *
      * `200` in every case. A goal nobody has talked to answers `source: "absent"`, and a
@@ -2305,6 +2740,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         success: GoalConversationView,
         error: [GoalNotFound, TargetNotFound, TargetUnavailable],
       },
@@ -2331,6 +2767,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         // JSON, or the same JSON under `message` with files beside it (A6 F9).
         payload: [GoalMessageDraft, MessageWithFilesDraft],
         success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
@@ -2356,6 +2793,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation/stop",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         success: ConversationStopped,
         error: [
           ConversationStopRefused,
@@ -2380,10 +2818,177 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/conversation/model",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        query: { session: Schema.optional(Schema.String) },
         payload: ConversationModelDraft,
         success: ConversationModelSwitched,
         error: [
           ConversationModelRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Answers the question the goal agent is waiting on the operator for (goal-loop slice
+     * 4b; A7-Q's dock, in the goal chat): the harness's request gets the answers and the
+     * agent carries on. Refused as {@link answerImporterQuestion} is. A goal this target does
+     * not hold is a `404`.
+     */
+    HttpApiEndpoint.post(
+      "answerGoalQuestion",
+      "/targets/:targetId/goals/:goalId/conversation/questions/:questionId/answer",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        query: { session: Schema.optional(Schema.String) },
+        payload: QuestionAnswerRequest,
+        success: QuestionSettled,
+        error: [
+          QuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Dismisses the goal agent's question: it is told the operator declined, and carries on. */
+    HttpApiEndpoint.post(
+      "dismissGoalQuestion",
+      "/targets/:targetId/goals/:goalId/conversation/questions/:questionId/dismiss",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        query: { session: Schema.optional(Schema.String) },
+        success: QuestionSettled,
+        error: [
+          QuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * A goal's goal-agent sessions, newest first (goal-loop slice 6a, A9 H2b): the Chat tab's
+     * session picker. Each with its state — needs your attention, running, idle (held or
+     * dormant after a restart) or ended — and when it was last active.
+     */
+    HttpApiEndpoint.get(
+      "goalSessions",
+      "/targets/:targetId/goals/:goalId/sessions",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalSessionsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * New session (A9 H2b): opens a fresh goal-agent session on the goal's goal-agent pill
+     * with this first message. The goal's other sessions are not touched. `202` with the new
+     * session's id in {@link GoalTurnAccepted.goalSessionId}.
+     */
+    HttpApiEndpoint.post(
+      "newGoalSession",
+      "/targets/:targetId/goals/:goalId/sessions",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: [GoalMessageDraft, MessageWithFilesDraft],
+        success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
+        error: [
+          GoalConversationRefused,
+          MessageUploadRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Ends one goal-agent session from the picker (slice 6a): its turn is cut, its harness
+     * session ended, its MCP registration taken back and its credential revoked, and the
+     * critical actions it had waiting are withdrawn (nothing of them is sent). Its transcript
+     * stays the harness's and still replays. The goal's other sessions keep their authority.
+     */
+    HttpApiEndpoint.post(
+      "endGoalSession",
+      "/targets/:targetId/goals/:goalId/sessions/:goalSessionId/end",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          goalSessionId: Schema.String,
+        },
+        success: GoalSessionEnded,
+        error: [
+          GoalSessionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * One goal's planner questions and planner notes, newest first (goal-loop slice 4b, A9
+     * H1): what Overview's "Questions from the planner" and "Notes to the planner" draw.
+     */
+    HttpApiEndpoint.get(
+      "plannerChannels",
+      "/targets/:targetId/goals/:goalId/planner-channels",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalPlannerChannelsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Answer on a planner question (H1): sends the "Answer the planner's question" brief to
+     * the goal agent, which works the answer out with the operator, confirms it in the dock
+     * and records it with `answer_planner_question`. Until slice 6 brings several sessions
+     * per goal, the brief goes into the goal's current conversation, opening one if none is
+     * open. Answers with the turn it started; nothing is recorded as answered here.
+     */
+    HttpApiEndpoint.post(
+      "answerPlannerQuestion",
+      "/targets/:targetId/goals/:goalId/planner-questions/:questionId/answer",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
+        error: [
+          PlannerQuestionRefused,
+          GoalConversationRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Reopen on an answered planner question (H1e): it is open again, its answer kept as an
+     * earlier answer. Answers with the goal's channels as they now stand.
+     */
+    HttpApiEndpoint.post(
+      "reopenPlannerQuestion",
+      "/targets/:targetId/goals/:goalId/planner-questions/:questionId/reopen",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: GoalPlannerChannelsView,
+        error: [
+          PlannerQuestionRefused,
           GoalNotFound,
           TargetNotFound,
           TargetUnavailable,

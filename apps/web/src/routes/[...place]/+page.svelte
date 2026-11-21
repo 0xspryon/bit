@@ -314,6 +314,17 @@
   });
 </script>
 
+<!--
+  A page left for another may be kept in the back/forward cache with its connections open
+  (goal port P7): its live feed is closed on the way out and reopened if it comes back.
+-->
+<svelte:window
+  onpagehide={() => app.pageHidden()}
+  onpageshow={(event) => {
+    if (event.persisted) app.pageShown();
+  }}
+/>
+
 <svelte:head>
   <title>bit · Hunt Platform</title>
 </svelte:head>

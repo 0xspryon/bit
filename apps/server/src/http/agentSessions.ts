@@ -25,6 +25,14 @@
  * `workersOmitted` says what it hid.
  */
 import {
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+} from "@bit/contracts";
+import { IMPORTER_DEFINITION_ID } from "@bit/prompts";
+
+import { definitionLabel } from "../agent/promptTexts";
+import {
   AGENT_SESSION_AGENT_LABEL,
   AGENT_SESSION_SECTION_LABEL,
   type AgentSessionActivity,
@@ -37,7 +45,18 @@ import {
   type ImporterSessionEndReason,
 } from "@bit/contracts";
 
+import type { PromptRole } from "@bit/contracts";
+
+import { runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
+import type { StoredStageSession } from "../persistence/store";
+
+/**
+ * How many planner stage sessions are read (goal port D1): every round adds one per stage,
+ * and with Plan automatically rounds start by themselves, so this kind is bounded like
+ * workers' attempts.
+ */
+export const STAGE_SESSIONS_LISTED = 1_000;
 
 /**
  * How many worker sessions are read. Goal, importer and planner sessions grow by an
@@ -47,9 +66,19 @@ import type { NarrationSubject } from "../run/narration";
  */
 export const WORKER_SESSIONS_LISTED = 1_000;
 
+/**
+ * What a goal row's `waiting` says when its goal needs the operator and no question is docked:
+ * A8's one generic line. What exactly it needs is on the goal's page.
+ */
+export const GOAL_ATTENTION_WORDS = "Needs your attention";
+
 /** What `unionAgentSessions` needs from the four reads and from this process's registries. */
 export interface AgentSessionSources {
   readonly goals: readonly {
+    /** The goal-agent session (slice 6a): a goal has several, each its own row. */
+    readonly goalSessionId?: string | undefined;
+    /** When it was ended from the picker, or null while it is open. */
+    readonly endedAt?: number | null | undefined;
     readonly goalId: string;
     readonly goalName: string;
     readonly harnessSessionId: string;
@@ -57,14 +86,22 @@ export interface AgentSessionSources {
     /** What the conversation was recorded as running on, or null (`0030`; older rows). */
     readonly model: string | null;
     readonly openedAt: number;
-    /** The goal's status: `met` and `abandoned` say how a conversation not held ended. */
+    /** The goal's status: an ended goal says how a conversation not held ended. */
     readonly goalStatus?: string | undefined;
+    /**
+     * Whether the goal waits on the operator (the store's `goalAttention`, the one
+     * derivation). Puts the goal's conversation under Needs you even when no question is
+     * docked in it.
+     */
+    readonly attention?: { readonly needed: boolean } | undefined;
   }[];
-  /** The goal conversation registry's answer for one goal, or `undefined` when not held. */
+  /** The goal conversation registry's answer for one session, or `undefined` when not held. */
   readonly goalLive: (
-    goalId: string,
+    goalSessionId: string,
   ) => { readonly sessionId: string; readonly model: string } | undefined;
   readonly importers: readonly {
+    /** The agent definition the session runs as (`import_sessions.agent_id`). */
+    readonly agentId?: string | undefined;
     readonly harnessSessionId: string;
     readonly harnessInstanceId: string | null;
     readonly model: string;
@@ -97,6 +134,13 @@ export interface AgentSessionSources {
    * does not offer it. Absent: every instance is taken as run.
    */
   readonly instanceRun?: ((instanceId: string) => boolean) | undefined;
+  /**
+   * Which driver a harness instance this server configures is (`claude-code`, `pi`), for
+   * the full-access mark (slice 6b, goal port P8). Absent, or `undefined`
+   * for an instance it does not configure: Claude Code's row of the map stands
+   * (`runsWithFullAccess`).
+   */
+  readonly driverOf?: ((instanceId: string) => string | undefined) | undefined;
   readonly workers: {
     readonly sessions: readonly {
       readonly attemptId: string;
@@ -127,6 +171,12 @@ export interface AgentSessionSources {
         } | null;
       }[]
     | undefined;
+  /**
+   * Every planner stage session of the target's rounds (slice 6c §7, goal port D1): the main
+   * agent's and each challenger's, each its own row with its role and round. Bounded like
+   * workers' (`STAGE_SESSIONS_LISTED`).
+   */
+  readonly stages?: readonly StoredStageSession[] | undefined;
   /**
    * What a subject has been doing, from the narration bus's summaries
    * (`run/sessionActivity.ts`); never a harness call. Absent: no summaries.
@@ -170,9 +220,10 @@ const ENDED_IMPORTER_FAILURES: ReadonlySet<ImporterSessionEndReason> = new Set([
  * does. It is what the Needs you group, the toggle, the hidden-line counts and the rail's
  * warning count turn on.
  *
- * V2(chat): only the importer asks questions today (`operatorQuestions`), so goal, worker
- * and planner rows read `waiting` as importer rows do but never have one; a planner waiting
- * for its plan to be approved is not a question and is not reported either.
+ * The importer and, since goal-loop slice 4b, the goal agent ask questions
+ * (`operatorQuestions`); goal rows read `waiting` as importer rows do. V2(chat): worker and
+ * planner rows never have one yet; a planner waiting for its plan to be approved is not a
+ * question and is not reported either.
  */
 export const unionAgentSessions = (
   sources: AgentSessionSources,
@@ -180,17 +231,36 @@ export const unionAgentSessions = (
   const activity = sources.activity ?? (() => undefined);
   const waitingOn = sources.waiting ?? (() => undefined);
   const instanceRun = sources.instanceRun ?? (() => true);
+  const fullAccess = (role: PromptRole, instanceId: string | null) =>
+    runsWithFullAccess(
+      role,
+      instanceId === null ? undefined : sources.driverOf?.(instanceId),
+    );
 
   const goals = sources.goals.map((goal): AgentSessionRow => {
-    const held = sources.goalLive(goal.goalId);
+    // One row per goal-agent session (slice 6a); a row from before 0011 is keyed by its goal.
+    const goalSessionId = goal.goalSessionId ?? goal.goalId;
+    const held = sources.goalLive(goalSessionId);
+    const endedHere = goal.endedAt !== undefined && goal.endedAt !== null;
     // The registry holds a session; the index names the one the goal's conversation was last
     // opened on. They agree whenever the registry holds anything (opening records the id), and
     // a mismatch would be a held session that is not the indexed one — not live *as listed*.
-    const live = held !== undefined && held.sessionId === goal.harnessSessionId;
-    const doing = newest([activity({ _tag: "goal", goalId: goal.goalId })]);
+    const live =
+      !endedHere &&
+      held !== undefined &&
+      held.sessionId === goal.harnessSessionId;
+    const subjectOf = {
+      _tag: "goal",
+      goalId: goal.goalId,
+      goalSessionId,
+    } as const;
+    const doing = newest([activity(subjectOf)]);
     return {
+      definition: definitionLabel(GOAL_AGENT_DEFINITION_ID),
       kind: "goal",
-      key: `goal:${goal.goalId}`,
+      fullAccess: fullAccess("goal", goal.harnessInstanceId),
+      key: `goal:${goalSessionId}`,
+      goalSessionId,
       sessionId: goal.harnessSessionId,
       subject: goal.goalName,
       subjectId: goal.goalId,
@@ -202,15 +272,18 @@ export const unionAgentSessions = (
       // A goal conversation has no ending of its own: the goal's status is its authority and
       // ending a goal interrupts nothing (`plan/goalConversation.ts`). So a goal row is live
       // or dormant, never ended.
-      state: live ? "live" : "dormant",
+      // Ended from the picker (slice 6a) is final, like an importer's operator end.
+      state: live ? "live" : endedHere ? "ended" : "dormant",
       detail: null,
       tally: null,
       surface: { section: "goals", place: "Conversation", gone: false },
       lastActivityAt: Math.max(goal.openedAt, doing?.at ?? 0),
       activity: doing,
-      waiting: live
-        ? (waitingOn({ _tag: "goal", goalId: goal.goalId }) ?? null)
-        : null,
+      waiting:
+        (live ? waitingOn(subjectOf) : undefined) ??
+        (goal.attention?.needed === true && !endedHere
+          ? GOAL_ATTENTION_WORDS
+          : null),
       // A conversation this server does not hold has ended only if its goal has: a met goal
       // completed it, an abandoned one stopped it, and a message to either is refused
       // (`plan/goalConversation.ts` answers `goal_not_active`). An active goal's conversation
@@ -218,14 +291,20 @@ export const unionAgentSessions = (
       // and a message carries it on.
       outcome: live
         ? null
-        : goal.goalStatus === "met"
-          ? "completed"
-          : goal.goalStatus === "abandoned"
-            ? "stopped"
-            : null,
+        : endedHere
+          ? "stopped"
+          : goal.goalStatus === "completed_met" ||
+              goal.goalStatus === "completed_not_met"
+            ? "completed"
+            : goal.goalStatus === "ended"
+              ? "stopped"
+              : null,
       resumable:
         !live &&
-        (goal.goalStatus === undefined || goal.goalStatus === "active"),
+        !endedHere &&
+        (goal.goalStatus === undefined ||
+          goal.goalStatus === "running" ||
+          goal.goalStatus === "paused"),
     };
   });
 
@@ -264,7 +343,9 @@ export const unionAgentSessions = (
               : "empty"
             : null;
     return {
+      definition: definitionLabel(session.agentId ?? IMPORTER_DEFINITION_ID),
       kind: "importer",
+      fullAccess: fullAccess("importer", session.harnessInstanceId),
       key: `importer:${session.latestImportId}`,
       sessionId: session.harnessSessionId,
       subject: "Scope import",
@@ -308,7 +389,9 @@ export const unionAgentSessions = (
     ]);
     const live = attempt.status === "running";
     return {
+      definition: definitionLabel(WORKER_DEFINITION_ID),
       kind: "worker",
+      fullAccess: fullAccess("worker", attempt.harnessInstanceId),
       key: `worker:${attempt.attemptId}`,
       sessionId: attempt.harnessSessionId,
       subject: attempt.question,
@@ -342,7 +425,10 @@ export const unionAgentSessions = (
         : newest([activity({ _tag: "round", roundId: round.roundId })]);
     const live = round?.status === "running";
     return {
+      definition: definitionLabel(MAIN_AGENT_DEFINITION_ID),
       kind: "planner",
+      // The lineage is the main agent's session; a challenger stage is not listed.
+      fullAccess: fullAccess("main", round?.harnessInstanceId ?? null),
       key: `planner:${lineage.goalId}`,
       sessionId: lineage.harnessSessionId,
       subject: lineage.goalName,
@@ -380,8 +466,60 @@ export const unionAgentSessions = (
     };
   });
 
+  /*
+   * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent and each
+   * challenger run in fresh sessions of their own, so each is a row — its round and role as
+   * its name, its goal as the place it lives, and its "full access" mark from the one map
+   * (`ROLE_PERMISSIONS`: on Claude Code the main agent is marked and challengers are not; on
+   * Pi every role is).
+   */
+  const stages = (sources.stages ?? []).map((stage): AgentSessionRow => {
+    const live = stage.status === "running" && stage.roundStatus === "running";
+    const doing = live
+      ? newest([activity({ _tag: "round", roundId: stage.roundId })])
+      : null;
+    const role = stage.role === "main" ? "main" : "challenger";
+    return {
+      definition: definitionLabel(stage.definitionId),
+      kind: "planner",
+      fullAccess: fullAccess(role, stage.harnessInstanceId),
+      key: `stage:${stage.roundId}:${String(stage.stage)}`,
+      sessionId: stage.harnessSessionId,
+      // The session is the round's stage, and it lives under its goal: the name says which
+      // round and role (shown whole: the web never cuts a stage's name, the crumb's goal gives
+      // way first — goal port G1, D1 review L2), the crumb names the goal.
+      subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
+      subjectId: stage.goalId,
+      round: stage.roundNumber,
+      stageRole: stage.role,
+      harnessInstanceId: stage.harnessInstanceId,
+      model: stage.model,
+      startedAt: stage.startedAt,
+      state: live ? "live" : "ended",
+      detail: stage.status === "done" || live ? null : stage.status,
+      tally: null,
+      surface: { section: "goals", place: stage.goalName, gone: false },
+      lastActivityAt: Math.max(
+        stage.endedAt ?? stage.startedAt,
+        doing?.at ?? 0,
+      ),
+      activity: doing,
+      waiting: null,
+      outcome: live
+        ? null
+        : stage.status === "done"
+          ? "completed"
+          : stage.status === "skipped"
+            ? "failed"
+            : stage.roundStatus === "uncertain"
+              ? "unknown"
+              : "stopped",
+      resumable: false,
+    };
+  });
+
   return {
-    rows: [...goals, ...importers, ...workers, ...planners],
+    rows: [...goals, ...importers, ...workers, ...planners, ...stages],
     workersOmitted: Math.max(
       0,
       sources.workers.total - sources.workers.sessions.length,

@@ -1,5 +1,10 @@
 # UAT — the scope importer as a conversation
 
+> **2026-11-21 (goal port C1):** bit no longer drives OpenCode. The harnesses are Claude Code
+> instances (`HARNESS_INSTANCES`) and Pi. Steps below that named the `opencode` instance read
+> as the Pi instance now; notes explaining why something "used to fail" on OpenCode are kept
+> as history.
+
 > **2026-11-06:** the pre-execution policy gate this document mentions was removed at the
 > operator's request, to be redone later. See the "Policy gate removed" entry in
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
@@ -33,9 +38,10 @@ leave **Server URL at the vite origin** and enter the password. Do not point it 
 the browser reaches the control plane through vite's proxy and the server serves no CORS
 headers, so a direct port gives "No server answered at this address."
 
-**Which harness.** Both work. `zai-coding-plan/glm-5.3-flash` on the `opencode` instance is the
-cheaper one and emits visible reasoning; `claude-sonnet-5` on `claude-code` also works. The
-free `opencode/*` models hit "Free usage limit reached" and will look like a broken importer.
+**Which harness.** Both work. `claude-haiku-4-5` on `claude-code` is the cheap Claude Code
+choice; a Pi instance (`openai/gpt-5.6-luna`, or `zai/glm-5.3-flash` while z.ai has credit)
+emits visible reasoning. A provider out of quota answers with a usage-limit error that will
+look like a broken importer.
 
 ---
 
@@ -67,10 +73,10 @@ free `opencode/*` models hit "Free usage limit reached" and will look like a bro
 1. **Assets → Scope → Auto-load scope…**
 2. ✅ The page reads _"Load the scope for &lt;target&gt;"_ and offers to read a program page or
    take a pasted statement of work.
-3. ✅ A model chip shows the resolved model, e.g. `o opencode/glm-5.3-flash-free`.
+3. ✅ A model chip shows the resolved model, e.g. `openai/gpt-5.6-luna` on a Pi instance.
 4. Click the chip. ✅ A picker opens with a harness rail, a filterable model list, and a
-   **REASONING** column headed `Reasoning  variant`, listing Default (marked `DEFAULT`) through
-   Maximum, under _"Only what you set here is sent…"_.
+   **REASONING** column headed `Thinking  thinkingLevel` on Pi (`effort` on Claude Code),
+   listing the harness's default (marked `DEFAULT`) and then each level the model offers, under _"Only what you set here is sent…"_.
 5. **At a tablet width (768px)** the picker stacks: the harness rail becomes a strip on top.
    ✅ Every harness stays visible and clickable without scrolling the rail, and the model list
    shows at least four rows.
@@ -161,7 +167,8 @@ harness is out of quota.
    server, after the restart it must **not** still read `running`. It should be settled as
    uncertain, with its fence bumped.
 
-> Why this used to fail: a gracefully shut-down OpenCode session reports no outcome, and that
+> Why this used to fail (on the OpenCode harness bit drove then): a gracefully shut-down
+> OpenCode session reports no outcome, and that
 > was read as "still running", leaving stuck rows. A comment claimed a restarted `opencode serve`
 > had never heard of the old session — it has; sessions are rows in one SQLite file under the
 > user's XDG data directory.
@@ -224,5 +231,5 @@ at boot, the same way `BIT_PASSWORD` is set. A setting that cannot be decoded �
   message a record answered, and placing it by timestamp would be an invention.
 - A reopen mints a **new import id** while keeping the same harness session. The id names one
   _authority period_, not a conversation.
-- The free `opencode/*` models fail with a usage-limit error that looks like a broken importer.
+- A provider out of quota fails with a usage-limit error that looks like a broken importer.
   Check the harness before filing a bug.

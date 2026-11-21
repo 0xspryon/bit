@@ -1,0 +1,267 @@
+/**
+ * A steer from a planner round's main agent into a running worker attempt (goal-loop slice
+ * 5a, decision 4): its input, its answer, its refusal, and the one service that delivers it.
+ *
+ * Its own module, apart from `run/supervisor.ts`, so the planner's MCP toolkit can name it
+ * without importing the supervisor — which imports the control plane, which builds the MCP
+ * endpoints: a cycle. The composition root hands the supervisor's `steer` over as
+ * {@link WorkerSteering}.
+ */
+import { Context, Effect, Layer, Option, PubSub, Schema } from "effect";
+
+/** A steer into a running attempt (goal-loop slice 5a, decision 4). */
+export interface AttemptSteerInput {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly roundId: string;
+  readonly attemptId: string;
+  readonly message: string;
+  /** Who sends it, for the record: the round's caller scope. */
+  readonly callerScope: string;
+  readonly operationId: string;
+  /** Deterministic per steer (`derivedMessageId`), so a retry is not delivered twice. */
+  readonly messageId: string;
+}
+
+/** A steer the harness took, and its record. */
+export interface AttemptSteered {
+  readonly attemptId: string;
+  readonly intentId: string;
+  readonly messageId: string;
+  readonly deliveredAt: number;
+  /** False when the harness had this message id already: nothing was sent again. */
+  readonly delivered: boolean;
+}
+
+/**
+ * Why a steer was not delivered, and nothing was recorded.
+ *
+ * - `not_running` — the attempt is not running in this process (settled, or never here).
+ * - `other_goal` — the attempt belongs to another goal than the round's.
+ * - `already_steered` — this round already steered that attempt.
+ * - `not_delivered` — the harness refused it or could not be reached.
+ */
+export class AttemptSteerRefused extends Schema.TaggedError<AttemptSteerRefused>()(
+  "AttemptSteerRefused",
+  {
+    reason: Schema.Literals([
+      "not_running",
+      "other_goal",
+      "already_steered",
+      "not_delivered",
+      // An operation id that already named another request (slice 6a, fix 2, F1).
+      "conflict",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** What delivers a steer: the run supervisor's `steer`, as the MCP endpoint is given it. */
+export class WorkerSteering extends Context.Service<
+  WorkerSteering,
+  {
+    readonly steer: (
+      input: AttemptSteerInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+  }
+>()("bit/run/WorkerSteering") {}
+
+/**
+ * A message from a goal-agent session into a running attempt of its own goal (goal-loop
+ * slice 6a, `message_worker`): delivered preemptively with the attempt steer's mechanism,
+ * then recorded with the session — never the other way round.
+ */
+export interface GoalWorkerMessageInput {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly goalSessionId: string;
+  readonly attemptId: string;
+  readonly message: string;
+  readonly why: string;
+  /** The critical action the operator approved for it, or null for a message sent at once. */
+  readonly actionId: string | null;
+  /** Who sends it, for the record: the session's caller scope. */
+  readonly callerScope: string;
+  readonly operationId: string;
+  /** Deterministic per message (`derivedMessageId`), so a retry is not delivered twice. */
+  readonly messageId: string;
+}
+
+/** What delivers a goal agent's worker message: the run supervisor's `goalMessage`. */
+export class GoalWorkerMessaging extends Context.Service<
+  GoalWorkerMessaging,
+  {
+    readonly message: (
+      input: GoalWorkerMessageInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+  }
+>()("bit/run/GoalWorkerMessaging") {}
+
+/** One attempt that just settled, as {@link AttemptSettlements} carries it. */
+export interface AttemptSettled {
+  readonly targetId: string;
+  readonly attemptId: string;
+  /** Its terminal status: `succeeded`, `failed`, `interrupted`, `uncertain`. */
+  readonly status: string;
+}
+
+/**
+ * Every attempt this process settles, as it settles (goal-loop slice 6a, fix 1): what lets
+ * a pending critical action about a worker that is no longer running be withdrawn at once.
+ * Its own service, not a call into `plan/`, for {@link WorkerSteering}'s reason: the
+ * critical actions depend on the supervisor, so the supervisor cannot depend on them.
+ */
+export class AttemptSettlements extends Context.Service<
+  AttemptSettlements,
+  {
+    readonly published: PubSub.PubSub<AttemptSettled>;
+  }
+>()("bit/run/AttemptSettlements") {
+  static readonly layer: Layer.Layer<AttemptSettlements> = Layer.effect(
+    AttemptSettlements,
+    Effect.map(PubSub.unbounded<AttemptSettled>(), (published) =>
+      AttemptSettlements.of({ published }),
+    ),
+  );
+}
+
+/* ── The planner's stop (goal-loop slice 6c) ──────────────────────────────── */
+
+/** A stop from a planner round's main agent on a running attempt of its own goal. */
+export interface AttemptStopInput {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly roundId: string;
+  readonly attemptId: string;
+  /** Two words: "Out of scope", "Premise disproven", "Looping". */
+  readonly reason: string;
+  /** The full message for the worker, delivered before the stop. */
+  readonly message: string;
+  readonly callerScope: string;
+  readonly operationId: string;
+  /** Deterministic per stop (`derivedMessageId`), so a retry does not stop twice. */
+  readonly messageId: string;
+}
+
+/** A stop the supervisor made, and its record. */
+export interface AttemptStopped {
+  readonly attemptId: string;
+  readonly intentId: string;
+  readonly messageId: string;
+  readonly stoppedAt: number;
+  /** Whether the stop message reached the worker before it was stopped. */
+  readonly messageDelivered: boolean;
+  /** What the attempt settled as, once known: `interrupted`, or null if not yet seen. */
+  readonly status: string | null;
+}
+
+/**
+ * Why a stop was not made.
+ *
+ * - `not_running` — the attempt is not running in this process (settled, finishing, or
+ *   still starting).
+ * - `other_goal` — the attempt belongs to another goal than the round's.
+ * - `already_stopped` — it was stopped already (this round stops an attempt at most once).
+ * - `not_recorded` — the store could not record the stop; nothing was stopped.
+ */
+export class AttemptStopRefused extends Schema.TaggedError<AttemptStopRefused>()(
+  "AttemptStopRefused",
+  {
+    reason: Schema.Literals([
+      "not_running",
+      "other_goal",
+      "already_stopped",
+      "not_recorded",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** What stops a stray worker: the run supervisor's `plannerStop`, as the MCP endpoint gets it. */
+export class WorkerStopping extends Context.Service<
+  WorkerStopping,
+  {
+    readonly stop: (
+      input: AttemptStopInput,
+    ) => Effect.Effect<AttemptStopped, AttemptStopRefused>;
+  }
+>()("bit/run/WorkerStopping") {}
+
+/* ── The goal loop's signals (goal-loop slice 6c) ─────────────────────────── */
+
+/**
+ * Something the goal loop acts on, as it happens.
+ *
+ * - `roundStarted` / `roundEnded` — any round of a goal, however it started: a round
+ *   running holds the loop's triggers, and the heartbeat re-arms from a round's end.
+ * - `intentCompleted` — an intent reached an outcome: a round trigger.
+ * - `runEnded` — a run that started has ended and its chain step let it go (its chain
+ *   moved on, paused or ended): a dispatch check of every goal of its target (goal port W1).
+ * - `placeFreed` — a start that never ran gave its place under the target's cap back (a stop
+ *   during its start, or an operator's start that failed): a dispatch check of every goal of
+ *   its target (goal port D1, W1 review L1).
+ * - `intentOpened` — an intent became open (promotion, approval, reopen): a dispatch check.
+ * - `goalChanged` — a goal's settings or status changed: re-arm and check.
+ */
+export type LoopSignal =
+  | {
+      readonly _tag: "roundStarted" | "roundEnded";
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly roundId: string;
+    }
+  | {
+      readonly _tag: "intentCompleted";
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly intentId: string;
+      readonly outcome: string;
+    }
+  | {
+      readonly _tag: "runEnded" | "placeFreed" | "intentOpened";
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly intentId: string;
+    }
+  | {
+      readonly _tag: "goalChanged";
+      readonly targetId: string;
+      readonly goalId: string;
+    };
+
+/**
+ * Where the supervisors, the planner's tools and the browser API announce what the goal loop
+ * acts on. Its own service, for {@link AttemptSettlements}' reason: the loop depends on both
+ * supervisors, so neither may depend on it. Every publisher takes it optionally — a suite that
+ * runs no loop builds none.
+ */
+export class LoopSignals extends Context.Service<
+  LoopSignals,
+  {
+    readonly published: PubSub.PubSub<LoopSignal>;
+  }
+>()("bit/run/LoopSignals") {
+  static readonly layer: Layer.Layer<LoopSignals> = Layer.effect(
+    LoopSignals,
+    Effect.map(PubSub.unbounded<LoopSignal>(), (published) =>
+      LoopSignals.of({ published }),
+    ),
+  );
+}
+
+/** Publishes one signal when the process has a loop to hear it; nothing otherwise. */
+export const announce = (
+  signals: Option.Option<LoopSignals["Service"]>,
+  signal: LoopSignal,
+): Effect.Effect<void> =>
+  Option.isSome(signals)
+    ? Effect.asVoid(PubSub.publish(signals.value.published, signal))
+    : Effect.void;

@@ -20,6 +20,7 @@
  * `page` and `sweep` are overridden throughout, so paging is exercised at a size a test can
  * write out by hand and a caught-up reader does not cost a real second.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,9 +29,9 @@ import { join } from "node:path";
 import {
   bitMcpServerName,
   claudeCodeToolName,
+  piToolName,
   LiveFrame,
   LiveItem as LiveItemSchema,
-  openCodeToolName,
   type LiveItem,
   type RecordedEvent,
 } from "@bit/contracts";
@@ -47,7 +48,6 @@ import {
 } from "effect";
 
 import {
-  ENDED_STOP_NOTE,
   liveTranscript,
   projectEvent,
   projectNarration,
@@ -117,7 +117,7 @@ const seed = (store: Store) =>
     question: "Probe the per-client limiter on POST /login.",
     attemptId: "attempt-1",
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -686,25 +686,83 @@ describe("projecting the record", () => {
     expect(item.attemptId).toBeNull();
   });
 
-  test("a goal being ended says how, by whom and why", () => {
+  test("a goal paused, resumed, or its target's defaults saved, reads in words", () => {
+    const paused = projectEvent(
+      event({ kind: "goal.paused", subjectId: "goal-7", payload: {} }),
+    );
+    expect(paused.headline).toBe("Goal paused");
+    expect(paused.body).toContain("no new planner rounds or attempts start");
+    const saved = projectEvent(
+      event({
+        kind: "goal.defaults.saved",
+        subjectId: "acme",
+        payload: { version: 3 },
+      }),
+    );
+    expect(saved.headline).toBe("Goal defaults saved");
+    expect(saved.body).toContain("v3");
+  });
+
+  test("a goal being ended says how, by whom and why, in the status's words", () => {
     const withReason = projectEvent(
       event({
         kind: "goal.ended",
-        payload: { status: "met", endedBy: "operator", reason: "Confirmed." },
+        payload: {
+          status: "completed_met",
+          endedBy: "planner",
+          reason: "Shown twice.",
+        },
       }),
     );
     expect(withReason.kind).toBe("goal.ended");
-    expect(withReason.outcome).toBe("met");
+    expect(withReason.outcome).toBe("Completed · Met");
     expect(withReason.body).toBe(
-      "The goal ended as met, ended by operator. Confirmed.",
+      "The goal was recorded as Completed · Met, by the planner. Shown twice.",
     );
-    const bare = projectEvent(
+    const ended = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "ended", endedBy: "operator", reason: "" },
+      }),
+    );
+    // "Ended by operator" says who already, so the sentence does not say it twice.
+    expect(ended.body).toBe("The goal was recorded as Ended by operator.");
+    const notMet = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: {
+          status: "completed_not_met",
+          endedBy: "planner",
+          reason: "",
+        },
+      }),
+    );
+    expect(notMet.body).toBe(
+      "The goal was recorded as Completed · Not met, by the planner.",
+    );
+    // An event written before 0004 still reads in today's words.
+    const legacy = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: { status: "met", endedBy: "operator", reason: "" },
+      }),
+    );
+    expect(legacy.body).toBe(
+      "The goal was recorded as Completed · Met, by the operator.",
+    );
+    // An older `abandoned` ending reads as Ended by operator, without naming who twice.
+    const abandoned = projectEvent(
       event({
         kind: "goal.ended",
         payload: { status: "abandoned", endedBy: "operator", reason: "" },
       }),
     );
-    expect(bare.body).toBe("The goal ended as abandoned, ended by operator.");
+    expect(abandoned.body).toBe("The goal was recorded as Ended by operator.");
+    for (const item of [withReason, ended, notMet, legacy, abandoned]) {
+      expect(item.body).not.toMatch(
+        /completed_met|completed_not_met|ended as ended/,
+      );
+    }
   });
 
   test("an intent being abandoned says so, with the reason and no attempt borrowed from its subject", () => {
@@ -830,7 +888,7 @@ const projectedItem = (entry: RunNarration): LiveItem | undefined => {
 };
 
 describe("projecting live activity", () => {
-  test("a tool of ours is reduced to its bare name, on both drivers' forms", () => {
+  test("a tool of ours is reduced to its bare name, in Claude Code's form and in Pi's", () => {
     /*
      * The bug this is the regression test for: the planner chat's merge rule is keyed on
      * `add_intent`, and against a real round it matched nothing — a planner's tools arrive
@@ -839,16 +897,15 @@ describe("projecting live activity", () => {
      * was unreachable.
      *
      * The reduction is done here, where the registration's own name is derivable from the
-     * narration's subject, rather than guessed at in a browser from a separator. Both wire
-     * forms below are recorded: Claude Code's was read out of a live round's DOM, and
-     * OpenCode's `<server>.<tool>` from the harness's own refusal message in DECISIONS.md
-     * §24.2 Q1.
+     * narration's subject, rather than guessed at in a browser from a separator. The wire
+     * form below was read out of a live round's DOM.
      */
     const roundId = "rnd_live";
     const server = bitMcpServerName(roundId);
+    // And Pi's form (goal port D1): bit's extension relays each tool as `bit_<tool>`.
     for (const wire of [
       claudeCodeToolName(server, "add_intent"),
-      openCodeToolName(server, "add_intent"),
+      piToolName("add_intent"),
     ]) {
       const item = projectedItem(
         narration(
@@ -870,8 +927,7 @@ describe("projecting live activity", () => {
 
   test("a harness's own tool is left alone, and another round's prefix is not stripped", () => {
     // Only the prefix *this* application chose is removed. Taking "the segment after the
-    // last separator" would have worked for both forms above and would also have renamed a
-    // harness's own dotted tool, which is a misattribution a reader cannot see.
+    // last separator" would also have renamed a harness's own dotted tool, which is a misattribution a reader cannot see.
     const own = projectedItem(
       narration(
         { _tag: "toolCall", callId: "c1", tool: "bash", input: "{}" },
@@ -939,7 +995,10 @@ describe("projecting live activity", () => {
         {
           _tag: "toolCall",
           callId: "c1",
-          tool: openCodeToolName(bitMcpServerName(importId), "add_scope_entry"),
+          tool: claudeCodeToolName(
+            bitMcpServerName(importId),
+            "add_scope_entry",
+          ),
           input: "{}",
         },
         { subject: { _tag: "import", importId } },
@@ -1954,7 +2013,7 @@ describe("the record and live activity, together", () => {
   });
 
   test("A7 U8b review: a turn's end is a frame of its own, after whatever its entry drew, even when that is nothing", async () => {
-    // OpenCode ends a turn on an `opaque` entry and Claude Code on a `usage` one: a client
+    // A harness may end a turn on an `opaque` entry, Claude Code ends one on a `usage` one: a client
     // watching items alone never learned the turn was over.
     const ended = (detail: NarrationDetail, id: number): RunNarration => {
       const base = narration(detail, {
@@ -2022,18 +2081,18 @@ describe("the record and live activity, together", () => {
     );
   });
 
-  test("a narration connection's break and return are frames about the session, not rows (U13 review 5)", () => {
-    for (const state of ["reconnecting", "restored", "lost"] as const) {
+  test("a narration's close is a frame about the session, not a row (A7-Q; the only connection state left after goal port D1)", () => {
+    for (const state of ["closed"] as const) {
       const base = narration({
         _tag: "connection",
         state,
-        reason: state === "restored" ? "" : "socket closed",
+        reason: "",
       });
       const frame = projectNarration(base);
       expect(frame).toEqual({
         _tag: "connection",
         state,
-        detail: state === "restored" ? "" : "socket closed",
+        detail: "",
         attemptId: "attempt-1",
         roundId: null,
         goalId: null,
@@ -2210,6 +2269,7 @@ describe("what a live connection borrows", () => {
           // target no sweep has looked at. Not setup noise: it is the ordering `main.ts`
           // observes too.
           yield* registry.migrateFleet();
+          yield* seedEveryTargetsTestAgents;
           const stores = yield* TargetStores;
           return yield* use(stores);
         }).pipe(
@@ -2357,97 +2417,6 @@ describe("projecting a replay", () => {
     body !== undefined &&
     body.length === NARRATION_FIELD_MAX + NARRATION_TRUNCATED_MARK.length &&
     body.endsWith(NARRATION_TRUNCATED_MARK);
-
-  test("A7-S review 2: a stop the harness recorded in the last turn of a session the operator ended is that end's: said neutrally, once; an earlier turn's, or any when the operator did not end it, is the harness's error", () => {
-    const entries = [
-      entry({ text: "first", at: 10 }),
-      entry({
-        type: "assistant",
-        error: "Step interrupted",
-        aborted: true,
-        at: 11,
-        endedAt: 12,
-      }),
-      entry({ text: "second", at: 20 }),
-      entry({ type: "assistant", text: "", parts: [], at: 21 }),
-      entry({
-        type: "assistant",
-        error: "Step interrupted",
-        aborted: true,
-        at: 22,
-        endedAt: 101,
-      }),
-      entry({
-        type: "idle",
-        error: "Step interrupted",
-        aborted: true,
-        at: 102,
-      }),
-      // A real failure in the same turn is still the harness's.
-      entry({ type: "assistant", error: "429 from the provider", at: 103 }),
-    ];
-    const lines = (endedByOperatorAt: number | undefined) =>
-      projectReplay({
-        entries,
-        subject: { _tag: "import", importId: "imp_1" },
-        harnessSessionId: "ses_1",
-        users: "operator",
-        fallbackAt: 0,
-        endedByOperatorAt,
-      }).items.map((item) =>
-        [item.kind, item.headline, item.body, item.outcome].join(" | "),
-      );
-    expect(lines(100)).toEqual([
-      "turn.operator | You | first | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.operator | You | second | ",
-      `turn.other | interrupted | ${ENDED_STOP_NOTE} | `,
-      "turn.other | error | 429 from the provider | failed",
-    ]);
-    expect(lines(undefined)).toEqual([
-      "turn.operator | You | first | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.operator | You | second | ",
-      "turn.other | error | Step interrupted | failed",
-      "turn.other | error | 429 from the provider | failed",
-    ]);
-  });
-
-  test("A7-S review 3: a stop that ended before the operator's end — a Stop all's, a restart's — keeps its own reading in the last turn; only one cut at or after the end is the end's", () => {
-    const lines = projectReplay({
-      entries: [
-        entry({ text: "go", at: 10 }),
-        // Stop all, two seconds before the end: OpenCode's aborted step, stored at once.
-        entry({
-          type: "assistant",
-          error: "Step interrupted",
-          aborted: true,
-          at: 11,
-          endedAt: 98,
-        }),
-        // A step started before the end and cut by it: its end is what counts.
-        entry({
-          type: "assistant",
-          error: "Step interrupted",
-          aborted: true,
-          at: 99,
-          endedAt: 100,
-        }),
-      ],
-      subject: { _tag: "import", importId: "imp_1" },
-      harnessSessionId: "ses_1",
-      users: "operator",
-      fallbackAt: 0,
-      endedByOperatorAt: 100,
-    }).items.map((item) =>
-      [item.kind, item.headline, item.body, item.outcome].join(" | "),
-    );
-    expect(lines).toEqual([
-      "turn.operator | You | go | ",
-      "turn.other | error | Step interrupted | failed",
-      `turn.other | interrupted | ${ENDED_STOP_NOTE} | `,
-    ]);
-  });
 
   test("every body a stored entry supplies is capped as a live part's is, and says so", () => {
     const items = replay([

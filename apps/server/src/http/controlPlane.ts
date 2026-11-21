@@ -49,6 +49,7 @@
  * method handling, `415` on the wrong content type, `406` on the wrong accept header and
  * origin checks, none of which the hand-written policy handler did.
  */
+import { SessionTasks } from "../agent/sessionTasks";
 import { LIVE_HEARTBEAT_SECONDS, apiPath, type Health } from "@bit/contracts";
 import { Context, Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -59,6 +60,7 @@ import {
   IMPORTER_MCP_PATH,
   MCP_PATH,
   PLANNER_MCP_PATH,
+  CHALLENGER_MCP_PATH,
   McpCallCounter,
   mcpApplicationLayer,
 } from "../mcp/server";
@@ -159,10 +161,12 @@ export interface ControlPlaneHandle {
    * toolkit.
    */
   readonly plannerMcpUrl: string;
+  /** Where a **challenger stage**'s MCP client connects (goal-loop slice 4a). */
+  readonly challengerMcpUrl: string;
   /**
    * Where a **goal agent**'s MCP client connects.
    *
-   * A third URL, for the second one's reason. `steer_planner`, `wake_planner`, `end_goal`
+   * A third URL, for the second one's reason. `steer_planner`, `wake_planner`
    * and the goal reads are here, and `add_intent` is not — on any path this agent's
    * credential is accepted at.
    */
@@ -237,6 +241,16 @@ export class ControlPlaneEndpoint extends Context.Service<
      */
     readonly scopeImports?: Layer.Layer<ScopeImportProgress> | undefined;
     /**
+     * The run supervisor's steer and stop, the goal loop's signals and the resolver, for the
+     * worker chain's tools (slices 5a, 6c): any subset, each read optionally.
+     */
+    readonly workers?: Layer.Layer<never> | undefined;
+    /**
+     * Every live session's task and write gate (goal port slice F), as the one instance the
+     * supervisors register into: `bit_read_task` and the gated tools read it.
+     */
+    readonly tasks?: Layer.Layer<SessionTasks> | undefined;
+    /**
      * Seconds a connection may be idle, overriding {@link CONTROL_PLANE_IDLE_TIMEOUT}.
      *
      * For tests, and only for tests: the claim worth checking is that a heartbeat keeps a
@@ -281,6 +295,10 @@ export class ControlPlaneEndpoint extends Context.Service<
             ...(options.scopeImports === undefined
               ? {}
               : { scopeImports: options.scopeImports }),
+            ...(options.workers === undefined
+              ? {}
+              : { workers: options.workers }),
+            ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
           }),
           healthRoutes,
           options.extraRoutes ?? Layer.empty,
@@ -319,6 +337,7 @@ export class ControlPlaneEndpoint extends Context.Service<
           origin,
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
+          challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
           goalMcpUrl: `${origin}${GOAL_MCP_PATH}`,
           importerMcpUrl: `${origin}${IMPORTER_MCP_PATH}`,
           healthUrl: `${origin}${HEALTH_PATH}`,

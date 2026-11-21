@@ -39,6 +39,8 @@
  * schema cannot: outcome is relative to `tested_claim` alone, a technical failure is
  * inconclusive, and provenance is not the worker's to supply.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
   describeScopeState,
@@ -47,11 +49,17 @@ import {
   RecordObservationInputWire,
   RecordObservationResultWire,
 } from "@bit/contracts";
-import { Effect, Schema } from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import { Effect, Option, Schema } from "effect";
+import { Tool } from "effect/ai";
+import { roleHandlers, roleToolkit } from "./roleToolkit";
+import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
+import { HarnessResolver } from "../harness/resolver";
 
 import { McpInvocation } from "./invocation";
-import type { ObservationStore } from "../persistence/store";
+import {
+  ASSET_OBSERVATIONS_BOUND,
+  type ObservationStore,
+} from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 
 export const RECORD_OBSERVATION_DESCRIPTION = [
@@ -95,6 +103,17 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "observation addresses no earlier question. Naming an address does not close the",
   "question \u2014 it records that you took it on, and your outcome says what came of that.",
   "",
+  "List in assets every endpoint or host this observation is about \u2014 at least one,",
+  "or nothing is recorded: relation 'tested'",
+  "for the requests your tested_claim is about, 'used' for a supporting call the test",
+  "needed (a login, a token, a setup request). An endpoint is its absolute url and the",
+  "method you used; a host is its url with no method. One entry per asset and relation",
+  "for the whole observation, not per case. An endpoint not recorded yet is recorded by",
+  "this call, so you need not record_asset it first. A url that cannot be read refuses",
+  "the whole call and nothing is recorded. The result lists each asset linked, with",
+  "created (recorded by this call) and scope_state. When no endpoint applies \u2014 a claim",
+  "about a host or service as a whole \u2014 link the host: its url, no method.",
+  "",
   "Provenance (target, intent, attempt, session) is derived from your authenticated",
   "session and cannot be set here. operation_id is yours: reuse the same value to",
   "retry a call safely, and a new value for a genuinely new observation.",
@@ -112,6 +131,16 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
  * receipt conflict is information the worker needs ("you already used that
  * operation_id"), not a reason to tear down its turn.
  */
+/**
+ * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so the
+ * planner's coverage index can name every observation under what it touched. Any relation
+ * counts — a summary or flow observation can honestly link only what it `used` — and a
+ * claim about a host or service as a whole links the host. The store itself still accepts
+ * an observation without links: one recorded before links existed, and the fixtures.
+ */
+export const NO_ASSET_LINK_REFUSAL =
+  'record_observation needs at least one asset link in assets, and this call had none, so nothing was recorded. Link each endpoint your tested_claim is about as { "url": "http://host:port/path", "method": "GET", "relation": "tested" }, and a login or token request the test needed as { "url": …, "method": …, "relation": "used" }. When no endpoint applies — a claim about a host or a service as a whole — link the host: { "url": "http://host:port/", "relation": "tested" } with no method. Then send the observation again under the same operation_id.';
+
 export class RecordObservationRefused extends Schema.TaggedError<RecordObservationRefused>()(
   "RecordObservationRefused",
   {
@@ -122,6 +151,8 @@ export class RecordObservationRefused extends Schema.TaggedError<RecordObservati
       "stale",
       "stored",
       "unavailable",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -196,6 +227,8 @@ export class RecordAssetRefused extends Schema.TaggedError<RecordAssetRefused>()
       "stale",
       "stored",
       "unavailable",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -260,7 +293,26 @@ export const AssetListingWire = Schema.Struct({
   scope_state: Schema.Literals(["in", "out"]),
   /** What decided `scope_state`, in words: an entry, a hand label, or nothing at all. */
   scope_detail: Schema.String,
+  /**
+   * The observations that tested it, newest first, with their outcome (goal port G1): at
+   * most {@link ASSET_OBSERVATIONS_SHOWN}, the rest counted in `tested_by_more`. Empty for
+   * an asset no observation linked as tested — which is not the same as "untested": an
+   * observation recorded without links names its endpoints only in its text.
+   */
+  tested_by: Schema.Array(
+    Schema.Struct({ observation_id: Schema.String, outcome: Schema.String }),
+  ),
+  tested_by_more: Schema.Int,
+  /** The observations that needed it (a login, a token), newest first, bounded the same. */
+  used_by: Schema.Array(Schema.String),
+  used_by_more: Schema.Int,
 });
+
+/**
+ * How many linked observations `list_assets` names per asset and relation (goal port G1):
+ * the store's own bound, so the read and the tool cannot disagree (G2).
+ */
+export const ASSET_OBSERVATIONS_SHOWN = ASSET_OBSERVATIONS_BOUND;
 
 export const ListAssetsOutcome = Schema.Struct({
   /** How many assets this target holds. The same number as `assets.length`. */
@@ -292,6 +344,13 @@ export const LIST_ASSETS_DESCRIPTION = [
   "was read off the program's own scope page before any hunt began — the program named it,",
   "so it is a good place to start. An asset with both at zero should not exist; if you see",
   "one, record what you find about it and say so.",
+  "",
+  "tested_by names the observations that tested an asset, newest first with their",
+  "outcome, and used_by the ones that only needed it (a login, a token); each shows at",
+  "most five and counts the rest. Read them before you test an endpoint again: what was",
+  "already tested, and how it came out, is one read_attempt away. An empty tested_by is",
+  "not proof nothing tested it: an observation recorded without links names its",
+  "endpoints only in its text.",
   "",
   "identity is what uniqueness is on. For a host it is host:port; for an endpoint it is",
   "METHOD scheme//host:port/path, with the query string and fragment excluded. Two URLs",
@@ -343,11 +402,16 @@ export const ListAssets = Tool.make("list_assets", {
  * an attempt's, by the shape of `asset_discoveries`, and no other role has an attempt to
  * record one against.
  */
-export const WorkerToolkit = Toolkit.make(
-  RecordObservation,
-  RecordAsset,
-  ListAssets,
-);
+// Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+export const WorkerToolkit = roleToolkit("worker", {
+  read_task: ReadTask,
+  record_observation: RecordObservation,
+  record_asset: RecordAsset,
+  list_assets: ListAssets,
+  // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
+  list_attempts: ListAttempts,
+  read_attempt: ReadAttempt,
+});
 
 /** The reasons both worker tools refuse with. One list, so the two cannot diverge. */
 type WorkerRefusalReason =
@@ -513,102 +577,163 @@ const onWorkersStore = <A, E>(
 export const WorkerToolkitLayer = WorkerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
-    return WorkerToolkit.of({
-      record_observation: Effect.fn("record_observation")(function* (input) {
-        const caller = yield* McpInvocation;
-        return yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "record_observation",
-            consequence: "this observation was NOT recorded",
-            refuse: (refusal) => new RecordObservationRefused(refusal),
-          },
-          (store) => store.recordObservation(caller, input),
-        );
-      }),
-      record_asset: Effect.fn("record_asset")(function* (input) {
-        const caller = yield* McpInvocation;
-        return yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "record_asset",
-            consequence: "this asset was NOT recorded",
-            refuse: (refusal) => new RecordAssetRefused(refusal),
-          },
-          (store) => store.recordAsset(caller, input),
-        );
-      }),
-      /**
-       * The estate, as the whole hunt has recorded it.
-       *
-       * No scope filter and no paging. D10 is explicit that scope state is never a filter
-       * on what the agent can read: ScopeWeaver drops out-of-scope ids from a read
-       * *silently*, and silently is the problem — an agent that cannot see a host it
-       * already found will find it again, because nothing tells it the host is known.
-       * Returning the row removes the rediscovery loop.
-       *
-       * The caller's target is the credential's, so there is no argument here that
-       * reaches another engagement's estate.
-       */
-      list_assets: Effect.fn("list_assets")(function* () {
-        const caller = yield* McpInvocation;
-        const assets = yield* onWorkersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "list_assets",
-            consequence: "nothing was read",
-            refuse: (refusal) =>
-              new ListAssetsRefused({
-                // `conflict` and `stale` cannot reach a read, so they are not in this
-                // tool's reason list. Mapped to `unavailable` rather than widened: a
-                // reason that cannot happen is better absent than declared.
-                reason:
-                  refusal.reason === "unauthorized" ||
-                  refusal.reason === "stored"
-                    ? refusal.reason
-                    : "unavailable",
-                detail: refusal.detail,
+    // The resolver, when this process has one, for read_attempt's transcript.
+    const resolver = yield* Effect.serviceOption(HarnessResolver);
+    // Every live session's task and write gate (goal port slice F), when this process has it.
+    const gated = gatedWrite(
+      Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
+    );
+    const read_task = yield* readTaskHandler;
+    return WorkerToolkit.of(
+      // Held to the role list at run time too: a handler not listed, or a listed tool
+      // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+      roleHandlers("worker", {
+        read_task,
+        record_observation: Effect.fn("record_observation")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* gated(
+            (input.assets ?? []).length === 0
+              ? Effect.fail(
+                  new RecordObservationRefused({
+                    reason: "invalid",
+                    detail: NO_ASSET_LINK_REFUSAL,
+                  }),
+                )
+              : onWorkersStore(
+                  stores,
+                  {
+                    targetId: caller.targetId,
+                    tool: "record_observation",
+                    consequence: "this observation was NOT recorded",
+                    refuse: (refusal) => new RecordObservationRefused(refusal),
+                  },
+                  (store) => store.recordObservation(caller, input),
+                ),
+            (detail) =>
+              new RecordObservationRefused({ reason: "task_unread", detail }),
+          );
+        }),
+        record_asset: Effect.fn("record_asset")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "record_asset",
+                consequence: "this asset was NOT recorded",
+                refuse: (refusal) => new RecordAssetRefused(refusal),
+              },
+              (store) => store.recordAsset(caller, input),
+            ),
+            (detail) =>
+              new RecordAssetRefused({ reason: "task_unread", detail }),
+          );
+        }),
+        /**
+         * The estate, as the whole hunt has recorded it.
+         *
+         * No scope filter and no paging. D10 is explicit that scope state is never a filter
+         * on what the agent can read: ScopeWeaver drops out-of-scope ids from a read
+         * *silently*, and silently is the problem — an agent that cannot see a host it
+         * already found will find it again, because nothing tells it the host is known.
+         * Returning the row removes the rediscovery loop.
+         *
+         * The caller's target is the credential's, so there is no argument here that
+         * reaches another engagement's estate.
+         */
+        list_assets: Effect.fn("list_assets")(function* () {
+          const caller = yield* McpInvocation;
+          const listed = yield* onWorkersStore(
+            stores,
+            {
+              targetId: caller.targetId,
+              tool: "list_assets",
+              consequence: "nothing was read",
+              refuse: (refusal) =>
+                new ListAssetsRefused({
+                  // `conflict` and `stale` cannot reach a read, so they are not in this
+                  // tool's reason list. Mapped to `unavailable` rather than widened: a
+                  // reason that cannot happen is better absent than declared.
+                  reason:
+                    refusal.reason === "unauthorized" ||
+                    refusal.reason === "stored"
+                      ? refusal.reason
+                      : "unavailable",
+                  detail: refusal.detail,
+                }),
+            },
+            /*
+             * `assetsWithScope`, because the label is part of the answer.
+             *
+             * It is the one read that implements the D5 ladder — asset label over host
+             * label over entries — and D5 says plainly that no caller should assemble it.
+             * Mapping the rows here and deciding their state here would have been a second
+             * implementation of the ladder on the agent's side of the house, which is the
+             * anti-goal about two code paths that can disagree. It also filters to this
+             * target's own rows, which is what the credential already means.
+             */
+            (store) =>
+              Effect.all({
+                assets: store.assetsWithScope(caller.targetId),
+                linked: store.assetObservations(caller.targetId),
               }),
-          },
-          /*
-           * `assetsWithScope`, because the label is part of the answer.
-           *
-           * It is the one read that implements the D5 ladder — asset label over host
-           * label over entries — and D5 says plainly that no caller should assemble it.
-           * Mapping the rows here and deciding their state here would have been a second
-           * implementation of the ladder on the agent's side of the house, which is the
-           * anti-goal about two code paths that can disagree. It also filters to this
-           * target's own rows, which is what the credential already means.
-           */
-          (store) => store.assetsWithScope(caller.targetId),
-        );
-        // Counted off the same array it returns, so `total` and `assets.length` cannot
-        // disagree.
-        return {
-          total: assets.length,
-          assets: assets.map(({ asset, scope }) => ({
-            asset_id: asset.id,
-            kind:
-              asset.kind === "endpoint"
-                ? ("endpoint" as const)
-                : ("host" as const),
-            identity: asset.identity,
-            host: asset.host,
-            port: asset.port,
-            method: asset.method,
-            path: asset.path,
-            discoveries: asset.discoveries,
-            first_attempt_id: asset.first_attempt_id,
-            imports: asset.imports,
-            first_source_url: asset.first_source_url,
-            scope_state: scope.state,
-            scope_detail: describeScopeState(scope),
-          })),
-        };
+          );
+          const { assets, linked } = listed;
+          // The store reads the newest few per relation and counts the rest (goal port G2,
+          // G1 review L5), so nothing here holds every link of a much-used asset.
+          const bounded = <A>(items: readonly A[], total: number) => ({
+            shown: items.slice(0, ASSET_OBSERVATIONS_SHOWN),
+            more: Math.max(
+              0,
+              total - Math.min(items.length, ASSET_OBSERVATIONS_SHOWN),
+            ),
+          });
+          // Counted off the same array it returns, so `total` and `assets.length` cannot
+          // disagree.
+          return {
+            total: assets.length,
+            assets: assets.map(({ asset, scope }) => {
+              const entry = linked.get(asset.id);
+              const refs = entry?.refs ?? [];
+              const tested = bounded(
+                refs.filter((ref) => ref.relation === "tested"),
+                entry?.tested ?? 0,
+              );
+              const used = bounded(
+                refs.filter((ref) => ref.relation === "used"),
+                entry?.used ?? 0,
+              );
+              return {
+                asset_id: asset.id,
+                kind:
+                  asset.kind === "endpoint"
+                    ? ("endpoint" as const)
+                    : ("host" as const),
+                identity: asset.identity,
+                host: asset.host,
+                port: asset.port,
+                method: asset.method,
+                path: asset.path,
+                discoveries: asset.discoveries,
+                first_attempt_id: asset.first_attempt_id,
+                imports: asset.imports,
+                first_source_url: asset.first_source_url,
+                scope_state: scope.state,
+                scope_detail: describeScopeState(scope),
+                tested_by: tested.shown.map((ref) => ({
+                  observation_id: ref.observationId,
+                  outcome: ref.outcome,
+                })),
+                tested_by_more: tested.more,
+                used_by: used.shown.map((ref) => ref.observationId),
+                used_by_more: used.more,
+              };
+            }),
+          };
+        }),
+        ...attemptReads(stores, Option.getOrUndefined(resolver)),
       }),
-    });
+    );
   }),
 );

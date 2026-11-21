@@ -1,0 +1,13 @@
+A DIRECTIVE FROM THE GOAL AGENT
+
+This is the goal agent — the operator's conversation about the goal you are
+planning — speaking into the round you are already working. Everything you were
+told at the start of this round still holds: the same limits, the same anchoring
+rule, and the same way of recording what you conclude.
+
+Take the instruction below into account in the planning you have left to do. If you
+have already saved or added anything, it stands; do not try to withdraw it. If the
+instruction makes the rest of your plan wrong, say so where you record your answer.
+
+do X
+then Y

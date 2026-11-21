@@ -164,10 +164,9 @@ const statements = (
  *   never resumed under an abandoned attempt's identity, so the link has to live
  *   somewhere; this is it.
  * - **`harness_instance_id`** is which configured harness ran it. `provider_id` and
- *   `model_id` describe the *model* — `openai` and `gpt-5.6-sol`, as OpenCode names them —
- *   and never said whether the thing driving it was `opencode serve` or the Claude Agent
- *   SDK, which a row holding `anthropic` / `claude-sonnet-5` cannot distinguish because
- *   OpenCode can route Anthropic models too. The instance is the identity everything
+ *   `model_id` describe the *model* — `openai` and `gpt-5.6-luna`, as Pi names them — and
+ *   never said which harness drove it, which a row holding `anthropic` / `claude-sonnet-5`
+ *   cannot distinguish because more than one harness can route Anthropic models. The instance is the identity everything
  *   routes by (`harness/identity.ts`). An attempt is pinned to it the moment it starts;
  *   changing harness is a new attempt, not a retarget, which is why nothing updates it.
  *
@@ -188,8 +187,8 @@ const statements = (
  *   what a run does, so "the same prompt at a different effort" is a plausible explanation
  *   for two attempts disagreeing, and this is what lets anyone check it.
  *
- *   Not a side table: the ids are the *harness's* (`variant` on OpenCode, `effort` on
- *   Claude Code, and whatever a third brings), so a schema that named them would have to
+ *   Not a side table: the ids are the *harness's* (`effort` on Claude Code,
+ *   `thinkingLevel` on Pi, and whatever a third brings), so a schema that named them would have to
  *   change with every harness release, and nothing here queries by one. **What was
  *   dispatched, never what the picker displayed** — a descriptor's default is shown to an
  *   operator and deliberately not sent (`@bit/contracts`'s `modelOption.ts`, rule 3), so a
@@ -652,19 +651,19 @@ const eventsAndOutbox = [
  * ### `planner_lineages` — one lineage per goal
  *
  * This table holds no knowledge. It records which harness session later planner rounds on a
- * goal should be opened under, and it exists because OpenCode derives a provider cache key
- * per session lineage (`parentID ?? fork.sessionID ?? id`): rounds that name the same parent
- * reuse the prefix they have already sent, and separately created top-level sessions never
+ * goal should be opened under, and it exists because a harness can derive a provider cache
+ * key per session lineage (the first harness bit drove did): rounds that name the same
+ * parent reuse the prefix they have already sent, and separately created top-level sessions never
  * do, however identical their briefings. Without a row to come back to, that only works
  * within one process, and a hunt is not one process.
  *
  * **Keyed by goal**, because a planner works a goal (decision 7, one round per goal at a
  * time). `goal_id` is a real foreign key where a target id would have been a bare column,
  * because a goal is ours and a target folder is not. The *session* id is deliberately not a
- * foreign key to anything, because it names a row in OpenCode's storage rather than ours,
+ * foreign key to anything, because it names a row in the harness's storage rather than ours,
  * and that storage can be cleared without our knowing. A caller is therefore expected to
  * treat a recorded lineage as a hint it must confirm, and to record a new one when it
- * cannot — see `runPlannerPhase`.
+ * cannot.
  *
  * If this table were dropped, every briefing and every observation would be unchanged and
  * the next planner round would simply pay for its own prefix.
@@ -1200,6 +1199,831 @@ const importSessionProcessGone = statements(
 );
 
 /**
+ * The built-in goal settings as they stood when `0005` was written, as literal JSON.
+ *
+ * **A snapshot, not a reference.** `builtInGoalSettings()` in `@bit/contracts` may change in
+ * a later build; this migration must write the same bytes on every database it ever runs
+ * on, so it carries its own copy rather than importing the function. `migrations.test.ts`
+ * checks the two agree today, which is the only day they have to.
+ */
+export const BUILT_IN_GOAL_SETTINGS_0005 =
+  '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}';
+
+/**
+ * `0005` — the goal loop's goal record: statuses, a title, settings, and the target's goal
+ * defaults (goal-loop slice 2).
+ *
+ * **Goal-loop's `0004`, renumbered and otherwise byte for byte** (goal port, 2026-11-20).
+ * This chain's `0004` is `import_session_process_gone`, so the goal loop's migrations land
+ * here in port order, above every id this chain already has; the journal guard in
+ * {@link runMigrations} refuses a goal-loop data folder, whose journal names this entry
+ * `0004`, rather than reading it as current.
+ *
+ * **Statuses.** `goals.status` held `active | met | abandoned`, with `DEFAULT 'active'` and
+ * no check. It now holds A8's five: `running`, `paused`, `completed_met`,
+ * `completed_not_met` and `ended`, with a `CHECK` and `DEFAULT 'running'`. SQLite cannot
+ * change a column's default or add a check to it in place, and rebuilding `goals` is not on
+ * offer either: four tables reference it and `foreign_keys` is on inside the migrator's
+ * transaction, where it cannot be turned off, so a `DROP TABLE goals` would fail on its
+ * implicit delete. So the column is replaced instead: a new `state` column with the check
+ * and default, the old values mapped into it, `status` dropped (its index first) and `state`
+ * renamed to `status`. Mapping: `active` → `running`, `met` → `completed_met`, `abandoned`
+ * → `ended` ("Ended by operator"). An unknown old value maps to `NULL`, which the `NOT NULL`
+ * refuses: the migration fails and rolls back rather than inventing a status. `ended_by` and
+ * `end_reason` are kept as they are — who recorded an ending and why is history, and rows
+ * whose `ended_by` is the retired `goal_agent` keep saying so.
+ *
+ * **A title, and no name or description.** A goal is two or three sentences that are the
+ * goal (A8). The description was the objective, so its words are kept: the title is the
+ * description, with the old short name in front only where the description does not already
+ * contain it (`"<name> — <description>"`), so no words an operator typed are lost. Then
+ * `name` is dropped and `description` renamed to `title`.
+ *
+ * **Settings and pinning.**
+ * - **`goal_defaults`**, one row per target and never a goal row, so nothing that reads
+ *   goals — counts, the switcher, Agent sessions, the event log — can mistake the defaults
+ *   for a goal. `version` starts at 1 on the first save and every save adds one; a save over
+ *   a version that is no longer current is refused. No row means the target has saved none
+ *   and new goals copy the built-in record.
+ * - **`goals.settings`**, the goal's own copy, `NOT NULL` with the built-in snapshot as its
+ *   default: what every goal that existed before this migration reads as.
+ * - **`goals.settings_origin`**, JSON: `"built_in"`, or `{defaultsVersion, copiedAt}` for a
+ *   goal that copied a target's defaults. Existing goals are `"built_in"`.
+ * - **`goals.settings_baseline`**, the record as it was copied, so the Settings tab can say
+ *   which sections changed since without keeping every defaults version forever.
+ * - **`goals.settings_version`**, the goal's own edit guard.
+ * - **`goals.pinned`**, the list's pin, per goal.
+ * - **`goals.status_changed_at`**, when the goal was last paused or resumed: a change to the
+ *   goal the list's "Updated" column and its most-recently-updated order must see. Null until
+ *   the first pause.
+ */
+const goalLoopGoals = statements(
+  `DROP INDEX goals_target_status_idx`,
+  `ALTER TABLE goals ADD COLUMN state TEXT NOT NULL DEFAULT 'running'
+     CHECK (state IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended'))`,
+  `UPDATE goals SET state = CASE status
+       WHEN 'active' THEN 'running'
+       WHEN 'met' THEN 'completed_met'
+       WHEN 'abandoned' THEN 'ended'
+       ELSE NULL
+     END`,
+  `ALTER TABLE goals DROP COLUMN status`,
+  `ALTER TABLE goals RENAME COLUMN state TO status`,
+  `CREATE INDEX goals_target_status_idx ON goals(target_id, status)`,
+  `UPDATE goals SET description = name || ' — ' || description
+     WHERE trim(name) <> '' AND instr(lower(description), lower(trim(name))) = 0`,
+  `ALTER TABLE goals DROP COLUMN name`,
+  `ALTER TABLE goals RENAME COLUMN description TO title`,
+  `CREATE TABLE goal_defaults (
+     target_id TEXT PRIMARY KEY,
+     settings TEXT NOT NULL,
+     version INTEGER NOT NULL CHECK (version >= 1),
+     updated_at INTEGER NOT NULL,
+     updated_by TEXT NOT NULL CHECK (length(updated_by) > 0)
+   )`,
+  `ALTER TABLE goals
+     ADD COLUMN settings TEXT NOT NULL DEFAULT '${BUILT_IN_GOAL_SETTINGS_0005}'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_origin TEXT NOT NULL DEFAULT '"built_in"'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_baseline TEXT NOT NULL DEFAULT '${BUILT_IN_GOAL_SETTINGS_0005}'`,
+  `ALTER TABLE goals
+     ADD COLUMN settings_version INTEGER NOT NULL DEFAULT 1
+       CHECK (settings_version >= 1)`,
+  `ALTER TABLE goals
+     ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))`,
+  `ALTER TABLE goals ADD COLUMN status_changed_at INTEGER`,
+);
+
+/**
+ * `0006` — a target's edits of bit's agent definitions and handoff briefs (goal-loop slice 3).
+ *
+ * **Goal-loop's `0005`, renumbered and otherwise byte for byte** (goal port P2), for the
+ * reason `0005` above gives.
+ *
+ * **Rows store edits only.** A built-in nobody has edited on a target has no row, and every
+ * message is built from bit's own text (`@bit/prompts`).
+ *
+ * **A definition's parts are stored one by one** (fix 1): its description and each moment's
+ * text (`opening`, `follow_up`, `resume`) each have a column, `NULL` while that part follows
+ * bit's text — so editing only the opening leaves the follow-up and the resume following bit,
+ * bit's later changes included. Each part carries the revision of bit's text it started from
+ * (`<part>_revision`), so "bit's text changed since your edit" is tracked for the parts the
+ * operator actually edited. A row also holds the definition's `role` and an `archived` flag,
+ * both there for the custom challengers and workers of a later slice.
+ *
+ * A brief has one part: `text` and `based_on_revision`.
+ *
+ * Both tables hold `version`, the concurrency token every save and reset is checked against,
+ * and who saved last and when. **Reset keeps the row** with every part `NULL`, so `version`
+ * keeps counting rather than starting again at 1, which would let an editor holding an old
+ * token save over a newer edit.
+ */
+const promptEdits = statements(
+  `CREATE TABLE agent_definition_edits (
+     target_id TEXT NOT NULL,
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     role TEXT NOT NULL
+       CHECK (role IN ('importer', 'goal', 'main', 'worker', 'challenger')),
+     description TEXT,
+     description_revision TEXT,
+     opening TEXT,
+     opening_revision TEXT,
+     follow_up TEXT,
+     follow_up_revision TEXT,
+     resume TEXT,
+     resume_revision TEXT,
+     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+     version INTEGER NOT NULL CHECK (version >= 1),
+     edited_at INTEGER NOT NULL,
+     edited_by TEXT NOT NULL CHECK (length(edited_by) > 0),
+     PRIMARY KEY (target_id, definition_id)
+   )`,
+  `CREATE TABLE brief_edits (
+     target_id TEXT NOT NULL,
+     brief_id TEXT NOT NULL CHECK (length(brief_id) > 0),
+     text TEXT,
+     based_on_revision TEXT,
+     version INTEGER NOT NULL CHECK (version >= 1),
+     edited_at INTEGER NOT NULL,
+     edited_by TEXT NOT NULL CHECK (length(edited_by) > 0),
+     PRIMARY KEY (target_id, brief_id)
+   )`,
+);
+
+/**
+ * `0007` — the planner chain (goal-loop slice 4a).
+ *
+ * - **`round_stages`**: one row per stage of a round's chain, written when the round opens,
+ *   so the chain a round runs is fixed then (a settings change applies from the next round).
+ *   Each row keeps its chain row as the round began — definition, one-line brief, pill — and,
+ *   once it runs, what actually ran (instance, provider, model, thinking), its harness
+ *   session, its status and why it was skipped, and **the exact message it was sent**
+ *   (`message`), which the Briefing button on the Planner tab shows read-only.
+ * - **`round_drafts`** and **`draft_suggestions`**: what challengers saved, per stage. Text
+ *   output is never parsed: a draft exists only because `save_draft` wrote it. A draft's
+ *   `intent_id` is the intent the main agent promoted it to or closed it as.
+ * - **`planner_rounds`** gains the settings the round runs under (`chain`, JSON: the chain,
+ *   intents per round, approval, End as not met after, the default worker) and its "nothing
+ *   new" verdict, the streak it is part of and the graph sequence at its settlement.
+ *   Rounds from before this migration have `chain` NULL and show one stage-less row.
+ * - **`intents`** gains `promotion`, `workers` and `closure` (JSON, see `contracts/intent.ts`).
+ *   The new status `closed_by_planner` needs no column change: `status` carries no CHECK.
+ * - **`goals`** gains `ended_round_id`: the round whose planner finished it.
+ */
+const plannerChain = statements(
+  `CREATE TABLE round_stages (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     kind TEXT NOT NULL CHECK (kind IN ('challenger', 'main')),
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     brief TEXT NOT NULL,
+     pill_harness TEXT,
+     pill_model TEXT,
+     pill_thinking TEXT,
+     status TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')),
+     failure TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     provider_id TEXT,
+     model_id TEXT,
+     thinking TEXT,
+     message TEXT,
+     given_drafts INTEGER NOT NULL DEFAULT 0,
+     given_suggestions INTEGER NOT NULL DEFAULT 0,
+     started_at INTEGER,
+     ended_at INTEGER,
+     PRIMARY KEY (round_id, stage)
+   )`,
+  `CREATE TABLE round_drafts (
+     id TEXT PRIMARY KEY,
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     thesis TEXT NOT NULL,
+     conditions TEXT NOT NULL,
+     requests TEXT NOT NULL,
+     why_new TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     intent_id TEXT REFERENCES intents(id)
+   )`,
+  `CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)`,
+  `CREATE TABLE draft_suggestions (
+     id TEXT PRIMARY KEY,
+     draft_id TEXT NOT NULL REFERENCES round_drafts(id),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     text TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE INDEX draft_suggestions_draft_idx ON draft_suggestions(draft_id, created_at)`,
+  `ALTER TABLE planner_rounds ADD COLUMN chain TEXT`,
+  `ALTER TABLE planner_rounds
+     ADD COLUMN nothing_new INTEGER CHECK (nothing_new IN (0, 1))`,
+  `ALTER TABLE planner_rounds
+     ADD COLUMN nothing_new_streak INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE planner_rounds ADD COLUMN ended_at_sequence INTEGER`,
+  `ALTER TABLE intents ADD COLUMN promotion TEXT`,
+  `ALTER TABLE intents ADD COLUMN workers TEXT`,
+  `ALTER TABLE intents ADD COLUMN closure TEXT`,
+  `ALTER TABLE goals ADD COLUMN ended_round_id TEXT`,
+);
+
+/**
+ * `0008` — steers queued for a round's main agent, held durably (goal-loop slice 4a, fix 2).
+ *
+ * A steer sent while a round's challengers run waits for that round's main agent. Until
+ * fix 2 that wait lived only in the server's memory, so a Stop round, a skipped main stage
+ * or a restart dropped it while the record already said "steered". Now each one is a row:
+ *
+ * - written when it is queued, with the receipt and a `plan.round.steer.queued` event, in
+ *   one transaction — nothing claims it was steered yet;
+ * - `delivered` once the main agent's opening carrying it is accepted, or it is sent as a
+ *   late steer, and only then is `plan.round.steered` written;
+ * - `not_delivered` with a `reason` when the round ends with it still queued (the round
+ *   stopped, its main stage skipped, the round failed, the harness refused it) or the
+ *   startup sweep finds it left by a stopped server, with `plan.round.steer.not_delivered`.
+ *
+ * The directive text is kept, because an operator told "not delivered" needs to know what
+ * was lost. A not-delivered steer never moves to a later round on its own.
+ */
+const roundSteers = statements(
+  `CREATE TABLE round_steers (
+     message_id TEXT PRIMARY KEY,
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     directive TEXT NOT NULL CHECK (length(directive) > 0),
+     urgency TEXT NOT NULL CHECK (urgency IN ('queued', 'preemptive')),
+     state TEXT NOT NULL DEFAULT 'queued'
+       CHECK (state IN ('queued', 'delivered', 'not_delivered')),
+     reason TEXT,
+     queued_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     CHECK ((state = 'not_delivered') = (reason IS NOT NULL))
+   )`,
+  `CREATE INDEX round_steers_round_idx ON round_steers(round_id, state, queued_at)`,
+  `CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)`,
+);
+
+/**
+ * `0009` — the planner channels (goal-loop slice 4b, its `0008`): questions a round's main agent asks the
+ * operator, and notes the operator sends the planner from the goal chat.
+ *
+ * - `planner_questions` — one row per `ask_operator`, numbered per goal. It stores the round
+ *   and stage that asked, the text, the suggested answers and the intents it concerns (JSON
+ *   arrays), `why`, and its state. A question never holds anything back.
+ * - `planner_question_answers` — every answer a question received, kept: the current one has
+ *   `reopened_at` null, and a Reopen stamps it rather than deleting it, so the earlier answer
+ *   stays on the record.
+ * - `planner_notes` — one row per `send_planner_note`, numbered per goal ("Note #3"). It is
+ *   `waiting` until a main agent's `resolve_planner_note` succeeds; then it holds the outcome,
+ *   the reason, the intents it became and the round that resolved it. The CHECKs make
+ *   "resolved" and "has a resolving round" one fact, and a decline without a reason
+ *   unwritable.
+ * - `round_notes` — the notes a round took when it opened, written in `openRound`'s
+ *   transaction: the round's set, fixed like its chain. A note a round did not resolve stays
+ *   `waiting` and is taken again by the next round, so a note may have several rows here.
+ */
+const plannerChannels = statements(
+  `CREATE TABLE planner_questions (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number >= 1),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 1),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     question TEXT NOT NULL CHECK (length(question) > 0),
+     suggested_answers TEXT NOT NULL DEFAULT '[]',
+     why TEXT NOT NULL,
+     intent_ids TEXT NOT NULL DEFAULT '[]',
+     state TEXT NOT NULL DEFAULT 'open'
+       CHECK (state IN ('open', 'answered', 'withdrawn')),
+     asked_at INTEGER NOT NULL,
+     UNIQUE (goal_id, number)
+   )`,
+  `CREATE INDEX planner_questions_goal_idx ON planner_questions(goal_id, state)`,
+  `CREATE INDEX planner_questions_round_idx ON planner_questions(round_id)`,
+  `CREATE TABLE planner_question_answers (
+     id TEXT PRIMARY KEY,
+     question_id TEXT NOT NULL REFERENCES planner_questions(id),
+     answer TEXT NOT NULL CHECK (length(answer) > 0),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     harness_session_id TEXT,
+     answered_at INTEGER NOT NULL,
+     reopened_at INTEGER
+   )`,
+  `CREATE INDEX planner_question_answers_question_idx
+     ON planner_question_answers(question_id, answered_at)`,
+  `CREATE TABLE planner_notes (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number >= 1),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     text TEXT NOT NULL CHECK (length(text) > 0),
+     intent_ids TEXT NOT NULL DEFAULT '[]',
+     harness_session_id TEXT,
+     sent_at INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (state IN ('waiting', 'adopted', 'declined')),
+     outcome_reason TEXT,
+     resolved_intent_ids TEXT,
+     resolved_round_id TEXT REFERENCES planner_rounds(id),
+     resolved_at INTEGER,
+     CHECK ((state = 'waiting') = (resolved_round_id IS NULL)),
+     CHECK ((state = 'waiting') = (resolved_at IS NULL)),
+     CHECK (state <> 'declined' OR length(trim(coalesce(outcome_reason, ''))) > 0),
+     UNIQUE (goal_id, number)
+   )`,
+  `CREATE INDEX planner_notes_goal_idx ON planner_notes(goal_id, state)`,
+  `CREATE TABLE round_notes (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     note_id TEXT NOT NULL REFERENCES planner_notes(id),
+     PRIMARY KEY (round_id, note_id)
+   )`,
+  `CREATE INDEX round_notes_note_idx ON round_notes(note_id)`,
+);
+
+/**
+ * `0010` — the conversation turns in flight (goal port P4 fix 1, M2): one row per harness
+ * session of a goal chat or an importer chat while a turn bit sent into it has not gone
+ * idle. Written before the message goes to the harness, deleted when the harness says the
+ * session went idle, and **left alone by a server stop**, so it is what a restart reads to
+ * tell a chat cut off mid-turn (owed the restart note) from one that was idle (owed nothing).
+ * A conversation records no outcome of its own, and the harness answers the same
+ * `abandoned` for both.
+ */
+const conversationTurns = statements(
+  `CREATE TABLE conversation_turns (
+     harness_session_id TEXT PRIMARY KEY CHECK (length(harness_session_id) > 0),
+     target_id TEXT NOT NULL,
+     opened_at INTEGER NOT NULL
+   )`,
+);
+
+/**
+ * `0011` — intent outcomes and the worker chain (goal-loop slice 5a's `0009`, the same SQL;
+ * renumbered for main, where `0010` is `conversation_turns`). The `migration_0009`
+ * operation on the events it writes is goal-loop's spelling, kept so the SQL stays identical.
+ *
+ * **Statuses.** `answered` and `abandoned` are retired:
+ * - an `answered` intent gets the outcome its observations derive (`contracts/intent.ts`,
+ *   `deriveIntentOutcome`): at least one positive → `completed_positive`, otherwise at least
+ *   one inconclusive → `completed_inconclusive`, otherwise `completed_negative`. Its
+ *   `completed_at` is its last attempt's end, or its creation when none is recorded. bit only
+ *   ever wrote `answered` with an observation under it, but a row seeded by hand without one
+ *   (seen in a review database) has no evidence to derive from: it becomes `open`, because
+ *   an absence of evidence is not an outcome, with an `intent.reopened_without_outcome`
+ *   event so its history says why.
+ * - an `abandoned` intent becomes `rejected`, with the reason "Abandoned before outcomes
+ *   existed" and the time of its `intent.abandoned` event (its creation when none is found).
+ * - every other status keeps its meaning and its spelling.
+ *
+ * **Intents** gain `rejection` (JSON `{reason, at}`), `suggested_workers` (JSON, the workers
+ * the operator added to the end of the chain), `chain_run` (how many times its chain was
+ * started), `chain_next` (the next worker of the running chain, 0-based, or `NULL` when no
+ * chain is running) and `completed_at`.
+ *
+ * **Attempts** gain their place in a chain (`chain_run`, `chain_index`, and `worker`: the
+ * chain worker it ran as, JSON), their handoff summary (`handoff_state`, `handoff_summary`,
+ * `handoff_reason`), the operator's stop (`stopped_at`, `stop_reason`), a technical
+ * `failure`, `resumed_from` (the attempt Resume in another worker… continued) and
+ * `start_refusal` (why a start whose row was written never ran).
+ *
+ * **`attempt_steers`**: a steer the main agent delivered into a running attempt, written
+ * only once the harness accepted it (deliver, then record). One per attempt per round.
+ *
+ * **`events_subject_idx`**: an intent's history is read as the events whose subject it is.
+ */
+const workerChain = statements(
+  `ALTER TABLE intents ADD COLUMN rejection TEXT`,
+  `ALTER TABLE intents ADD COLUMN suggested_workers TEXT`,
+  `ALTER TABLE intents ADD COLUMN chain_run INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE intents ADD COLUMN chain_next INTEGER`,
+  `ALTER TABLE intents ADD COLUMN completed_at INTEGER`,
+  // An `answered` intent with no observation is sent to Open below; its history says why
+  // (fix 1 nit). One `intent.reopened_without_outcome` event each, numbered on from the
+  // event cursor (or the highest sequence written, if a row was seeded past it).
+  `CREATE TEMP TABLE reopened_without_outcome AS
+     SELECT id, target_id,
+       ROW_NUMBER() OVER (ORDER BY created_at, id) AS n
+     FROM intents
+     WHERE status = 'answered'
+       AND NOT EXISTS (SELECT 1 FROM observations
+                        WHERE observations.intent_id = intents.id)`,
+  `INSERT INTO events (id, sequence, target_id, kind, payload, caller_scope,
+       intent_id, attempt_id, operation, operation_id, subject_id, recorded_at)
+     SELECT printf('evt_%06d', base.value + reopened.n), base.value + reopened.n,
+       reopened.target_id, 'intent.reopened_without_outcome', '{}', NULL,
+       reopened.id, NULL, 'migration_0009', NULL, reopened.id,
+       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+     FROM reopened_without_outcome AS reopened,
+       (SELECT MAX(
+          COALESCE((SELECT value FROM sequence_cursor WHERE name = 'events'), 0),
+          COALESCE((SELECT MAX(sequence) FROM events), 0)) AS value) AS base`,
+  `INSERT INTO sequence_cursor (name, value)
+     SELECT 'events', MAX(sequence) FROM events
+     WHERE EXISTS (SELECT 1 FROM reopened_without_outcome)
+     HAVING MAX(sequence) IS NOT NULL
+     ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)`,
+  `DROP TABLE reopened_without_outcome`,
+  `UPDATE intents SET
+       status = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'positive')
+           THEN 'completed_positive'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id
+                         AND observations.outcome = 'inconclusive')
+           THEN 'completed_inconclusive'
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN 'completed_negative'
+         ELSE 'open'
+       END,
+       completed_at = CASE
+         WHEN EXISTS (SELECT 1 FROM observations
+                       WHERE observations.intent_id = intents.id)
+           THEN COALESCE(
+             (SELECT MAX(attempts.ended_at) FROM attempts
+               WHERE attempts.intent_id = intents.id),
+             intents.created_at)
+         ELSE NULL
+       END
+     WHERE status = 'answered'`,
+  `UPDATE intents SET
+       status = 'rejected',
+       rejection = json_object(
+         'reason', 'Abandoned before outcomes existed',
+         'at', COALESCE(
+           (SELECT MAX(events.recorded_at) FROM events
+             WHERE events.kind = 'intent.abandoned'
+               AND events.subject_id = intents.id),
+           intents.created_at))
+     WHERE status = 'abandoned'`,
+  `ALTER TABLE attempts ADD COLUMN chain_run INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN chain_index INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN worker TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_state TEXT
+     CHECK (handoff_state IS NULL
+            OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked'))`,
+  `ALTER TABLE attempts ADD COLUMN handoff_summary TEXT`,
+  `ALTER TABLE attempts ADD COLUMN handoff_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stopped_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN stop_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN failure TEXT`,
+  `ALTER TABLE attempts ADD COLUMN resumed_from TEXT REFERENCES attempts(id)`,
+  // Why a start that wrote its row never ran (fix 2, M-1): the attempt is `failed`, and its
+  // history says it could not start rather than that it started.
+  `ALTER TABLE attempts ADD COLUMN start_refusal TEXT`,
+  `CREATE TABLE attempt_steers (
+     message_id TEXT PRIMARY KEY,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT NOT NULL CHECK (length(message) > 0),
+     delivered_at INTEGER NOT NULL,
+     UNIQUE (attempt_id, round_id)
+   )`,
+  `CREATE INDEX attempt_steers_goal_idx ON attempt_steers(goal_id, delivered_at)`,
+  // An intent's history is the events whose subject it is (the Intents tab's History).
+  `CREATE INDEX events_subject_idx ON events(subject_id, sequence)`,
+);
+
+/**
+ * `0012` — the worker definition each attempt ran as (goal-loop slice 5b's `0010`, fix 1, M1;
+ * the same SQL, renumbered for main, where `0010` is `conversation_turns`).
+ *
+ * Recorded on every start, like its harness and model: Resume in another worker… may run a
+ * chain worker as another definition, and the Intents tab must credit the attempt to the one
+ * that ran. An attempt from before has its stored chain worker's definition (`worker`, which
+ * already carried a Resume's override), or bit's built-in `worker` when it has none.
+ */
+const attemptDefinition = statements(
+  `ALTER TABLE attempts ADD COLUMN definition_id TEXT`,
+  `UPDATE attempts SET definition_id = COALESCE(
+       CASE WHEN worker IS NOT NULL AND json_valid(worker)
+            THEN json_extract(worker, '$.definitionId') END,
+       'worker')`,
+);
+
+/**
+ * `0013` — several goal-agent sessions per goal (goal-loop slice 6a's `0011`, the same SQL;
+ * goal port P7).
+ *
+ * - **`goal_sessions` is rebuilt keyed by its own `id`**, a goal-agent session id, where it
+ *   was keyed by `goal_id` (one session per goal). A goal now has several, each its own
+ *   harness session, credential and directory. The one row a goal had keeps the goal's id as
+ *   its session id, so its directory (`goal/<goalId>/`) and its harness session go on
+ *   resuming; new sessions mint `gas_…`. `last_active_at` orders the picker; `ended_at` and
+ *   `ended_reason` record a session ended from the picker (or with its goal). Nothing
+ *   references the old table, so it is dropped and the new one renamed in its place.
+ * - **`goal_critical_actions`**: what a goal-agent session asked the operator to approve —
+ *   a critical message to a worker or a worker stop — and what came of it. A `pending` row
+ *   puts "Needs your attention" on the goal until it is answered.
+ * - **`attempt_goal_messages`**: a message a goal-agent session delivered into a running
+ *   attempt (`message_worker`), written only once the harness took it, with the session and,
+ *   for a critical one, the approval it was sent under.
+ */
+const goalAgentSessions = statements(
+  `CREATE TABLE goal_sessions_rebuilt (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     harness_session_id TEXT NOT NULL,
+     harness_instance_id TEXT,
+     model TEXT,
+     model_options TEXT,
+     opened_at INTEGER NOT NULL,
+     last_active_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')),
+     CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+   )`,
+  `INSERT INTO goal_sessions_rebuilt (id, goal_id, target_id, harness_session_id,
+       harness_instance_id, model, model_options, opened_at, last_active_at)
+     SELECT goal_id, goal_id, target_id, harness_session_id, harness_instance_id, model,
+       model_options, opened_at, opened_at
+     FROM goal_sessions`,
+  `DROP TABLE goal_sessions`,
+  `ALTER TABLE goal_sessions_rebuilt RENAME TO goal_sessions`,
+  `CREATE INDEX goal_sessions_goal_idx ON goal_sessions(goal_id, last_active_at)`,
+  `CREATE INDEX goal_sessions_target_idx ON goal_sessions(target_id, last_active_at)`,
+  `CREATE TABLE goal_critical_actions (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id),
+     kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')),
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT,
+     why TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'pending'
+       CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed',
+                        'withdrawn')),
+     outcome TEXT,
+     requested_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     CHECK ((kind = 'message') = (message IS NOT NULL)),
+     CHECK ((state = 'pending') = (settled_at IS NULL)),
+     UNIQUE (caller_scope, operation_id)
+   )`,
+  `CREATE INDEX goal_critical_actions_goal_idx
+     ON goal_critical_actions(goal_id, state)`,
+  `CREATE INDEX goal_critical_actions_attempt_idx
+     ON goal_critical_actions(attempt_id, requested_at)`,
+  `CREATE TABLE attempt_goal_messages (
+     message_id TEXT PRIMARY KEY,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     message TEXT NOT NULL CHECK (length(message) > 0),
+     why TEXT NOT NULL,
+     critical INTEGER NOT NULL CHECK (critical IN (0, 1)),
+     action_id TEXT REFERENCES goal_critical_actions(id),
+     delivered_at INTEGER NOT NULL,
+     CHECK ((critical = 1) = (action_id IS NOT NULL))
+   )`,
+  `CREATE INDEX attempt_goal_messages_attempt_idx
+     ON attempt_goal_messages(attempt_id, delivered_at)`,
+);
+
+/**
+ * `0014`: **one claim per critical action** (goal-loop slice 6a's `0012`, fix 2; the same SQL). An Approve once or a Stop
+ * worker does harness work — it delivers a message or stops a worker — before the row can
+ * say what came of it, so it first *claims* the pending row: `claim` names what it is doing
+ * (`approving`, `stopping`) and `claimed_at` when. Every other settling — a denial, a
+ * dismissal, End session, the goal ending, the attempt settling, the startup sweep — moves
+ * only a `pending` row **with no claim**, and the claimer's own settling moves only the row
+ * it claimed. So a message approved once is delivered at most once, and a row never says
+ * "withdrawn, nothing was sent" about a message that was. A claim still on a pending row at
+ * startup was cut by the server stopping mid-act: the sweep records that outcome as
+ * uncertain rather than as withdrawn.
+ *
+ * Columns, not a new `state` value: `state`'s CHECK is on the table, and rebuilding a table
+ * `attempt_goal_messages` references needs the foreign keys off, which a migration's
+ * transaction cannot switch.
+ */
+const criticalActionClaims = statements(
+  `ALTER TABLE goal_critical_actions ADD COLUMN claim TEXT
+     CHECK (claim IS NULL OR claim IN ('approving', 'stopping'))`,
+  `ALTER TABLE goal_critical_actions ADD COLUMN claimed_at INTEGER`,
+);
+
+/**
+ * `0015`: **whether the goal agent was told** what came of each critical action (goal-loop
+ * slice 6a's `0013`, fix 4; the same SQL). bit tells a session only while this process holds it; an answer settled while it
+ * is dormant, or one a stopping server could not deliver, was otherwise lost. `agent_told_at`
+ * is set when bit's answer reached the session, and the session's resume note names every
+ * settled action without it.
+ */
+const criticalActionTold = statements(
+  `ALTER TABLE goal_critical_actions ADD COLUMN agent_told_at INTEGER`,
+);
+
+/**
+ * `0016`: **agent definitions move to files** (goal port slice F, the operator's decision of
+ * 2026-11-20).
+ *
+ * - **`agent_sets`**, one row per target: the folder it reads its agent definition files
+ *   from, and the set it last loaded from there — the agents (JSON: name, role, description,
+ *   persona, file), the files refused with why, and the error of a last load that read
+ *   nothing. Refresh is the only read, so this row is what every session starts from, across
+ *   restarts too.
+ * - **`retired_prompt_edits`**: every row of the two tables the in-app editor wrote, copied
+ *   as they were, with `written_at` unset. The server's startup writes each target's out as
+ *   files into its agent definitions folder — a filesystem write, which must not happen inside
+ *   this migration's transaction — and stamps `written_at`, so nothing the operator made is
+ *   lost and it is written once.
+ * - `agent_definition_edits` and `brief_edits` are dropped: definitions are files now, and
+ *   briefs and openings are bit's code.
+ * - `goal_sessions.system_prompt` and `import_sessions.system_prompt`: the system prompt a
+ *   session was opened with, so a resume passes the same text (null: opened before files).
+ */
+const agentFiles = statements(
+  `CREATE TABLE agent_sets (
+     target_id TEXT PRIMARY KEY,
+     folder TEXT NOT NULL CHECK (length(folder) > 0),
+     loaded_at INTEGER,
+     agents TEXT NOT NULL DEFAULT '[]',
+     problems TEXT NOT NULL DEFAULT '[]',
+     error TEXT
+   )`,
+  `CREATE TABLE retired_prompt_edits (
+     target_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('definition', 'brief')),
+     record_id TEXT NOT NULL,
+     role TEXT,
+     description TEXT,
+     opening TEXT,
+     follow_up TEXT,
+     resume TEXT,
+     text TEXT,
+     archived INTEGER NOT NULL DEFAULT 0,
+     written_at INTEGER,
+     PRIMARY KEY (target_id, kind, record_id)
+   )`,
+  `INSERT INTO retired_prompt_edits
+     (target_id, kind, record_id, role, description, opening, follow_up, resume, archived)
+   SELECT target_id, 'definition', definition_id, role, description, opening, follow_up,
+          resume, archived
+     FROM agent_definition_edits`,
+  `INSERT INTO retired_prompt_edits (target_id, kind, record_id, text)
+   SELECT target_id, 'brief', brief_id, text FROM brief_edits WHERE text IS NOT NULL`,
+  `DROP TABLE agent_definition_edits`,
+  `DROP TABLE brief_edits`,
+  `ALTER TABLE goal_sessions ADD COLUMN system_prompt TEXT`,
+  `ALTER TABLE import_sessions ADD COLUMN system_prompt TEXT`,
+);
+
+/**
+ * `0017`: **the loop runs by itself** (goal-loop slice 6c's `0014_auto_loop`, same SQL; goal
+ * port B1).
+ *
+ * - A round records **what started it**: `started_by` (`plan_next`, `goal_agent`,
+ *   `heartbeat`, `intent_completed`) and, for the last, `started_for` — the intents whose
+ *   outcome started it, as a JSON array. Both null on a round from before: nothing recorded
+ *   why it began, and a guess would be invented provenance.
+ * - A settled round that found nothing new **while work was in flight** neither counts
+ *   toward "End as not met after" nor resets the streak: `nothing_new_in_flight` says so.
+ *   0 on every round before, which counted as they did.
+ * - An attempt the loop **started by itself** is `started_automatically` (automatic
+ *   dispatch). 0 on every attempt before: each was started by the operator or a chain.
+ * - An attempt **a planner round stopped** (`stop_attempt`): `stopped_by` says who stopped
+ *   it, `stop_message` holds the message the main agent sent the worker, `stop_round_id`
+ *   the round, and `stop_message_id` the message's derived id, which makes a retried call
+ *   answer the stop it made rather than stopping twice. Every stop before was the
+ *   operator's, so `stopped_by` is backfilled `operator` where `stopped_at` is set.
+ */
+const autoLoop = statements(
+  `ALTER TABLE planner_rounds ADD COLUMN started_by TEXT
+     CHECK (started_by IS NULL OR started_by IN
+       ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed'))`,
+  `ALTER TABLE planner_rounds ADD COLUMN started_for TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN nothing_new_in_flight INTEGER NOT NULL
+     DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1))`,
+  `ALTER TABLE attempts ADD COLUMN started_automatically INTEGER NOT NULL
+     DEFAULT 0 CHECK (started_automatically IN (0, 1))`,
+  `ALTER TABLE attempts ADD COLUMN stopped_by TEXT
+     CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner'))`,
+  `ALTER TABLE attempts ADD COLUMN stop_message TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stop_round_id TEXT`,
+  `ALTER TABLE attempts ADD COLUMN stop_message_id TEXT`,
+  `UPDATE attempts SET stopped_by = 'operator' WHERE stopped_at IS NOT NULL`,
+);
+
+/**
+ * `0018`: **per-attempt folders and a per-target cap** (goal port W1, operator decision
+ * 2026-11-21: the one-worker-per-folder rule is gone).
+ *
+ * - `attempts.folder`: the attempt's own working folder, `<workspace>/attempts/<id>/`, which
+ *   its session ran in. Null on every attempt before (they ran in the target's folder
+ *   itself) and on a target without a folder of its own. Recorded rather than derived: a
+ *   target's folder can be moved, and the folder an attempt ran in is a fact about it.
+ * - `target_settings`: one row per target, `max_concurrent` = "Run at most (whole target)",
+ *   how many attempts of all the target's goals may run at once. No row means the default,
+ *   1 — what the folder rule allowed before, so no target starts running more by itself.
+ */
+const attemptFolders = statements(
+  `ALTER TABLE attempts ADD COLUMN folder TEXT`,
+  `CREATE TABLE target_settings (
+     target_id TEXT PRIMARY KEY,
+     max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1),
+     updated_at INTEGER NOT NULL
+   )`,
+);
+
+/**
+ * `0019`: **which assets an observation tested, and which it needed** (goal port G1,
+ * operator decision 2026-11-21).
+ *
+ * Before this an observation pointed to its intent and attempt only: the endpoint it tested
+ * lived as free text in `setup` and `cases`, and `asset_discoveries` says who *found* an
+ * asset, not who *tested* it. `observation_assets` is the edge between the two graphs:
+ *
+ * - `relation` — `tested`: the request the observation's tested claim is about; `used`: a
+ *   supporting call the test needed (a login, a token, a setup step). Not `role`, which
+ *   `assets`' commentary uses for who called an endpoint and deliberately keeps out of
+ *   identity: the same endpoint tested as two actors is one asset with one `tested` link.
+ * - The key is `(observation_id, asset_id, relation)`: one observation may test an endpoint
+ *   and use it too (two rows), and a duplicate in one call collapses onto one. Links are per
+ *   observation, not per case — a case's actions already name their endpoints as text.
+ * - Both sides are real foreign keys. The **same-target** rule (an observation links only
+ *   its own target's assets) needs a two-table join, so, like `intent_anchors`' same-goal
+ *   rule, it is checked in the write transaction with an instructive refusal.
+ * - Written only with the observation, in its transaction (`record_observation`'s `assets`),
+ *   so a link is as immutable as the observation it belongs to. There is **no backfill**:
+ *   an observation recorded before this has no links, and its text is not mined for any.
+ * - `observation_assets_asset_idx` is the asset side's axis: "which observations tested this
+ *   endpoint" (`list_assets`, the Assets view, the planner's untested-endpoints block). The
+ *   observation side is served by the primary key.
+ */
+const observationAssets = statements(
+  `CREATE TABLE observation_assets (
+     observation_id TEXT NOT NULL REFERENCES observations(id),
+     asset_id TEXT NOT NULL REFERENCES assets(id),
+     relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')),
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (observation_id, asset_id, relation)
+   )`,
+  `CREATE INDEX observation_assets_asset_idx ON observation_assets(asset_id)`,
+);
+
+/**
+ * `0020`: **the order an observation's links were sent in** (goal port G2, G1 review L1).
+ *
+ * `0019` keyed a link set by `(observation, asset, relation)` and every row of one
+ * observation shares its `created_at`, so the order the worker gave — login, then token,
+ * then coupon — was kept only in the call's result. The planner briefing's coverage index
+ * names a multi-asset observation's flow (`[flow: POST /login → POST /cart → GET /orders/{id}]`),
+ * and a flow is that order. `position` is the link's place among the call's links after
+ * duplicates collapse, from 0. **Nullable, with no backfill**: a link written before this
+ * has no recorded order and reads in `0019`'s order (relation, then identity), after any
+ * positioned one — which for one observation never mixes, since all its links are written
+ * in one call.
+ */
+const observationAssetPosition = statements(
+  `ALTER TABLE observation_assets ADD COLUMN position INTEGER`,
+);
+
+/**
+ * `0021`: **the point a round's briefing was prepared** (goal port G2 fix 2, G2 review 2 M1).
+ *
+ * "What changed since the previous round" — the opening's block and the briefing's
+ * `since_last_round` — is measured from the moment the previous round's planner was briefed,
+ * not from the moment that round ended: an observation recorded while a round runs was in
+ * no briefing that round's planner read, so the next round must list it and print it in
+ * full. `briefed_at_sequence` is the observation sequence read before the round's opening and
+ * briefing were read, and `briefed_at` the clock at that moment — both lower bounds, so
+ * anything they might have missed counts as changed. **Nullable, with no backfill**: a round
+ * from before this has none, and is measured from its start (`started_at_sequence`,
+ * `started_at`), which is read after its briefing and is the nearest recorded point.
+ */
+const roundBriefedAt = statements(
+  `ALTER TABLE planner_rounds ADD COLUMN briefed_at_sequence INTEGER`,
+  `ALTER TABLE planner_rounds ADD COLUMN briefed_at INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -1222,6 +2046,23 @@ export const MIGRATIONS: Record<
   "0002_import_session_agent": importSessionAgent,
   "0003_goal_session_model_options": goalSessionModelOptions,
   "0004_import_session_process_gone": importSessionProcessGone,
+  "0005_goal_loop_goals": goalLoopGoals,
+  "0006_prompt_edits": promptEdits,
+  "0007_planner_chain": plannerChain,
+  "0008_round_steers": roundSteers,
+  "0009_planner_channels": plannerChannels,
+  "0010_conversation_turns": conversationTurns,
+  "0011_worker_chain": workerChain,
+  "0012_attempt_definition": attemptDefinition,
+  "0013_goal_agent_sessions": goalAgentSessions,
+  "0014_critical_action_claims": criticalActionClaims,
+  "0015_critical_action_told": criticalActionTold,
+  "0016_agent_files": agentFiles,
+  "0017_auto_loop": autoLoop,
+  "0018_attempt_folders": attemptFolders,
+  "0019_observation_assets": observationAssets,
+  "0020_observation_asset_position": observationAssetPosition,
+  "0021_round_briefed_at": roundBriefedAt,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
@@ -1257,11 +2098,86 @@ export function runMigrations<R = never>(
   DatabaseError,
   SqlClient.SqlClient | R
 > {
-  return SqliteMigrator.run(options).pipe(
+  return journalGuard(options.loader).pipe(
+    Effect.andThen(SqliteMigrator.run(options)),
     Effect.catchCause((cause) =>
       Effect.fail(migrationFailure(cause as Cause.Cause<unknown>)),
     ),
   );
+}
+
+interface JournalEntry {
+  readonly migration_id: number;
+  readonly name: string;
+}
+
+/**
+ * Refuses, before anything is applied, a database whose journal this build did not write.
+ *
+ * **Why the migrator alone is not enough.** `Migrator.run` reads only the *highest* id the
+ * journal holds and skips every id at or below it; it never compares names. A database
+ * from another line of bit — the goal-loop branch, whose `0004` is `goal_loop_goals` where
+ * this chain's is `import_session_process_gone`, and whose journal runs to `0013` — would
+ * be taken as current, skip every migration this build added under the same numbers, and
+ * fail later on a column or CHECK it never got, half-read and possibly half-written.
+ *
+ * So every `(id, name)` pair in the journal has to be one the chain declares. A pair it
+ * does not — a name it gives another id, an id it does not have, an id above its newest —
+ * is refused in one sentence that names the database file and the foreign entry, and the
+ * file is left exactly as it was. A fresh database (no journal yet) passes, and so does
+ * one that is merely behind: its pairs are all known and the migrator applies the rest.
+ *
+ * Shared by the hunt and control chains, through {@link runMigrations}.
+ */
+// A function declaration, so it is hoisted: `migrate` above is built at module load.
+function journalGuard<R>(loader: SqliteMigrator.Loader<R>) {
+  return Effect.gen(function* () {
+    const refusal = yield* foreignJournal(loader);
+    if (refusal !== undefined) return yield* refusal;
+  });
+}
+
+/**
+ * The refusal {@link journalGuard} raises for the database on the surrounding client, or
+ * `undefined` when its journal is this chain's (or it has none). Reads only: it can run on
+ * a read-only connection, which is how the fleet checks every target's file before it
+ * writes to the control database (`fleet.ts`, `refuseForeignFolder`).
+ */
+export function foreignJournal<R>(loader: SqliteMigrator.Loader<R>) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const journals = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'`;
+    if (journals.length === 0) return undefined;
+    const journal = yield* sql<JournalEntry>`
+      SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+    const known = yield* loader;
+    const foreign = journal.filter(
+      (entry) =>
+        !known.some(
+          ([id, name]) => id === entry.migration_id && name === entry.name,
+        ),
+    );
+    const first = foreign[0];
+    if (first === undefined) return undefined;
+    const files = yield* sql<{ readonly name: string; readonly file: string }>`
+      PRAGMA database_list`;
+    const path = files.find((row) => row.name === "main")?.file ?? "";
+    // SQLite reports an in-memory database's file as the empty string.
+    const file = path === "" ? "an in-memory database" : path;
+    const label = (id: number, name: string) =>
+      `${String(id).padStart(4, "0")}_${name}`;
+    const newest = known.reduce<readonly [number, string] | undefined>(
+      (latest, [id, name]) =>
+        latest === undefined || id > latest[0] ? [id, name] : latest,
+      undefined,
+    );
+    return new DatabaseError({
+      operation: "migrate",
+      reason: `${file} was written by another build of bit: its migration journal holds ${label(first.migration_id, first.name)}${foreign.length > 1 ? ` (and ${String(foreign.length - 1)} more)` : ""}, which this build's chain${newest === undefined ? "" : ` (through ${label(newest[0], newest[1])})`} does not have, so it is left untouched — start this server on a fresh data folder`,
+      cause: foreign,
+    });
+  });
 }
 
 /** Renders whichever channel the migrator actually used as one typed failure. */

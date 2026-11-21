@@ -200,8 +200,8 @@
         {/if}
         <!--
           V2(chat): a sub-agent's own thread is not shown — "Open its thread" is disabled.
-          Proper V2: the sub-agent's transcript (Claude Code's `subagents/agent-<id>.jsonl`,
-          OpenCode's child session) as a thread of its own, and sub-agents listed in Agent
+          Proper V2: the sub-agent's transcript (Claude Code's `subagents/agent-<id>.jsonl`)
+          as a thread of its own, and sub-agents listed in Agent
           sessions (E7's note).
         -->
         <button

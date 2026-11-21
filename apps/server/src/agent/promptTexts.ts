@@ -1,0 +1,227 @@
+/**
+ * What bit says to an agent, and which agents a target has (goal port slice F).
+ *
+ * **bit's text is code.** Every opening, follow-up, resume and brief is bit's built-in
+ * template (`@bit/prompts`): the in-app editor and its stored edits are gone, and a target can
+ * no longer change what bit says. The functions that read "a target's text" keep their shape
+ * — an Effect over the target's store — so a caller reads exactly what it read before when
+ * nobody had edited anything.
+ *
+ * **Agents are files.** A target's agents are the set it last loaded from its agent
+ * definitions folder (`agentSets.ts`, Refresh is the only read): pickers list them, settings
+ * are checked against them, and a session's persona is read from them. A name the set does
+ * not hold is refused by name where it is needed ({@link agentNamed}); bit never falls back
+ * to a built-in in its place.
+ */
+import {
+  agentNameProblem,
+  type AgentDefinitionView,
+  type AgentView,
+  type PromptMoment,
+  type PromptRole,
+  type PromptTemplate,
+} from "@bit/contracts";
+import {
+  builtInBrief,
+  builtInDefinition,
+  roleSpec,
+  type BriefSpec,
+} from "@bit/prompts";
+import { Effect, Schema } from "effect";
+
+import type { StoredAgent } from "../persistence/agentSetStore";
+import type { ObservationStore } from "../persistence/store";
+
+type Store = ObservationStore["Service"];
+
+/** A built-in definition's moment: bit's text, or a defect — every caller names one bit has. */
+const builtInMoment = (definitionId: string, moment: PromptMoment) => {
+  const spec = builtInDefinition(definitionId)?.moments.find(
+    (each) => each.moment === moment,
+  );
+  if (spec === undefined)
+    throw new Error(`bit defines no ${moment} for ${definitionId}`);
+  return spec.builtIn;
+};
+
+/**
+ * bit's text for one moment of a role's built-in definition. `definitionId` names the role's
+ * built-in (`importer`, `goal-agent`, `main-agent`, `challenger`, `worker`), never an agent
+ * file: what bit says is the role's, whoever the agent is.
+ */
+export const definitionText = (
+  _store: Store,
+  _targetId: string,
+  definitionId: string,
+  moment: PromptMoment,
+): Effect.Effect<PromptTemplate> =>
+  Effect.succeed(builtInMoment(definitionId, moment));
+
+/** bit's text for one brief. */
+export const briefText = (
+  _store: Store,
+  _targetId: string,
+  briefId: BriefSpec["id"],
+): Effect.Effect<PromptTemplate> => {
+  const spec = builtInBrief(briefId);
+  if (spec === undefined) throw new Error(`bit defines no brief ${briefId}`);
+  return Effect.succeed(spec.builtIn);
+};
+
+/** A role's built-in definition id: whose opening is its protocol. */
+export const ROLE_DEFINITION: Record<PromptRole, string> = {
+  importer: "importer",
+  goal: "goal-agent",
+  main: "main-agent",
+  challenger: "challenger",
+  worker: "worker",
+};
+
+/** An agent a session needs is not in the target's loaded set, or has another role. */
+export class AgentUnavailable extends Schema.TaggedError<AgentUnavailable>()(
+  "AgentUnavailable",
+  {
+    agentName: Schema.String,
+    role: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** What a role is called in a refusal. */
+const roleWords = (role: PromptRole): string =>
+  ({
+    importer: "importer",
+    goal: "goal agent",
+    main: "planner main agent",
+    challenger: "challenger",
+    worker: "worker",
+  })[role];
+
+/** The target's loaded agents: the set its last Refresh read, or none before the first. */
+export const loadedAgents = (
+  store: Store,
+  targetId: string,
+): Effect.Effect<
+  readonly StoredAgent[],
+  Effect.Error<ReturnType<Store["agentSet"]>>
+> => Effect.map(store.agentSet(targetId), (set) => set?.agents ?? []);
+
+/**
+ * The agent of this name and role in the target's loaded set, or {@link AgentUnavailable}
+ * naming it: never another agent in its place.
+ */
+export const agentNamed = (
+  store: Store,
+  targetId: string,
+  name: string,
+  role: PromptRole,
+) =>
+  Effect.flatMap(loadedAgents(store, targetId), (agents) => {
+    const problem = agentNameProblem(name, role, agents, roleWords(role));
+    const agent = agents.find((each) => each.name === name);
+    return problem === undefined && agent !== undefined
+      ? Effect.succeed(agent)
+      : Effect.fail(
+          new AgentUnavailable({
+            agentName: name,
+            role,
+            detail:
+              problem ??
+              `No agent '${name}' is in this target's loaded agent definitions.`,
+          }),
+        );
+  });
+
+/**
+ * The agents one target's goal settings may name: its loaded set, in the order pickers list
+ * roles. **The one lookup** every settings save, Suggest, Resume and `add_intent` checks
+ * against.
+ */
+export const agentDefinitionsFor = (
+  store: Store,
+  targetId: string,
+): Effect.Effect<
+  readonly AgentDefinitionView[],
+  Effect.Error<ReturnType<Store["agentSet"]>>
+> =>
+  Effect.map(loadedAgents(store, targetId), (agents) =>
+    (["challenger", "main", "worker", "goal"] as const).flatMap((role) =>
+      agents
+        .filter((agent) => agent.role === role)
+        .map((agent) => ({
+          id: agent.name,
+          role,
+          description: agent.description,
+        })),
+    ),
+  );
+
+/**
+ * The agents an importer conversation can run as on this target: its loaded importer
+ * agents. What each can write is its role's, never its file's.
+ */
+export const importerAgentsFor = (
+  store: Store,
+  targetId: string,
+): Effect.Effect<
+  readonly AgentView[],
+  Effect.Error<ReturnType<Store["agentSet"]>>
+> =>
+  Effect.map(loadedAgents(store, targetId), (agents) =>
+    agents
+      .filter((agent) => agent.role === "importer")
+      .map((agent) => ({
+        id: agent.name,
+        label: agent.name,
+        writes: roleSpec("importer").writes,
+      })),
+  );
+
+/**
+ * Why a worker cannot be put on an intent here, or `undefined` when it can: Suggest a
+ * worker…, Resume in another worker… and the main agent's `add_intent` all check it. It must
+ * be a worker of the target's loaded set.
+ */
+export const workerChoiceProblem = (
+  definitions: readonly AgentDefinitionView[],
+  definitionId: string,
+): string | undefined =>
+  agentNameProblem(
+    definitionId,
+    "worker",
+    definitions.map((each) => ({ name: each.id, role: each.role })),
+    "worker",
+  );
+
+/** An agent's label where a session row names it: its name. */
+export const definitionLabel = (definitionId: string): string => definitionId;
+
+/**
+ * The goal agent a goal-agent session runs as: the target's one loaded agent of role
+ * `goal`, or — when it has several — the one named `goal-agent`. None, or several with none
+ * of that name, is refused by name: bit never picks one for the operator.
+ */
+export const goalAgentOf = (store: Store, targetId: string) =>
+  Effect.flatMap(loadedAgents(store, targetId), (agents) => {
+    const goals = agents.filter((agent) => agent.role === "goal");
+    const chosen =
+      goals.length === 1
+        ? goals[0]
+        : goals.find((agent) => agent.name === ROLE_DEFINITION.goal);
+    return chosen !== undefined
+      ? Effect.succeed(chosen)
+      : Effect.fail(
+          new AgentUnavailable({
+            agentName: ROLE_DEFINITION.goal,
+            role: "goal",
+            detail:
+              goals.length === 0
+                ? "This target's loaded agent definitions have no goal agent: add a file with role goal to its agent definitions folder and press Refresh in Target settings › Agents."
+                : `This target's loaded agent definitions have ${String(goals.length)} goal agents (${goals.map((agent) => `'${agent.name}'`).join(", ")}) and none is named '${ROLE_DEFINITION.goal}': keep one, or name the one to use '${ROLE_DEFINITION.goal}', and press Refresh.`,
+          }),
+        );
+  });

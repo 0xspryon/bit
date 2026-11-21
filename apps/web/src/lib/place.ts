@@ -48,11 +48,52 @@
 import type { App, EstateFilter } from "./app.svelte";
 
 /**
+ * The tabs of a goal's page (A9), each its own URL. Overview is the landing tab and has the
+ * short path; every other tab is one more segment: `/t/<id>/goals/<goalId>/chat`.
+ */
+export const GOAL_TABS = [
+  "overview",
+  "chat",
+  "planner",
+  "intents",
+  "briefing",
+  "settings",
+] as const;
+
+export type GoalTab = (typeof GOAL_TABS)[number];
+
+/** The tab a goal opens on, and what a path naming no tab (or an unknown one) means. */
+export const DEFAULT_GOAL_TAB: GoalTab = "overview";
+
+/**
+ * Target settings' pages (A10), each its own URL: `/t/<id>/settings/goal-defaults`,
+ * `/t/<id>/settings/agents` (the agent definitions folder, goal port slice F). Briefs and
+ * the per-definition editors are gone: bit's briefs are code, agents are files. Quotas joins
+ * this list with the feature it configures (goal-loop slice 7) and stays off it until then.
+ */
+export const TARGET_SETTINGS_PAGES = ["goal-defaults", "agents"] as const;
+
+export type TargetSettingsPage = (typeof TARGET_SETTINGS_PAGES)[number];
+
+/** The page Target settings opens on, and what a path naming none (or an unknown one) means. */
+export const DEFAULT_SETTINGS_PAGE: TargetSettingsPage = "goal-defaults";
+
+/** Target settings' segment: `/t/<id>/settings/…`. */
+const SETTINGS = "settings";
+
+/**
+ * Where an older build put the goal defaults page, under `goals` (H7): `/t/<id>/goals/defaults`.
+ * Read as Target settings › Goal defaults and never written. It cannot collide with a goal:
+ * the server mints goal ids as `goal_<…>`.
+ */
+const LEGACY_GOAL_DEFAULTS = "defaults";
+
+/**
  * The sections that are nothing but a section.
  *
- * Every nav id from `navGroups` except two, plus `settings` — which is a `navItem` value
- * the rail's footer sets and so is addressable like any other, even though it is not a
- * `navGroups` row.
+ * Every nav id from `navGroups` except two. `settings` — the `navItem` the rail's footer
+ * sets — is not here either: Target settings has pages of its own, so it is its own case in
+ * {@link Place}.
  *
  * `goals` and `assets` are absent **on purpose**: both hold addressable records beneath
  * them, so they have their own cases in {@link Place} and `/t/x/goals` is a spelling of
@@ -70,7 +111,6 @@ export const PLAIN_SECTIONS = [
   "blockers",
   "events",
   "agent-sessions",
-  "settings",
 ] as const;
 
 export type PlainSection = (typeof PLAIN_SECTIONS)[number];
@@ -106,6 +146,31 @@ export type Place =
       readonly kind: "goal";
       readonly targetId: string;
       readonly goalId: string;
+      /** Which of the goal page's tabs is showing. */
+      readonly tab: GoalTab;
+      /**
+       * On the Intents tab, the intent whose details are open (slice 5b fix 1, L7), in the
+       * query string: a link from Overview's Recent intent changes lands on it, and opening
+       * another row replaces the entry rather than adding one.
+       */
+      readonly intent?: string | undefined;
+      /**
+       * With {@link intent}, one observation in its details to scroll to (goal port G2, G1
+       * review N3): an asset's observation link lands on the observation, not on the top of
+       * its intent. `…/intents?intent=<i>&observation=<o>`.
+       */
+      readonly observation?: string | undefined;
+      /**
+       * On the Chat tab, the goal-agent session that is open (goal-loop slice 6a), in the
+       * query string: `…/goals/<g>/chat?session=<id>`. Switching sessions replaces the entry.
+       */
+      readonly session?: string | undefined;
+    }
+  /** Target settings, on one of its pages (A10). */
+  | {
+      readonly kind: "targetSettings";
+      readonly targetId: string;
+      readonly page: TargetSettingsPage;
     }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
@@ -158,6 +223,12 @@ const ATTEMPTS = "attempts";
 /** The query parameter the estate's scope filter travels in. */
 const FILTER_PARAM = "filter";
 
+/** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
+const INTENT_PARAM = "intent";
+const OBSERVATION_PARAM = "observation";
+/** The Chat tab's open goal-agent session (goal-loop slice 6a). */
+const SESSION_PARAM = "session";
+
 const ESTATE_FILTERS: readonly EstateFilter[] = [
   "all",
   "in",
@@ -206,10 +277,29 @@ export const placeOf = (app: App): Place => {
   // list however the screen got here.
   if (targetId === "") return TARGETS;
 
+  if (app.navItem === SETTINGS) {
+    return {
+      kind: "targetSettings",
+      targetId,
+      page: app.targetSettingsPage,
+    };
+  }
+
   if (app.navItem === "goals") {
     return app.openGoalId === ""
       ? { kind: "target", targetId }
-      : { kind: "goal", targetId, goalId: app.openGoalId };
+      : {
+          kind: "goal",
+          targetId,
+          goalId: app.openGoalId,
+          tab: app.openGoalTab,
+          ...(app.openGoalTab === "intents" && app.intentExpanded !== ""
+            ? { intent: app.intentExpanded }
+            : {}),
+          ...(app.openGoalTab === "chat" && app.goalSessionId !== undefined
+            ? { session: app.goalSessionId }
+            : {}),
+        };
   }
 
   if (app.navItem === "assets") {
@@ -291,7 +381,25 @@ export const pathOf = (place: Place): string => {
     case "section":
       return `${target}/${place.section}`;
     case "goal":
-      return `${target}/goals/${segment(place.goalId)}`;
+      return place.tab === DEFAULT_GOAL_TAB
+        ? `${target}/goals/${segment(place.goalId)}`
+        : `${target}/goals/${segment(place.goalId)}/${place.tab}${
+            place.tab === "intents" &&
+            place.intent !== undefined &&
+            place.intent !== ""
+              ? `?${INTENT_PARAM}=${encodeURIComponent(place.intent)}${
+                  place.observation !== undefined && place.observation !== ""
+                    ? `&${OBSERVATION_PARAM}=${encodeURIComponent(place.observation)}`
+                    : ""
+                }`
+              : place.tab === "chat" &&
+                  place.session !== undefined &&
+                  place.session !== ""
+                ? `?${SESSION_PARAM}=${encodeURIComponent(place.session)}`
+                : ""
+          }`;
+    case "targetSettings":
+      return `${target}/${SETTINGS}/${place.page}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -334,9 +442,38 @@ export const parsePath = (path: string): Place => {
   const third = parts[3] ?? "";
 
   if (second === "goals") {
-    return third === ""
-      ? { kind: "target", targetId }
-      : { kind: "goal", targetId, goalId: third };
+    if (third === "") return { kind: "target", targetId };
+    if (third === LEGACY_GOAL_DEFAULTS) {
+      return {
+        kind: "targetSettings",
+        targetId,
+        page: "goal-defaults",
+      };
+    }
+    // A tab this app does not have is the goal on its landing tab: one level out.
+    const tab =
+      GOAL_TABS.find((known) => known === parts[4]) ?? DEFAULT_GOAL_TAB;
+    const intent =
+      tab === "intents"
+        ? (new URLSearchParams(query).get(INTENT_PARAM) ?? "")
+        : "";
+    const observation =
+      intent === ""
+        ? ""
+        : (new URLSearchParams(query).get(OBSERVATION_PARAM) ?? "");
+    const session =
+      tab === "chat"
+        ? (new URLSearchParams(query).get(SESSION_PARAM) ?? "")
+        : "";
+    return {
+      kind: "goal",
+      targetId,
+      goalId: third,
+      tab,
+      ...(intent === "" ? {} : { intent }),
+      ...(observation === "" ? {} : { observation }),
+      ...(session === "" ? {} : { session }),
+    };
   }
 
   if (second === "assets") {
@@ -353,6 +490,16 @@ export const parsePath = (path: string): Place => {
     // tab this app does not have. A tab is not a resource that can be missing, so there is
     // nothing here to report as gone.
     return { kind: "estate", targetId, filter: filterOf(query) };
+  }
+
+  if (second === SETTINGS) {
+    // No page named, or one this build does not have: the page Target settings opens on.
+    const page =
+      TARGET_SETTINGS_PAGES.find((known) => known === third) ??
+      DEFAULT_SETTINGS_PAGE;
+    // Anything under a page is the page itself: the in-app editors are gone (slice F), so
+    // an old editor link lands on Agents.
+    return { kind: "targetSettings", targetId, page };
   }
 
   if (second === ATTEMPTS) {
@@ -448,9 +595,32 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
     case "section":
       app.toSection(place.section);
       return SETTLED;
+    case "targetSettings":
+      if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {
+        app.openTargetSettings(place.page);
+      }
+      return SETTLED;
     case "goal":
+      // Another tab of the goal already open is a tab change and nothing more: reopening
+      // it would re-read every panel and drop the conversation this tab holds, which a
+      // Back between two tabs of one goal must not do.
+      if (app.navItem === "goals" && app.openGoalId === place.goalId) {
+        app.openGoalTab = place.tab;
+        if (
+          place.intent !== undefined &&
+          (app.intentExpanded !== place.intent ||
+            place.observation !== undefined)
+        )
+          app.showIntent(place.intent, place.observation);
+        if (place.session !== undefined && app.goalSessionId !== place.session)
+          app.openGoalSession(place.session);
+        return SETTLED;
+      }
       app.toSection("goals");
-      app.openGoal(place.goalId);
+      app.openGoal(place.goalId, place.tab, place.session);
+      // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
+      if (place.intent !== undefined)
+        app.showIntent(place.intent, place.observation);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

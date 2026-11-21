@@ -14,8 +14,8 @@
  * **The two writes, and the ordering inside the one that is not atomic.** `steer_planner`
  * delivers a directive and then records that it happened, and the record carries no
  * directive text — which is the only reason a steered round's conclusion can be read
- * correctly later (DECISIONS.md §24.1, consequence 6). `end_goal` ends the caller's own
- * goal and nothing else, as `goal_agent`.
+ * correctly later (DECISIONS.md §24.1, consequence 6). There is no `end_goal`: ending a
+ * goal is the operator's (2026-11-07).
  *
  * The planning half is a stub ({@link planning}) and the store half is real, which is the
  * split that matters here: what this file is about is the **tool's** branching — steer a
@@ -41,6 +41,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./goalTools";
+import type { GoalWorkerMessageInput } from "../run/steering";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 
@@ -50,25 +51,29 @@ const databaseFile = join(directory, "hunt.sqlite");
 const TARGET = "target-1";
 /** The goal this suite's agent is the agent for. */
 const GOAL = "goal-1";
-/** A second goal, so `end_goal` can be driven without ending the one everything reads. */
+/** A second goal, which a call naming the retired `end_goal` must leave active. */
 const GOAL_TO_END = "goal-to-end";
 const ROUND = "rnd-1";
 /** The round the `openRound` stub answers with, which the store also holds a row for. */
 const OPENED_ROUND = "rnd-opened";
+/** A goal of the same target whose attempt the goal agent must not reach (slice 6a). */
+const GOAL_ELSEWHERE = "goal-elsewhere";
+const ATTEMPT_ELSEWHERE = "attempt-elsewhere";
 /** A third goal, whose objective alone renders a briefing over this suite's ceiling. */
 const GOAL_TOO_BIG = "goal-too-big";
 
 /**
  * The briefing ceiling this suite configures, which is deliberately **not** the default.
  *
- * 6 000, against `DEFAULT_GOAL_BRIEFING_MAX_CHARS`'s 320 000, and both numbers matter: it
- * is above {@link GOAL}'s own briefing (4 872 characters, so every other read here still
- * succeeds) and far below {@link GOAL_TOO_BIG}'s. `get_goal_briefing` built its briefing
+ * 8 000, against `DEFAULT_GOAL_BRIEFING_MAX_CHARS`'s 320 000, and both numbers matter: it
+ * is above {@link GOAL}'s own briefing (6 225 characters since goal port G2 fix 1 put the
+ * actor roles on every line, so every other read here still succeeds) and below
+ * {@link GOAL_TOO_BIG}'s, whose objective alone is over 9 000. `get_goal_briefing` built its briefing
  * with the default regardless of configuration until a review found it, so a suite that
  * configured nothing could not tell the two apart — the agent's own read and
  * `wake_planner` disagreed about the same goal in both directions.
  */
-const SUITE_BRIEFING_CEILING = 6_000;
+const SUITE_BRIEFING_CEILING = 8_000;
 
 /**
  * An objective long enough to carry a briefing past the ceiling on its own.
@@ -128,6 +133,8 @@ const script: {
   openGate: Promise<void> | undefined;
   /** Resolved the first time `openRound` is entered, before it parks. */
   openEntered: (() => void) | undefined;
+  /** When true, a live round's challengers run: the stub answers `queued` (fix 2). */
+  queued?: boolean;
 } = {
   live: true,
   roundId: ROUND,
@@ -148,6 +155,71 @@ const script: {
 const deliveredIds = new Set<string>();
 
 /**
+ * The goal agent's worker operations (slice 6a), stubbed and recorded: what reached the
+ * run supervisor (a message sent at once) and what reached the critical actions (a message
+ * the operator must approve, or a stop request). The boundary is that a critical message
+ * never reaches `message`.
+ */
+const workerCalls: {
+  messages: GoalWorkerMessageInput[];
+  critical: {
+    kind: string;
+    attemptId: string;
+    message: string | null;
+    goalSessionId: string;
+  }[];
+} = { messages: [], critical: [] };
+
+const GOAL_WORKERS = {
+  message: (input: GoalWorkerMessageInput) =>
+    Effect.sync(() => {
+      workerCalls.messages.push(input);
+      return {
+        attemptId: input.attemptId,
+        intentId: "intent-1",
+        messageId: input.messageId,
+        deliveredAt: 1,
+        delivered: true,
+      };
+    }),
+  critical: (
+    input: Parameters<GoalPlanning["Service"]["requestCritical"]>[0],
+  ) =>
+    Effect.sync(() => {
+      workerCalls.critical.push({
+        kind: input.kind,
+        attemptId: input.attemptId,
+        message: input.message,
+        goalSessionId: input.caller.goalSessionId,
+      });
+      return {
+        action: {
+          actionId: "cra_test",
+          goalId: input.caller.goalId,
+          targetId: input.caller.targetId,
+          goalSessionId: input.caller.goalSessionId,
+          kind: input.kind,
+          attemptId: input.attemptId,
+          intentId: "intent-1",
+          callerScope: input.caller.callerScope,
+          operationId: input.operationId,
+          message: input.message,
+          why: input.why,
+          state: "pending" as const,
+          outcome: null,
+          requestedAt: 1,
+          settledAt: null,
+          claim: null,
+          claimedAt: null,
+          agentToldAt: null,
+        },
+        replayed: false,
+        worker: "Worker 1",
+      };
+    }),
+};
+
+/**
  * The two planning operations, stubbed and recorded.
  *
  * `GoalPlanning` is the whole of what the goal agent may do to planning — two function
@@ -157,6 +229,8 @@ const deliveredIds = new Set<string>();
 const planning = Layer.succeed(
   GoalPlanning,
   GoalPlanning.of({
+    messageWorker: (input) => GOAL_WORKERS.message(input),
+    requestCritical: (input) => GOAL_WORKERS.critical(input),
     steer: (input) =>
       Effect.sync(() => {
         if (!script.live) return { _tag: "noLiveRound" as const };
@@ -168,6 +242,14 @@ const planning = Layer.succeed(
         });
         const fresh = !deliveredIds.has(input.messageId);
         deliveredIds.add(input.messageId);
+        if (script.queued === true)
+          return {
+            _tag: "queued" as const,
+            roundId: script.roundId,
+            targetId: TARGET,
+            goalId: input.goalId,
+            delivered: fresh,
+          };
         return {
           _tag: "steered" as const,
           roundId: script.roundId,
@@ -193,14 +275,14 @@ const planning = Layer.succeed(
               roundId: OPENED_ROUND,
               targetId: TARGET,
               goalId: request.goalId,
-              harnessSessionId: "ses_opened",
-              instanceId: "opencode",
-              providerId: "openai",
-              modelId: "gpt-5.6-sol",
+              stages: 1,
               budget: 3,
               startedAtSequence: 7,
-              lineage: "opened" as const,
               briefingChars: 1_200,
+              harnessSessionId: "ses_opened",
+              instanceId: "claude-code",
+              providerId: "openai",
+              modelId: "gpt-5.6-sol",
               promptChars: 3_400,
               startedAt: 1_700_000_000_000,
             })
@@ -240,7 +322,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-client limiter.",
         attemptId: ATTEMPT.attemptId,
         workerId: ATTEMPT.workerId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -250,17 +332,30 @@ class Seeded extends Context.Service<
         ATTEMPT,
         multiCaseInput({ operationId: "op-seed-observation" }),
       );
+      // Another goal's attempt (slice 6a): the goal agent may read and message only its own.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL_ELSEWHERE,
+        goal: "Another goal entirely.",
+        intentId: "intent-elsewhere",
+        question: "Another goal's question.",
+        attemptId: ATTEMPT_ELSEWHERE,
+        workerId: "worker-elsewhere",
+        harnessInstanceId: "claude-code",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_elsewhere",
+      });
       yield* store.openGoal(HOST, {
         operationId: "op-open-endable",
         goalId: GOAL_TO_END,
-        name: "Endable",
-        description: "A goal the agent will end.",
+        title: "A goal the agent will end.",
       });
       yield* store.openGoal(HOST, {
         operationId: "op-open-oversized",
         goalId: GOAL_TOO_BIG,
-        name: "Oversized",
-        description: OVERSIZED_OBJECTIVE,
+        title: OVERSIZED_OBJECTIVE,
       });
       /*
        * The round the `opened` branch's stub answers with, as a real row.
@@ -277,7 +372,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: OPENED_ROUND,
         budget: 3,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_opened",
@@ -290,7 +385,7 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         roundId: ROUND,
         budget: 3,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_planner",
@@ -300,16 +395,19 @@ class Seeded extends Context.Service<
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL,
+        goalSessionId: GOAL,
       });
       const endable = yield* credentials.issueWithoutExpiry({
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL_TO_END,
+        goalSessionId: GOAL_TO_END,
       });
       const oversized = yield* credentials.issueWithoutExpiry({
         _tag: "goal",
         targetId: TARGET,
         goalId: GOAL_TOO_BIG,
+        goalSessionId: GOAL_TOO_BIG,
       });
       const round = yield* credentials.issue({
         _tag: "round",
@@ -360,6 +458,7 @@ let goalToken = "";
 let endableGoalToken = "";
 let oversizedGoalToken = "";
 let roundToken = "";
+let observationId = "";
 
 beforeAll(async () => {
   await runtime.runPromise(
@@ -372,6 +471,7 @@ beforeAll(async () => {
       endableGoalToken = seeded.endableGoalToken;
       oversizedGoalToken = seeded.oversizedGoalToken;
       roundToken = seeded.roundToken;
+      observationId = seeded.observationId;
     }),
   );
 });
@@ -497,18 +597,33 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered its eight tools and neither write the other roles have", async () => {
+  test("it is offered exactly its fifteen tools (read_task since goal port slice F, read_observation since G2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
-      "end_goal",
+      "answer_planner_question",
       "get_goal_briefing",
       "list_attempts",
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "message_worker",
+      "read_attempt",
+      "read_graph",
+      "read_observation",
+      "read_task",
+      "request_worker_stop",
+      "send_planner_note",
       "steer_planner",
       "wake_planner",
     ]);
+    // Slice 6a: it messages a worker and asks the operator to stop one, but never steers
+    // an attempt as a round does, and has no tool that stops a worker itself.
+    expect(names).not.toContain("steer_attempt");
+    expect(names).not.toContain("stop_worker");
+    // The planner channels (slice 4b): a note is the goal agent's; resolving one and asking
+    // the operator are the main agent's.
+    expect(names).not.toContain("resolve_planner_note");
+    expect(names).not.toContain("ask_operator");
     /*
      * The slice's first ruling, asserted the way the brief requires: on the toolkit
      * **served**, not on the store's refusal.
@@ -593,8 +708,8 @@ describe("steering the planner", () => {
     const event = steered[0];
     expect(event?.subjectId).toBe(ROUND);
     // The goal agent's own scope, which is what puts the item in the goal's conversation
-    // as well as under the round.
-    expect(event?.callerScope).toBe(`${TARGET}/goal/${GOAL}`);
+    // as well as under the round — and names the goal-agent session that steered (6a).
+    expect(event?.callerScope).toBe(`${TARGET}/goal/${GOAL}/${GOAL}`);
     /*
      * The directive is **not** in the record, and this is the assertion that keeps it out.
      *
@@ -605,6 +720,34 @@ describe("steering the planner", () => {
      */
     expect(JSON.stringify(event?.payload)).not.toContain("admin console");
     expect(JSON.stringify(event?.payload)).toContain("queued");
+  });
+
+  test("a queued steer answers queued and not delivered, and the tool writes no steered record (fix 2)", async () => {
+    script.live = true;
+    script.queued = true;
+    asked.steers.length = 0;
+    const before = await readStore((store) => store.currentEventSequence);
+    try {
+      const outcome = await callGoal("steer_planner", {
+        operation_id: "op-steer-queued",
+        directive: "Look at the refund path first.",
+      });
+      expect(outcome.isError).toBe(false);
+      expect(outcome.data["how"]).toBe("queued");
+      expect(outcome.data["steer_state"]).toBe("queued");
+      // Not reached the planner yet, and maybe never: never `true` here.
+      expect(outcome.data["delivered"]).toBe(false);
+      expect(outcome.data["round_number"]).toBeGreaterThanOrEqual(1);
+      expect(asked.steers).toHaveLength(1);
+      // The queue writes its own row, receipt and event (the supervisor's store call, not
+      // stubbed here); the tool adds no `plan.round.steered` of its own.
+      const events = await readStore((store) => store.eventsAfter(before));
+      expect(
+        events.filter((event) => event.kind === "plan.round.steered"),
+      ).toHaveLength(0);
+    } finally {
+      script.queued = false;
+    }
   });
 
   test("an explicit preemptive steer says so in the record", async () => {
@@ -651,7 +794,7 @@ describe("steering the planner", () => {
      * answer `delivered: false`. That was true and it was not enough: the receipt is now
      * read before either branch is chosen, so the second call is answered from the record
      * and nothing is offered to a session. The seam's dedupe is still there and is still
-     * asserted where it belongs (`claudeCodeClient.test.ts`, `openCodeClient.test.ts`);
+     * asserted where it belongs (`claudeCodeClient.test.ts`);
      * what this file asserts is that the *tool* stops before it.
      */
     expect(asked.steers).toHaveLength(1);
@@ -844,7 +987,8 @@ describe("steering the planner", () => {
   test("a steer with no live round opens one carrying the directive", async () => {
     /*
      * Decision 12's second clause, and the branch DECISIONS.md §24.1 consequence 5 makes
-     * mandatory: on OpenCode a late steer does not fail, it starts unsupervised work — so
+     * mandatory: on a harness that never refuses a prompt a late steer does not fail, it
+     * starts unsupervised work — so
      * the supervisor answers `noLiveRound` rather than delivering, and the directive has to
      * reach the model some other way. It reaches it in the opening prompt of a new round.
      */
@@ -920,80 +1064,42 @@ describe("waking the planner", () => {
   });
 });
 
-/* ── end_goal ────────────────────────────────────────────────────────────────── */
+/* ── Ending the goal is not the agent's ─────────────────────────────────────── */
 
 describe("ending the goal", () => {
-  test("it ends the caller's own goal as goal_agent, with the reason it gave", async () => {
-    const outcome = await callGoal(
-      "end_goal",
+  /*
+   * The operator's decision of 2026-11-07: the goal agent does not end goals. Ending is the
+   * operator's own act on Overview (`ended_by: operator`) or a planner round's
+   * `objective_met`. Asserted on the toolkit served, for the first describe's reason, and on
+   * a call naming the tool anyway, which must end nothing.
+   */
+  test("end_goal is not offered, and a call naming it ends nothing", async () => {
+    const names = await toolNames(goalUrl, goalToken);
+    expect(names).not.toContain("end_goal");
+
+    const response = await rpc(
+      goalUrl,
+      "tools/call",
       {
-        operation_id: "op-end-1",
-        status: "met",
-        reason: "The operator agreed the objective is established.",
+        name: "end_goal",
+        arguments: {
+          operation_id: "op-end-1",
+          status: "met",
+          reason: "The coupon could be applied twice to one order.",
+        },
       },
       endableGoalToken,
     );
-
-    expect(outcome.isError).toBe(false);
-    /*
-     * `goal_agent`, not `planner`, and the third literal exists for this.
-     *
-     * A planner round records `objective_met` on its disposition and that ends the goal as
-     * `planner`; this is a different writer with different authority and no `add_intent` at
-     * all. Reusing `planner` would make the goal page say "ended by the planner" for an
-     * ending no planner round reached, which is the one claim about an ending a later
-     * reader cannot check against anything else.
-     */
-    expect(outcome.data["ended_by"]).toBe("goal_agent");
-    expect(outcome.data["status"]).toBe("met");
+    // An unknown tool is a JSON-RPC error rather than a tool result; either way, no success.
+    const result = response.body?.["result"] as
+      { isError?: boolean } | undefined;
+    expect(
+      response.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
 
     const goal = await readStore((store) => store.loadGoal(GOAL_TO_END));
-    expect(goal?.status).toBe("met");
-    expect(goal?.endedBy).toBe("goal_agent");
-    expect(goal?.endReason).toContain("objective is established");
-  });
-
-  test("ending again is refused as a conflict naming what ended it", async () => {
-    const outcome = await callGoal(
-      "end_goal",
-      {
-        operation_id: "op-end-2",
-        status: "abandoned",
-        reason: "Changed my mind.",
-      },
-      endableGoalToken,
-    );
-
-    expect(outcome.isError).toBe(true);
-    expect(outcome.text).toContain("conflict");
-    expect(outcome.text).toContain("goal_agent");
-  });
-
-  test("an exact retry replays and does not end it twice", async () => {
-    const outcome = await callGoal(
-      "end_goal",
-      {
-        operation_id: "op-end-1",
-        status: "met",
-        reason: "The operator agreed the objective is established.",
-      },
-      endableGoalToken,
-    );
-
-    expect(outcome.isError).toBe(false);
-    expect(outcome.data["replayed"]).toBe(true);
-  });
-
-  test("the goal id is the credential's, so there is no argument that reaches another", async () => {
-    // `end_goal`'s parameters carry no goal id at all. The assertion is on the schema the
-    // endpoint advertises, because that is what a model reads before it tries anything.
-    const response = await rpc(goalUrl, "tools/list", {}, goalToken);
-    const tools = (
-      response.body?.["result"] as
-        { tools?: Array<{ name: string; inputSchema?: unknown }> } | undefined
-    )?.tools;
-    const endGoal = tools?.find((tool) => tool.name === "end_goal");
-    expect(JSON.stringify(endGoal?.inputSchema)).not.toContain("goal_id");
+    expect(goal?.status).toBe("running");
+    expect(goal?.endedBy).toBeNull();
   });
 });
 
@@ -1033,6 +1139,36 @@ describe("what the agent can read", () => {
     expect(
       (observations[0]?.["untested_dimensions"] as unknown[]).length,
     ).toBeGreaterThan(0);
+  });
+
+  test("read_observation returns its goal's observation in full; another goal's agent is refused it (goal port G2)", async () => {
+    const mine = await callGoal("read_observation", {
+      observation_id: observationId,
+    });
+    expect(mine.isError).toBe(false);
+    expect(String(mine.data["record"])).toContain(
+      `### ${observationId} (sequence`,
+    );
+    // Then the dimensions it raised, addressed and where they stand (G2 fix 2, L3): a goal
+    // agent reading it never sees a record that seems to have raised nothing.
+    const dimensions = mine.data["untested_dimensions"] as Array<
+      Record<string, unknown>
+    >;
+    expect(dimensions.length).toBeGreaterThan(0);
+    for (const dimension of dimensions)
+      expect(String(mine.data["record"])).toContain(
+        `  - [${String(dimension["address"])}] ${String(dimension["dimension"])} — `,
+      );
+    const other = await callGoal(
+      "read_observation",
+      { observation_id: observationId },
+      endableGoalToken,
+    );
+    expect(other.isError).toBe(true);
+    expect(other.data["reason"]).toBe("invalid");
+    expect(String(other.data["detail"])).toContain(
+      "is not an observation of goal",
+    );
   });
 
   test("list_open_questions answers the frontier, de-duplicated across intents", async () => {
@@ -1077,5 +1213,98 @@ describe("what the agent can read", () => {
     expect(rendered).toContain("rate limits");
     expect(outcome.data["size_chars"]).toBe(rendered.length);
     expect(outcome.data["objective"]).toContain("rate limits");
+  });
+});
+
+/* ── Workers (goal-loop slice 6a) ─────────────────────────────────────────────── */
+
+describe("the goal agent's worker tools", () => {
+  test("read_attempt reads its own goal's attempt and refuses another goal's", async () => {
+    const own = await callGoal("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(own.isError).toBe(false);
+    expect(
+      (own.data["attempt"] as Record<string, unknown> | undefined)?.[
+        "attempt_id"
+      ],
+    ).toBe(ATTEMPT.attemptId);
+
+    const other = await callGoal("read_attempt", {
+      attempt_id: ATTEMPT_ELSEWHERE,
+    });
+    expect(other.isError).toBe(true);
+    expect(other.text).toContain("not_yours");
+    expect(other.text).not.toContain("Another goal's question.");
+  });
+
+  test("read_graph reads its own goal only: another goal's attempt is not in it", async () => {
+    const graph = await callGoal("read_graph");
+    expect(graph.isError).toBe(false);
+    expect(graph.data["goal_id"]).toBe(GOAL);
+    const attempts = graph.data["attempts"] as Array<Record<string, unknown>>;
+    expect(attempts.map((attempt) => attempt["attempt_id"])).toEqual([
+      ATTEMPT.attemptId,
+    ]);
+    expect(JSON.stringify(graph.data)).not.toContain(ATTEMPT_ELSEWHERE);
+    expect(graph.data["size_chars"]).toBeGreaterThan(0);
+  });
+
+  test("a critical message is never handed to delivery: it becomes a request for the operator", async () => {
+    workerCalls.messages.length = 0;
+    workerCalls.critical.length = 0;
+    const asked = await callGoal("message_worker", {
+      operation_id: "op-critical-1",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Change the memo on account B's invoice.",
+      critical: true,
+      why: "it writes to another account's data",
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data["status"]).toBe("awaiting_operator");
+    expect(asked.data["delivered"]).toBe(false);
+    expect(workerCalls.messages).toEqual([]);
+    expect(workerCalls.critical).toEqual([
+      {
+        kind: "message",
+        attemptId: ATTEMPT.attemptId,
+        message: "Change the memo on account B's invoice.",
+        goalSessionId: GOAL,
+      },
+    ]);
+  });
+
+  test("a message not marked critical is delivered at once, with the sending session", async () => {
+    workerCalls.messages.length = 0;
+    workerCalls.critical.length = 0;
+    const sent = await callGoal("message_worker", {
+      operation_id: "op-plain-1",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Also read the export route.",
+      critical: false,
+      why: "the operator asked",
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.data["status"]).toBe("delivered");
+    expect(workerCalls.critical).toEqual([]);
+    expect(
+      workerCalls.messages.map((message) => message.goalSessionId),
+    ).toEqual([GOAL]);
+    expect(workerCalls.messages[0]?.actionId).toBeNull();
+    expect(workerCalls.messages[0]?.callerScope).toBe(
+      `${TARGET}/goal/${GOAL}/${GOAL}`,
+    );
+  });
+
+  test("request_worker_stop only asks: it is never a stop", async () => {
+    workerCalls.critical.length = 0;
+    const asked = await callGoal("request_worker_stop", {
+      operation_id: "op-stop-1",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "it is hammering the login endpoint",
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data["status"]).toBe("awaiting_operator");
+    expect(workerCalls.critical.map((call) => call.kind)).toEqual(["stop"]);
   });
 });

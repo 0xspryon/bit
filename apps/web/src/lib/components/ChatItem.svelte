@@ -49,10 +49,11 @@
     THINKING_KIND,
     callSignature,
     isExitBetweenTurns,
-    kindLabel,
     outcomeTint,
     pastPartialCap,
     resultLine,
+    isBitLine,
+    rowLabel,
     type StreamState,
     type WriteState,
   } from "../chat";
@@ -61,6 +62,11 @@
   import Markdown from "./Markdown.svelte";
   import MarkedText from "./MarkedText.svelte";
   import StreamCursor from "./StreamCursor.svelte";
+  import {
+    NOTE_SENT_KIND,
+    noteContext,
+    noteNumberOf,
+  } from "../plannerChannels";
 
   let {
     item,
@@ -98,6 +104,12 @@
      */
     stream?: StreamState | undefined;
   } = $props();
+
+  /**
+   * A note card's state and its link, when the chat above can give them (the goal chat,
+   * slice 4b fix 1, M1): read from the goal's live channels, never from the record.
+   */
+  const notes = noteContext();
 
   /** {@link stream}, or what the item alone says; `null` on a finished block. */
   let streamState = $derived<StreamState | null>(
@@ -214,7 +226,61 @@
   zero-width and tag characters).
 -->
 
-{#if narrated}
+{#if item.kind === NOTE_SENT_KIND}
+  <!--
+    A note sent to the planner (goal-loop slice 4b, A9 H2e): a small card, "Note #3 ·" its
+    state, linking to the note on Overview, with the note's text. The state is the goal's
+    channels' as they stand now (fix 1, M1) — waiting, being resolved, adopted → its intents,
+    declined with the reason, or never resolved on an ended goal — and none at all when they
+    cannot be read. The record's own words say only what happened. The call that sent it is
+    one disclosure away.
+  -->
+  {@const number = noteNumberOf(item.headline)}
+  {@const now = number === undefined ? undefined : notes?.note(number)}
+  <li class="note-card" data-origin={item.origin}>
+    <span class="visually-hidden">{item.origin}</span>
+    <p class="note-sent"><MarkedText text={item.headline} /></p>
+    <div class="note-head">
+      <span class="note-title"
+        >{number === undefined
+          ? "Note"
+          : `Note #${String(number)}`}{#if now !== undefined}{" · "}<span
+            class="note-state"
+            data-tone={now.state.tone}>{now.state.pill}</span
+          >{/if}</span
+      >
+      {#if notes !== undefined && number !== undefined}
+        <button
+          type="button"
+          class="note-open"
+          aria-label="Note #{number} on Overview"
+          onclick={() => notes.open(number)}>Overview</button
+        >
+      {/if}
+    </div>
+    <p class="note-text"><MarkedText text={item.body} /></p>
+    {#if now !== undefined && now.state.tone === "adopted"}
+      <ul class="note-intents">
+        {#each now.intents as intent, index (index)}
+          <li><MarkedText text={intent} /></li>
+        {/each}
+      </ul>
+    {/if}
+    {#if now !== undefined && now.state.detail !== ""}
+      <p class="note-hint">
+        {#if now.state.tone === "declined"}“<MarkedText
+            text={now.state.detail}
+          />”{:else}{now.state.detail}{/if}
+      </p>
+    {/if}
+    {#if proposedBy?.input != null}
+      <details class="raw">
+        <summary>Full call</summary>
+        <pre class="mono"><MarkedText text={proposedBy.input} code /></pre>
+      </details>
+    {/if}
+  </li>
+{:else if narrated}
   <!--
     The transcript reading of a row, for a chat that is a page (A6 D3/D4): the agent's own
     prose as prose, and a tool call as the mono block it would be if the agent had said it —
@@ -313,7 +379,7 @@
     >
       <span class="visually-hidden">{item.origin}</span>
       <div class="sig mono">
-        <span class="what">{kindLabel(item.kind)}</span>
+        <span class="what">{rowLabel(item)}</span>
         <span class="agent-type"><MarkedText text={item.headline} /></span>
         <span
           class="chip"
@@ -351,8 +417,9 @@
         {:else if item.kind === "tool.result"}
           <MarkedText text={item.toolName ?? item.headline} code />
         {:else}
-          <span class="what">{kindLabel(item.kind)}</span>
-          <MarkedText text={item.headline} code />
+          <span class="what">{rowLabel(item)}</span>
+          <!-- bit's own line says "bit" once (goal port P4, L3). -->
+          {#if !isBitLine(item)}<MarkedText text={item.headline} code />{/if}
         {/if}
       </div>
       {#if call === null && item.kind !== "tool.result" && item.body !== ""}
@@ -423,7 +490,7 @@
       : "Activity: live and in-process. Not part of the record; can be dropped under load."}
   >
     <div class="row">
-      <span class="kind mono">{kindLabel(item.kind)}</span>
+      <span class="kind mono">{rowLabel(item)}</span>
       <span class="visually-hidden">{item.origin}</span>
       <!--
       The call id, on the items that have one.
@@ -468,7 +535,17 @@
           call {proposedBy.callId}
         </span>
       {/if}
-      <span class="headline"><MarkedText text={item.headline} code /></span>
+      <!--
+        A line of bit's own (an Answer brief, a restart's continuation) already says "bit" in
+        the kind column, so its headline is not repeated beside it (goal port P4, L3). The
+        span stays: it is what pushes the time to the row's end.
+      -->
+      <span class="headline"
+        >{#if !isBitLine(item)}<MarkedText
+            text={item.headline}
+            code
+          />{/if}</span
+      >
       {#if write !== null}
         <span
           class="chip outcome"
@@ -1046,5 +1123,70 @@
   }
   .attached {
     margin: 6px 0 0;
+  }
+  /* A note sent to the planner (slice 4b, H2e). */
+  .note-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 4px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    background: var(--bg-layer-01);
+    list-style: none;
+  }
+  .note-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .note-title {
+    flex: 1;
+    color: var(--text-base);
+    font: 600 12px/var(--lh-compact) var(--font-sans);
+  }
+  .note-open {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-base);
+    font: 400 12px/var(--lh-compact) var(--font-sans);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .note-open:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .note-sent {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .note-state[data-tone="adopted"] {
+    color: var(--state-fg-success, var(--text-base));
+  }
+  .note-state[data-tone="ended"],
+  .note-state[data-tone="declined"] {
+    color: var(--text-muted);
+  }
+  .note-intents {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .note-text {
+    margin: 0;
+    color: var(--text-base);
+    font: 400 13px/19px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .note-hint {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
   }
 </style>

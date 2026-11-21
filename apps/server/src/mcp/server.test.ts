@@ -97,7 +97,7 @@ class StaleCredential extends Context.Service<
         goalId: "goal-1",
         goal: "Determine whether authentication rate limits can be bypassed.",
         question: "Probe the per-client limiter.",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -153,6 +153,7 @@ class GoalCredential extends Context.Service<
         _tag: "goal",
         targetId: "target-1",
         goalId: "goal-1",
+        goalSessionId: "goal-1",
       }),
     ),
   );
@@ -198,7 +199,7 @@ beforeAll(async () => {
         goalId: "goal-1",
         goal: "Determine whether authentication rate limits can be bypassed.",
         question: "Probe the per-client limiter.",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -679,7 +680,12 @@ describe("advertised schema parity", () => {
     expect(advertised).not.toContain("conditions");
     expect(advertised).not.toContain("observed_behavior");
     expect(advertised).not.toContain("evidence_refs");
-    expect(tool?.inputSchema.required.sort()).toEqual(advertised);
+    // Every field is required but `assets`, which is optional while its use is measured
+    // (goal port G1).
+    expect(advertised).toContain("assets");
+    expect(tool?.inputSchema.required.sort()).toEqual(
+      advertised.filter((key) => key !== "assets"),
+    );
   });
 
   test("field descriptions reach the advertised schema", async () => {
@@ -734,6 +740,55 @@ describe("advertised schema parity", () => {
 });
 
 describe("record_observation over MCP", () => {
+  test("links the assets it names and says, in snake_case, which landed where; an unreadable url is an invalid refusal (goal port G1)", async () => {
+    const { isError, data } = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-links",
+            assets: [
+              {
+                url: "http://127.0.0.1:9/login",
+                method: "POST",
+                relation: "tested",
+              },
+              { url: "http://127.0.0.1:9/", relation: "used" },
+            ],
+          }),
+        )
+      ).body,
+    );
+    expect(isError).toBe(false);
+    const links = data["assets"] as Record<string, unknown>[];
+    expect(
+      links.map((link) => [
+        link["identity"],
+        link["relation"],
+        link["created"],
+      ]),
+    ).toEqual([
+      ["POST http://127.0.0.1:9/login", "tested", true],
+      ["127.0.0.1:9", "used", true],
+    ]);
+    expect(typeof links[0]?.["asset_id"]).toBe("string");
+    expect(links[0]?.["scope_state"]).toBe("out");
+    const refused = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-links-bad",
+            assets: [{ url: "login", method: "POST", relation: "tested" }],
+          }),
+        )
+      ).body,
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(String(refused.data["detail"])).toContain(
+      "assets[0]: 'login' is not an absolute URL",
+    );
+  });
+
   test("records an observation and derives provenance from the credential", async () => {
     const { isError, data } = payloadOf((await callTool(args())).body);
     expect(isError).toBe(false);
@@ -941,14 +996,72 @@ describe("record_observation over MCP", () => {
         store.observationsForIntent("intent-1"),
       ),
     );
-    // op-http-1, op-http-spoof, op-retry, op-conflict, op-raises, op-addresses:
-    // six accepted operations, all under the one live attempt.
-    expect(stored).toHaveLength(6);
+    // op-links, op-http-1, op-http-spoof, op-retry, op-conflict, op-raises,
+    // op-addresses: seven accepted operations, all under the one live attempt (op-links-bad
+    // was refused whole).
+    expect(stored).toHaveLength(7);
     expect(stored.every((o) => o.provenance.attemptId === "attempt-1")).toBe(
       true,
     );
     // Everything written through the tool is in the current record format.
     expect(stored.every((o) => o._tag === "caseBased")).toBe(true);
+  });
+
+  test("at least one asset link is required: none is refused with how to link a host, and nothing is written; a host-only or a used-only link is enough (goal port G2, B.7)", async () => {
+    const count = () =>
+      runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          Effect.map(
+            store.observationsForIntent("intent-1"),
+            (all) => all.length,
+          ),
+        ),
+      );
+    const before = await count();
+    for (const assets of [[], undefined]) {
+      const payload = args({ operation_id: "op-no-links" });
+      if (assets === undefined) delete payload["assets"];
+      else payload["assets"] = assets;
+      const refused = payloadOf((await callTool(payload)).body);
+      expect(refused.isError).toBe(true);
+      expect(refused.data["reason"]).toBe("invalid");
+      expect(String(refused.data["detail"])).toContain(
+        "needs at least one asset link",
+      );
+      expect(String(refused.data["detail"])).toContain(
+        'link the host: { "url": "http://host:port/", "relation": "tested" } with no method',
+      );
+    }
+    expect(await count()).toBe(before);
+    const host = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-host-only",
+            assets: [{ url: "http://127.0.0.1:9/", relation: "tested" }],
+          }),
+        )
+      ).body,
+    );
+    expect(host.isError).toBe(false);
+    const used = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-used-only",
+            assets: [
+              {
+                url: "http://127.0.0.1:9/login",
+                method: "POST",
+                relation: "used",
+              },
+            ],
+          }),
+        )
+      ).body,
+    );
+    expect(used.isError).toBe(false);
+    expect(await count()).toBe(before + 2);
   });
 
   test("a case submitted in snake_case reads back as the camelCase domain value", async () => {

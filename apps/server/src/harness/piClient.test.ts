@@ -1665,6 +1665,37 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
     }
   });
 
+  test("forceEnd kills a stopped Pi at once and says it is gone; a session with no process is none (goal port slice F, P8 review F2)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      await Effect.runPromise(f.harness.prompt(ref.id, S([{ hang: true }])));
+      await until(
+        () => readdirSync(f.records).length > 0,
+        "the process record",
+      );
+      const pid = recordedPid(f.records);
+      // A Pi that answers nothing, as one whose polite end hangs.
+      process.kill(pid, "SIGSTOP");
+      const started = Date.now();
+      const forced = await Effect.runPromise(
+        f.harness.forceEnd?.(ref) ?? Effect.succeed("absent"),
+      );
+      expect(forced).toBe("gone");
+      expect(alive(pid)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      await Effect.runPromise(f.harness.endSession(ref));
+      const never = await open(f.harness, f.work, "");
+      expect(
+        await Effect.runPromise(
+          f.harness.forceEnd?.(never) ?? Effect.succeed("absent"),
+        ),
+      ).toBe("none");
+    } finally {
+      await close(f);
+    }
+  }, 30_000);
+
   test("ending a session whose Pi never answers the abort still withdraws its question (review L4)", async () => {
     const f = await fixture();
     try {
@@ -1807,4 +1838,69 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
       await close(f);
     }
   });
+});
+
+describe("the system prompt bit appends (goal port slice F)", () => {
+  test("Pi's model reads the persona as its system prompt, on the first start and on a resume given the same text", async () => {
+    const f = await fixture();
+    const persona =
+      "PERSONA-F: you are a careful tester.\n\nYour assignment is held by bit.";
+    try {
+      const ref = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          sessionId: f.harness.newSessionId(),
+          multiTurn: true,
+          systemPrompt: persona,
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(ref.id, `one ${S([{ text: "first" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      const systemOf = () =>
+        model.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "system")
+          .map((message) => message.text)
+          .join("\n") ?? "";
+      expect(systemOf()).toContain(persona);
+      // Not a user message: the persona is never the operator's words.
+      expect(
+        model.requests
+          .at(-1)
+          ?.messages.some(
+            (message) =>
+              message.role === "user" && message.text.includes("PERSONA-F"),
+          ),
+      ).toBe(false);
+      await Effect.runPromise(f.harness.endSession(ref));
+
+      // A resume starts a new Pi process: it is given the same text again.
+      const resumed = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          resume: ref.id,
+          multiTurn: true,
+          systemPrompt: persona,
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(resumed.id, `two ${S([{ text: "second" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(resumed.id));
+      expect(systemOf()).toContain(persona);
+      expect(
+        model.requests
+          .at(-1)
+          ?.messages.some((message) => message.text.includes("first")),
+      ).toBe(true);
+    } finally {
+      await close(f);
+    }
+  }, 30_000);
 });

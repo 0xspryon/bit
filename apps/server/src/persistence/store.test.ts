@@ -116,7 +116,7 @@ const seed = (store: Store, attemptId = "attempt-1") =>
     question: "Probe the per-client limiter on POST /login.",
     attemptId,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -1252,7 +1252,7 @@ describe("addressing an earlier untested dimension", () => {
           question: "A different direction entirely.",
           attemptId: "attempt-other",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -1562,8 +1562,7 @@ describe("the planner session lineage", () => {
       store.openGoal(HOST, {
         operationId: `open-${goalId}`,
         goalId,
-        name: "",
-        description: `Establish something about ${goalId}.`,
+        title: `Establish something about ${goalId}.`,
       }),
     );
 
@@ -2173,7 +2172,7 @@ describe("intent anchoring", () => {
           question: "Something else.",
           attemptId: "attempt-other",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -2356,7 +2355,7 @@ describe("answering another intent's dimension", () => {
           question: "Measure the per-account limiter directly.",
           attemptId: "attempt-sibling",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -2472,7 +2471,7 @@ describe("answering another intent's dimension", () => {
           question: "Something else.",
           attemptId: "attempt-other",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -3064,7 +3063,7 @@ describe("what an attempt records of its model's options", () => {
       question: "Probe the per-client limiter on POST /login.",
       attemptId,
       workerId: "worker-1",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       modelOptions,
@@ -3178,8 +3177,7 @@ describe("goals", () => {
   ) => ({
     operationId: "open-1",
     goalId: "goal-new",
-    name: "Auth bypass",
-    description: "Determine whether the login limiter can be bypassed.",
+    title: "Determine whether the login limiter can be bypassed.",
     ...overrides,
   });
 
@@ -3187,14 +3185,14 @@ describe("goals", () => {
     overrides: Partial<{
       operationId: string;
       goalId: string;
-      status: "met" | "abandoned";
+      status: "completed_met" | "ended";
       endedBy: "planner" | "operator";
       reason: string;
     }> = {},
   ) => ({
     operationId: "end-1",
     goalId: "goal-new",
-    status: "met" as const,
+    status: "completed_met" as const,
     endedBy: "operator" as const,
     reason: "The limiter was shown to be bypassable.",
     ...overrides,
@@ -3227,9 +3225,8 @@ describe("goals", () => {
     expect(outcome.loaded).toMatchObject({
       goalId: "goal-new",
       targetId: "target-1",
-      name: "Auth bypass",
-      description: "Determine whether the login limiter can be bypassed.",
-      status: "active",
+      title: "Determine whether the login limiter can be bypassed.",
+      status: "running",
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -3252,8 +3249,7 @@ describe("goals", () => {
     expect(event?.intentId).toBeNull();
     expect(event?.payload).toMatchObject({
       goalId: "goal-new",
-      name: "Auth bypass",
-      description: "Determine whether the login limiter can be bypassed.",
+      title: "Determine whether the login limiter can be bypassed.",
     });
   });
 
@@ -3336,7 +3332,7 @@ describe("goals", () => {
 
     expect(refusalOf(outcome.conflict).reason).toBe("conflict");
     expect(outcome.goals).toHaveLength(1);
-    expect(outcome.goals[0]?.description).toBe(
+    expect(outcome.goals[0]?.title).toBe(
       "Determine whether the login limiter can be bypassed.",
     );
     expect(outcome.events).toHaveLength(1);
@@ -3374,12 +3370,12 @@ describe("goals", () => {
 
     expect(outcome.ended).toMatchObject({
       goalId: "goal-new",
-      status: "met",
+      status: "completed_met",
       endedBy: "operator",
       replayed: false,
     });
     expect(outcome.goal).toMatchObject({
-      status: "met",
+      status: "completed_met",
       endedBy: "operator",
       endReason: "The limiter was shown to be bypassable.",
       endedAt: outcome.ended.endedAt,
@@ -3399,7 +3395,7 @@ describe("goals", () => {
     expect(event?.intentId).toBeNull();
     expect(event?.payload).toMatchObject({
       goalId: "goal-new",
-      status: "met",
+      status: "completed_met",
       endedBy: "operator",
       reason: "The limiter was shown to be bypassable.",
     });
@@ -3409,14 +3405,11 @@ describe("goals", () => {
     const goal = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         yield* store.openGoal(HOST, openInput());
-        yield* store.endGoal(
-          HOST,
-          endInput({ status: "abandoned", reason: "" }),
-        );
+        yield* store.endGoal(HOST, endInput({ status: "ended", reason: "" }));
         return yield* store.loadGoal("goal-new");
       }),
     );
-    expect(goal?.status).toBe("abandoned");
+    expect(goal?.status).toBe("ended");
     expect(goal?.endReason).toBe("");
   });
 
@@ -3446,7 +3439,7 @@ describe("goals", () => {
             HOST,
             endInput({
               operationId: "end-2",
-              status: "abandoned",
+              status: "ended",
               endedBy: "planner",
               reason: "changed my mind",
             }),
@@ -3462,11 +3455,11 @@ describe("goals", () => {
 
     const refusal = refusalOf(outcome.second);
     expect(refusal.reason).toBe("conflict");
-    expect(refusal.detail).toContain("already met");
+    expect(refusal.detail).toContain("already completed_met");
     expect(refusal.detail).toContain("ended by operator");
     // The first ending stands, field for field.
     expect(outcome.goal).toMatchObject({
-      status: "met",
+      status: "completed_met",
       endedBy: "operator",
       endReason: "The limiter was shown to be bypassable.",
     });
@@ -3481,7 +3474,7 @@ describe("goals", () => {
         yield* store.openGoal(HOST, openInput());
         yield* store.endGoal(HOST, endInput());
         return yield* Effect.result(
-          store.endGoal(HOST, endInput({ status: "abandoned" })),
+          store.endGoal(HOST, endInput({ status: "ended" })),
         );
       }),
     );
@@ -3524,7 +3517,7 @@ describe("goals", () => {
     const refusal = refusalOf(outcome.crossed);
     expect(refusal.reason).toBe("invalid");
     expect(refusal.detail).toContain("belongs to target target-1");
-    expect(outcome.goal?.status).toBe("active");
+    expect(outcome.goal?.status).toBe("running");
     expect(outcome.events).toHaveLength(1);
   });
 
@@ -3540,11 +3533,11 @@ describe("goals", () => {
         };
       }),
     );
-    expect(outcome.goal?.status).toBe("met");
+    expect(outcome.goal?.status).toBe("completed_met");
     expect(outcome.attempt?.status).toBe("running");
   });
 
-  test("a goal that seedAttempt minted is active, unnamed, and counted", async () => {
+  test("a goal that seedAttempt minted is running and counted", async () => {
     const goal = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         yield* migrated(store);
@@ -3555,8 +3548,7 @@ describe("goals", () => {
     expect(goal).toMatchObject({
       goalId: "goal-1",
       targetId: "target-1",
-      name: "",
-      status: "active",
+      status: "running",
       intentCount: 1,
       attemptCount: 1,
       observationCount: 1,
@@ -3635,12 +3627,12 @@ describe("goals", () => {
     await withStore(path, (store) =>
       Effect.gen(function* () {
         yield* store.openGoal(HOST, openInput());
-        yield* store.endGoal(HOST, endInput({ status: "abandoned" }));
+        yield* store.endGoal(HOST, endInput({ status: "ended" }));
       }),
     );
     const goal = await withStore(path, (store) => store.loadGoal("goal-new"));
     expect(goal).toMatchObject({
-      status: "abandoned",
+      status: "ended",
       endedBy: "operator",
     });
   });
@@ -3650,6 +3642,8 @@ describe("goals", () => {
     await withStore(path, (store) => store.openGoal(HOST, openInput()));
     const database = new Database(path);
     try {
+      // The column's CHECK refuses it now (`0004`); this simulates a row that got past it.
+      database.run("PRAGMA ignore_check_constraints = ON");
       database.run(
         "UPDATE goals SET status = 'finished' WHERE id = 'goal-new'",
       );
@@ -3684,8 +3678,7 @@ describe("the intent lifecycle", () => {
         yield* store.openGoal(HOST, {
           operationId: "open-goal",
           goalId: "goal-L",
-          name: "",
-          description: "Work out how the limiter behaves.",
+          title: "Work out how the limiter behaves.",
         });
         yield* store.addIntent(HOST, {
           operationId: "add-intent",
@@ -3710,7 +3703,7 @@ describe("the intent lifecycle", () => {
       question: "Does the limiter reset on a new window?",
       attemptId,
       workerId: "worker-1",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       modelOptions: null,
@@ -3811,6 +3804,8 @@ describe("the intent lifecycle", () => {
         question: "Does the limiter reset on a new window?",
         suggestion: { instanceId: null, model: null, modelOptions: null },
         claimedByAttemptId: "att-1",
+        chainRun: 1,
+        earlierAttempts: 0,
       });
       expect(outcome.after).toEqual({ status: "claimed", claimedBy: "att-1" });
     });
@@ -3897,7 +3892,7 @@ describe("the intent lifecycle", () => {
           yield* store.endGoal(HOST, {
             operationId: "end-goal",
             goalId: "goal-L",
-            status: "abandoned",
+            status: "ended",
             endedBy: "operator",
             reason: "superseded",
           });
@@ -3912,17 +3907,17 @@ describe("the intent lifecycle", () => {
       expect(claimRefusal(outcome.refusal)).toMatchObject({
         reason: "goal_not_active",
       });
-      expect(claimRefusal(outcome.refusal).detail).toContain("abandoned");
+      expect(claimRefusal(outcome.refusal).detail).toContain("is ended");
       expect(outcome.after).toEqual({ status: "open", claimedBy: null });
     });
 
-    test("an answered or abandoned intent is not claimable", async () => {
+    test("a completed or rejected intent is not claimable", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, {
-            operationId: "abandon",
+          yield* store.rejectIntent(HOST, {
+            operationId: "reject",
             intentId: "int-L",
-            reason: "",
+            reason: "out of scope",
           });
           return yield* Effect.result(
             store.claimIntent(HOST, "int-L", "att-1"),
@@ -3933,7 +3928,7 @@ describe("the intent lifecycle", () => {
         reason: "not_open",
         heldBy: null,
       });
-      expect(claimRefusal(outcome).detail).toContain("abandoned");
+      expect(claimRefusal(outcome).detail).toContain("rejected");
     });
   });
 
@@ -3959,11 +3954,15 @@ describe("the intent lifecycle", () => {
         }),
       );
 
-    test("succeeded with an observation under it: answered", async () => {
+    test("succeeded with an observation under it, outside a chain: its derived outcome", async () => {
       const outcome = await settleWith("succeeded", true);
       expect(outcome.held.status).toBe("claimed");
       expect(outcome.settlement.changed).toBe(true);
-      expect(outcome.after).toEqual({ status: "answered", claimedBy: null });
+      // The fixture's observation is positive.
+      expect(outcome.after).toEqual({
+        status: "completed_positive",
+        claimedBy: null,
+      });
     });
 
     test("succeeded with nothing recorded: open, because no evidence is not an answer", async () => {
@@ -3988,8 +3987,7 @@ describe("the intent lifecycle", () => {
           yield* store.openGoal(HOST, {
             operationId: "open-goal",
             goalId: "goal-L",
-            name: "",
-            description: "g",
+            title: "g",
           });
           yield* store.addIntent(HOST, {
             operationId: "add-intent",
@@ -4047,7 +4045,10 @@ describe("the intent lifecycle", () => {
           return yield* statusOf(store);
         }),
       );
-      expect(outcome).toEqual({ status: "answered", claimedBy: null });
+      expect(outcome).toEqual({
+        status: "completed_positive",
+        claimedBy: null,
+      });
     });
 
     test("the sweep reconciling to uncertain returns the intent to open", async () => {
@@ -4122,9 +4123,9 @@ describe("the intent lifecycle", () => {
     });
   });
 
-  describe("abandoning", () => {
+  describe("rejecting", () => {
     const abandon = (overrides = {}) => ({
-      operationId: "abandon-1",
+      operationId: "reject-1",
       intentId: "int-L",
       reason: "No longer relevant.",
       ...overrides,
@@ -4133,20 +4134,20 @@ describe("the intent lifecycle", () => {
     test("drops an open intent, once, and records it in the log", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          const result = yield* store.abandonIntent(HOST, abandon());
-          const replay = yield* store.abandonIntent(HOST, abandon());
+          const result = yield* store.rejectIntent(HOST, abandon());
+          const replay = yield* store.rejectIntent(HOST, abandon());
           const events = yield* store.eventsAfter();
           return {
             result,
             replay,
             after: yield* statusOf(store),
-            events: events.filter((e) => e.kind === "intent.abandoned"),
+            events: events.filter((e) => e.kind === "intent.rejected"),
           };
         }),
       );
       expect(outcome.result).toEqual({ intentId: "int-L", replayed: false });
       expect(outcome.replay).toEqual({ intentId: "int-L", replayed: true });
-      expect(outcome.after.status).toBe("abandoned");
+      expect(outcome.after.status).toBe("rejected");
       // One event, not two: the replay wrote nothing.
       expect(outcome.events).toHaveLength(1);
       expect(outcome.events[0]).toMatchObject({
@@ -4166,7 +4167,7 @@ describe("the intent lifecycle", () => {
         Effect.gen(function* () {
           yield* store.claimIntent(HOST, "int-L", "att-1");
           return {
-            refusal: yield* Effect.result(store.abandonIntent(HOST, abandon())),
+            refusal: yield* Effect.result(store.rejectIntent(HOST, abandon())),
             after: yield* statusOf(store),
           };
         }),
@@ -4178,7 +4179,7 @@ describe("the intent lifecycle", () => {
       expect(outcome.after.status).toBe("claimed");
     });
 
-    test("an answered intent is refused, and so is a second abandonment", async () => {
+    test("a completed intent is refused, and so is a second rejection", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
           yield* store.claimIntent(HOST, "int-L", "att-1");
@@ -4189,43 +4190,43 @@ describe("the intent lifecycle", () => {
           );
           yield* store.settleAttempt("att-1", "succeeded");
           const answered = yield* Effect.result(
-            store.abandonIntent(HOST, abandon()),
+            store.rejectIntent(HOST, abandon()),
           );
           return answered;
         }),
       );
-      expect(mutationRefusal(outcome).detail).toContain("answered");
+      expect(mutationRefusal(outcome).detail).toContain("completed");
 
       const twice = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, abandon());
+          yield* store.rejectIntent(HOST, abandon());
           return yield* Effect.result(
-            store.abandonIntent(HOST, abandon({ operationId: "abandon-2" })),
+            store.rejectIntent(HOST, abandon({ operationId: "reject-2" })),
           );
         }),
       );
-      expect(mutationRefusal(twice).detail).toContain("already abandoned");
+      expect(mutationRefusal(twice).detail).toContain("already rejected");
     });
 
     test("a missing intent and another target's are `invalid`, and a reused operation id is a conflict", async () => {
       const outcome = await withIntent((store) =>
         Effect.gen(function* () {
-          yield* store.abandonIntent(HOST, abandon());
+          yield* store.rejectIntent(HOST, abandon());
           return {
             missing: yield* Effect.result(
-              store.abandonIntent(
+              store.rejectIntent(
                 HOST,
-                abandon({ operationId: "abandon-3", intentId: "int-nonesuch" }),
+                abandon({ operationId: "reject-3", intentId: "int-nonesuch" }),
               ),
             ),
             crossed: yield* Effect.result(
-              store.abandonIntent(
+              store.rejectIntent(
                 { callerScope: "target-2/operator", targetId: "target-2" },
-                abandon({ operationId: "abandon-4" }),
+                abandon({ operationId: "reject-4" }),
               ),
             ),
             reused: yield* Effect.result(
-              store.abandonIntent(HOST, abandon({ reason: "different" })),
+              store.rejectIntent(HOST, abandon({ reason: "different" })),
             ),
           };
         }),
@@ -4259,7 +4260,7 @@ describe("the intent lifecycle", () => {
             question: "Is rollover measured?",
             anchorObservationIds: [raised.observationId],
             addressesDimension: dimensionAddress(raised.observationId, 0),
-            suggestedInstanceId: "opencode",
+            suggestedInstanceId: "pi",
           });
           return {
             raised: raised.observationId,
@@ -4273,7 +4274,7 @@ describe("the intent lifecycle", () => {
         "int-M",
       ]);
       expect(outcome.intents[0]).toMatchObject({
-        status: "answered",
+        status: "completed_positive",
         attemptCount: 1,
         anchoredTo: [],
       });
@@ -4282,7 +4283,7 @@ describe("the intent lifecycle", () => {
         attemptCount: 0,
         anchoredTo: [outcome.raised],
         addressesDimension: dimensionAddress(outcome.raised, 0),
-        suggestion: { instanceId: "opencode", model: null },
+        suggestion: { instanceId: "pi", model: null },
       });
       expect(outcome.none).toEqual([]);
     });
@@ -4294,8 +4295,7 @@ describe("the intent lifecycle", () => {
           yield* store.openGoal(HOST, {
             operationId: "open-goal",
             goalId: "goal-L",
-            name: "",
-            description: "g",
+            title: "g",
           });
           yield* store.addIntent(HOST, {
             operationId: "add-intent",
@@ -4527,7 +4527,7 @@ describe("a planner round", () => {
         yield* store.endGoal(HOST, {
           operationId: "end-1",
           goalId: "goal-1",
-          status: "met",
+          status: "completed_met",
           endedBy: "operator",
           reason: "the objective was established",
         });
@@ -4539,7 +4539,7 @@ describe("a planner round", () => {
     if (failure._tag === "Failure") {
       const error = failure.failure as MutationError;
       expect(error.reason).toBe("invalid");
-      expect(error.detail).toContain("is met");
+      expect(error.detail).toContain("is completed_met");
     }
   });
 
@@ -4705,9 +4705,15 @@ describe("telling three kinds of caller apart", () => {
 
   const goalCaller = (goalId = "goal-1"): CallerContext => ({
     _tag: "goal",
-    callerScope: callerScopeOf({ _tag: "goal", targetId: "target-1", goalId }),
+    callerScope: callerScopeOf({
+      _tag: "goal",
+      targetId: "target-1",
+      goalId,
+      goalSessionId: goalId,
+    }),
     targetId: "target-1",
     goalId,
+    goalSessionId: goalId,
   });
 
   const withRound = <A, E>(use: (store: Store) => Effect.Effect<A, E>) =>
@@ -4975,7 +4981,7 @@ describe("telling three kinds of caller apart", () => {
         yield* store.endGoal(HOST, {
           operationId: "end-1",
           goalId: "goal-1",
-          status: "abandoned",
+          status: "ended",
           endedBy: "operator",
           reason: "out of scope",
         });
@@ -4986,7 +4992,7 @@ describe("telling three kinds of caller apart", () => {
     expect(failure._tag).toBe("Failure");
     const error = refusal(failure);
     expect(error.reason).toBe("stale");
-    expect(error.detail).toContain("goal goal-1 is abandoned");
+    expect(error.detail).toContain("goal goal-1 is ended");
     expect(error.detail).toContain("its authority ended when the goal ended");
   });
 
@@ -4998,6 +5004,7 @@ describe("telling three kinds of caller apart", () => {
           callerScope: "target-2/goal/goal-1",
           targetId: "target-2",
           goalId: "goal-1",
+          goalSessionId: "goal-1",
         }),
       ),
     );
@@ -5029,6 +5036,7 @@ describe("telling three kinds of caller apart", () => {
         _tag: "goal",
         targetId,
         goalId: identifier.newGoalId(),
+        goalSessionId: identifier.newGoalSessionId(),
       }),
       operatorScope(targetId),
     ]);
@@ -5038,7 +5046,10 @@ describe("telling three kinds of caller apart", () => {
     // out of the database can be attributed to a kind of caller by eye.
     expect(scopes[0]).toMatch(/^target-1\/att_[0-9a-zA-Z]+$/);
     expect(scopes[1]).toMatch(/^target-1\/round\/rnd_[0-9a-zA-Z]+$/);
-    expect(scopes[2]).toMatch(/^target-1\/goal\/goal_[0-9a-zA-Z]+$/);
+    // A goal agent's scope names its goal-agent session after the goal (slice 6a).
+    expect(scopes[2]).toMatch(
+      /^target-1\/goal\/goal_[0-9a-zA-Z]+\/gas_[0-9a-zA-Z]+$/,
+    );
     expect(scopes[3]).toBe("target-1/operator");
     // The two reserved segments cannot be mistaken for an attempt id: a minted attempt
     // id is `att_…` and contains no `/`, so an attempt scope is always two segments.
@@ -5071,6 +5082,7 @@ describe("telling three kinds of caller apart", () => {
         _tag: "goal",
         targetId: "target-1",
         goalId: identifier.newGoalId(),
+        goalSessionId: identifier.newGoalId(),
       }),
       operatorScope("target-1"),
       null,
@@ -5131,7 +5143,7 @@ describe("the four goal-scoped reads", () => {
           question: "Probe the per-account limiter on POST /login.",
           attemptId: "attempt-2",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -5145,7 +5157,7 @@ describe("the four goal-scoped reads", () => {
           question: "Something else entirely.",
           attemptId: "attempt-9",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -5244,7 +5256,7 @@ describe("the four goal-scoped reads", () => {
           question: "Take on the dimension the first intent left open.",
           attemptId: "attempt-3",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,

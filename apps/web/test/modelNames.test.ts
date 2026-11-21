@@ -141,6 +141,32 @@ describe("modelNameIn", () => {
     ).toBe("claude-sonnet-5");
   });
 
+  test("a row's provider/model finds a catalogue that names models without their provider, so a label shows (goal port D1)", () => {
+    const labelled = HARNESSES.map((each) =>
+      each.instanceId === "claude-code"
+        ? {
+            ...each,
+            models: [{ id: "claude-haiku-4-5", label: "Claude Haiku 4.5" }],
+          }
+        : each,
+    );
+    expect(
+      modelNameIn(
+        labelled,
+        { instanceId: "claude-code" },
+        "anthropic/claude-haiku-4-5",
+      ),
+    ).toBe("Claude Haiku 4.5");
+    // Pi's ids carry their provider and still match whole.
+    expect(
+      modelNameIn(HARNESSES, { instanceId: "pi-zai" }, "zai/glm-5.3-flash"),
+    ).toBe("GLM-5.3-Flash");
+    // Nothing with no catalogue entry after the provider either.
+    expect(
+      modelNameIn(labelled, { instanceId: "claude-code" }, "anthropic/mystery"),
+    ).toBe("anthropic/mystery");
+  });
+
   test("with no instance known, the first catalogue that names it", () => {
     expect(modelNameIn(HARNESSES, undefined, "sonnet")).toBe("GLM-5.3 Flash");
     expect(modelNameIn(HARNESSES, { instanceId: "gone" }, "sonnet")).toBe(

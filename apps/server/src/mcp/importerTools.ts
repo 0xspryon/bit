@@ -9,7 +9,7 @@
  *
  * ## There is no `fetch_page`, and the absence is the design
  *
- * The importer runs on a harness — OpenCode or Claude Code — that already has a tool for
+ * The importer runs on a harness — Claude Code or Pi — that already has a tool for
  * reading a web page, and it is a better one than we would write. Adding ours would be a
  * second way to do a thing the session can already do, and the agent would have to be told
  * which to prefer.
@@ -18,7 +18,7 @@
  *
  * - The fetch is the harness's own tool rather than one we own, so it runs under the same
  *   permissions as every other tool call: Claude Code's `WebFetch`, pre-approved for the
- *   importer alone (`fetchesPages`), and OpenCode's, which nothing refuses. There is no
+ *   importer alone (`fetchesPages`), and Pi's, which nothing refuses. There is no
  *   policy gate to audit or refuse it since 2026-11-06 (the plan's "Policy gate removed"
  *   entry). When a gate is redone, the importer reading `hackerone.com` is a host outside
  *   every scope, and it will have to permit the importer's own reads explicitly rather
@@ -85,7 +85,8 @@ import {
   type ScopeImportTool,
 } from "@bit/contracts";
 import { Effect, Schema } from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import { Tool } from "effect/ai";
+import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
 import { ScopeImportProgress } from "../import/progress";
@@ -326,11 +327,12 @@ export const ReadScope = Tool.make("read_scope", {
  * toolkit, ever. `record_asset` is a worker's (D9), `add_intent` is a round's, and this
  * agent has neither.
  */
-export const ImporterToolkit = Toolkit.make(
-  AddScopeEntry,
-  RecordImportedAsset,
-  ReadScope,
-);
+// Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+export const ImporterToolkit = roleToolkit("importer", {
+  add_scope_entry: AddScopeEntry,
+  record_imported_asset: RecordImportedAsset,
+  read_scope: ReadScope,
+});
 
 /**
  * Turns the store's failures into a refusal the importer can act on.
@@ -576,153 +578,160 @@ export const ImporterToolkitLayer = ImporterToolkit.toLayer(
     // map nobody reads, which is the silent failure `main.ts`'s own header describes.
     const progress = yield* ScopeImportProgress;
 
-    return ImporterToolkit.of({
-      /**
-       * One entry, written with `source = 'imported'` and where it came from.
-       *
-       * The progress record is written **after** the store returns, so the panel lists
-       * writes rather than attempts. A duplicate — `created: false` — is still recorded:
-       * the importer did call the tool, the operator watching should see that it did, and
-       * the line says what the entry covers either way.
-       */
-      add_scope_entry: Effect.fn("add_scope_entry")(function* (input) {
-        const caller = yield* importerOrRefuse("added to the scope");
-        yield* refuseIfEnded(stores, caller, {
-          tool: "add_scope_entry",
-          consequence: "this entry was NOT added",
-        });
-        // Before the write, not after: an entry whose page cannot be named is an entry
-        // whose note the operator cannot act on, and the whole of their review is that
-        // note.
-        const page = yield* pageOrRefuse(progress, {
-          importId: caller.importId,
-          sourceUrl: input.sourceUrl,
-          write: "nothing was added to the scope",
-        });
-        const written = yield* onImportersStore(
-          stores,
-          {
-            targetId: caller.targetId,
+    return ImporterToolkit.of(
+      // Held to the role list at run time too: a handler not listed, or a listed tool
+      // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+      roleHandlers("importer", {
+        /**
+         * One entry, written with `source = 'imported'` and where it came from.
+         *
+         * The progress record is written **after** the store returns, so the panel lists
+         * writes rather than attempts. A duplicate — `created: false` — is still recorded:
+         * the importer did call the tool, the operator watching should see that it did, and
+         * the line says what the entry covers either way.
+         */
+        add_scope_entry: Effect.fn("add_scope_entry")(function* (input) {
+          const caller = yield* importerOrRefuse("added to the scope");
+          yield* refuseIfEnded(stores, caller, {
             tool: "add_scope_entry",
             consequence: "this entry was NOT added",
-          },
-          (store) =>
-            store.addScopeEntry(hostOf(caller), {
-              effect: input.effect,
-              kind: input.kind,
-              value: input.value,
-              // Not an argument, and never one. See `AddScopeEntryInputWire`.
-              source: "imported",
-              // The operator's own spelling of the page, not the one the call sent.
-              note: entryNote(page, input.note),
-            }),
-        );
-        const covers = describeScopeEntry(written.entry);
-        yield* progress.record({
-          importId: caller.importId,
-          tool: "add_scope_entry" satisfies ScopeImportTool,
-          // The effect first, because the panel's reader is scanning for what went in and
-          // what was excluded, and because `scopeImportLinks` tallies off this sentence.
-          wrote: `${written.entry.effect} · ${written.entry.kind} · ${covers}`,
-          sourceUrl: page,
-        });
-        return {
-          entry_id: written.entry.entryId,
-          effect: written.entry.effect,
-          kind: written.entry.kind,
-          value: written.entry.value,
-          covers,
-          created: written.created,
-        };
-      }),
-
-      /**
-       * One host, recorded under the operator's authority with no attempt in sight (D14).
-       *
-       * `store.importAsset`, not `store.recordAsset`: the latter opens with
-       * `attemptCallerOrFail`, and `asset_discoveries.intent_id` and `.attempt_id` are
-       * `NOT NULL` with real foreign keys. The importer has no intent, no attempt and no
-       * goal — those rows do not exist yet and will not until the operator creates one.
-       */
-      record_imported_asset: Effect.fn("record_imported_asset")(
-        function* (input) {
-          const caller = yield* importerOrRefuse("recorded");
-          yield* refuseIfEnded(stores, caller, {
-            tool: "record_imported_asset",
-            consequence: "this asset was NOT recorded",
           });
+          // Before the write, not after: an entry whose page cannot be named is an entry
+          // whose note the operator cannot act on, and the whole of their review is that
+          // note.
           const page = yield* pageOrRefuse(progress, {
             importId: caller.importId,
             sourceUrl: input.sourceUrl,
-            write: "this asset was NOT recorded",
+            write: "nothing was added to the scope",
           });
-          const recorded = yield* onImportersStore(
+          const written = yield* onImportersStore(
             stores,
             {
               targetId: caller.targetId,
+              tool: "add_scope_entry",
+              consequence: "this entry was NOT added",
+            },
+            (store) =>
+              store.addScopeEntry(hostOf(caller), {
+                effect: input.effect,
+                kind: input.kind,
+                value: input.value,
+                // Not an argument, and never one. See `AddScopeEntryInputWire`.
+                source: "imported",
+                // The operator's own spelling of the page, not the one the call sent.
+                note: entryNote(page, input.note),
+              }),
+          );
+          const covers = describeScopeEntry(written.entry);
+          yield* progress.record({
+            importId: caller.importId,
+            tool: "add_scope_entry" satisfies ScopeImportTool,
+            // The effect first, because the panel's reader is scanning for what went in and
+            // what was excluded, and because `scopeImportLinks` tallies off this sentence.
+            wrote: `${written.entry.effect} · ${written.entry.kind} · ${covers}`,
+            sourceUrl: page,
+          });
+          return {
+            entry_id: written.entry.entryId,
+            effect: written.entry.effect,
+            kind: written.entry.kind,
+            value: written.entry.value,
+            covers,
+            created: written.created,
+          };
+        }),
+
+        /**
+         * One host, recorded under the operator's authority with no attempt in sight (D14).
+         *
+         * `store.importAsset`, not `store.recordAsset`: the latter opens with
+         * `attemptCallerOrFail`, and `asset_discoveries.intent_id` and `.attempt_id` are
+         * `NOT NULL` with real foreign keys. The importer has no intent, no attempt and no
+         * goal — those rows do not exist yet and will not until the operator creates one.
+         */
+        record_imported_asset: Effect.fn("record_imported_asset")(
+          function* (input) {
+            const caller = yield* importerOrRefuse("recorded");
+            yield* refuseIfEnded(stores, caller, {
               tool: "record_imported_asset",
               consequence: "this asset was NOT recorded",
-            },
-            // `asset_imports.source_url` is provenance the operator reads for the same
-            // reason the entry's note is, so it gets the same treatment: this import's own
-            // link, in the operator's spelling.
-            (store) =>
-              store.importAsset(hostOf(caller), { ...input, sourceUrl: page }),
-          );
-          // A replay wrote nothing, so it is not a write and does not belong on a receipt
-          // of what landed. The original call is already on the panel.
-          if (!recorded.replayed) {
-            yield* progress.record({
-              importId: caller.importId,
-              tool: "record_imported_asset" satisfies ScopeImportTool,
-              wrote: recorded.identity,
-              sourceUrl: page,
             });
-          }
-          return recorded;
-        },
-      ),
-
-      /**
-       * What this target's scope holds, so a second page is read against the first.
-       *
-       * Entries only — not the labels `targetScope` also returns. A label is an operator
-       * decision made from the Estate view about one host, and at import time there are
-       * none; a tool that returned an empty list of them would be advertising a concept
-       * the importer has no use for and cannot write.
-       */
-      read_scope: Effect.fn("read_scope")(function* () {
-        const caller = yield* importerOrRefuse("read");
-        const scope = yield* onImportersStore(
-          stores,
-          {
-            targetId: caller.targetId,
-            tool: "read_scope",
-            consequence: "nothing was read",
+            const page = yield* pageOrRefuse(progress, {
+              importId: caller.importId,
+              sourceUrl: input.sourceUrl,
+              write: "this asset was NOT recorded",
+            });
+            const recorded = yield* onImportersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "record_imported_asset",
+                consequence: "this asset was NOT recorded",
+              },
+              // `asset_imports.source_url` is provenance the operator reads for the same
+              // reason the entry's note is, so it gets the same treatment: this import's own
+              // link, in the operator's spelling.
+              (store) =>
+                store.importAsset(hostOf(caller), {
+                  ...input,
+                  sourceUrl: page,
+                }),
+            );
+            // A replay wrote nothing, so it is not a write and does not belong on a receipt
+            // of what landed. The original call is already on the panel.
+            if (!recorded.replayed) {
+              yield* progress.record({
+                importId: caller.importId,
+                tool: "record_imported_asset" satisfies ScopeImportTool,
+                wrote: recorded.identity,
+                sourceUrl: page,
+              });
+            }
+            return recorded;
           },
-          (store) => store.targetScope(caller.targetId),
-        );
-        yield* progress.record({
-          importId: caller.importId,
-          tool: "read_scope" satisfies ScopeImportTool,
-          wrote: `read ${scope.entries.length} ${scope.entries.length === 1 ? "entry" : "entries"}`,
-          // A read names no page. `scopeImportLinks` relies on this being null: a call
-          // that wrote nothing must not be what marks a link reached.
-          sourceUrl: null,
-        });
-        return {
-          total: scope.entries.length,
-          entries: scope.entries.map((entry) => ({
-            entry_id: entry.entryId,
-            effect: entry.effect,
-            kind: entry.kind,
-            value: entry.value,
-            covers: describeScopeEntry(entry),
-            source: entry.source,
-            note: entry.note,
-          })),
-        };
+        ),
+
+        /**
+         * What this target's scope holds, so a second page is read against the first.
+         *
+         * Entries only — not the labels `targetScope` also returns. A label is an operator
+         * decision made from the Estate view about one host, and at import time there are
+         * none; a tool that returned an empty list of them would be advertising a concept
+         * the importer has no use for and cannot write.
+         */
+        read_scope: Effect.fn("read_scope")(function* () {
+          const caller = yield* importerOrRefuse("read");
+          const scope = yield* onImportersStore(
+            stores,
+            {
+              targetId: caller.targetId,
+              tool: "read_scope",
+              consequence: "nothing was read",
+            },
+            (store) => store.targetScope(caller.targetId),
+          );
+          yield* progress.record({
+            importId: caller.importId,
+            tool: "read_scope" satisfies ScopeImportTool,
+            wrote: `read ${scope.entries.length} ${scope.entries.length === 1 ? "entry" : "entries"}`,
+            // A read names no page. `scopeImportLinks` relies on this being null: a call
+            // that wrote nothing must not be what marks a link reached.
+            sourceUrl: null,
+          });
+          return {
+            total: scope.entries.length,
+            entries: scope.entries.map((entry) => ({
+              entry_id: entry.entryId,
+              effect: entry.effect,
+              kind: entry.kind,
+              value: entry.value,
+              covers: describeScopeEntry(entry),
+              source: entry.source,
+              note: entry.note,
+            })),
+          };
+        }),
       }),
-    });
+    );
   }),
 );

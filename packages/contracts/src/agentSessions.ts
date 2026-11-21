@@ -157,6 +157,17 @@ export const AgentSessionView = Schema.Struct({
    */
   subjectId: Schema.String,
   /**
+   * The goal-agent session a `goal` row is (goal-loop slice 6a): a goal has several, each
+   * its own row, and the Chat tab opens on it (`?session=`). Absent on every other kind.
+   */
+  goalSessionId: Schema.optionalKey(Schema.String),
+  /**
+   * For a planner stage session (slice 6c §7, goal port D1): its round's number within its
+   * goal, and whether it is the round's main agent or a challenger. Absent on every other row.
+   */
+  round: Schema.optionalKey(Schema.Int),
+  stageRole: Schema.optionalKey(Schema.Literals(["main", "challenger"])),
+  /**
    * The harness instance that minted the session, or null where none was recorded. Resolved
    * to a name — and compared against the instances this server runs, to mark a session whose
    * harness is gone — by the caller, as the importer picker does: the server answering this
@@ -217,6 +228,19 @@ export const AgentSessionView = Schema.Struct({
   resumable: Schema.Boolean,
   /** The row's group on this page: `needs_you`, `running`, `idle`, or `day:<YYYY-MM-DD>`. */
   group: Schema.String,
+  /**
+   * The agent definition the session runs as, by its label — "Importer", "Goal agent",
+   * "Planner main agent", "Worker" — from this target's definitions (goal-loop slice 3).
+   */
+  definition: Schema.String,
+  /**
+   * Whether the session runs with full access: every tool without asking (goal-loop slice
+   * 6b, goal port P8). A Claude Code session of a worker, the goal agent or the planner's
+   * main agent; and every Pi session, which has no permission gate (D5). `@bit/prompts`' `runsWithFullAccess`
+   * decides it from the one map. The list marks it so the operator sees which agents can
+   * do anything.
+   */
+  fullAccess: Schema.Boolean,
 });
 export type AgentSessionView = typeof AgentSessionView.Type;
 

@@ -24,7 +24,8 @@ import {
   operatorScope,
   type AttemptCaller,
 } from "../persistence/store";
-import { PREPARATION_HEADING, buildBriefing, stablePrefixOf } from "./briefing";
+import { PREPARATION_HEADING } from "./briefing";
+import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   GoalBriefingError,
@@ -86,7 +87,7 @@ const seedIntent = (store: Store, intentId: string, question: string) =>
       question,
       attemptId: `attempt-${intentId}`,
       workerId: "worker-1",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       modelOptions: null,
@@ -111,8 +112,7 @@ const withGoal = <A, E>(
         yield* store.openGoal(HOST, {
           operationId: "open-goal-1",
           goalId: GOAL,
-          name: "Login limiter",
-          description: OBJECTIVE,
+          title: OBJECTIVE,
         });
         return yield* use(store);
       }).pipe(Effect.provide(ObservationStore.layer(newDatabasePath()))),
@@ -140,11 +140,10 @@ describe("buildGoalBriefing", () => {
 
     expect(prepared.briefing.observations).toEqual([]);
     expect(prepared.briefing.intents).toEqual([]);
-    expect(prepared.briefing.omittedObservationIds).toEqual([]);
-    expect(prepared.briefing.truncated).toBe(false);
-    // The objective and the label are the goal's own, printed above anything that moves.
+    expect(prepared.briefing.index).toEqual([]);
+    expect(prepared.briefing.condensedObservationIds).toEqual([]);
+    // The objective is the goal's own title, printed above anything that moves.
     expect(prepared.rendered).toContain(OBJECTIVE);
-    expect(prepared.rendered).toContain("Name: Login limiter");
     expect(prepared.rendered).toContain(
       "Nothing has been recorded under this goal yet",
     );
@@ -172,10 +171,10 @@ describe("buildGoalBriefing", () => {
     expect(prepared.rendered).toContain(
       "Nothing has been recorded under this goal yet",
     );
-    expect(prepared.rendered).toContain("the intents listed below");
+    expect(prepared.rendered).toContain("the intents listed above");
   });
 
-  test("nothing is dropped: every observation of every intent is rendered in full", async () => {
+  test("nothing is dropped: every observation of every intent is named, and one that links no asset is in full under Records", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {
         const first = yield* seedIntent(
@@ -209,18 +208,88 @@ describe("buildGoalBriefing", () => {
     );
 
     expect(prepared.briefing.observations).toHaveLength(9);
-    expect(prepared.briefing.omittedObservationIds).toEqual([]);
-    expect(prepared.briefing.truncated).toBe(false);
+    expect(prepared.briefing.index).toHaveLength(9);
+    expect(prepared.briefing.condensedObservationIds).toEqual([]);
     // Each one in full, not as an id: the claim and the per-case detail are both there.
     for (const observation of prepared.briefing.observations) {
       expect(prepared.rendered).toContain(observation.observationId);
       expect(prepared.rendered).toContain(observation.testedClaim);
     }
-    expect(prepared.rendered).toContain("Observations above: 9. Omitted: 0.");
-    expect(prepared.rendered).toContain("Truncated: no.");
+    expect(prepared.rendered).toContain(
+      "Observations named: 9. In full under Records: 9. Condensed to their line: 0.",
+    );
+    expect(prepared.rendered).toContain(
+      "## Records (9 of 9 observations in full)",
+    );
     // Every case's interior still reaches the page, through the shared observation body.
     expect(prepared.rendered).toContain("case case-rotate:");
     expect(prepared.rendered).toContain("account=none (unauthenticated)");
+  });
+
+  test("an observation recorded while a round runs is in full in the next round's briefing, though its intent settled before that round ended (G2 fix 2, G2 review 2 M1)", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const worker = yield* seedIntent(store, "intent-1", "Coupon reuse.");
+        const before = yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "before",
+            testedClaim: "claim before the round",
+            outcome: "negative",
+          }),
+        );
+        const briefedAt = {
+          sequence: yield* store.currentSequence,
+          at: Date.now(),
+        };
+        yield* store.openRound(HOST, {
+          goalId: GOAL,
+          roundId: "round-1",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          briefedAt,
+        });
+        const during = yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "during",
+            testedClaim: "claim recorded while the round ran",
+            outcome: "negative",
+          }),
+        );
+        yield* store.endChain({
+          intentId: "intent-1",
+          heldBy: null,
+          status: "completed_negative",
+          kind: undefined,
+          payload: {},
+        });
+        yield* store.settleRound("round-1", "settled", { _tag: "supervisor" });
+        const prepared = yield* buildGoalBriefing(GOAL);
+        return { before, during, prepared };
+      }),
+    );
+    const because = new Map(
+      read.prepared.briefing.index.map((entry) => [
+        entry.observationId,
+        entry.recordBecause,
+      ]),
+    );
+    // The round's planner never saw it: in full, as what changed.
+    expect(because.get(read.during.observationId)?.[0]).toBe(
+      "since_last_round",
+    );
+    expect(read.prepared.briefing.index[1]?.intentSettled).toBe(true);
+    expect(read.prepared.rendered).toContain(
+      `### ${read.during.observationId} (sequence ${String(read.during.sequence)}, under intent intent-1) — in full: recorded since the previous round began`,
+    );
+    // The one it was briefed with condenses: settled, older, negative.
+    expect(read.prepared.briefing.condensedObservationIds).toEqual([
+      read.before.observationId,
+    ]);
   });
 
   test("observations are one ascending sequence across the goal, not grouped by intent", async () => {
@@ -261,12 +330,14 @@ describe("buildGoalBriefing", () => {
         (observation) => observation.provenance.intentId,
       ),
     ).toEqual(["intent-1", "intent-2", "intent-1", "intent-2"]);
-    // And the text follows the structure rather than re-sorting it. Read from the stable
-    // prefix, so the open-questions groupings below the heading cannot be mistaken for
-    // observation blocks.
-    const headings = [
-      ...stablePrefixOf(prepared.rendered).matchAll(/^### .*$/gm),
-    ].map((match) => match[0]);
+    // And Records follows the structure rather than re-sorting it.
+    const records = prepared.rendered.slice(
+      prepared.rendered.indexOf("## Records"),
+      prepared.rendered.indexOf(PREPARATION_HEADING),
+    );
+    const headings = [...records.matchAll(/^### .*$/gm)].map(
+      (match) => match[0],
+    );
     expect(headings).toHaveLength(4);
     expect(headings[0]).toContain("under intent intent-1");
     expect(headings[1]).toContain("under intent intent-2");
@@ -317,6 +388,55 @@ describe("buildGoalBriefing", () => {
     expect(outcome.prepared.rendered).toContain("### Scheduled (1)");
     expect(outcome.prepared.rendered).toContain(
       "work is out under intent intent-2",
+    );
+  });
+
+  test("a dimension addressed with evidence folds to one line naming what addressed it; every other state keeps its full entry (slice 6c §6, goal port D1)", async () => {
+    const outcome = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-1", "Limiter.");
+        const raiser = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "raise",
+            untestedDimensions: [
+              "the per-account limit was never approached",
+              "the IPv6 path was never tried",
+            ],
+          }),
+        );
+        const answered = `${raiser.observationId}#u0`;
+        const follow = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "follow-up",
+            outcome: "negative",
+            untestedDimensions: [],
+            addressesDimensions: [answered],
+          }),
+        );
+        return {
+          answered,
+          open: `${raiser.observationId}#u1`,
+          follow: follow.observationId,
+          prepared: yield* buildGoalBriefing(GOAL),
+        };
+      }),
+    );
+    const rendered = outcome.prepared.rendered;
+    expect(rendered).toContain("### Addressed with evidence (1)");
+    expect(rendered).toContain(
+      `- [${outcome.answered}] addressed with evidence by ${outcome.follow} (negative)`,
+    );
+    // Folded: its dimension text and "raised by" lines are not repeated there.
+    const folded = rendered.slice(
+      rendered.indexOf("### Addressed with evidence"),
+    );
+    expect(folded).not.toContain("the per-account limit was never approached");
+    expect(folded).not.toContain("raised by");
+    // The question still open keeps its full entry.
+    expect(rendered).toContain(
+      `- [${outcome.open}] the IPv6 path was never tried`,
     );
   });
 
@@ -467,116 +587,279 @@ describe("buildGoalBriefing", () => {
   });
 });
 
-describe("the stable prefix, with no caveat", () => {
-  test("every briefing starts with the previous one, from the empty goal onward", async () => {
-    const prefixes = await withGoal((store) =>
-      Effect.gen(function* () {
-        const held: string[] = [];
-        const record = Effect.fnUntraced(function* () {
-          const prepared = yield* buildGoalBriefing(GOAL);
-          held.push(stablePrefixOf(prepared.rendered));
-        });
+/* ── Running now (goal-loop slice 5a) ─────────────────────────────────────────── */
 
-        // The empty goal is step zero on purpose. The intent briefing prints "None
-        // recorded yet" above its heading and so breaks the property at exactly this
-        // transition; this one reports emptiness in the tail instead.
-        yield* record();
-        const first = yield* seedIntent(
-          store,
-          "intent-1",
-          "Per-client limiter.",
-        );
-        yield* record();
+describe("asset links in the goal briefing (goal port G1)", () => {
+  test("an observation's block names the assets it tested and used; the untested-endpoints hint lists in-scope endpoints no observation of the goal tested, and shrinks as they are", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const worker = yield* seedIntent(store, "intent-1", "Coupons?");
+        const endpoint = (path: string, method = "POST", host = "shop.test") =>
+          store.recordAsset(worker, {
+            operationId: `asset-${host}-${path}`,
+            kind: "endpoint",
+            url: `http://${host}:8080${path}`,
+            method,
+            note: "from the route table",
+          });
+        yield* endpoint("/login");
+        yield* endpoint("/cart/coupon");
+        yield* endpoint("/cart/checkout");
+        yield* endpoint("/admin", "GET", "other.test");
+        yield* store.recordAsset(worker, {
+          operationId: "asset-host",
+          kind: "host",
+          url: "http://shop.test:8080/",
+          method: null,
+          note: "the shop",
+        });
         yield* store.recordObservation(
-          first,
-          multiCaseInput({ operationId: "a" }),
+          worker,
+          multiCaseInput({
+            operationId: "op-coupon",
+            assets: [
+              {
+                url: "http://shop.test:8080/cart/coupon",
+                method: "POST",
+                relation: "tested",
+              },
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "used",
+              },
+            ],
+          }),
         );
-        yield* record();
-        // A second intent: it lands in the tail, so it must not disturb the prefix.
-        const second = yield* seedIntent(
-          store,
-          "intent-2",
-          "Per-account limiter.",
-        );
-        yield* record();
+        const first = yield* buildGoalBriefing(GOAL);
         yield* store.recordObservation(
-          second,
-          multiCaseInput({ operationId: "b" }),
+          worker,
+          multiCaseInput({
+            operationId: "op-checkout",
+            assets: [
+              {
+                url: "http://shop.test:8080/cart/checkout",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
         );
-        yield* record();
-        // A run claiming an intent moves its status, which is also tail-only.
-        yield* store.claimIntent(HOST, "intent-1", "attempt-intent-1");
-        yield* record();
+        const second = yield* buildGoalBriefing(GOAL);
         yield* store.recordObservation(
-          first,
-          multiCaseInput({ operationId: "c" }),
+          worker,
+          multiCaseInput({
+            operationId: "op-login",
+            assets: [
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
         );
-        yield* record();
-        return held;
+        const third = yield* buildGoalBriefing(GOAL);
+        return { first, second, third };
       }),
     );
-
-    expect(prefixes).toHaveLength(7);
-    for (let index = 1; index < prefixes.length; index += 1) {
-      const previous = prefixes[index - 1] ?? "";
-      const current = prefixes[index] ?? "";
-      expect(current.startsWith(previous)).toBe(true);
-    }
-    // Growth is real, not a prefix that holds because nothing changed.
-    expect((prefixes.at(-1) ?? "").length).toBeGreaterThan(
-      (prefixes[0] ?? "").length,
+    const text = read.first.rendered;
+    expect(text).toMatch(
+      /- assets tested: POST http:\/\/shop\.test:8080\/cart\/coupon \[asset_[^\]]+\]/,
     );
+    expect(text).toMatch(
+      /- assets used \(needed, not tested\): POST http:\/\/shop\.test:8080\/login \[/,
+    );
+    // Login was only used, checkout never linked: both untested; the out-of-scope admin
+    // endpoint and the host asset are not endpoints in scope.
+    expect(read.first.briefing.untestedEndpoints?.inScope).toBe(3);
+    expect(
+      read.first.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual([
+      "POST http://shop.test:8080/login",
+      "POST http://shop.test:8080/cart/checkout",
+    ]);
+    expect(text).toContain(
+      "## Untested known endpoints (2 of 3 in scope) — a hint",
+    );
+    expect(text).toContain("Coverage information, not a to-do");
+    expect(text).not.toContain("other.test");
+    expect(
+      read.second.briefing.untestedEndpoints?.shown.map(
+        (each) => each.identity,
+      ),
+    ).toEqual(["POST http://shop.test:8080/login"]);
+    expect(read.third.rendered).toContain(
+      "None: every known in-scope endpoint has a tested link from this goal.",
+    );
+    // The hint follows the coverage index and comes before Records (goal port G2).
+    const at = (needle: string) => read.first.rendered.indexOf(needle);
+    expect(at("## Coverage index")).toBeLessThan(
+      at("## Untested known endpoints"),
+    );
+    expect(at("## Untested known endpoints")).toBeLessThan(at("## Records"));
   });
+});
 
-  test("it still holds past the point where the intent briefing truncates", async () => {
-    // The intent briefing's default limit is 100: past it the oldest included observation
-    // drops out and its stable part is rewritten from the first block. The goal briefing
-    // evicts nothing, so the same database proves both halves at once.
-    const outcome = await withGoal((store) =>
+describe("the untested-endpoints hint is per goal (goal port G2, G1 review L3)", () => {
+  test("another goal's tested link does not take an endpoint off this goal's hint", async () => {
+    const read = await withGoal((store) =>
       Effect.gen(function* () {
-        const caller = yield* seedIntent(
-          store,
-          "intent-1",
-          "Per-client limiter.",
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const mine = yield* seedIntent(store, "intent-1", "Coupons?");
+        yield* store.recordObservation(
+          mine,
+          multiCaseInput({
+            operationId: "op-mine",
+            assets: [
+              {
+                url: "http://shop.test:8080/cart/coupon",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
         );
-        const before: string[] = [];
-        for (let index = 0; index < 101; index += 1) {
-          yield* store.recordObservation(
-            caller,
-            multiCaseInput({ operationId: `op-${String(index)}` }),
-          );
-          // Sampled rather than taken every step: 101 full briefings is quadratic work
-          // for a property that is transitive, and the samples straddle the limit.
-          if (index === 0 || index === 50 || index === 99 || index === 100) {
-            const prepared = yield* buildGoalBriefing(GOAL);
-            before.push(stablePrefixOf(prepared.rendered));
-          }
-        }
+        // A second goal of the same target tests the login endpoint.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-2",
+          goal: "Another objective",
+          intentId: "intent-other",
+          question: "Login?",
+          attemptId: "attempt-other",
+          workerId: "worker-1",
+          harnessInstanceId: "claude-code",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_attempt-other",
+        });
+        yield* store.recordObservation(
+          callerFor("intent-other", "attempt-other"),
+          multiCaseInput({
+            operationId: "op-other",
+            assets: [
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
+        );
         return {
-          prefixes: before,
-          goal: yield* buildGoalBriefing(GOAL),
-          intent: yield* buildBriefing("intent-1"),
+          mine: yield* buildGoalBriefing(GOAL),
+          other: yield* buildGoalBriefing("goal-2"),
         };
       }),
     );
+    expect(read.mine.briefing.untestedEndpoints?.inScope).toBe(2);
+    expect(
+      read.mine.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual(["POST http://shop.test:8080/login"]);
+    expect(
+      read.other.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual(["POST http://shop.test:8080/cart/coupon"]);
+  });
+});
 
-    // The old mechanism did fire, so "unconditionally" is being claimed against a real
-    // truncation and not against a database that never reached the limit.
-    expect(outcome.intent.truncated).toBe(true);
-    expect(outcome.intent.omittedObservationIds).toHaveLength(1);
+describe("the untested-endpoints hint is bounded (goal port G1)", () => {
+  test("it names the oldest fifteen and counts the rest", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const worker = yield* seedIntent(store, "intent-1", "Coverage?");
+        // The hint is shown once the goal has an observation (goal port G2).
+        yield* store.recordObservation(
+          worker,
+          multiCaseInput({ operationId: "op-first" }),
+        );
+        for (let n = 1; n <= 17; n += 1)
+          yield* store.recordAsset(worker, {
+            operationId: `asset-${String(n)}`,
+            kind: "endpoint",
+            url: `http://shop.test:8080/api/item-${String(n).padStart(2, "0")}`,
+            method: "GET",
+            note: "listed",
+          });
+        return yield* buildGoalBriefing(GOAL);
+      }),
+    );
+    const gap = read.briefing.untestedEndpoints;
+    expect(gap?.inScope).toBe(17);
+    expect(gap?.shown).toHaveLength(15);
+    expect(gap?.more).toBe(2);
+    expect(read.rendered).toContain(
+      "## Untested known endpoints (17 of 17 in scope) — a hint",
+    );
+    expect(read.rendered).toContain("- … and 2 more");
+    expect(read.rendered).not.toContain("item-16");
+  });
+});
 
-    expect(outcome.goal.briefing.observations).toHaveLength(101);
-    expect(outcome.goal.briefing.omittedObservationIds).toEqual([]);
-    expect(outcome.goal.briefing.truncated).toBe(false);
-    for (let index = 1; index < outcome.prefixes.length; index += 1) {
-      const previous = outcome.prefixes[index - 1] ?? "";
-      const current = outcome.prefixes[index] ?? "";
-      expect(current.startsWith(previous)).toBe(true);
-    }
-    // Everything that counts sits below the heading, which is what makes that true.
-    const prefix = stablePrefixOf(outcome.goal.rendered);
-    expect(prefix).not.toContain("Observations above:");
-    expect(prefix).not.toContain(PREPARATION_HEADING);
-    expect(prefix).not.toContain("Intents already under this goal");
-  }, 60_000);
+describe("Running now", () => {
+  test("a running attempt is listed with its worker, tool calls, records, last actions and steers", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(
+          store,
+          "intent-run",
+          "Does the limiter reset on a new window?",
+        );
+        yield* store.recordObservation(
+          caller,
+          multiCaseInput({ operationId: "op-running", outcome: "negative" }),
+        );
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: Date.now() - 4 * 60_000,
+        });
+        yield* activity.toolCall(caller.attemptId, "http_request: GET /login");
+        yield* activity.toolCall(caller.attemptId, "http_request: POST /login");
+        return (yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        )).rendered;
+      }),
+    );
+    expect(rendered).toContain("## Running now (1)");
+    expect(rendered).toContain("attempt_id: attempt-intent-run");
+    expect(rendered).toContain("Does the limiter reset on a new window?");
+    expect(rendered).toContain("claude-code › gpt-5.6-sol");
+    expect(rendered).toContain("2 tool call(s)");
+    expect(rendered).toContain("- http_request: POST /login");
+    expect(rendered).toContain("(negative)");
+    expect(rendered).toContain("Steers it already got: none");
+    expect(rendered).toContain("stop_attempt(attempt_id, reason, message)");
+  });
+
+  test("with nothing running the section is left out", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seedIntent(store, "intent-x", "Anything?");
+        return (yield* buildGoalBriefing(GOAL)).rendered;
+      }),
+    );
+    expect(rendered).not.toContain("## Running now");
+  });
 });

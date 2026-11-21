@@ -542,8 +542,8 @@ export class ConversationSessions<
    *
    * **A replay read mid-turn can lack blocks it will never be sent again.** Both harnesses
    * store a model call's blocks only when the whole call ends — Claude Code writes them to
-   * its transcript then, and OpenCode 2.2.5's message list held only the operator's row for
-   * the whole of a 20 s GLM message (measured, U5 review 3) — so a replay read mid-reply has
+   * its transcript then, and other harnesses likewise (measured on the first harness bit
+   * drove, U5 review 3) — so a replay read mid-reply has
    * no thought above the reply, though its finished frame went out live seconds earlier.
    * `importerFeed` keeps that frame while the live feed holds it, but a reload starts a new
    * feed, and the bus no longer holds frames from before it: the thought is in neither, and
@@ -739,7 +739,7 @@ export class ConversationSessions<
    * has read the list and the window again for it ({@link noteUsage}).
    */
   readonly #movedTo = new Map<string, string>();
-  /** The server's registry as last read, kept across visits: it is read once per page load. */
+  /** This target's agents as last read (`GET /targets/:id/agents`), kept across visits to it. */
   #serverAgents: AgentsView | undefined = undefined;
   #server: ConversationServer | undefined = undefined;
 
@@ -958,7 +958,7 @@ export class ConversationSessions<
   }
 
   /**
-   * The server's agent registry (`GET /agents`), read by the app once per page load. Shown
+   * This target's agents (`GET /targets/:id/agents`), read by the app when the importer opens on it. Shown
    * at once when the page is a real target's; kept for the next visit otherwise, so a
    * scenario's mock registry is not replaced under it.
    */
@@ -1490,11 +1490,8 @@ export class ConversationSessions<
   }
 
   /**
-   * The server's connection to an import's narration came back (U13 review 5,
-   * `LiveConnection`): what the importer said while it was down is not sent again, so the
-   * session's replay is read again now, and once more when its turn settles — a replay read
-   * mid-turn may lack the block still being written ({@link #readMidTurn}). Not now while
-   * this tab has a message with the server; its turn's settling reads it.
+   * The server let an import's session go (A7-Q, from the chat shell's review 2): `closed`,
+   * the only connection state since goal port D1 (the others were OpenCode's).
    */
   noteConnection(frame: LiveConnection): void {
     const conversationId = this.#binding.routeOf(frame);
@@ -1513,12 +1510,7 @@ export class ConversationSessions<
       this.#closedPeriods.add(conversationId);
       void this.#server?.reread();
       void this.#rereadHistory(session.id);
-      return;
     }
-    if (frame.state !== "restored") return;
-    this.#readMidTurn.add(conversationId);
-    if (this.sending) return;
-    void this.#rereadHistory(session.id);
   }
 
   /**
@@ -2174,7 +2166,7 @@ export class ConversationSessions<
    * **A copy counts only if the server stamped it after this message left** (U8 review 6):
    * a queued one by when the server accepted it (`acceptedAt`), one in the transcript by
    * its `turn.operator` item's `at` — on both harnesses that is the server machine's clock,
-   * the CLI's transcript entry or OpenCode's message time. Anything older is an earlier
+   * the CLI's transcript entry or Pi's message time. Anything older is an earlier
    * message, whichever tab or device sent it and whether the thread on screen ever saw it,
    * so no count of what the thread held is needed. Nor a copy under an id the thread already
    * holds (`baseline.ids`): that one is an earlier message of this tab's. "After" is on the

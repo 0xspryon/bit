@@ -45,6 +45,7 @@ import {
   operatorScope,
   type StoredAsset,
 } from "../persistence/store";
+import { multiCaseWireArgs } from "../persistence/fixtures";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials, type IssuedCredential } from "./credentials";
 import { McpCallCounter } from "./server";
@@ -108,7 +109,7 @@ beforeAll(async () => {
         goalId: "goal-1",
         goal: "Map the client's externally reachable estate.",
         question: "What hosts and endpoints answer on the authorized ranges?",
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "claude-code",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -811,6 +812,55 @@ describe("list_assets", () => {
     // for, and the count is what keeps the merge visible rather than lossy.
     expect(shared).toHaveLength(1);
     expect(shared[0]?.["discoveries"]).toBe(2);
+  });
+
+  test("each row names the observations that tested it, newest first with their outcome, five and a count, and the ones that used it (goal port G1)", async () => {
+    const observe = (n: number, assets: Record<string, unknown>[]) =>
+      rpc("tools/call", {
+        name: "record_observation",
+        arguments: multiCaseWireArgs({
+          operation_id: `op-linked-${String(n)}`,
+          outcome: n === 6 ? "negative" : "positive",
+          assets,
+        }),
+      });
+    const coverage = "https://coverage.acme.test/api/items";
+    for (let n = 1; n <= 6; n += 1)
+      await observe(n, [{ url: coverage, method: "GET", relation: "tested" }]);
+    await observe(7, [{ url: coverage, method: "GET", relation: "used" }]);
+    // A login every test needs: seven `used` links, bounded and counted the same (G2, L5).
+    const login = "https://coverage.acme.test/login";
+    for (let n = 8; n <= 14; n += 1)
+      await observe(n, [{ url: login, method: "POST", relation: "used" }]);
+    const row = rowsOf(await list()).find(
+      (asset) =>
+        asset["identity"] === "GET https://coverage.acme.test:443/api/items",
+    );
+    const tested = row?.["tested_by"] as {
+      observation_id: string;
+      outcome: string;
+    }[];
+    expect(tested).toHaveLength(5);
+    // Newest first: the sixth (negative) leads, the first is the one counted.
+    expect(tested[0]?.outcome).toBe("negative");
+    const ids = tested.map((each) => each.observation_id);
+    expect(ids).toEqual([...ids].sort().reverse());
+    expect(row?.["tested_by_more"]).toBe(1);
+    expect(row?.["used_by"]).toHaveLength(1);
+    expect(row?.["used_by_more"]).toBe(0);
+    const used = rowsOf(await list()).find(
+      (asset) =>
+        asset["identity"] === "POST https://coverage.acme.test:443/login",
+    );
+    expect(used?.["used_by"]).toHaveLength(5);
+    expect(used?.["used_by_more"]).toBe(2);
+    expect(used?.["tested_by_more"]).toBe(0);
+    // An asset nothing linked has empty lists.
+    const plain = rowsOf(await list()).find(
+      (asset) => asset["identity"] === "shared.acme.test:443",
+    );
+    expect(plain?.["tested_by"]).toEqual([]);
+    expect(plain?.["used_by"]).toEqual([]);
   });
 
   test("a rolled-back operation left nothing for the list to show", async () => {

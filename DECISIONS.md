@@ -10,6 +10,13 @@ deliberately leave behind. Written 2026-10-15.
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
 > gate is `635c1fc`.
 
+> **2026-11-21 (goal port C1): OpenCode is no longer a harness bit drives.** The harnesses
+> are Claude Code instances (`HARNESS_INSTANCES`, one `CLAUDE_CONFIG_DIR` each) and Pi
+> (`pi --mode rpc`, one process and one systemd scope per session). Every section below that
+> describes bit running on OpenCode — §6's runtime comparison and "OpenCode primary"
+> decision, §9's event surface, the §24 spike measurements — is the record of the time and
+> not current behaviour. OpenCode stays in the reference table as an MIT codebase to read.
+
 **Reference codebases on disk:**
 
 | Name        | Path                                               | License                      | Role                                               |
@@ -786,6 +793,8 @@ moment an agent can call `add_intent` or spawn a subagent.
 
 **Decision: OpenCode primary, Claude Agent SDK behind the same adapter interface.**
 Pending `SPIKE-1`; if OpenCode auth fails, invert.
+_Superseded 2026-11-10 and 2026-11-21: Claude Code instances and Pi; OpenCode removed in goal
+port C1._
 
 ### Worker mapping — important
 

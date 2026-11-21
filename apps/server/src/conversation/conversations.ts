@@ -112,6 +112,7 @@ import {
   transcriptQuestionId,
   type QuestionSubjectIds,
 } from "../harness/questions";
+import type { RolePermissions } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import type { CredentialRefused, IssuedCredential } from "../mcp/credentials";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
@@ -119,6 +120,7 @@ import type { NarrationSubject, RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import type { WorkerUrls } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
+import type { ConversationTurnMarks } from "./turnMarks";
 
 /**
  * One period's authority, as its owner mints and revokes it (review 1 of slice 2): the owner
@@ -140,6 +142,8 @@ export interface ConversationPeriod {
 export interface ConversationRole {
   /** Which of the role endpoints a period's MCP registration points at. */
   readonly endpoint: (urls: WorkerUrls) => string;
+  /** See `LiveSessionRole.permissions`: the owner's role's entry in `ROLE_PERMISSIONS`. */
+  readonly permissions: RolePermissions;
   /** Mints one period's credential, in the session's own scope. */
   readonly issue: (
     period: ConversationPeriod,
@@ -152,6 +156,8 @@ export interface ConversationRole {
   readonly revokePeriod: (period: ConversationPeriod) => Effect.Effect<number>;
   /** The log lines, in the owner's own words. */
   readonly words: LiveSessionRole<unknown>["words"];
+  /** The durable mark of a turn in flight (`LiveSessionRole.turns`), for a restart. */
+  readonly turns?: ConversationTurnMarks;
 }
 
 /** A store's failure, as a binding's row reads answer it. */
@@ -211,6 +217,12 @@ export interface ConversationSend {
   readonly targetId: string;
   readonly conversationId: string;
   readonly text: string;
+  /**
+   * The text is bit's own — a restart's continuation note — rather than the operator's: an
+   * owner that frames a message puts it inside bit's tag (goal port P2 review). Absent: the
+   * operator's.
+   */
+  readonly fromBit?: boolean | undefined;
   readonly urgency?: SteerUrgency | undefined;
   readonly uploads?: readonly ReadUpload[] | undefined;
 }
@@ -299,8 +311,15 @@ export interface ConversationBinding<
     reason: ConversationRefusalReason,
     detail: string,
   ) => Refused;
-  /** How a later message is framed for the agent: the agent's own follow-up prompt. */
-  readonly followUp: (meta: Meta, text: string) => string;
+  /**
+   * How a later message is framed for the agent: the agent's own follow-up prompt, from the
+   * target's text as it stands when the message is sent. Fails with the owner's refusal
+   * when that text cannot be read; nothing is delivered then.
+   */
+  readonly followUp: (
+    entry: LiveAgentSession<Meta>,
+    text: string,
+  ) => Effect.Effect<string, Refused>;
   /**
    * A message to a period this process does not hold and the operator did not end: the
    * owner opens its successor (a resume or a fresh session) through {@link begin}, with
@@ -602,10 +621,14 @@ export const makeConversations = <
       { endpoints: deps.endpoints },
       {
         endpoint: binding.role.endpoint,
+        permissions: binding.role.permissions,
         words: binding.role.words,
         issue: (input) => binding.role.issue(periodOf(input.id, input)),
         revokeStray: (id, entry) =>
           binding.role.revokePeriod(periodOf(id, entry)),
+        ...(binding.role.turns === undefined
+          ? {}
+          : { turns: binding.role.turns }),
         afterClose: (entry, reason) =>
           Effect.andThen(
             // What the session held queued went with it, and is not this process's to
@@ -991,14 +1014,13 @@ export const makeConversations = <
       urgency: SteerUrgency,
       uploads?: readonly ReadUpload[],
     ) {
+      // The framing first: a follow-up refused because the target's text could not be read
+      // must not have widened anything (`delivering` adds an importer's pages). Only once
+      // there is a message to send is the owner's widening done, then the send.
+      const framed = yield* binding.followUp(entry, text);
       const extra = yield* hooks.delivering(entry, text);
       const delivered = yield* Effect.result(
-        sessions.deliver(
-          entry,
-          binding.followUp(entry.meta, text),
-          urgency,
-          uploads,
-        ),
+        sessions.deliver(entry, framed, urgency, uploads),
       );
       if (
         delivered._tag === "Failure" &&

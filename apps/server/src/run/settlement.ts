@@ -110,7 +110,7 @@ export interface Settleable {
    * What `session.get` says about the session now, if it could be asked.
    *
    * Absent when the call failed, and also when it succeeded with no `outcome` on the
-   * session — which `opencode` 2.1.2 does for a session that has not finished.
+   * session — which a harness does for a session that has not finished.
    */
   readonly harness: TerminalOutcome | undefined;
 }

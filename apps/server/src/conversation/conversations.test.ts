@@ -70,6 +70,7 @@ const OWNER = "goal_probe";
 const URLS = {
   mcp: "http://127.0.0.1:9/mcp",
   plannerMcp: "http://127.0.0.1:9/planner",
+  challengerMcp: "http://127.0.0.1:9/challenger",
   goalMcp: "http://127.0.0.1:9/goal",
   importerMcp: "http://127.0.0.1:9/importer",
 };
@@ -138,6 +139,8 @@ interface WorldOptions {
    * `failing`: the turn is still running with no session and no open in flight.
    */
   readonly gateFailed?: boolean;
+  /** The owner's follow-up framing fails, as an unreadable stored text does (L4). */
+  readonly refuseFollowUp?: boolean;
 }
 
 /**
@@ -374,6 +377,8 @@ const world = (options: WorldOptions = {}) =>
       return { entry, core };
     });
 
+    /** What the owner's `delivering` hook widened, by message: only sent messages. */
+    const widenings: string[] = [];
     const binding: ConversationBinding<
       { readonly opener: string },
       ProbeRow,
@@ -384,6 +389,7 @@ const world = (options: WorldOptions = {}) =>
     > = {
       role: {
         endpoint: (urls) => urls.goalMcp,
+        permissions: "full",
         // A goal grant names the goal, not the period: the owner's id, never the period's.
         issue: (period) =>
           credentials
@@ -391,6 +397,7 @@ const world = (options: WorldOptions = {}) =>
               _tag: "goal",
               targetId: period.targetId,
               goalId: period.ownerId,
+              goalSessionId: period.ownerId,
             })
             .pipe(
               Effect.tap((credential) =>
@@ -419,7 +426,7 @@ const world = (options: WorldOptions = {}) =>
       },
       ownerOf: () => OWNER,
       // A non-importer subject: the frames say `goalId`, which is the period id here.
-      subject: (id) => ({ _tag: "goal", goalId: id }),
+      subject: (id) => ({ _tag: "goal", goalId: id, goalSessionId: id }),
       questionSubject: (id) => ({
         attemptId: null,
         roundId: null,
@@ -459,7 +466,12 @@ const world = (options: WorldOptions = {}) =>
         new ProbeNotFound(`no probe '${id}' on '${targetId}', so ${clause}`),
       openRefused: (failure) => new ProbeRefused("open", failure.message),
       refused: (reason, detail) => new ProbeRefused(reason, detail),
-      followUp: (meta, text) => `follow-up to "${meta.opener}": ${text}`,
+      followUp: (entry, text) =>
+        options.refuseFollowUp === true
+          ? Effect.fail(
+              new ProbeRefused("store_unavailable", "the text cannot be read"),
+            )
+          : Effect.succeed(`follow-up to "${entry.meta.opener}": ${text}`),
       reopen: ({ send, row }) =>
         Effect.gen(function* () {
           reopened.push(send.conversationId);
@@ -489,7 +501,11 @@ const world = (options: WorldOptions = {}) =>
         ended: (id) => `probe ${id} was ended`,
       },
       hooks: {
-        delivering: (_entry, text) => Effect.succeed(text.length),
+        delivering: (_entry, text) =>
+          Effect.sync(() => {
+            widenings.push(text);
+            return text.length;
+          }),
         resumed: () => Effect.succeed(true),
         idle: () => Effect.succeed("settled" as const),
         alsoRunning: () => Effect.succeed(false),
@@ -527,6 +543,7 @@ const world = (options: WorldOptions = {}) =>
 
     return {
       core,
+      widenings,
       open: (text: string) => opener({ text }),
       events,
       questions,
@@ -660,6 +677,32 @@ describe("the conversation core through a non-importer owner", () => {
     ]);
   });
 
+  test("a follow-up whose framing is refused widens nothing and sends nothing (L4)", async () => {
+    const result = await run(
+      (probe) =>
+        Effect.gen(function* () {
+          const { entry } = yield* probe.open("hello");
+          const refused = yield* Effect.flip(
+            probe.send({
+              conversationId: entry.id,
+              text: "https://acme.test/policy",
+              urgency: "preemptive",
+            }),
+          );
+          return {
+            refused,
+            widenings: [...probe.widenings],
+            prompts: [...probe.prompts],
+          };
+        }),
+      { holdTurns: true, refuseFollowUp: true },
+    );
+    expect(result.refused).toMatchObject({ reason: "store_unavailable" });
+    // The owner's hook — which adds an importer's pages — never ran for the refused message.
+    expect(result.widenings).toEqual([]);
+    expect(result.prompts).toEqual(["open: hello"]);
+  });
+
   test("a period this process let go of is reopened under a new id, and an old id follows it", async () => {
     const result = await run((probe) =>
       Effect.gen(function* () {
@@ -729,7 +772,11 @@ describe("the conversation core through a non-importer owner", () => {
     const closed = result.listened.find(
       (item) => item.entry.type === "bit.connection.closed",
     );
-    expect(closed?.subject).toEqual({ _tag: "goal", goalId: "prb_1" });
+    expect(closed?.subject).toEqual({
+      _tag: "goal",
+      goalId: "prb_1",
+      goalSessionId: "prb_1",
+    });
   });
 
   test("ending one of an owner's periods revokes its credential only; the other keeps its authority", async () => {
@@ -759,10 +806,22 @@ describe("the conversation core through a non-importer owner", () => {
     );
     expect(result.ids).toEqual(["prb_1", "prb_2"]);
     // Both grants are the owner's, under its own id, not either period's.
-    expect(result.before.first).toMatchObject({ _tag: "goal", goalId: OWNER });
-    expect(result.before.second).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before.first).toMatchObject({
+      _tag: "goal",
+      goalId: OWNER,
+      goalSessionId: OWNER,
+    });
+    expect(result.before.second).toMatchObject({
+      _tag: "goal",
+      goalId: OWNER,
+      goalSessionId: OWNER,
+    });
     expect(result.first).toBeUndefined();
-    expect(result.second).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.second).toMatchObject({
+      _tag: "goal",
+      goalId: OWNER,
+      goalSessionId: OWNER,
+    });
     expect(result.live).toBe(true);
   });
 
@@ -795,7 +854,11 @@ describe("the conversation core through a non-importer owner", () => {
         }),
       { gateEnds: true },
     );
-    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before).toMatchObject({
+      _tag: "goal",
+      goalId: OWNER,
+      goalSessionId: OWNER,
+    });
     expect(result.atEnd).toBeUndefined();
     expect(result.whileClosing).toBeUndefined();
     expect(result.revokes[0]).toBe("prb_1");
@@ -839,7 +902,11 @@ describe("the conversation core through a non-importer owner", () => {
         }),
       { gateRegistrations: true },
     );
-    expect(result.before).toMatchObject({ _tag: "goal", goalId: OWNER });
+    expect(result.before).toMatchObject({
+      _tag: "goal",
+      goalId: OWNER,
+      goalSessionId: OWNER,
+    });
     // Refused by the end itself, named by the open in flight, before the open was cut.
     expect(result.atEnd).toBeUndefined();
     expect(result.stillEnding).toBe(true);

@@ -41,6 +41,7 @@
     dropping,
     id,
     strip,
+    sendable = true,
     attachButton = $bindable(),
   }: {
     composer: ChatComposerSource;
@@ -55,6 +56,12 @@
     id: string;
     /** What the chat puts in the strip after the `+`: chips, a picker, a caption. */
     strip?: Snippet | undefined;
+    /**
+     * Whether the box sends at all. `false` is the box as a field (A9 H6's challenger rows):
+     * the words are a setting the form saves, so there is no arrow, no Send now, and Enter is
+     * a newline rather than a send. Pair it with a source that has no `files`, so no `+`.
+     */
+    sendable?: boolean;
     /** The `+`, which a refusal's dialog returns focus to. */
     attachButton?: HTMLButtonElement | undefined;
   } = $props();
@@ -108,6 +115,7 @@
 
   function submit(event: Event): void {
     event.preventDefault();
+    if (!sendable) return;
     if (canSend && composer.closed === undefined) composer.send("queued");
   }
 
@@ -130,6 +138,8 @@
    * reason: an agent is told things in sentences, often several.
    */
   function onkeydown(event: KeyboardEvent): void {
+    // A box that does not send keeps Enter as a newline.
+    if (!sendable) return;
     // An input method's Enter accepts its candidate, and sends nothing (A7-Q review 2).
     if (event.key !== "Enter" || event.shiftKey || composing(event)) return;
     event.preventDefault();
@@ -234,7 +244,7 @@
     {/if}
     {@render strip?.()}
     <span class="grow"></span>
-    {#if composer.closed === undefined}
+    {#if composer.closed === undefined && sendable}
       {#if nearLimit && maxChars !== undefined}
         <span
           class={["count", length > maxChars && "over"]}
@@ -319,7 +329,7 @@
     color: var(--text-faint);
   }
   /*
-    No focus style while typing, as in OpenCode's composer: for a text field the caret is
+    No focus style while typing: for a text field the caret is
     the indicator, and the box keeps its own border. `none` rather than no rule, because
     the global `:focus-visible` ring in tokens.css matches a textarea on click as well.
   */

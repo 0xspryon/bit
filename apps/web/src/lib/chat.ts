@@ -22,9 +22,9 @@
  *    items are committed and ordered and `activity` items are in-process, lossy and
  *    unordered; `live.ts` is where that distinction is written down and this module never
  *    collapses it.
- * 3. **The replay** (`GoalNarrationView`), which is the harness's own copy of the prose,
+ * 3. **The replay** (`GoalConversationView`), which is the harness's own copy of the prose,
  *    asked for on open. Narration is never stored (decision 14), so this is the only thing
- *    a reloaded tab can show for a round it did not watch — and the harness may have
+ *    a reloaded tab can show for words it did not watch — and the harness may have
  *    deleted it, which is a state and not an error.
  *
  * The merge rule is the spec's: **a write arrives twice and must be shown once.** The
@@ -38,13 +38,11 @@
  */
 import type {
   GoalConversationView,
-  GoalNarrationView,
   LiveConnection,
   LiveRetry,
   LiveItem,
   LiveUsage,
   MessageAttachmentView,
-  PlanRoundView,
 } from "@bit/contracts";
 import { NARRATION_FIELD_MAX, QUESTION_TOOL_NAMES } from "@bit/contracts";
 import { dispositionLabel } from "./goalFormat";
@@ -77,6 +75,16 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "plan.round.started": "Planner round",
   "plan.round.settled": "Planner round settled",
   "plan.round.steered": "Steered",
+  /** A steer held for a round's main agent while its challengers run (slice 4a, fix 2). */
+  "plan.round.steer.queued": "Steer queued",
+  /** A queued steer the round never delivered: its body says why and what it said. */
+  "plan.round.steer.not_delivered": "Steer not delivered",
+  /** The planner channels (goal-loop slice 4b). */
+  "plan.question.asked": "Question for you",
+  "plan.question.answered": "Answer recorded",
+  "plan.question.reopened": "Question reopened",
+  "plan.note.sent": "Note to the planner",
+  "plan.note.resolved": "Note resolved",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**
@@ -94,7 +102,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
    */
   "turn.operator": "You",
   /**
-   * Something the harness holds that is neither side's words — an OpenCode `shell` entry, a
+   * Something the harness holds that is neither side's words — a harness's own note, a
    * steer a round was sent, an error on a turn. Its `headline` is the harness's own word.
    */
   "turn.other": "Harness",
@@ -224,6 +232,9 @@ export const BETWEEN_TURNS_EXIT_HEADLINE = "process ended between turns";
 export const outcomeTint = (
   outcome: string,
 ): "danger" | "success" | "warning" | "plain" => {
+  // A goal ending's chip reads in its status's words (`goal.ended`'s outcome). Completed ·
+  // Met is the one success; Not met and Ended by operator are plain, as the goal status
+  // chips are, since neither is a failure of anything.
   switch (outcome) {
     case "failed":
       return "danger";
@@ -232,7 +243,11 @@ export const outcomeTint = (
     case "positive":
     case "met":
     case "finished":
+    case "Completed · Met":
       return "success";
+    case "Completed · Not met":
+    case "Ended by operator":
+      return "plain";
     case "negative":
     case "inconclusive":
     case "uncertain":
@@ -245,27 +260,12 @@ export const outcomeTint = (
 };
 
 /**
- * How many of a goal's rounds the chat shows.
- *
- * **It mirrors the server's `GOAL_NARRATION_ROUND_LIMIT`, and the mirroring is the point.**
- * The server replays the newest eight rounds' prose because each one costs a request into
- * the harness; a chat that rendered more would have rounds it could never show prose for,
- * and the honest rendering of that is not a fifth state — it is not putting them in the
- * chat. Every round, including the ones past this, is listed with its status and its
- * disposition in the planner panel above, which reads from the rows and is cheap.
- *
- * Should the two numbers ever drift, a shown round with no replay entry reads as
- * {@link RoundProse} `unasked`, which says exactly that. It is not reachable today.
- */
-export const CHAT_ROUNDS_SHOWN = 8;
-
-/**
  * The tools whose call is a *write*, and the record kind each one produces.
  *
  * **Keyed on {@link LiveItem.toolName}, the reduced name, and that is the whole of a bug
  * this slice shipped with.** A planner's tools arrive over MCP, so `LiveItem.tool` carries
- * the driver's namespaced form — `mcp__bit-<roundId>__add_intent` under Claude Code,
- * `bit-<roundId>.add_intent` under OpenCode — and a table keyed on *that* matched nothing
+ * the driver's namespaced form — `mcp__bit-<roundId>__add_intent` under Claude Code — and a
+ * table keyed on *that* matched nothing
  * against a real round: every write rendered twice, no write state was ever computed, and
  * `unresolved` was unreachable. The reduction is the server's, done where the registration's
  * own name is known (`mcpToolName.ts`), so this table can name the tool as the toolkit
@@ -314,7 +314,20 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * `true`.
    */
   steer_planner: "plan.round.steered",
-  /** The agent ending its own goal, one `goal.ended`. One-way, so exactly one of each. */
+  /**
+   * The planner channels (goal-loop slice 4b): each write is one record, under the writer's
+   * own scope — a note sent and an answer recorded are the goal agent's (its chat), a
+   * question asked and a note resolved a round's main agent's.
+   */
+  send_planner_note: "plan.note.sent",
+  answer_planner_question: "plan.question.answered",
+  ask_operator: "plan.question.asked",
+  resolve_planner_note: "plan.note.resolved",
+  /**
+   * The agent ending its own goal, one `goal.ended`. **Retired** (2026-11-07: ending a goal
+   * is the operator's), and kept so a replay of a conversation from before still collapses
+   * the call into its record.
+   */
   end_goal: "goal.ended",
   /**
    * The scope importer's two writes (`ScopeImportTool` in `scopeImport.ts`; D13, D14).
@@ -568,9 +581,9 @@ export const pastPartialCap = (item: LiveItem): boolean =>
  *   says it is still being written and the rest shows when it finishes — its finished copy
  *   carries up to 32,000 — and a thought that it is shortened, which its finished copy is
  *   too.
- * - `done` — a thought the agent has moved on from but the harness has not closed: GLM on
- *   OpenCode ends a reasoning block only at its step's end (`session.reasoning.ended`), so
- *   its thought would read as writing for the whole reply that follows it.
+ * - `done` — a thought the agent has moved on from but the harness has not closed: a harness
+ *   that ends a reasoning block only at its step's end would have its thought read as
+ *   writing for the whole reply that follows it.
  */
 export type StreamState = "writing" | "shortened" | "done";
 
@@ -817,8 +830,8 @@ export interface ChatGroup<Subject> {
  * Prose means words, not a row kind — a reply with an empty body draws nothing. Replayed
  * and live rows are the same rows now (A6 F10), so there is one place to look.
  *
- * It is what {@link Chat} hangs a turn's footer on, as OpenCode does (`copyContentID`: the
- * finished turn's last non-empty text part), rather than on the group's last row: a turn
+ * It is what {@link Chat} hangs a turn's footer on (the finished turn's last non-empty text
+ * part), rather than on the group's last row: a turn
  * that says what it will write and then writes it is still captioned under its words.
  */
 export type ProsePlace = { readonly _tag: "row"; readonly key: string };
@@ -830,26 +843,6 @@ export const lastProse = (
     (each) => each.item.kind === REPLY_KIND && each.item.body.trim() !== "",
   );
   return row === undefined ? null : { _tag: "row", key: row.key };
-};
-
-/**
- * The model that answered in a turn, from the turn's own items: the last of the agent's
- * items that names one (`LiveItem.model`, A6 F10), or `undefined` when none does.
- *
- * What a turn's footer names, rather than the session's current model: after a switch every
- * earlier turn was still answered by the model it was answered by, and the transcript says
- * which. `undefined` is a turn whose harness did not say — a caller may fall back to the
- * session's model and should say less, not more.
- */
-export const turnModel = (
-  group: Pick<ChatGroup<unknown>, "rows">,
-): string | undefined => {
-  for (const row of [...group.rows].reverse()) {
-    for (const item of [row.item, row.proposedBy]) {
-      if (item?.model !== undefined) return item.model;
-    }
-  }
-  return undefined;
 };
 
 /**
@@ -876,7 +869,7 @@ export const turnModels = (
  * none — or with an item whose end the harness did not keep (`LiveItem.endUnknown`): the
  * end of the span a turn footer's duration measures (A6 U4). A harness note other than an
  * error is not counted: it is not the agent's work, and counting a note that live never
- * narrates (OpenCode's `system` entry) made a replay longer. Every item it reads
+ * narrates (a harness's own `system` entry) made a replay longer. Every item it reads
  * is the server's or the harness's — a call, its result, the record a write produced — so
  * it is on the same clock as a start the server stamped.
  */
@@ -889,8 +882,8 @@ export const turnEndedAt = (
       if (item == null) continue;
       /*
        * A harness note is not the agent's work and does not end its turn (A6 U4 review):
-       * OpenCode's `system` entry, written when the **next** turn starts and stored before
-       * its message, is never narrated live, and counted it stretched a turn's replayed
+       * a harness's own `system` entry, written when the **next** turn starts and stored
+       * before its message, is never narrated live, and counted it stretched a turn's replayed
        * length past what was watched. Claude Code's interrupt note is narrated live too
        * (A6 U6 review 3) but marks the Stop, not work, so it is skipped either way and live
        * and replay agree. A harness's error is counted.
@@ -943,8 +936,8 @@ export interface ToolRunSummary {
 }
 
 /**
- * The tools a harness asks the operator with (A7-Q): Claude Code's `AskUserQuestion`,
- * OpenCode's `question`, bit's `ask_user_question` on Pi (`QUESTION_TOOL_NAMES`). A tool
+ * The tools a harness asks the operator with (A7-Q): Claude Code's `AskUserQuestion` and
+ * bit's `ask_user_question` on Pi (`QUESTION_TOOL_NAMES`). A tool
  * of an MCP server is namespaced, so none of these names can be one of ours.
  */
 const QUESTION_TOOLS: ReadonlySet<string> = new Set(
@@ -1111,30 +1104,6 @@ export const threadEntries = (
   return entries;
 };
 
-/** What a planner round's separator needs, and the whole of what the chat is given. */
-export interface PlannerSubject {
-  /** The row. Where the status and the disposition come from, and the only durable half. */
-  readonly round: PlanRoundView;
-  /** True when *this process* is driving it, which is what justifies a stop control. */
-  readonly inFlight: boolean;
-}
-
-/** One planner round as a chat group. */
-export type ChatRound = ChatGroup<PlannerSubject>;
-
-/** The whole chat: rounds oldest-last, plus what is not in it. */
-export interface ChatView {
-  /** Oldest first, so the newest round is at the bottom where a chat's newest turn is. */
-  readonly groups: readonly ChatRound[];
-  /**
-   * Rounds this chat is not showing, which the planner panel above still lists.
-   *
-   * Said rather than swallowed, for `LiveOpened.skipped`'s reason: a view that showed the
-   * newest rounds as though they were all of them would be the wrong kind of quiet.
-   */
-  readonly older: number;
-}
-
 /**
  * This process's publish order for an activity item, or `undefined`.
  *
@@ -1287,7 +1256,10 @@ const pairWrites = (
     [];
   items.forEach((item, position) => {
     if (item.kind !== "tool.call" || item.toolName === null) return;
-    const wanted = WRITE_TOOLS[item.toolName];
+    const wanted = writeKindFor(
+      item.toolName,
+      item.callId === null ? undefined : results.get(item.callId),
+    );
     if (wanted === undefined) return;
     /*
      * A call whose result says it wrote nothing takes no record.
@@ -1363,6 +1335,30 @@ export const claimedRecords = (
  * reading every result had before this existed — so a parse failure can leave a pairing
  * where it was, never move one.
  */
+/**
+ * The record a write call pairs with: {@link WRITE_TOOLS}'s, except a `steer_planner` whose
+ * result says it was QUEUED (slice 4a, fix 2). That call wrote `plan.round.steer.queued`,
+ * not `plan.round.steered`: the steer is recorded as steered only once the main agent
+ * takes it, as a record of its own with no call behind it.
+ */
+const writeKindFor = (
+  toolName: string,
+  result: LiveItem | undefined,
+): string | undefined => {
+  const kind = WRITE_TOOLS[toolName];
+  if (toolName !== "steer_planner" || result?.output == null) return kind;
+  try {
+    const parsed: unknown = JSON.parse(result.output);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as Record<string, unknown>)["how"] === "queued"
+      ? "plan.round.steer.queued"
+      : kind;
+  } catch {
+    return kind;
+  }
+};
+
 const wroteNothing = (result: LiveItem): boolean =>
   result.outcome === "failed" || replayed(result);
 
@@ -1497,136 +1493,6 @@ export const rowsFor = (
   return rows;
 };
 
-/**
- * What to say about a round's prose, from the replay and from what this tab holds.
- *
- * **A replay with messages in it is shown even when live rows arrive after it**, and that
- * is the join the spec asks for rather than a choice between the two halves. The replay is
- * the harness's copy of what was said *before this page connected*; the live rows are what
- * arrived after. Hiding the replay the moment one live entry landed would make a refresh
- * mid-round lose everything the round had already said — the opposite of degrading
- * honestly.
- *
- * What makes showing both safe is the floor in {@link buildChat}, and it is worth being
- * precise about what that is: nothing can dedupe the two *by content*. The replay is the
- * reduced `{ type, text, error }` shape with no call ids, and a `LiveItem` carries this
- * process's publish counter rather than the harness's cursor — Claude Code has no cursor at
- * all — so "the harness's own message index" the spec names is not on both sides. The
- * dedupe is by *our* arrival order instead, and the replayed block says it is a replay
- * rather than claiming completeness, which is why a residual overlap is tolerable where a
- * silent guess by tool name would not be.
- *
- * `live` is therefore the narrower case it should always have been: a round this tab is
- * watching whose replay holds nothing — either because the harness had not flushed it yet,
- * or because the round started after the replay was read.
- */
-const proseFor = (
-  replayed: GoalNarrationView["rounds"][number] | undefined,
-  hasLive: boolean,
-): RoundProse => {
-  if (replayed !== undefined && replayed.items.length > 0) {
-    return {
-      _tag: "replayed",
-      note: replayed.note,
-      ephemeral: replayed.ephemeral,
-      truncated: replayed.truncated,
-    };
-  }
-  if (hasLive) return { _tag: "live" };
-  if (replayed === undefined) return { _tag: "loading" };
-  switch (replayed.source) {
-    case "harness":
-      // The server does not produce this: `harness` means it had messages, and the branch
-      // above has already taken that case. Treated as the absence it would be rather than
-      // as an empty success.
-      return { _tag: "none", note: replayed.note };
-    case "pending":
-      return { _tag: "pending", note: replayed.note };
-    case "forgotten":
-      return { _tag: "forgotten", note: replayed.note };
-    case "none":
-      return { _tag: "none", note: replayed.note };
-  }
-};
-
-/**
- * Builds the chat from the rows, the live feed and the replay.
- *
- * `narrationFloor` is the activity publish order at the moment the replay answered — see
- * {@link activityOrder}. Narration at or below it is already in the replayed block, so it
- * is dropped from the live rows; above it is this tab's own tail. `undefined` means no
- * replay has landed, in which case every live item this tab holds is its own.
- *
- * Records are **never** filtered by that floor. They are durable, ordered and deduplicated
- * by stable id, so a reconnect that re-reads a range shows nothing twice — and a record is
- * the only evidence a write took, which is the one thing a chat must not drop to tidy up an
- * overlap.
- */
-export const buildChat = (input: {
-  /** Newest first, as the server orders them. */
-  readonly rounds: readonly PlanRoundView[];
-  readonly items: readonly LiveItem[];
-  readonly narration: GoalNarrationView | undefined;
-  readonly narrationFloor: number | undefined;
-  /** Round ids this process is driving right now. */
-  readonly inFlight: ReadonlySet<string>;
-}): ChatView => {
-  const shown = input.rounds.slice(0, CHAT_ROUNDS_SHOWN);
-  const replays = new Map(
-    (input.narration?.rounds ?? []).map((round) => [round.roundId, round]),
-  );
-  const narration = input.narration;
-  const groups = [...shown].reverse().map((round): ChatRound => {
-    // A take (A6 U4) only tells the importer's chat a queued message was read; not a row.
-    // Nor is a carry (U6 review 2).
-    const mine = input.items.filter(
-      (item) => item.roundId === round.roundId && drawnAsRow(item),
-    );
-    const live = mine.filter((item) => {
-      const order = activityOrder(item);
-      if (order === undefined) return true;
-      return input.narrationFloor === undefined || order > input.narrationFloor;
-    });
-    const hasLive = live.some((item) => item.origin === "activity");
-    const replayed = replays.get(round.roundId);
-    /**
-     * A round the replay has no entry for is one of two different things, and the
-     * replay's own timestamp is what tells them apart.
-     *
-     * A round that **started after** the replay answered is simply newer than it — the
-     * ordinary case for the round an operator has just opened from this page — and the
-     * read that will cover it is already on its way, so it reads as `loading` rather
-     * than as something that was never asked for. A round older than the replay and
-     * absent from it is past the budget: the chat says so, and the planner panel above
-     * still has its status and its disposition.
-     */
-    const prose =
-      replayed === undefined && narration !== undefined && !hasLive
-        ? round.startedAt > narration.at
-          ? ({ _tag: "loading" } satisfies RoundProse)
-          : ({
-              _tag: "unasked",
-              note: "This round's narration was not read: only the most recent rounds are replayed from the harness. Its status and what it concluded are above.",
-            } satisfies RoundProse)
-        : proseFor(replayed, hasLive);
-    return {
-      key: round.roundId,
-      subject: { round, inFlight: input.inFlight.has(round.roundId) },
-      prose,
-      // The replay's items first, then the live tail: one list, so a write call the replay
-      // holds pairs with the record the live feed brought (`rowsFor`).
-      rows: rowsFor(
-        [
-          ...(prose._tag === "replayed" ? (replayed?.items ?? []) : []),
-          ...live,
-        ],
-        round.status === "running",
-      ),
-    };
-  });
-  return { groups, older: input.rounds.length - shown.length };
-};
-
 /* ── The goal conversation ───────────────────────────────────────────────────── */
 
 /**
@@ -1656,7 +1522,23 @@ export interface SentTurn {
    * turn shows each with its path before any replay could.
    */
   readonly attachments?: readonly MessageAttachmentView[];
+  /**
+   * `bit` when bit sent it on the operator's click — Answer's brief (slice 4b fix 1, M2) —
+   * and it is drawn as bit's line, never as the operator's words.
+   */
+  readonly from?: "bit" | undefined;
 }
+
+/** The headline a line of bit's own carries in a conversation (`turn.other`). */
+export const BIT_LINE_HEADLINE = "bit";
+
+/** Whether an item is a line of bit's own: a `turn.other` headed {@link BIT_LINE_HEADLINE}. */
+export const isBitLine = (item: Pick<LiveItem, "kind" | "headline">): boolean =>
+  item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE;
+
+/** What a row's kind column says: its kind's word, or "bit" on a line of bit's own. */
+export const rowLabel = (item: LiveItem): string =>
+  isBitLine(item) ? "bit" : kindLabel(item.kind);
 
 /**
  * The kind of an operator's message: the one {@link operatorTurn} mints, and the one a
@@ -1701,16 +1583,19 @@ export const drawnAsRow = (item: LiveItem): boolean =>
  */
 export const operatorTurn = (turn: SentTurn): LiveItem => ({
   _tag: "item",
-  id: `operator:${String(turn.index)}`,
+  id:
+    turn.from === "bit"
+      ? `bit:${String(turn.index)}`
+      : `operator:${String(turn.index)}`,
   origin: "activity",
   sequence: null,
-  kind: OPERATOR_TURN_KIND,
+  kind: turn.from === "bit" ? "turn.other" : OPERATOR_TURN_KIND,
   at: turn.at,
   attemptId: null,
   roundId: null,
   goalId: null,
   importId: null,
-  headline: "You",
+  headline: turn.from === "bit" ? BIT_LINE_HEADLINE : "You",
   body: turn.text,
   tool: null,
   toolName: null,
@@ -1795,6 +1680,11 @@ const goalProseFor = (
 /** What the goal conversation is assembled from. */
 export interface GoalChatInput {
   readonly goalId: string;
+  /**
+   * The goal-agent session on screen (slice 6a): only its live items are drawn. Present and
+   * `undefined` is New session, which has none yet; absent draws every one of the goal's.
+   */
+  readonly goalSessionId?: string | undefined;
   /** The target's live feed, in arrival order. Filtered to this goal here. */
   readonly items: readonly LiveItem[];
   readonly conversation: GoalConversationView | undefined;
@@ -1859,8 +1749,15 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
   // V2(chat): the goal chat drops a carry rather than drawing its turn as answered with the
   // next message, as the importer's does; a goal has no Send now yet, so only a replay of
   // two stored messages in a row can carry one here.
+  // One of the goal's several sessions (slice 6a): an item naming none is the goal's first
+  // session's, whose id is the goal's own. No session (New session) shows no live item.
   const mine = input.items.filter(
-    (item) => item.goalId === input.goalId && drawnAsRow(item),
+    (item) =>
+      item.goalId === input.goalId &&
+      (input.goalSessionId === undefined
+        ? !("goalSessionId" in input)
+        : (item.goalSessionId ?? item.goalId) === input.goalSessionId) &&
+      drawnAsRow(item),
   );
   const live = mine.filter((item) => {
     const order = activityOrder(item);
@@ -1908,16 +1805,25 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
    * replay was asked for but had not caught up with stays on screen until a later read
    * brings it back, and then it is cancelled.
    */
+  // The operator's words and bit's own lines are matched apart: a line of bit's is never
+  // cancelled by the operator typing the same words, nor the other way round.
   const replayedUser = new Map<string, number>();
   for (const item of replayed) {
-    if (item.kind !== OPERATOR_TURN_KIND) continue;
-    replayedUser.set(item.body, (replayedUser.get(item.body) ?? 0) + 1);
+    const key =
+      item.kind === OPERATOR_TURN_KIND
+        ? `you:${item.body}`
+        : item.kind === "turn.other" && item.headline === BIT_LINE_HEADLINE
+          ? `bit:${item.body}`
+          : undefined;
+    if (key === undefined) continue;
+    replayedUser.set(key, (replayedUser.get(key) ?? 0) + 1);
   }
   const unreplayed = input.sent.filter((turn) => {
     if (turn.index > input.replayedThrough) return true;
-    const left = replayedUser.get(turn.text) ?? 0;
+    const key = `${turn.from === "bit" ? "bit" : "you"}:${turn.text}`;
+    const left = replayedUser.get(key) ?? 0;
     if (left === 0) return true;
-    replayedUser.set(turn.text, left - 1);
+    replayedUser.set(key, left - 1);
     return false;
   });
   const pending = [...unreplayed].sort(
@@ -1996,34 +1902,19 @@ export const buildGoalConversation = (input: GoalChatInput): GoalChatView => {
 export const usageScope = (
   usage: Pick<
     LiveUsage | LiveConnection,
-    "attemptId" | "roundId" | "goalId" | "importId"
+    "attemptId" | "roundId" | "goalId" | "importId" | "goalSessionId"
   >,
 ): string | undefined => {
   if (usage.roundId !== null) return `round:${usage.roundId}`;
-  if (usage.goalId !== null) return `goal:${usage.goalId}`;
+  // One goal-agent session's (slice 6a); a goal's first session's id is the goal's own.
+  if (usage.goalId !== null)
+    return `goal:${usage.goalSessionId ?? usage.goalId}`;
   // Kept, though no importer pane draws a meter yet: dropping the frame would make the
   // importer's model calls the one agent on a page whose figures vanish unexplained.
   if (usage.importId !== null) return `import:${usage.importId}`;
   if (usage.attemptId !== null) return `attempt:${usage.attemptId}`;
   return undefined;
 };
-
-/**
- * What a chat says while the server's connection to its harness's narration is down (U13
- * review 5, `LiveConnection`), or `""` when it is up or was never down.
- *
- * Words for the operator, not the transport's: the frame's `detail` is a decoder's message
- * and says nothing they can act on. `restored` says nothing, because by then the chat is
- * reading the session's replay again, which is the whole of what it missed.
- */
-export const connectionNote = (
-  frame: Pick<LiveConnection, "state"> | undefined,
-): string =>
-  frame === undefined || frame.state === "restored" || frame.state === "closed"
-    ? ""
-    : frame.state === "reconnecting"
-      ? "The harness's live narration was cut off; reconnecting. What it says meanwhile is read back from its transcript once the connection is up again."
-      : "The harness's live narration could not be reconnected, and is still being retried. The agent may be working all the same: reload the page to see what its transcript holds.";
 
 /**
  * What a chat says while its harness retries a call the provider refused (`LiveRetry`):
@@ -2048,7 +1939,8 @@ export const retryNote = (
 /** The key a pane asks the usage map for. See {@link usageScope}. */
 export const roundUsageScope = (roundId: string): string => `round:${roundId}`;
 /** The key a pane asks the usage map for. See {@link usageScope}. */
-export const goalUsageScope = (goalId: string): string => `goal:${goalId}`;
+export const goalUsageScope = (goalSessionId: string): string =>
+  `goal:${goalSessionId}`;
 
 /**
  * A figure with thousands separators, so 13753 reads as 13,753.
@@ -2081,7 +1973,7 @@ export interface ContextMeter {
   /**
    * The context this call carried: what was sent, plus what it generated.
    *
-   * The same sum OpenCode's own meter uses for the last assistant message
+   * The sum a context meter uses for the last assistant message
    * (`input + output + reasoning + cache.read + cache.write`). **Never a session or turn
    * total** — see `live.ts` on the figures this is not built from.
    */
@@ -2112,9 +2004,8 @@ export interface ContextMeter {
    * Where the harness will summarise this session on its own, or `null`.
    *
    * **Not a second limit, and the meter must not read as if it were.** It is the point at
-   * which the conversation is rewritten without anybody asking, and it sits far below the
-   * window: OpenCode compacts bit's default model at about 58 % of the figure the bar is
-   * drawn against. A meter that showed only the window would be telling an operator that
+   * which the conversation is rewritten without anybody asking, and it can sit well below
+   * the window the bar is drawn against. A meter that showed only the window would be telling an operator that
    * nothing happens until it reads full.
    *
    * `null` where the driver states no threshold this build has measured, which is every

@@ -20,6 +20,13 @@
  * for it. Nobody will ever write that outcome, so the work was interrupted mid-turn; and
  * the conversation is still there, which is what makes it continuable.
  *
+ * **For a conversation that is half the answer** (goal port P4 fix 1, M2). A goal chat or
+ * an importer chat records no outcome, so every one of them reads `abandoned` after a
+ * restart, idle or not, and an idle one told "your last turn was cut off" makes work up (a
+ * goal agent opened a planner round by itself). So a conversation is asked about only when
+ * its turn mark (`conversation_turns`, `0010`) survived the stop: written before each
+ * message goes to the harness, taken away when the session goes idle, left by a stop.
+ *
  * Every other answer is left alone, and the ones worth naming are the ones that look
  * continuable and are not:
  *
@@ -37,9 +44,7 @@
  * a restart today.** The driver's `sessionStatus` *fails* for any session this process does
  * not hold — the SDK's live query dies with the process that spawned it and there is no
  * re-attach — so `harnessStatus.ts` answers `missing` or `unreachable`, both of which this
- * refuses. OpenCode answers `abandoned`, because its sessions are rows in a SQLite file a
- * fresh server reads (and `serve --stdio` attaches none of OpenCode's own resume sweep, so
- * "absent from `/api/session/active`" really does mean no turn is running). The fix is not
+ * refuses. The fix is not
  * here: it is for the Claude Code driver to answer `{ activity: "idle", outcome: undefined }`
  * for a transcript it still holds, which is honest now that `activity` exists and was not
  * expressible before it. That is a change to a driver with its own tests, and it is named
@@ -176,7 +181,15 @@ export const ContinuationSubject = Schema.Union([
      */
     importId: Schema.String,
   }),
-  Schema.Struct({ kind: Schema.Literal("goal"), goalId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("goal"),
+    goalId: Schema.String,
+    /**
+     * The goal-agent session cut off mid-turn (slice 6a, goal port P7): a goal has several.
+     * Absent on a row queued before them, whose one session has the goal's own id.
+     */
+    goalSessionId: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type ContinuationSubject = typeof ContinuationSubject.Type;
 
@@ -246,7 +259,10 @@ export const describeSubject = (subject: ContinuationSubject): string => {
     case "attempt":
       return `worker attempt ${subject.attemptId} (intent ${subject.intentId})`;
     case "goal":
-      return `goal conversation ${subject.goalId}`;
+      return subject.goalSessionId === undefined ||
+        subject.goalSessionId === subject.goalId
+        ? `goal conversation ${subject.goalId}`
+        : `goal conversation ${subject.goalId} (session ${subject.goalSessionId})`;
     case "importer":
       return `importer conversation ${subject.importId}`;
   }
@@ -507,6 +523,14 @@ export const attemptContinuationNote = (input: {
   ].join("\n");
 
 /**
+ * The first words of every {@link continuationMessage}. A replay finds bit's note by them
+ * where the note had to open a fresh session and so sits below an opener's framing, which
+ * is otherwise drawn as the opener (goal port P4, L2). A test holds the two together.
+ */
+export const CONTINUATION_FIRST_LINE =
+  "[bit] This server restarted while you were working";
+
+/**
  * The synthetic message a resumed conversation is continued with (S7.1).
  *
  * **It is written as this server speaking, and it is marked.** It arrives in the
@@ -524,7 +548,7 @@ export const attemptContinuationNote = (input: {
 export const continuationMessage = (subject: ContinuationSubject): string =>
   subject.kind === "importer"
     ? [
-        `[bit] This server restarted while you were working, so your last turn was cut off`,
+        `${CONTINUATION_FIRST_LINE}, so your last turn was cut off`,
         `part-way through. Nothing you were in the middle of finished.`,
         ``,
         `Carry on from where you were. Call read_scope first: everything you recorded before`,
@@ -533,9 +557,11 @@ export const continuationMessage = (subject: ContinuationSubject): string =>
         `repeating the work.`,
       ].join("\n")
     : [
-        `[bit] This server restarted while you were working, so your last turn was cut off`,
+        `${CONTINUATION_FIRST_LINE}, so your last turn was cut off`,
         `part-way through. Nothing you were in the middle of finished.`,
         ``,
         `Tell the operator briefly where this goal stands and what the restart interrupted,`,
-        `reading your tools rather than your memory of what was running. Then carry on.`,
+        `reading your tools rather than your memory of what was running. Then finish what the`,
+        `operator asked of you in that turn, and only that. Start nothing they did not ask for:`,
+        `no planner round, no steer and no note to the planner unless their message asked for one.`,
       ].join("\n");

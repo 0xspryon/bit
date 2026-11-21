@@ -49,7 +49,14 @@ import {
   type ConversationModelDraft,
   type GoalDraft,
   type GoalEndDraft,
-  type IntentAbandonDraft,
+  type GoalPauseDraft,
+  type GoalPinDraft,
+  type GoalSettingsDraft,
+  type GoalSettingsResetDraft,
+  type SaveAsDefaultsDraft,
+  type IntentRejectDraft,
+  type ResumeIntentDraft,
+  type SuggestWorkerDraft,
   type IntentDraft,
   type LiveFrame,
   type ModelOptionSelection,
@@ -221,6 +228,13 @@ export const REFUSAL_TAGS = new Set([
   // answers the goals screen puts in a sentence next to the control that caused them.
   "GoalNotFound",
   "GoalRefused",
+  // A settings save over a version another tab has since replaced: the form says so and
+  // offers Reload. Transport trouble it is not.
+  "GoalSettingsConflict",
+  // A save that breaks the settings' rules: the form puts each problem next to its field.
+  "GoalSettingsInvalid",
+  // An agent definitions folder path that is not absolute (goal port slice F).
+  "AgentFolderInvalid",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -254,10 +268,12 @@ export const REFUSAL_TAGS = new Set([
   // `PlanRefused`'s `unknown_round` on purpose — one says the row is not here, the other
   // says this process is not driving it, which is the ordinary state of every settled
   // round — and both are sentences the round's own controls print rather than transport
-  // trouble. A goal's narration replay declares no error at all: a round the harness has
-  // forgotten is a `200` that says so, because for an older round that is the expected
-  // answer and not a fault.
+  // trouble.
   "RoundNotFound",
+  // Answer or Reopen on a planner question (goal-loop slice 4b): an unknown question, one
+  // already answered, one with no answer to reopen, an ended goal. Each is a sentence
+  // Overview prints beside the question.
+  "PlannerQuestionRefused",
   // Saying something to a goal's agent. **Every reason is a sentence the composer prints
   // beside itself**: no harness configured, a harness that would not take a session, a goal
   // that has ended, a goal directory that could not be made. Classifying any of
@@ -266,6 +282,9 @@ export const REFUSAL_TAGS = new Set([
   // unactionable. Reading the conversation declares no error at all: a conversation nobody
   // has started, and one the harness has deleted, are both a `200` that says which.
   "GoalConversationRefused",
+  // Ending a goal-agent session from the picker (slice 6a): a session the goal does not
+  // record, or a store that would not record the end. A sentence the picker prints.
+  "GoalSessionRefused",
   // A message's files (A6 F9), on the importer's and a goal's message endpoints: a HEIC
   // image, a file over its cap, too many, too much together. Each names the file and the
   // figure, and nothing was stored or sent — the F2 error modal prints it.
@@ -406,6 +425,10 @@ const messageBody = <S extends Schema.Top>(
  * {@link run} for a message that may carry files: the listener's empty `413` becomes a
  * {@link RequestTooLarge} refusal naming what was sent.
  */
+/** The `?session=` of a goal conversation route (slice 6a), or none. */
+const sessionQuery = (goalSessionId: string | undefined) =>
+  goalSessionId === undefined ? {} : { session: goalSessionId };
+
 const runMessage = <A, E>(
   effect: Effect.Effect<A, E, never>,
   files: readonly File[] | undefined,
@@ -679,6 +702,134 @@ export const server = {
       ),
     ),
 
+  /** The target's goal defaults: what a new goal copies. */
+  goalDefaults: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalDefaults({ params: { targetId } }),
+      ),
+    ),
+
+  /** Saves the target's goal defaults over the version the edit started from. */
+  saveGoalDefaults: (
+    baseUrl: string,
+    targetId: string,
+    draft: GoalSettingsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalDefaults({ params: { targetId }, payload: draft }),
+      ),
+    ),
+
+  /** Saves the target's "Run at most (whole target)" (goal port W1). */
+  saveTargetRunLimit: (
+    baseUrl: string,
+    targetId: string,
+    maxConcurrent: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveTargetRunLimit({
+          params: { targetId },
+          payload: { maxConcurrent },
+        }),
+      ),
+    ),
+
+  /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
+  agentFolder: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agentFolder({ params: { targetId } }),
+      ),
+    ),
+
+  /** Points the target at another folder, which is loaded at once. */
+  setAgentFolder: (baseUrl: string, targetId: string, folder: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.setAgentFolder({ params: { targetId }, payload: { folder } }),
+      ),
+    ),
+
+  /** Refresh: the folder is read again — the only read. */
+  refreshAgents: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.refreshAgents({ params: { targetId } }),
+      ),
+    ),
+
+  /** One goal's settings, where they came from and what changed since. */
+  goalSettings: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSettings({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /** Saves one goal's settings over the version the edit started from. */
+  saveGoalSettings: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalSettingsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalSettings({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Copies the target's current defaults over one goal's settings. */
+  resetGoalSettings: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalSettingsResetDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resetGoalSettings({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** One goal's saved settings become the target's goal defaults. */
+  saveGoalSettingsAsDefaults: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: SaveAsDefaultsDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveGoalSettingsAsDefaults({
+          params: { targetId, goalId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Pins a goal to the top of the list, or unpins it. */
+  pinGoal: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalPinDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.pinGoal({ params: { targetId, goalId }, payload: draft }),
+      ),
+    ),
+
   /** One goal, with its counts. Refused if the target does not hold it. */
   goal: (baseUrl: string, targetId: string, goalId: string) =>
     run(
@@ -703,11 +854,32 @@ export const server = {
       ),
     ),
 
+  /** Pauses a running goal (`paused: true`) or resumes a paused one. */
+  pauseGoal: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalPauseDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.pauseGoal({ params: { targetId, goalId }, payload: draft }),
+      ),
+    ),
+
   /** The intents under one goal, oldest first. Refused if the target lacks the goal. */
   intents: (baseUrl: string, targetId: string, goalId: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.intents({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /** Overview's At a glance for one goal (goal-loop slice 5b, A9 H1). */
+  goalGlance: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalGlance({ params: { targetId, goalId } }),
       ),
     ),
 
@@ -755,16 +927,109 @@ export const server = {
       ),
     ),
 
-  /** Abandons an open intent as the operator. Refused if a run holds it. */
-  abandonIntent: (
+  /** Approves a proposed intent: it becomes open and may run (goal-loop slice 4a). */
+  approveIntent: (baseUrl: string, targetId: string, intentId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.approveIntent({ params: { targetId, intentId } }),
+      ),
+    ),
+
+  /** Reopens an intent the planner closed: it becomes open (goal-loop slice 4a). */
+  reopenIntent: (baseUrl: string, targetId: string, intentId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reopenIntent({ params: { targetId, intentId } }),
+      ),
+    ),
+
+  /** One round's drafts, and the intents its main agent promoted or closed (H3, H3b). */
+  roundDrafts: (
     baseUrl: string,
     targetId: string,
-    intentId: string,
-    draft: IntentAbandonDraft,
+    goalId: string,
+    roundId: string,
   ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.abandonIntent({
+        api.fleet.roundDrafts({ params: { targetId, goalId, roundId } }),
+      ),
+    ),
+
+  /** One stage's exact message, stored when it was sent. */
+  stageBriefing: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+    stage: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.stageBriefing({
+          params: { targetId, goalId, roundId, stage },
+        }),
+      ),
+    ),
+
+  /** One stage's transcript, replayed from its harness session. */
+  stageNarration: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+    stage: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.stageNarration({
+          params: { targetId, goalId, roundId, stage },
+        }),
+      ),
+    ),
+
+  /** Rejects a proposed or open intent as the operator, with its required reason. */
+  rejectIntent: (
+    baseUrl: string,
+    targetId: string,
+    intentId: string,
+    draft: IntentRejectDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.rejectIntent({
+          params: { targetId, intentId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Suggest a worker… (H4f): adds a worker to the end of the intent's chain. */
+  suggestWorker: (
+    baseUrl: string,
+    targetId: string,
+    intentId: string,
+    draft: SuggestWorkerDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.suggestWorker({
+          params: { targetId, intentId },
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
+  resumeIntent: (
+    baseUrl: string,
+    targetId: string,
+    intentId: string,
+    draft: ResumeIntentDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.resumeIntent({
           params: { targetId, intentId },
           payload: draft,
         }),
@@ -797,10 +1062,19 @@ export const server = {
    * The rows, which is where a disposition survives a refresh. Not the same question as
    * {@link rounds}: a row saying `running` can be one a dead process left behind.
    */
-  goalRounds: (baseUrl: string, targetId: string, goalId: string) =>
+  goalRounds: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    /** The newest this many (goal port G2): the server's page when absent. */
+    limit?: number,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalRounds({ params: { targetId, goalId } }),
+        api.fleet.goalRounds({
+          params: { targetId, goalId },
+          query: limit === undefined ? {} : { limit },
+        }),
       ),
     ),
 
@@ -815,35 +1089,76 @@ export const server = {
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.rounds())),
 
   /**
-   * One goal's planner narration, replayed from the harness.
-   *
-   * The companion of {@link goalRounds} and the half that cannot be promised: a round's
-   * prose is never stored, so this is the harness's own copy and each round says whether it
-   * still had one. Every answer is a success, including a goal whose rounds the harness has
-   * deleted — `source` is what distinguishes "nothing yet" from "forgotten" from "this
-   * round said nothing", and a client that treated an empty list as an error would report
-   * three different facts as one fault.
-   */
-  goalNarration: (baseUrl: string, targetId: string, goalId: string) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalNarration({ params: { targetId, goalId } }),
-      ),
-    ),
-
-  /**
    * One goal's conversation, replayed from the harness.
    *
-   * {@link goalNarration}'s sibling for the other agent, and the same promise: every answer
-   * is a success. `source` is what distinguishes a goal nobody has talked to (`absent`)
+   * Every answer is a success. `source` is what distinguishes a goal nobody has talked to (`absent`)
    * from one whose words the harness has deleted (`forgotten`) from a live conversation
    * that has not said anything yet (`pending`), and a client that treated an empty list as
    * a fault would report four different facts as one.
    */
-  goalConversation: (baseUrl: string, targetId: string, goalId: string) =>
+  goalConversation: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    /** The goal-agent session (slice 6a); absent: the goal's most recently active one. */
+    goalSessionId?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalConversation({ params: { targetId, goalId } }),
+        api.fleet.goalConversation({
+          params: { targetId, goalId },
+          query: sessionQuery(goalSessionId),
+        }),
+      ),
+    ),
+
+  /** A goal's goal-agent sessions, newest first (slice 6a, A9 H2b). */
+  goalSessions: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSessions({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /** New session (A9 H2b): a fresh goal-agent session opened with this first message. */
+  newGoalSession: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    text: string,
+    files?: readonly File[],
+  ) =>
+    runMessage(
+      Effect.flatMap(
+        messageBody(GoalMessageDraft, { text }, files),
+        (payload) =>
+          Effect.flatMap(client(baseUrl), (api) =>
+            payload instanceof FormData
+              ? api.fleet.newGoalSession({
+                  params: { targetId, goalId },
+                  payload,
+                })
+              : api.fleet.newGoalSession({
+                  params: { targetId, goalId },
+                  payload,
+                }),
+          ),
+      ),
+      files,
+    ),
+
+  /** Ends one goal-agent session from the picker: its credential is revoked (slice 6a). */
+  endGoalSession: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.endGoalSession({
+          params: { targetId, goalId, goalSessionId },
+        }),
       ),
     ),
 
@@ -864,6 +1179,8 @@ export const server = {
     urgency?: SteerUrgency,
     /** The files the message carries (A6 U13), in the same request. */
     files?: readonly File[],
+    /** The goal-agent session (slice 6a); absent: the goal's most recently active one. */
+    goalSessionId?: string,
   ) =>
     runMessage(
       Effect.flatMap(
@@ -877,10 +1194,12 @@ export const server = {
             payload instanceof FormData
               ? api.fleet.sendGoalMessage({
                   params: { targetId, goalId },
+                  query: sessionQuery(goalSessionId),
                   payload,
                 })
               : api.fleet.sendGoalMessage({
                   params: { targetId, goalId },
+                  query: sessionQuery(goalSessionId),
                   payload,
                 }),
           ),
@@ -894,10 +1213,18 @@ export const server = {
    * A conversation with nothing running, or none held by the server, is a success that
    * says so (`outcome`); a harness that would not acknowledge the stop is a refusal.
    */
-  stopGoalTurn: (baseUrl: string, targetId: string, goalId: string) =>
+  stopGoalTurn: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.stopGoalTurn({ params: { targetId, goalId } }),
+        api.fleet.stopGoalTurn({
+          params: { targetId, goalId },
+          query: sessionQuery(goalSessionId),
+        }),
       ),
     ),
 
@@ -932,6 +1259,10 @@ export const server = {
   harnesses: (baseUrl: string) =>
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.harnesses())),
 
+  /** The server's ceiling on a rendered goal briefing, in characters. */
+  briefingCeiling: (baseUrl: string) =>
+    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.briefingCeiling())),
+
   /**
    * Which model a scope import would run on right now (D15).
    *
@@ -945,12 +1276,16 @@ export const server = {
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.importerModel())),
 
   /**
-   * The agents a conversation can run as, for the agent chip: each one's name and what it
-   * can write. The server's registry, asked rather than compiled into this bundle, so the
-   * chip never offers an agent the server no longer defines.
+   * The agents a conversation can run as, for the agent chip: this target's definitions for
+   * the role the importer admits, each one's name and what it can write. Asked rather than
+   * compiled into this bundle, so the chip never offers an agent the server no longer defines.
    */
-  agents: (baseUrl: string) =>
-    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.agents())),
+  agents: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agents({ params: { targetId } }),
+      ),
+    ),
 
   /**
    * One page of this target's long-running agent sessions (A7 U8b): a tab, filtered,
@@ -1144,6 +1479,84 @@ export const server = {
       ),
     ),
 
+  /** One goal's planner questions and notes, newest first (goal-loop slice 4b). */
+  plannerChannels: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.plannerChannels({ params: { targetId, goalId } }),
+      ),
+    ),
+
+  /**
+   * Answer on a planner question: a NEW goal-agent session is opened with the question
+   * (slice 6a), and records the answer the operator confirms. Answers with the turn, whose
+   * `goalSessionId` is the new session's.
+   */
+  answerPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.answerPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
+  /** Reopen on an answered planner question: open again, its answer kept. */
+  reopenPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reopenPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
+  /** Answers the goal agent's question in the goal chat's dock (slice 4b). */
+  answerGoalQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+    answers: QuestionAnswers,
+    goalSessionId?: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.answerGoalQuestion({
+          params: { targetId, goalId, questionId },
+          query: sessionQuery(goalSessionId),
+          payload: { answers },
+        }),
+      ),
+    ),
+
+  /** Dismisses the goal agent's question: it is told the operator declined. */
+  dismissGoalQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+    goalSessionId?: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.dismissGoalQuestion({
+          params: { targetId, goalId, questionId },
+          query: sessionQuery(goalSessionId),
+        }),
+      ),
+    ),
+
   /**
    * Answers the question one import's agent is waiting on (A7-Q), by the harness's id for
    * it, with the answers by field key. A question no longer waiting is `QuestionRefused`.
@@ -1278,10 +1691,19 @@ export const server = {
       ),
     ),
 
-  stopRun: (baseUrl: string, targetId: string, attemptId: string) =>
+  /** Stops one run; `reason` is Stop worker…'s optional reason (goal-loop slice 5a). */
+  stopRun: (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    reason?: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.stopRun({ params: { targetId, attemptId } }),
+        api.fleet.stopRun({
+          params: { targetId, attemptId },
+          payload: reason === undefined ? undefined : { reason },
+        }),
       ),
     ),
 

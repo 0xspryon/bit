@@ -5,7 +5,14 @@
 import { describe, expect, test } from "bun:test";
 
 import type { HarnessNarration } from "../harness/agentHarness";
-import { claudeCodeToolName, openCodeToolName } from "@bit/contracts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  PI_BIT_TOOL_PREFIX,
+  claudeCodeToolName,
+  piToolName,
+} from "@bit/contracts";
 
 import {
   ACTIVITY_FAILURE_MAX,
@@ -117,16 +124,35 @@ describe("a tool's name on the list (A7 U8b review)", () => {
     expect(listedToolName(claudeCodeToolName("playwright", "click"))).toBe(
       "click",
     );
-    expect(listedToolName(openCodeToolName("bit-imp_4f2a", "read_scope"))).toBe(
-      "read_scope",
-    );
-    // A dotted name that is not bit's server keeps its dot: no guessing.
+    // A dotted name keeps its dot: no guessing.
     expect(listedToolName("files.read")).toBe("files.read");
     expect(listedToolName("Bash")).toBe("Bash");
     expect(
       fold([call(1, claudeCodeToolName("bit-imp_1", "add_scope_entry"))])
         ?.lastTool,
     ).toBe("add_scope_entry");
+  });
+
+  test("bit's tools on Pi arrive as bit_<tool> and are named bare too; Pi's own tools are untouched (goal port D1)", () => {
+    expect(listedToolName(piToolName("record_observation"))).toBe(
+      "record_observation",
+    );
+    expect(listedToolName("bash")).toBe("bash");
+    // The prefix alone is not a tool of bit's.
+    expect(listedToolName("bit_")).toBe("bit_");
+    expect(fold([call(1, piToolName("add_scope_entry"))])?.lastTool).toBe(
+      "add_scope_entry",
+    );
+  });
+
+  test("bit's Pi extension names its tools with the prefix the reduction takes off (goal port D1)", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "../harness/piBitTools.extension.ts"),
+      "utf8",
+    );
+    const prefix = /const PREFIX = "([^"]+)";/u.exec(source)?.[1];
+    expect(source).toContain("name: `${PREFIX}_${tool.name}`,");
+    expect(`${prefix ?? "?"}_`).toBe(PI_BIT_TOOL_PREFIX);
   });
 });
 
@@ -197,7 +223,7 @@ describe("a sub-agent at work (A7 U8b review)", () => {
 
   test("the store names it from what it was narrated", () => {
     const store = new SessionActivities();
-    const subject = { _tag: "goal", goalId: "g" } as const;
+    const subject = { _tag: "goal", goalId: "g", goalSessionId: "g" } as const;
     store.record(subject, subagent(1, "a", "running", "Explore"));
     store.record(subject, subagent(2, "b", "running", "Plan"));
     store.record(subject, subagent(3, "b", "finished", "Plan"));
@@ -210,7 +236,7 @@ describe("a turn that failed (A7 U8b review)", () => {
     entry(at, { _tag: "error", message }, outcome);
 
   test("keeps the harness's sentence after the turn ends, even when the error is the turn's only entry", () => {
-    // OpenCode's out-of-quota turn: the failure is the turn's first and last entry.
+    // An out-of-quota turn: the failure is the turn's first and last entry.
     const idle = fold([
       reply(1, "Done."),
       entry(2, { _tag: "opaque" }, "succeeded"),
@@ -246,12 +272,17 @@ describe("the store", () => {
   test("keeps each subject apart and drops the one narrated longest ago past its bound", () => {
     const store = new SessionActivities(2);
     store.record({ _tag: "import", importId: "a" }, call(1, "Read"));
-    store.record({ _tag: "goal", goalId: "a" }, call(2, "Bash"));
+    store.record(
+      { _tag: "goal", goalId: "a", goalSessionId: "a" },
+      call(2, "Bash"),
+    );
     store.record({ _tag: "import", importId: "a" }, call(3, "Grep"));
     store.record({ _tag: "attempt", attemptId: "x" }, call(4, "Edit"));
     expect(store.size).toBe(2);
     // The goal was narrated longest ago; the import, touched again at 3, was kept.
-    expect(store.get({ _tag: "goal", goalId: "a" })).toBeUndefined();
+    expect(
+      store.get({ _tag: "goal", goalId: "a", goalSessionId: "a" }),
+    ).toBeUndefined();
     expect(store.get({ _tag: "import", importId: "a" })).toMatchObject({
       calls: 2,
       lastTool: "Grep",

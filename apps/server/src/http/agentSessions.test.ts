@@ -69,32 +69,55 @@ describe("a goal conversation", () => {
     });
   });
 
-  test("how a conversation not held ended is its goal's: met completed it, abandoned stopped it, an active goal's did not end (A7 U8b review)", () => {
+  test("how a conversation not held ended is its goal's: completed completed it, ended stopped it, an open goal's did not end (A7 U8b review)", () => {
     const rows = unionAgentSessions(
       sources({
-        goals: (["met", "abandoned", "active", undefined] as const).map(
-          (goalStatus, index) => ({
-            ...GOAL,
-            goalId: `g${String(index)}`,
-            ...(goalStatus === undefined ? {} : { goalStatus }),
-          }),
-        ),
+        goals: (
+          [
+            "completed_met",
+            "completed_not_met",
+            "ended",
+            "running",
+            "paused",
+            undefined,
+          ] as const
+        ).map((goalStatus, index) => ({
+          ...GOAL,
+          goalId: `g${String(index)}`,
+          ...(goalStatus === undefined ? {} : { goalStatus }),
+        })),
       }),
     ).rows;
     expect(rows.map((r) => [r.state, r.outcome, r.resumable])).toEqual([
-      // A message to a met or abandoned goal is refused (`goal_not_active`).
+      // A message to an ended goal is refused (`goal_not_active`).
+      ["dormant", "completed", false],
       ["dormant", "completed", false],
       ["dormant", "stopped", false],
       // Not held — a restart, or a turn it cut short — and a message carries it on.
       ["dormant", null, true],
       ["dormant", null, true],
+      ["dormant", null, true],
     ]);
+  });
+
+  test("a goal that needs the operator puts its conversation under Needs you, live or not", () => {
+    const rows = unionAgentSessions(
+      sources({
+        goals: [
+          { ...GOAL, goalId: "g-quiet", attention: { needed: false } },
+          { ...GOAL, goalId: "g-needs", attention: { needed: true } },
+        ],
+      }),
+    ).rows;
+    const byId = Object.fromEntries(rows.map((row) => [row.subjectId, row]));
+    expect(byId["g-quiet"]?.waiting).toBeNull();
+    expect(byId["g-needs"]?.waiting).toBe("Needs your attention");
   });
 
   test("a live goal conversation has no outcome and nothing to carry on", () => {
     const [row] = unionAgentSessions(
       sources({
-        goals: [{ ...GOAL, goalStatus: "active" }],
+        goals: [{ ...GOAL, goalStatus: "running" }],
         goalLive: () => ({ sessionId: "ses_goal_1", model: "x/y" }),
       }),
     ).rows;
@@ -116,7 +139,7 @@ describe("a goal conversation", () => {
 describe("an importer session", () => {
   const importer = {
     harnessSessionId: "ses_i",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi-z",
     model: "openai/gpt-5.6-sol",
     openedAt: 1,
     latestImportId: "imp_1",
@@ -254,7 +277,7 @@ describe("a worker session", () => {
 
 const IMPORTER = {
   harnessSessionId: "ses_i",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi-z",
   model: "openai/gpt-5.6-sol",
   openedAt: 1,
   latestImportId: "imp_1",
@@ -368,7 +391,7 @@ describe("how a session that is not running ended (A7 E5)", () => {
           { ...IMPORTER, latestImportId: "none", harnessInstanceId: null },
           { ...IMPORTER, latestImportId: "ok" },
         ],
-        instanceRun: (id) => id === "opencode",
+        instanceRun: (id) => id === "pi-z",
       }),
     ).rows;
     expect(rows.map((r) => [r.subjectId, r.resumable])).toEqual([
@@ -404,7 +427,7 @@ describe("how a session that is not running ended (A7 E5)", () => {
     const round = (status: string) => ({
       roundId: `r_${status}`,
       status,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi-z",
       model: "openai/gpt-5.5",
       startedAt: 10,
       endedAt: status === "running" ? null : 20,
@@ -691,5 +714,204 @@ describe("a page of the list", () => {
         query({ tab: "active", q: "conversation" }),
       ).sessions.map((r) => r.kind),
     ).toEqual(["goal"]);
+  });
+});
+
+describe("the full-access mark (slice 6b, goal port P8)", () => {
+  test("Claude Code marks the roles the map makes full; Pi marks every session; an unconfigured instance (a removed OpenCode one too) falls back to Claude Code's row", () => {
+    const driverOf = (id: string) =>
+      id === "claude-code"
+        ? "claude-code"
+        : id === "pi-main"
+          ? "pi"
+          : undefined;
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        goals: [GOAL],
+        importers: [
+          {
+            ...IMPORTER,
+            latestImportId: "cc",
+            harnessInstanceId: "claude-code",
+          },
+          { ...IMPORTER, latestImportId: "oc", harnessInstanceId: "opencode" },
+          { ...IMPORTER, latestImportId: "pi", harnessInstanceId: "pi-main" },
+          { ...IMPORTER, latestImportId: "gone", harnessInstanceId: "old" },
+        ],
+        workers: {
+          sessions: [
+            { ...ATTEMPT("w-cc", "running"), harnessInstanceId: "claude-code" },
+            { ...ATTEMPT("w-none", "succeeded"), harnessInstanceId: null },
+          ],
+          total: 2,
+        },
+        planners: [
+          {
+            goalId: "g1",
+            goalName: "Map auth",
+            harnessSessionId: "p1",
+            createdAt: 1,
+            round: {
+              roundId: "r1",
+              status: "running",
+              harnessInstanceId: "claude-code",
+              model: "anthropic/claude-haiku-4-5",
+              startedAt: 1,
+              endedAt: null,
+              disposition: null,
+            },
+          },
+        ],
+      }),
+    ).rows;
+    expect(rows.map((r) => [r.kind, r.subjectId, r.fullAccess])).toEqual([
+      ["goal", "goal_1", true],
+      ["importer", "cc", false],
+      // Recorded on OpenCode before it was removed (goal port C1): no instance now.
+      ["importer", "oc", false],
+      ["importer", "pi", true],
+      ["importer", "gone", false],
+      ["worker", "w-cc", true],
+      ["worker", "w-none", true],
+      ["planner", "g1", true],
+    ]);
+  });
+});
+
+describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
+  const STAGE = (
+    over: Partial<NonNullable<AgentSessionSources["stages"]>[number]> = {},
+  ): NonNullable<AgentSessionSources["stages"]>[number] => ({
+    roundId: "rnd_1",
+    roundNumber: 2,
+    roundStatus: "settled",
+    stage: 2,
+    role: "main",
+    definitionId: "main-agent",
+    harnessSessionId: "ses_main",
+    harnessInstanceId: "claude-code",
+    model: "anthropic/claude-haiku-4-5",
+    status: "done",
+    startedAt: 10,
+    endedAt: 20,
+    goalId: "g1",
+    goalName: "Map auth",
+    ...over,
+  });
+  const driverOf = (id: string) =>
+    id === "claude-code" ? "claude-code" : id === "pi-main" ? "pi" : undefined;
+
+  test("main agent and challengers are each a row with role, round, goal and instance; on Claude Code only the main agent is marked, on Pi every stage", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        stages: [
+          STAGE(),
+          STAGE({
+            stage: 1,
+            role: "challenger",
+            definitionId: "challenger",
+            harnessSessionId: "ses_ch",
+          }),
+          STAGE({
+            roundId: "rnd_2",
+            roundNumber: 3,
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_main",
+          }),
+          STAGE({
+            roundId: "rnd_2",
+            roundNumber: 3,
+            stage: 1,
+            role: "challenger",
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_ch",
+          }),
+        ],
+      }),
+    ).rows;
+    expect(
+      rows.map((row) => [
+        row.key,
+        row.kind,
+        row.stageRole,
+        row.round,
+        row.subject,
+        row.surface.place,
+        row.harnessInstanceId,
+        row.fullAccess,
+      ]),
+    ).toEqual([
+      [
+        "stage:rnd_1:2",
+        "planner",
+        "main",
+        2,
+        "Round 2 · main agent",
+        "Map auth",
+        "claude-code",
+        true,
+      ],
+      [
+        "stage:rnd_1:1",
+        "planner",
+        "challenger",
+        2,
+        "Round 2 · challenger 1",
+        "Map auth",
+        "claude-code",
+        false,
+      ],
+      [
+        "stage:rnd_2:2",
+        "planner",
+        "main",
+        3,
+        "Round 3 · main agent",
+        "Map auth",
+        "pi-main",
+        true,
+      ],
+      [
+        "stage:rnd_2:1",
+        "planner",
+        "challenger",
+        3,
+        "Round 3 · challenger 1",
+        "Map auth",
+        "pi-main",
+        true,
+      ],
+    ]);
+  });
+
+  test("a running stage of a running round is live; a finished one says how it ended", () => {
+    const rows = unionAgentSessions(
+      sources({
+        stages: [
+          STAGE({ status: "running", roundStatus: "running", endedAt: null }),
+          STAGE({ roundId: "r-done" }),
+          STAGE({ roundId: "r-skip", status: "skipped" }),
+          STAGE({
+            roundId: "r-cut",
+            status: "interrupted",
+            roundStatus: "stopped",
+          }),
+          STAGE({
+            roundId: "r-unk",
+            status: "interrupted",
+            roundStatus: "uncertain",
+          }),
+        ],
+      }),
+    ).rows;
+    expect(rows.map((row) => [row.state, row.outcome, row.detail])).toEqual([
+      ["live", null, null],
+      ["ended", "completed", null],
+      ["ended", "failed", "skipped"],
+      ["ended", "stopped", "interrupted"],
+      ["ended", "unknown", "interrupted"],
+    ]);
   });
 });

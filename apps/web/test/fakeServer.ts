@@ -24,18 +24,28 @@
  * implementation of them here would be a thing to keep in sync that nobody runs.
  */
 import {
+  CHALLENGER_DEFINITION_ID,
+  GOAL_AGENT_DEFINITION_ID,
+  MAIN_AGENT_DEFINITION_ID,
+  WORKER_DEFINITION_ID,
+  type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
+  builtInGoalSettings,
+  goalGlance,
   claudeCodeToolName,
-  openCodeToolName,
 } from "@bit/contracts";
+import { BUILT_IN_AGENTS } from "@bit/prompts";
 import type {
+  AgentFolderView,
   AgentSessionView,
   AgentSessionsView,
   AssetView,
   AttemptTranscript,
   FolderListing,
   GoalBriefingView,
+  GoalDefaultsView,
+  GoalSettingsView,
   GoalView,
   IntentView,
   HarnessInstanceView,
@@ -48,7 +58,6 @@ import type {
   LiveItem,
   LiveOpened,
   GoalConversationView,
-  GoalNarrationView,
   GoalTurnAccepted,
   PlanRoundStarted,
   PlanRoundView,
@@ -133,6 +142,13 @@ export const emptyScope = (over: Partial<ScopeView> = {}): ScopeView => ({
  * screen that ignores the state look correct.
  */
 export const assetView = (over: Partial<AssetView> = {}): AssetView => ({
+  // The counts follow the list unless a test says otherwise (goal port G2: the server bounds
+  // the list and counts the rest).
+  testedCount: (over.observations ?? []).filter(
+    (ref) => ref.relation === "tested",
+  ).length,
+  usedCount: (over.observations ?? []).filter((ref) => ref.relation === "used")
+    .length,
   assetId: "asset_1",
   kind: "host",
   identity: "app.acme.test:443",
@@ -151,6 +167,7 @@ export const assetView = (over: Partial<AssetView> = {}): AssetView => ({
   // want one say so.
   imports: 0,
   firstSourceUrl: null,
+  observations: [],
   scope: { state: "out", by: { _tag: "default" }, overrode: null },
   ...over,
 });
@@ -185,8 +202,8 @@ export const scopeImportView = (
   targetId: "acme-corp",
   status: "running",
   detail: null,
-  harnessInstanceId: "opencode",
-  model: "opencode/glm-5.3-flash-free",
+  harnessInstanceId: "pi",
+  model: "zai/glm-5.3-flash",
   links: [],
   droppedLinks: 0,
   calls: [],
@@ -200,10 +217,10 @@ export const scopeImportView = (
 export const importerModelView = (
   over: Partial<ImporterModelView> = {},
 ): ImporterModelView => ({
-  instanceId: "opencode",
-  model: "opencode/glm-5.3-flash-free",
+  instanceId: "pi",
+  model: "zai/glm-5.3-flash",
   origin: "preferred",
-  detail: "OpenCode offers opencode/glm-5.3-flash-free",
+  detail: "Pi offers zai/glm-5.3-flash",
   ...over,
 });
 
@@ -217,7 +234,7 @@ export const importerSessionView = (
   over: Partial<ImporterSessionView> = {},
 ): ImporterSessionView => ({
   sessionId: "ses_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   openedAt: AT,
   title: null,
@@ -239,7 +256,7 @@ export const agentSessionView = (
   sessionId: "ses_goal_1",
   subject: "Find auth bypasses",
   subjectId: "goal_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: null,
   startedAt: AT,
   state: "dormant",
@@ -253,6 +270,8 @@ export const agentSessionView = (
   outcome: over.state === "live" ? null : "completed",
   resumable: false,
   group: over.state === "live" ? "idle" : "day:2023-11-14",
+  definition: "Goal agent",
+  fullAccess: false,
   ...over,
 });
 
@@ -296,7 +315,7 @@ export const importerTurnAccepted = (
   targetId: "acme-corp",
   importId: "imp_1",
   harnessSessionId: "ses_1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   model: "openai/gpt-5.6-sol",
   conversation: "continued",
   note: "",
@@ -428,14 +447,105 @@ export const targetView = (
 export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   goalId: "goal_1",
   targetId: "acme-corp",
-  name: "",
-  description: "Find out whether the login limiter can be bypassed.",
-  status: "active",
+  title: "Find out whether the login limiter can be bypassed.",
+  status: "running",
   createdAt: AT,
   endedAt: null,
   endedBy: null,
   endReason: null,
   counts: { intents: 0, attempts: 0, observations: 0 },
+  intentStatus: {
+    proposed: 0,
+    open: 0,
+    claimed: 0,
+    completedPositive: 0,
+    completedInconclusive: 0,
+    completedNegative: 0,
+    closedByPlanner: 0,
+    rejected: 0,
+  },
+  endedInRound: null,
+  pinned: false,
+  attention: { needed: false, reasons: [] },
+  openPlannerQuestions: 0,
+  pendingCriticalActions: 0,
+  updatedAt: AT,
+  ...over,
+});
+
+/** The agent definitions the server lists: its four built-ins. */
+export const chainDefinitions = (): AgentDefinitionView[] => [
+  {
+    id: CHALLENGER_DEFINITION_ID,
+    role: "challenger",
+    description:
+      "Reads every earlier stage's drafts and drafts what they missed.",
+  },
+  {
+    id: MAIN_AGENT_DEFINITION_ID,
+    role: "main",
+    description: "Closes the round and promotes its intents.",
+  },
+  {
+    id: WORKER_DEFINITION_ID,
+    role: "worker",
+    description: "Runs one intent against the target.",
+  },
+  {
+    id: GOAL_AGENT_DEFINITION_ID,
+    role: "goal",
+    description: "Talks with you about the goal.",
+  },
+];
+
+/** A target's goal defaults as the server answers them; built-in, never saved, by default. */
+export const goalDefaultsView = (
+  over: Partial<GoalDefaultsView> = {},
+): GoalDefaultsView => ({
+  targetId: "acme-corp",
+  settings: builtInGoalSettings(),
+  version: 0,
+  updatedAt: null,
+  updatedBy: null,
+  builtIn: builtInGoalSettings(),
+  definitions: chainDefinitions(),
+  warnings: [],
+  targetMaxConcurrent: 1,
+  ...over,
+});
+
+/** Target settings › Agents as the server answers it: bit's seeded agents, loaded (slice F). */
+export const agentFolderView = (
+  over: Partial<AgentFolderView> = {},
+): AgentFolderView => ({
+  targetId: "acme-corp",
+  folder: "/work/acme/agent_definitions",
+  defaultFolder: "/work/acme/agent_definitions",
+  loadedAt: 1_795_000_000_000,
+  agents: BUILT_IN_AGENTS.map((agent) => ({
+    name: agent.name,
+    role: agent.role,
+    description: agent.description,
+    file: `${agent.name}.md`,
+  })),
+  problems: [],
+  error: null,
+  ...over,
+});
+
+/** One goal's settings as the server answers them; copied from the built-in record by default. */
+export const goalSettingsView = (
+  over: Partial<GoalSettingsView> = {},
+): GoalSettingsView => ({
+  goalId: "goal_1",
+  settings: builtInGoalSettings(),
+  version: 1,
+  origin: "built_in",
+  changedSince: [],
+  defaultsVersion: 0,
+  definitions: chainDefinitions(),
+  warnings: [],
+  targetMaxConcurrent: 1,
   ...over,
 });
 
@@ -459,12 +569,23 @@ export const planRoundView = (
   budget: 5,
   intentsAdded: 2,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   startedAtSequence: 4,
   startedAt: AT,
   endedAt: AT + 1_000,
+  number: 1,
+  stages: [],
+  closed: 0,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  nothingNewInFlight: false,
+  startedBy: "plan_next",
+  startedFor: [],
+  notMetAfter: null,
+  steers: [],
+  notes: [],
   ...over,
 });
 
@@ -476,6 +597,7 @@ export const runningRound = (
   targetId: "acme-corp",
   goalId: "goal_1",
   harnessSessionId: "ses_1",
+  stage: 1,
   startedAt: AT,
   ...over,
 });
@@ -495,7 +617,7 @@ export const roundNarration = (
   harnessSessionId: "ses_1",
   source: "harness",
   ephemeral: true,
-  note: "From OpenCode, which may delete it: this build does not store a round's narration.",
+  note: "From Pi, which may delete it: this build does not store a round's narration.",
   items: [
     replayItem(0, "turn.reply", "Two dimensions have no work out.", {
       roundId: "rnd_1",
@@ -514,29 +636,18 @@ export const roundNarration = (
   ...over,
 });
 
-/** One goal's replayed narration. No rounds by default, like `onGoalRounds`. */
-export const goalNarrationView = (
-  over: Partial<GoalNarrationView> = {},
-): GoalNarrationView => ({
-  goalId: "goal_1",
-  targetId: "acme-corp",
-  rounds: [],
-  skipped: 0,
-  at: AT,
-  ...over,
-});
-
 /**
  * One goal's replayed conversation. `absent` by default: nobody has talked to it.
  *
- * The default is the state a fresh goal is really in, for `goalNarrationView`'s reason —
- * a suite that wanted the ordinary empty case should not have to construct it.
+ * The default is the state a fresh goal is really in, for the reason a fresh goal has no
+ * rounds — a suite that wanted the ordinary empty case should not have to construct it.
  */
 export const goalConversationView = (
   over: Partial<GoalConversationView> = {},
 ): GoalConversationView => ({
   targetId: "acme-corp",
   goalId: "goal_1",
+  goalSessionId: null,
   harnessSessionId: null,
   live: false,
   source: "absent",
@@ -555,8 +666,9 @@ export const goalTurnAccepted = (
 ): GoalTurnAccepted => ({
   targetId: "acme-corp",
   goalId: "goal_1",
+  goalSessionId: "goal_1",
   harnessSessionId: "ses_goal_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   conversation: "opened",
@@ -573,14 +685,14 @@ export const planRoundStarted = (
   roundId: "rnd_1",
   targetId: "acme-corp",
   goalId: "goal_1",
-  harnessSessionId: "ses_1",
-  instanceId: "opencode",
-  providerId: "openai",
-  modelId: "gpt-5.6-sol",
+  stages: 1,
   budget: 5,
   startedAtSequence: 4,
-  lineage: "opened",
   briefingChars: 1_200,
+  harnessSessionId: "ses_1",
+  instanceId: "pi",
+  providerId: "openai",
+  modelId: "gpt-5.6-sol",
   promptChars: 3_400,
   startedAt: AT,
   ...over,
@@ -605,8 +717,7 @@ export const goalBriefingView = (
     preparedAtSequence: 0,
     intentCount: 0,
     observationCount: 0,
-    omittedObservationIds: [],
-    truncated: false,
+    condensedObservationIds: [],
     ...over,
   };
 };
@@ -622,6 +733,23 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   claimedByAttemptId: null,
   suggestion: { instanceId: null, model: null, modelOptions: null },
   attempts: 0,
+  promotion: null,
+  workers: [],
+  closure: null,
+  rejection: null,
+  chain: [
+    {
+      definitionId: "worker",
+      pill: { harness: null, model: null, thinking: null },
+      from: "default",
+      stage: null,
+    },
+  ],
+  chainNext: null,
+  attemptList: [],
+  history: [],
+  completedAt: null,
+  statusChangedAt: over.createdAt ?? AT,
   ...over,
 });
 
@@ -676,7 +804,7 @@ export const harnessInstance = (
       optionDescriptors: [
         {
           id: "effort",
-          label: "Reasoning",
+          label: "Thinking",
           type: "select" as const,
           options: [
             { id: "default", label: "Default", isDefault: true },
@@ -805,34 +933,28 @@ export const liveActivity = (over: Partial<LiveItem> = {}): LiveItem =>
  *
  * **The reason this helper exists is a shipped bug.** The planner chat's merge rule is keyed
  * on `add_intent`, and against a real round it matched nothing: a planner's tools arrive over
- * MCP, so the name on the wire is `mcp__bit-<roundId>__add_intent` under Claude Code and
- * `bit-<roundId>.add_intent` under OpenCode. Two test suites fabricated the bare name in both
+ * MCP, so the name on the wire is `mcp__bit-<roundId>__add_intent` under Claude Code. Two
+ * test suites fabricated the bare name in both
  * fields and therefore asserted the implementation against a tool-name space the server never
  * produces — so neither could have caught it.
  *
  * So nothing here is typed by hand. The wire name is built by `@bit/contracts`'
- * {@link claudeCodeToolName} / {@link openCodeToolName}, and the reduced name by
+ * {@link claudeCodeToolName}, and the reduced name by
  * {@link bareToolName} — the very function `run/liveTranscript.ts` calls. A fixture built
  * from the same module as the reducer cannot drift from it, and a change to either naming
  * breaks the reducer and the fixture together instead of silently only the reducer.
  *
- * `driver` defaults to Claude Code because that is the form the reviewer read out of a live
- * round's DOM; `"opencode"` emits the form DECISIONS.md §24.2 Q1 recorded from OpenCode's own
- * refusal message.
+ * The form is Claude Code's, read out of a live round's DOM.
  */
 export const livePlannerCall = (
   bare: string,
   options: {
     readonly roundId: string;
-    readonly driver?: "claude-code" | "opencode";
     readonly over?: Partial<LiveItem>;
   },
 ): LiveItem => {
   const server = bitMcpServerName(options.roundId);
-  const wire =
-    (options.driver ?? "claude-code") === "opencode"
-      ? openCodeToolName(server, bare)
-      : claudeCodeToolName(server, bare);
+  const wire = claudeCodeToolName(server, bare);
   return liveActivity({
     kind: "tool.call",
     attemptId: null,
@@ -866,15 +988,11 @@ export const liveGoalAgentCall = (
   bare: string,
   options: {
     readonly goalId: string;
-    readonly driver?: "claude-code" | "opencode";
     readonly over?: Partial<LiveItem>;
   },
 ): LiveItem => {
   const server = bitMcpServerName(options.goalId);
-  const wire =
-    (options.driver ?? "claude-code") === "opencode"
-      ? openCodeToolName(server, bare)
-      : claudeCodeToolName(server, bare);
+  const wire = claudeCodeToolName(server, bare);
   return liveActivity({
     kind: "tool.call",
     attemptId: null,
@@ -1114,8 +1232,7 @@ export class FakeServer implements ServerClient {
     ok(
       goalView({
         targetId,
-        name: draft.name ?? "",
-        description: draft.description,
+        title: draft.title,
       }),
     );
 
@@ -1131,6 +1248,21 @@ export class FakeServer implements ServerClient {
     targetId: string,
     goalId: string,
   ) => Answer<"intents"> = () => ok({ intents: [] });
+
+  /**
+   * Overview's At a glance (slice 5b): by default the one derivation over what
+   * {@link onIntents} answers, as the server's route is over its own intents read.
+   */
+  onGoalGlance: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+  ) => Answer<"goalGlance"> = (baseUrl, targetId, goalId) => {
+    const read = this.onIntents(baseUrl, targetId, goalId);
+    return read._tag === "Ok"
+      ? ok(goalGlance(goalId, read.value.intents))
+      : ok(goalGlance(goalId, []));
+  };
 
   onGoalObservations: (
     baseUrl: string,
@@ -1162,30 +1294,47 @@ export class FakeServer implements ServerClient {
     baseUrl: string,
     targetId: string,
     goalId: string,
+    limit?: number,
   ) => Answer<"goalRounds"> = () => ok({ rounds: [] });
 
   /** Nothing in flight by default, for the reason `onRuns` answers with nothing. */
   onRounds: (baseUrl: string) => Answer<"rounds"> = () => ok([]);
 
-  /**
-   * No replayed narration by default, matching `onGoalRounds`'s empty goal.
-   *
-   * A goal with no rounds has no narration, so the pair is consistent without a test
-   * having to override both to get the ordinary empty state.
-   */
-  onGoalNarration: (
-    baseUrl: string,
-    targetId: string,
-    goalId: string,
-  ) => Answer<"goalNarration"> = (_baseUrl, targetId, goalId) =>
-    ok(goalNarrationView({ targetId, goalId }));
-
   onGoalConversation: (
     baseUrl: string,
     targetId: string,
     goalId: string,
+    goalSessionId?: string,
   ) => Answer<"goalConversation"> = (_baseUrl, targetId, goalId) =>
     ok(goalConversationView({ targetId, goalId }));
+
+  /** A goal's sessions (slice 6a): none, by default. */
+  onGoalSessions: (
+    ...args: Parameters<ServerClient["goalSessions"]>
+  ) => Answer<"goalSessions"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, sessions: [] });
+
+  /** New session (slice 6a): a fresh session, opened. */
+  onNewGoalSession: (
+    ...args: Parameters<ServerClient["newGoalSession"]>
+  ) => Answer<"newGoalSession"> = (_baseUrl, targetId, goalId) =>
+    ok(goalTurnAccepted({ targetId, goalId, goalSessionId: "gas_new" }));
+
+  /** End session (slice 6a). */
+  onEndGoalSession: (
+    ...args: Parameters<ServerClient["endGoalSession"]>
+  ) => Answer<"endGoalSession"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    goalSessionId,
+  ) =>
+    ok({
+      goalSessionId,
+      ended: true,
+      credentialsRevoked: 1,
+      withdrawnCritical: 0,
+    });
 
   onSendGoalMessage: (
     ...args: Parameters<ServerClient["sendGoalMessage"]>
@@ -1222,10 +1371,52 @@ export class FakeServer implements ServerClient {
   ) => Answer<"createIntent"> = (_baseUrl, _targetId, goalId, draft) =>
     ok(intentView({ goalId, question: draft.question }));
 
-  onAbandonIntent: (
-    ...args: Parameters<ServerClient["abandonIntent"]>
-  ) => Answer<"abandonIntent"> = (_baseUrl, _targetId, intentId) =>
-    ok(intentView({ intentId, status: "abandoned" }));
+  onRejectIntent: (
+    ...args: Parameters<ServerClient["rejectIntent"]>
+  ) => Answer<"rejectIntent"> = (_baseUrl, _targetId, intentId, draft) =>
+    ok(
+      intentView({
+        intentId,
+        status: "rejected",
+        rejection: { reason: draft.reason, at: AT + 1 },
+      }),
+    );
+
+  onSuggestWorker: (
+    ...args: Parameters<ServerClient["suggestWorker"]>
+  ) => Answer<"suggestWorker"> = (_baseUrl, _targetId, intentId, draft) =>
+    ok(
+      intentView({
+        intentId,
+        chain: [
+          ...intentView().chain,
+          {
+            definitionId: draft.definitionId,
+            pill: draft.pill,
+            from: "operator",
+            stage: null,
+            why: draft.why ?? null,
+            suggestedAt: AT + 1,
+          },
+        ],
+      }),
+    );
+
+  onResumeIntent: (
+    ...args: Parameters<ServerClient["resumeIntent"]>
+  ) => Answer<"resumeIntent"> = (_baseUrl, targetId, intentId) =>
+    ok({
+      attemptId: "attempt-resumed",
+      targetId,
+      intentId,
+      goalId: "goal_1",
+      harnessSessionId: "ses_resumed",
+      instanceId: "pi",
+      providerId: "openai",
+      modelId: "gpt-5.6-sol",
+      startedAt: AT + 2,
+      instanceFallback: null,
+    });
 
   onEndGoal: (
     ...args: Parameters<ServerClient["endGoal"]>
@@ -1241,13 +1432,101 @@ export class FakeServer implements ServerClient {
       }),
     );
 
+  onGoalDefaults: (
+    ...args: Parameters<ServerClient["goalDefaults"]>
+  ) => Answer<"goalDefaults"> = (_baseUrl, targetId) =>
+    ok(goalDefaultsView({ targetId }));
+
+  onSaveGoalDefaults: (
+    ...args: Parameters<ServerClient["saveGoalDefaults"]>
+  ) => Answer<"saveGoalDefaults"> = (_baseUrl, targetId, draft) =>
+    ok(
+      goalDefaultsView({
+        targetId,
+        settings: draft.settings,
+        version: draft.version + 1,
+        updatedAt: AT + 1,
+        updatedBy: "operator",
+      }),
+    );
+
+  onSaveTargetRunLimit: (
+    ...args: Parameters<ServerClient["saveTargetRunLimit"]>
+  ) => Answer<"saveTargetRunLimit"> = (_baseUrl, targetId, maxConcurrent) =>
+    ok({ targetId, maxConcurrent, updatedAt: AT + 1 });
+
+  onGoalSettings: (
+    ...args: Parameters<ServerClient["goalSettings"]>
+  ) => Answer<"goalSettings"> = (_baseUrl, _targetId, goalId) =>
+    ok(goalSettingsView({ goalId }));
+
+  onSaveGoalSettings: (
+    ...args: Parameters<ServerClient["saveGoalSettings"]>
+  ) => Answer<"saveGoalSettings"> = (_baseUrl, _targetId, goalId, draft) =>
+    ok(
+      goalSettingsView({
+        goalId,
+        settings: draft.settings,
+        version: draft.version + 1,
+        changedSince: ["planner_chain"],
+      }),
+    );
+
+  onResetGoalSettings: (
+    ...args: Parameters<ServerClient["resetGoalSettings"]>
+  ) => Answer<"resetGoalSettings"> = (_baseUrl, _targetId, goalId, draft) =>
+    ok(goalSettingsView({ goalId, version: draft.version + 1 }));
+
+  onSaveGoalSettingsAsDefaults: (
+    ...args: Parameters<ServerClient["saveGoalSettingsAsDefaults"]>
+  ) => Answer<"saveGoalSettingsAsDefaults"> = (
+    _baseUrl,
+    targetId,
+    goalId,
+    draft,
+  ) =>
+    ok({
+      goal: goalSettingsView({
+        goalId,
+        version: draft.goalVersion + 1,
+        origin: { defaultsVersion: draft.defaultsVersion + 1, copiedAt: AT },
+        defaultsVersion: draft.defaultsVersion + 1,
+      }),
+      defaults: goalDefaultsView({
+        targetId,
+        version: draft.defaultsVersion + 1,
+        updatedAt: AT,
+        updatedBy: "operator",
+      }),
+    });
+
+  onPinGoal: (
+    ...args: Parameters<ServerClient["pinGoal"]>
+  ) => Answer<"pinGoal"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(goalView({ targetId, goalId, pinned: draft.pinned }));
+
+  onPauseGoal: (
+    ...args: Parameters<ServerClient["pauseGoal"]>
+  ) => Answer<"pauseGoal"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(
+      goalView({
+        targetId,
+        goalId,
+        status: draft.paused ? "paused" : "running",
+      }),
+    );
+
+  /** The server's briefing ceiling: the env catalogue's default. */
+  onBriefingCeiling: (baseUrl: string) => Answer<"briefingCeiling"> = () =>
+    ok({ maxChars: 320_000 });
+
   onHarnesses: (baseUrl: string) => Answer<"harnesses"> = () => ok([]);
 
   onImporterModel: (baseUrl: string) => Answer<"importerModel"> = () =>
     ok(importerModelView());
 
   /** The server's registry as it stands: the importer, and nothing else. */
-  onAgents: (baseUrl: string) => Answer<"agents"> = () =>
+  onAgents: (baseUrl: string, targetId: string) => Answer<"agents"> = () =>
     ok({
       agents: [
         {
@@ -1259,6 +1538,51 @@ export class FakeServer implements ServerClient {
       ],
       defaultAgentId: "importer",
     });
+
+  onApproveIntent: (
+    ...args: Parameters<ServerClient["approveIntent"]>
+  ) => Answer<"approveIntent"> = (_baseUrl, _targetId, intentId) =>
+    ok(intentView({ intentId, status: "open" }));
+
+  onReopenIntent: (
+    ...args: Parameters<ServerClient["reopenIntent"]>
+  ) => Answer<"reopenIntent"> = (_baseUrl, _targetId, intentId) =>
+    ok(intentView({ intentId, status: "open" }));
+
+  onRoundDrafts: (
+    ...args: Parameters<ServerClient["roundDrafts"]>
+  ) => Answer<"roundDrafts"> = (_baseUrl, _targetId, _goalId, roundId) =>
+    ok({ roundId, drafts: [], promoted: [] });
+
+  onStageBriefing: (
+    ...args: Parameters<ServerClient["stageBriefing"]>
+  ) => Answer<"stageBriefing"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    roundId,
+    stage,
+  ) => ok({ roundId, stage, text: "the stage's message", chars: 19 });
+
+  onStageNarration: (
+    ...args: Parameters<ServerClient["stageNarration"]>
+  ) => Answer<"stageNarration"> = (_baseUrl, _targetId, _goalId, roundId) =>
+    ok(roundNarration({ roundId }));
+
+  onAgentFolder: (
+    ...args: Parameters<ServerClient["agentFolder"]>
+  ) => Answer<"agentFolder"> = (_baseUrl, targetId) =>
+    ok(agentFolderView({ targetId }));
+
+  onSetAgentFolder: (
+    ...args: Parameters<ServerClient["setAgentFolder"]>
+  ) => Answer<"setAgentFolder"> = (_baseUrl, targetId, folder) =>
+    ok(agentFolderView({ targetId, folder }));
+
+  onRefreshAgents: (
+    ...args: Parameters<ServerClient["refreshAgents"]>
+  ) => Answer<"refreshAgents"> = (_baseUrl, targetId) =>
+    ok(agentFolderView({ targetId }));
 
   onAgentSessions: (
     ...args: Parameters<ServerClient["agentSessions"]>
@@ -1289,8 +1613,8 @@ export class FakeServer implements ServerClient {
     ok({
       scopeImport: {
         importId: "imp_1",
-        harnessInstanceId: "opencode",
-        model: "opencode/glm-5.3-flash-free",
+        harnessInstanceId: "pi",
+        model: "zai/glm-5.3-flash",
       },
       importDetail: null,
     });
@@ -1314,7 +1638,7 @@ export class FakeServer implements ServerClient {
   ) => Answer<"switchImporterModel"> = (_baseUrl, _targetId, importId, draft) =>
     ok({
       conversationId: importId,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi",
       model: draft.model,
       modelOptions: [...(draft.modelOptions ?? [])],
       droppedModelOptionIds: [],
@@ -1341,7 +1665,7 @@ export class FakeServer implements ServerClient {
   ) => Answer<"importerContext"> = (_baseUrl, _targetId, importId) =>
     ok({
       conversationId: importId,
-      model: "opencode/big-pickle",
+      model: "zai/glm-5.3",
       used: null,
       usedModel: null,
       window: null,
@@ -1413,6 +1737,56 @@ export class FakeServer implements ServerClient {
       background: false,
       detail: "Stopped the sub-agents and the turn running in this session.",
     });
+
+  /** A goal with no planner questions or notes, by default (goal-loop slice 4b). */
+  onPlannerChannels: (
+    ...args: Parameters<ServerClient["plannerChannels"]>
+  ) => Answer<"plannerChannels"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, questions: [], notes: [] });
+
+  /** Answer on a planner question: the turn the brief started. */
+  onAnswerPlannerQuestion: (
+    ...args: Parameters<ServerClient["answerPlannerQuestion"]>
+  ) => Answer<"answerPlannerQuestion"> = (_baseUrl, targetId, goalId) =>
+    ok({
+      targetId,
+      goalId,
+      goalSessionId: "gas_answer",
+      harnessSessionId: "ses_goal",
+      instanceId: "pi",
+      providerId: "openai",
+      modelId: "gpt-5.6-sol",
+      conversation: "continued",
+      priorUnavailable: false,
+      note: "",
+      acceptedAt: 1,
+    });
+
+  /** Reopen: the channels as they stand, by default unchanged. */
+  onReopenPlannerQuestion: (
+    ...args: Parameters<ServerClient["reopenPlannerQuestion"]>
+  ) => Answer<"reopenPlannerQuestion"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, questions: [], notes: [] });
+
+  /** An answer the goal agent's harness took. */
+  onAnswerGoalQuestion: (
+    ...args: Parameters<ServerClient["answerGoalQuestion"]>
+  ) => Answer<"answerGoalQuestion"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    questionId,
+  ) => ok({ questionId, settled: "answered" });
+
+  /** A dismissal the goal agent's harness took. */
+  onDismissGoalQuestion: (
+    ...args: Parameters<ServerClient["dismissGoalQuestion"]>
+  ) => Answer<"dismissGoalQuestion"> = (
+    _baseUrl,
+    _targetId,
+    _goalId,
+    questionId,
+  ) => ok({ questionId, settled: "dismissed" });
 
   /** An answer the harness took (A7-Q). */
   onAnswerImporterQuestion: (
@@ -1496,8 +1870,13 @@ export class FakeServer implements ServerClient {
   startRun = (...args: Parameters<ServerClient["startRun"]>) =>
     this.record("startRun", args, () => this.onStartRun(...args));
 
-  stopRun = (baseUrl: string, targetId: string, attemptId: string) =>
-    this.record("stopRun", [baseUrl, targetId, attemptId], () =>
+  stopRun = (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    reason?: string,
+  ) =>
+    this.record("stopRun", [baseUrl, targetId, attemptId, reason], () =>
       this.onStopRun(baseUrl, targetId, attemptId),
     );
 
@@ -1538,9 +1917,62 @@ export class FakeServer implements ServerClient {
   endGoal = (...args: Parameters<ServerClient["endGoal"]>) =>
     this.record("endGoal", args, () => this.onEndGoal(...args));
 
+  goalDefaults = (...args: Parameters<ServerClient["goalDefaults"]>) =>
+    this.record("goalDefaults", args, () => this.onGoalDefaults(...args));
+
+  saveGoalDefaults = (...args: Parameters<ServerClient["saveGoalDefaults"]>) =>
+    this.record("saveGoalDefaults", args, () =>
+      this.onSaveGoalDefaults(...args),
+    );
+
+  goalSettings = (...args: Parameters<ServerClient["goalSettings"]>) =>
+    this.record("goalSettings", args, () => this.onGoalSettings(...args));
+
+  saveTargetRunLimit = (
+    ...args: Parameters<ServerClient["saveTargetRunLimit"]>
+  ) =>
+    this.record("saveTargetRunLimit", args, () =>
+      this.onSaveTargetRunLimit(...args),
+    );
+
+  saveGoalSettings = (...args: Parameters<ServerClient["saveGoalSettings"]>) =>
+    this.record("saveGoalSettings", args, () =>
+      this.onSaveGoalSettings(...args),
+    );
+
+  resetGoalSettings = (
+    ...args: Parameters<ServerClient["resetGoalSettings"]>
+  ) =>
+    this.record("resetGoalSettings", args, () =>
+      this.onResetGoalSettings(...args),
+    );
+
+  saveGoalSettingsAsDefaults = (
+    ...args: Parameters<ServerClient["saveGoalSettingsAsDefaults"]>
+  ) =>
+    this.record("saveGoalSettingsAsDefaults", args, () =>
+      this.onSaveGoalSettingsAsDefaults(...args),
+    );
+
+  pinGoal = (...args: Parameters<ServerClient["pinGoal"]>) =>
+    this.record("pinGoal", args, () => this.onPinGoal(...args));
+
+  pauseGoal = (...args: Parameters<ServerClient["pauseGoal"]>) =>
+    this.record("pauseGoal", args, () => this.onPauseGoal(...args));
+
+  briefingCeiling = (baseUrl: string) =>
+    this.record("briefingCeiling", [baseUrl], () =>
+      this.onBriefingCeiling(baseUrl),
+    );
+
   intents = (baseUrl: string, targetId: string, goalId: string) =>
     this.record("intents", [baseUrl, targetId, goalId], () =>
       this.onIntents(baseUrl, targetId, goalId),
+    );
+
+  goalGlance = (baseUrl: string, targetId: string, goalId: string) =>
+    this.record("goalGlance", [baseUrl, targetId, goalId], () =>
+      this.onGoalGlance(baseUrl, targetId, goalId),
     );
 
   goalObservations = (baseUrl: string, targetId: string, goalId: string) =>
@@ -1556,23 +1988,41 @@ export class FakeServer implements ServerClient {
   plan = (...args: Parameters<ServerClient["plan"]>) =>
     this.record("plan", args, () => this.onPlan(...args));
 
-  goalRounds = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalRounds", [baseUrl, targetId, goalId], () =>
-      this.onGoalRounds(baseUrl, targetId, goalId),
+  goalRounds = (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    limit?: number,
+  ) =>
+    this.record("goalRounds", [baseUrl, targetId, goalId, limit], () =>
+      this.onGoalRounds(baseUrl, targetId, goalId, limit),
     );
 
   rounds = (baseUrl: string) =>
     this.record("rounds", [baseUrl], () => this.onRounds(baseUrl));
 
-  goalNarration = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalNarration", [baseUrl, targetId, goalId], () =>
-      this.onGoalNarration(baseUrl, targetId, goalId),
+  goalConversation = (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    goalSessionId?: string,
+  ) =>
+    this.record(
+      "goalConversation",
+      goalSessionId === undefined
+        ? [baseUrl, targetId, goalId]
+        : [baseUrl, targetId, goalId, goalSessionId],
+      () => this.onGoalConversation(baseUrl, targetId, goalId, goalSessionId),
     );
 
-  goalConversation = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalConversation", [baseUrl, targetId, goalId], () =>
-      this.onGoalConversation(baseUrl, targetId, goalId),
-    );
+  goalSessions = (...args: Parameters<ServerClient["goalSessions"]>) =>
+    this.record("goalSessions", args, () => this.onGoalSessions(...args));
+
+  newGoalSession = (...args: Parameters<ServerClient["newGoalSession"]>) =>
+    this.record("newGoalSession", args, () => this.onNewGoalSession(...args));
+
+  endGoalSession = (...args: Parameters<ServerClient["endGoalSession"]>) =>
+    this.record("endGoalSession", args, () => this.onEndGoalSession(...args));
 
   sendGoalMessage = (...args: Parameters<ServerClient["sendGoalMessage"]>) =>
     this.record("sendGoalMessage", args, () => this.onSendGoalMessage(...args));
@@ -1586,8 +2036,29 @@ export class FakeServer implements ServerClient {
   createIntent = (...args: Parameters<ServerClient["createIntent"]>) =>
     this.record("createIntent", args, () => this.onCreateIntent(...args));
 
-  abandonIntent = (...args: Parameters<ServerClient["abandonIntent"]>) =>
-    this.record("abandonIntent", args, () => this.onAbandonIntent(...args));
+  rejectIntent = (...args: Parameters<ServerClient["rejectIntent"]>) =>
+    this.record("rejectIntent", args, () => this.onRejectIntent(...args));
+
+  suggestWorker = (...args: Parameters<ServerClient["suggestWorker"]>) =>
+    this.record("suggestWorker", args, () => this.onSuggestWorker(...args));
+
+  resumeIntent = (...args: Parameters<ServerClient["resumeIntent"]>) =>
+    this.record("resumeIntent", args, () => this.onResumeIntent(...args));
+
+  approveIntent = (...args: Parameters<ServerClient["approveIntent"]>) =>
+    this.record("approveIntent", args, () => this.onApproveIntent(...args));
+
+  reopenIntent = (...args: Parameters<ServerClient["reopenIntent"]>) =>
+    this.record("reopenIntent", args, () => this.onReopenIntent(...args));
+
+  roundDrafts = (...args: Parameters<ServerClient["roundDrafts"]>) =>
+    this.record("roundDrafts", args, () => this.onRoundDrafts(...args));
+
+  stageBriefing = (...args: Parameters<ServerClient["stageBriefing"]>) =>
+    this.record("stageBriefing", args, () => this.onStageBriefing(...args));
+
+  stageNarration = (...args: Parameters<ServerClient["stageNarration"]>) =>
+    this.record("stageNarration", args, () => this.onStageNarration(...args));
 
   harnesses = (baseUrl: string) =>
     this.record("harnesses", [baseUrl], () => this.onHarnesses(baseUrl));
@@ -1597,8 +2068,19 @@ export class FakeServer implements ServerClient {
       this.onImporterModel(baseUrl),
     );
 
-  agents = (baseUrl: string) =>
-    this.record("agents", [baseUrl], () => this.onAgents(baseUrl));
+  agents = (baseUrl: string, targetId: string) =>
+    this.record("agents", [baseUrl, targetId], () =>
+      this.onAgents(baseUrl, targetId),
+    );
+
+  agentFolder = (...args: Parameters<ServerClient["agentFolder"]>) =>
+    this.record("agentFolder", args, () => this.onAgentFolder(...args));
+
+  setAgentFolder = (...args: Parameters<ServerClient["setAgentFolder"]>) =>
+    this.record("setAgentFolder", args, () => this.onSetAgentFolder(...args));
+
+  refreshAgents = (...args: Parameters<ServerClient["refreshAgents"]>) =>
+    this.record("refreshAgents", args, () => this.onRefreshAgents(...args));
 
   agentSessions = (...args: Parameters<ServerClient["agentSessions"]>) =>
     this.record("agentSessions", args, () => this.onAgentSessions(...args));
@@ -1680,6 +2162,37 @@ export class FakeServer implements ServerClient {
   ) =>
     this.record("dismissImporterQuestion", args, () =>
       this.onDismissImporterQuestion(...args),
+    );
+
+  plannerChannels = (...args: Parameters<ServerClient["plannerChannels"]>) =>
+    this.record("plannerChannels", args, () => this.onPlannerChannels(...args));
+
+  answerPlannerQuestion = (
+    ...args: Parameters<ServerClient["answerPlannerQuestion"]>
+  ) =>
+    this.record("answerPlannerQuestion", args, () =>
+      this.onAnswerPlannerQuestion(...args),
+    );
+
+  reopenPlannerQuestion = (
+    ...args: Parameters<ServerClient["reopenPlannerQuestion"]>
+  ) =>
+    this.record("reopenPlannerQuestion", args, () =>
+      this.onReopenPlannerQuestion(...args),
+    );
+
+  answerGoalQuestion = (
+    ...args: Parameters<ServerClient["answerGoalQuestion"]>
+  ) =>
+    this.record("answerGoalQuestion", args, () =>
+      this.onAnswerGoalQuestion(...args),
+    );
+
+  dismissGoalQuestion = (
+    ...args: Parameters<ServerClient["dismissGoalQuestion"]>
+  ) =>
+    this.record("dismissGoalQuestion", args, () =>
+      this.onDismissGoalQuestion(...args),
     );
 
   stopGoalTurn = (...args: Parameters<ServerClient["stopGoalTurn"]>) =>

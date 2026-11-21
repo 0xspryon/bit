@@ -53,12 +53,16 @@
   import Badge from "./Badge.svelte";
   import { IconSearch } from "../icons";
   import { composing } from "../composing";
-  import type { HarnessInstanceView } from "@bit/contracts";
+  import { isFullAccess } from "../modelPill";
+  import FullAccessMark from "./FullAccessMark.svelte";
+  import type { HarnessInstanceView, PromptRole } from "@bit/contracts";
+  import { fullAccessExplanation } from "@bit/prompts";
   import type { Snippet } from "svelte";
 
   let {
     instances,
     active,
+    role,
     model,
     query = $bindable(""),
     onPickInstance,
@@ -72,6 +76,8 @@
     instances: readonly HarnessInstanceView[];
     /** The instance whose models are listed: the caller's own resolution of "which". */
     active: HarnessInstanceView | undefined;
+    /** Whose session it picks for: what decides each row's full-access mark. */
+    role: PromptRole;
     /** The model id a run or an import would use, resolved through the caller's defaults. */
     model: string;
     /** What the model list is filtered by. Owned by the caller so it survives a close. */
@@ -239,6 +245,12 @@
           <span class="rail-meta mono">
             {instance.ready ? instance.version : "unusable"}
           </span>
+          {#if isFullAccess(instance, role)}
+            <!-- The one full-access mark (goal port P8): D5's Pi, slice 6b's bypass roles. -->
+            <span class="rail-access"
+              ><FullAccessMark driver={instance.driver} /></span
+            >
+          {/if}
           {#if instance.ready && instance.notice !== undefined}
             <!--
               Something the server says of a usable instance (follow-ups B, item 2): marked
@@ -304,6 +316,15 @@
         <p class="models-empty">
           {active.displayName} is not usable on this server, so a run on it is refused.
           Its models are listed for reference.
+        </p>
+      {/if}
+
+      {#if active !== undefined && isFullAccess(active, role)}
+        <!-- What the rail's full-access mark means on this harness (goal port D1): said
+             here in full, where the instance is chosen, since the mark sits in its row. -->
+        <p class="models-notice access-notice" role="note">
+          <span class="notice-head">Full access on {active.displayName}:</span>
+          {fullAccessExplanation(active.driver)}
         </p>
       {/if}
 
@@ -474,6 +495,10 @@
     color: var(--state-fg-warning);
     font-size: 11px;
     line-height: var(--lh-compact);
+  }
+  .rail-access {
+    display: flex;
+    align-self: flex-start;
   }
   .rail-note {
     color: var(--state-fg-warning);

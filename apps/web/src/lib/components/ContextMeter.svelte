@@ -2,17 +2,16 @@
   /**
    * How full one agent's context is, as a figure that opens into what it is made of.
    *
-   * **The shape OpenCode's own view uses**, and adopted rather than invented for the reason
-   * the model-option descriptors were: a figure at the top of the pane, clicked to reveal
+   * **An established coding-agent shape**, adopted rather than invented for the reason the
+   * model-option descriptors were: a figure at the top of the pane, clicked to reveal
    * the session, the model, the window and the totals behind it. What is deliberately *not*
    * adopted is where the figure comes from — see below.
    *
    * ## The one thing this component exists to be right about
    *
    * **A context meter is a fraction of a window, and the numbers a harness publishes most
-   * readily are spend totals.** DECISIONS.md §24.4 measured both drivers: OpenCode's
-   * `session.usage.updated` summed to 65 838 against a real context of 13 753, and Claude
-   * Code's `result.usage` to 90 784 against 23 179 — four to five times too high, because
+   * readily are spend totals.** DECISIONS.md §24.4 measured it: Claude Code's
+   * `result.usage` summed to 90 784 against a real context of 23 179 — four times too high, because
    * the cached prefix is re-counted on every call. So the figure here is **one model call**,
    * the server publishes per-call measurements for exactly this, and nothing in the browser
    * adds two of them together. `chat.ts`'s `contextMeter` is where that is written down and

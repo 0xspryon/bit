@@ -10,7 +10,8 @@
  * The operator's requirement (2026-11-10): two bit MCP servers registered per session
  * through an extension, and each session cannot access the other's tools.
  *
- * **What is evidence.** As in `mcpIsolationProof.ts`, nothing a model says is a finding:
+ * **What is evidence.** As in the first MCP isolation spike (Spike B), nothing a model says
+ * is a finding:
  *
  * 1. **A recording proxy** in front of bit's real endpoints notes which bearer each request
  *    carried, the JSON-RPC method and tool, and the status bit answered.

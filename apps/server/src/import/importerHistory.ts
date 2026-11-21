@@ -5,7 +5,7 @@
  * Sibling of `plan/goalNarration.ts` and built on the same accepted cost: nothing in this
  * build stores a word of a conversation (DECISIONS.md §8), so the only other copy belongs
  * to the **harness**, and this module asks for it. Claude Code sweeps its transcripts on
- * `cleanupPeriodDays`; OpenCode's retention is its own. For an import opened a while ago,
+ * `cleanupPeriodDays`; Pi keeps its session files until they are deleted. For an import opened a while ago,
  * *gone* is the normal answer and must read as one rather than as a fault — which is why
  * this has no error channel at all past the row it is given.
  *
@@ -57,17 +57,18 @@
  * kilobytes of rules with the operator's sentence at the bottom; replayed as it stands, the
  * framing is the dominant content of the operator's own chat.
  *
- * So the framing is trimmed and the words are kept, and **there is nothing to guess**:
- * `import/importerPrompt.ts` ends its framing with `IMPORTER_PROMPT_DELIMITER`, a fixed
- * string it writes itself, and appends the operator's text after it unaltered — so
- * {@link operatorTextOf} is an exact split. It is the same technique the goal replay uses
- * one directory over, for the same reason.
+ * So the framing is trimmed and the words are kept, and **there is nothing to guess**: bit
+ * wraps every message it sends in a `<bit_message kind="…">` tag and appends the operator's
+ * text after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `operatorWordsOf` is
+ * an exact split, whatever the target's edited text says. It is the same technique the goal
+ * and round replays use, for the same reason (goal-loop slice 3; before it each surface
+ * matched a delimiter line of its own text).
  *
- * **It is not only the first entry.** A session this process has resumed gets
- * `assembleImporterResumePrompt`, which puts its own three lines above the same delimiter,
- * so a conversation that has been reconnected has framing on more than one of its `user`
- * entries. The trim is per entry and the delimiter is the same string, so nothing here
- * needed to change — but the note must not promise that only the first message was
+ * **It is not only the first entry.** A session this process has resumed gets the
+ * importer's resume text in its own tag, and a target that wrote follow-up framing gets one
+ * on every later message, so a conversation can have framing on more than one of its `user`
+ * entries. The trim is per entry, so nothing here needed to change — but the note must not
+ * promise that only the first message was
  * trimmed, and it does not.
  */
 
@@ -80,8 +81,15 @@ import {
 } from "@bit/contracts";
 import { Effect, type Duration } from "effect";
 
-import { operatorTextOf, type ImporterPromptInput } from "./importerPrompt";
+import { operatorWordsOf, type ImporterPromptInput } from "@bit/prompts";
+
+/**
+ * The marker a replayed entry that is all bit's words carries (a restart's continuation):
+ * drawn as bit's note rather than as a message the operator sent.
+ */
+export const BIT_MARKER = "bit";
 import { agentById, type AgentDefinition } from "../agent/registry";
+import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 import {
   SESSION_NOT_FOUND_TAG,
   type AgentHarness,
@@ -112,8 +120,7 @@ export interface RecordedImportSession {
   readonly endedReason: ImporterSessionEndReason | null;
   /**
    * When the import's authority ended, in epoch milliseconds, `null` while it has not
-   * (`0026`). What tells the stop the operator's end made from an earlier one (A7-S review
-   * 3; `projectReplay`'s `endedByOperatorAt`).
+   * (`0026`).
    */
   readonly endedAt: number | null;
   /** `null` while the harness never confirmed creating the session. See the header. */
@@ -361,8 +368,8 @@ const standing = (
  * message that does not match.
  *
  * **"Your messages", not "your first message".** It is the first one on a session that was
- * opened once and never reconnected; a resumed session carries framing above the same
- * delimiter on the first message of each authority period, so the count is *n*. A sentence
+ * opened once and never reconnected; a resumed session carries bit's tagged framing on the
+ * first message of each authority period, so the count is *n*. A sentence
  * naming only the first would be the understatement this note exists to prevent.
  */
 const FRAMING_NOTE =
@@ -628,7 +635,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
             } What it wrote is not affected: its entries are on the Scope tab and its assets in the Estate.`
           : // A7-Q review 1: nor can it be asked what its agent waits on, and a question
             // offered from what this process last heard would be answered into a harness
-            // that is not there (an OpenCode killed for good is not restarted). So none is
+            // that is not there (a harness process killed for good is not restarted). So none is
             // offered, and the note says why rather than leaving the dock silently gone.
             `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation. Nor could it be asked whether the importer is waiting on a question, so none is offered here; one still waiting is offered again once the harness answers.`) +
         (piGoneDetail !== undefined &&
@@ -662,17 +669,42 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
    *
    * Before the projection and before the limit, for the goal replay's reason in the same
    * position: an entry whose text is about to change size should change size before a budget
-   * is spent on it. An entry with no delimiter in it is untouched — which is every entry
-   * but the openers, and is also the whole of an import started from links alone, whose
-   * opening prompt has no operator message below the line at all.
+   * is spent on it. An entry bit did not tag is untouched — every entry but the openers,
+   * unless the target wrote follow-up framing. An import started from links alone has no
+   * operator words after its tag, and its framing is shown untagged, as before the tag.
    */
-  const trimmed = fetched.success.map((entry) => {
-    const operator = operatorTextOf(entry.text);
-    return operator === undefined ? entry : { ...entry, text: operator };
-  });
-  const framingOmitted = trimmed.some(
-    (entry, index) => entry.text !== fetched.success[index]?.text,
+  // `user` entries only: an assistant quoting a tag back is not bit speaking. Every tag in
+  // an entry counts — Claude Code merges sends delivered together into one entry (L9).
+  const split = fetched.success.map((entry) =>
+    entry.type === "user" ? operatorWordsOf(entry.text) : undefined,
   );
+  const trimmed = fetched.success.map((entry, index) => {
+    const message = split[index];
+    if (message === undefined) return entry;
+    // A restart's continuation that had to open a fresh session sits inside the opener's
+    // tag, below its framing: bit's note, from its first line on (goal port P4, L2).
+    const note =
+      message.words === undefined
+        ? message.framing.indexOf(CONTINUATION_FIRST_LINE)
+        : -1;
+    if (note >= 0)
+      return {
+        ...entry,
+        text: message.framing.slice(note),
+        marker: BIT_MARKER,
+      };
+    // An opener started from links alone carries no words of the operator's: its framing
+    // is shown, untagged, as it was before the tag existed.
+    if (
+      message.words !== undefined ||
+      message.kinds.includes("importer.opening")
+    )
+      return { ...entry, text: message.words ?? message.framing };
+    // Any other entry that is all bit's — a restart's continuation, sent inside the resume
+    // tag — is bit speaking, never the operator: drawn as bit's note (goal port P2 review).
+    return { ...entry, text: message.framing, marker: BIT_MARKER };
+  });
+  const framingOmitted = split.some((message) => message?.words !== undefined);
   /*
    * The conversation as the live stream's own items (A6 F10): the operator's words, the
    * importer's replies, thinking, tool calls and their results — the importer's whole job is
@@ -686,9 +718,6 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
     harnessSessionId: sessionId,
     users: "operator",
     fallbackAt: at,
-    ...(ended && input.recorded.endedAt !== null
-      ? { endedByOperatorAt: input.recorded.endedAt }
-      : {}),
   });
   if (items.length === 0) {
     return standing(

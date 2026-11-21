@@ -33,8 +33,8 @@ export class HarnessTransportError extends Schema.TaggedError<HarnessTransportEr
      * not exist" (`SessionNotFoundError`) is a different fact from "we could not ask",
      * and recovery maps the two to different dispositions. It is the client's
      * vocabulary, not ours — a value we recognise, never one we invent — so it is a
-     * plain string rather than a union this build would have to keep in step with
-     * `@opencode/protocol`, which is not a declared dependency here.
+     * plain string rather than a union this build would have to keep in step with a
+     * harness's own error vocabulary.
      */
     tag: Schema.UndefinedOr(Schema.String),
     detail: Schema.String,
@@ -53,9 +53,7 @@ export class HarnessDecodeError extends Schema.TaggedError<HarnessDecodeError>()
     /**
      * HTTP status, when the failure carried one.
      *
-     * Optional because the decode is no longer always ours: the generated OpenCode
-     * client raises its own `SchemaError`, and that error does not always name the
-     * response it came from. Reporting "HTTP 200" because that is the likely answer
+     * Optional because a decode failure does not always name the response it came from. Reporting "HTTP 200" because that is the likely answer
      * would be inventing evidence.
      */
     status: Schema.UndefinedOr(Schema.Int),
@@ -96,8 +94,8 @@ export class HarnessProcessError extends Schema.TaggedError<HarnessProcessError>
   },
 ) {
   override get message(): string {
-    // No harness named: this error used to be OpenCode's alone and said so, which would
-    // now be a confidently wrong prefix on a Claude Code failure.
+    // No harness named: every driver raises it, so naming one would be a confidently wrong
+    // prefix on another's failure.
     return `harness ${this.operation}: ${this.detail}${this.diagnostics === "" ? "" : `\n${this.diagnostics}`}`;
   }
 }
@@ -106,9 +104,8 @@ export class HarnessProcessError extends Schema.TaggedError<HarnessProcessError>
  * An answer or a dismissal for a question the harness is no longer waiting on (A7-Q).
  *
  * `settled` — the request was answered, dismissed or withdrawn already, or the harness never
- * held it (OpenCode's `FormAlreadySettledError` and `FormNotFoundError`, Claude Code's
- * pending map without it). `invalid` — the harness refused the answers themselves
- * (OpenCode's `FormInvalidAnswerError`); bit checks them first with
+ * held it (Claude Code's or Pi's pending map without it). `invalid` — the harness refused
+ * the answers themselves; bit checks them first with
  * `questionAnswersProblem`, so this is the harness and bit disagreeing.
  */
 export class QuestionNotPending extends Schema.TaggedError<QuestionNotPending>()(

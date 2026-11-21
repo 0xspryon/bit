@@ -38,7 +38,7 @@ import { DEFAULT_GOAL_BRIEFING_MAX_CHARS } from "../briefing/goalBriefing";
 import type { GoalBriefingTooLarge } from "../briefing/goalBriefing";
 import { FleetStore } from "../persistence/fleet";
 import { PlanRefused, PlanSupervisor } from "./planSupervisor";
-import type { PlanRoundStarted } from "./planSupervisor";
+import type { PlanInput, PlanRoundStarted } from "./planSupervisor";
 
 /** What a caller of {@link RoundOpener} holds, which is only ever this much. */
 export interface RoundRequest {
@@ -52,6 +52,8 @@ export interface RoundRequest {
    * inside the round's opening prompt and is stored nowhere.
    */
   readonly directive?: string | undefined;
+  /** What started it (goal-loop slice 6c): the caller's, since only it knows. */
+  readonly trigger: NonNullable<PlanInput["trigger"]>;
 }
 
 export class RoundOpener extends Context.Service<
@@ -119,6 +121,7 @@ export class RoundOpener extends Context.Service<
               workspace: row.workspacePath ?? undefined,
               title: `bit planner: ${row.name}`,
               briefingMaxChars,
+              trigger: request.trigger,
               ...(request.directive === undefined
                 ? {}
                 : { directive: request.directive }),

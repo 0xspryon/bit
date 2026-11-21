@@ -56,7 +56,7 @@ describe("the run composer's picker", () => {
     await show("run-picker");
 
     const open = dialog();
-    expect(open.textContent).toContain("OpenCode");
+    expect(open.textContent).toContain("Pi");
     expect(open.textContent).toContain("Claude Code");
     expect(open.querySelectorAll(".model-row")).toHaveLength(7);
     // The composer's own pinning sentence, in attempts' words.
@@ -116,7 +116,7 @@ describe("a model's name, never its alias (follow-ups A review, L2)", () => {
     labelled(app);
     await settle();
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     expect(chip?.getAttribute("aria-label")).toContain(
       `Label of ${app.effectiveImportModel}`,
@@ -128,7 +128,7 @@ describe("the importer's picker", () => {
   test("has the same shape: the rail, then the model list and the options column together", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);
@@ -142,7 +142,7 @@ describe("an input method in the picker's filter (A7-Q review 2)", () => {
   test("Esc and the arrows while composing are the input method's, not the dialog's; after it, Esc closes", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);
@@ -222,7 +222,7 @@ describe("Tab from a picked model with no reasoning options wraps inside the pic
   test("in the new-session dialog", async () => {
     await show("importer-first");
     const chip = document.querySelector<HTMLButtonElement>(
-      'button[aria-haspopup="dialog"][aria-label^="Harness and model"]',
+      'button[aria-haspopup="dialog"][aria-label^="Harness, model and thinking"]',
     );
     if (chip === null) throw new Error("no model chip");
     click(chip);

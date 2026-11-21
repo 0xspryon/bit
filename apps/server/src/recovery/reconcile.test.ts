@@ -26,6 +26,7 @@
  *   identity, and that a failure while writing one leaves nothing behind.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { STAGE_STOPPED_BY_SERVER } from "@bit/contracts";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,11 +39,12 @@ import { HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
 import {
   defaultInstanceIdForDriver,
-  OPENCODE_DRIVER,
+  CLAUDE_CODE_DRIVER,
 } from "../harness/identity";
 import { HarnessTransportError } from "../harness/errors";
 import { McpCredentials } from "../mcp/credentials";
 import { multiCaseInput } from "../persistence/fixtures";
+import { projectEvent } from "../run/liveTranscript";
 import {
   MutationError,
   ObservationStore,
@@ -59,7 +61,9 @@ import {
 import {
   mapObserved,
   mapObservedRound,
+  sweptRoundStatus,
   reconcileRunningRounds,
+  abandonQueuedSteers,
   reconcileUnsettledAttempts,
   releaseOrphanedClaims,
 } from "./reconcile";
@@ -97,7 +101,7 @@ const seed = (
     question: "Probe the per-client limiter on POST /login.",
     attemptId,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -948,7 +952,7 @@ describe("replacement work", () => {
     targetId: TARGET,
     intentId: INTENT,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -1131,7 +1135,7 @@ describe("replacement work", () => {
           question: "A different question.",
           attemptId: "other-attempt",
           workerId: "worker-9",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -1307,10 +1311,10 @@ describe("recovery state survives a restart", () => {
  * The instance the seeded rows in this file name.
  *
  * The adapter refuses to ask about an attempt that ran on another instance, so a stub that
- * claimed to be `stub` while the rows said `opencode` would exercise that branch on every
+ * claimed to be `stub` while the rows said `claude-code` would exercise that branch on every
  * assertion instead of the mapping these tests are about.
  */
-const OPENCODE_INSTANCE = defaultInstanceIdForDriver(OPENCODE_DRIVER);
+const ROW_INSTANCE = defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER);
 
 describe("the live harness adapter's own mapping", () => {
   /** A client that answers one way, so the adapter's branches are the thing under test. */
@@ -1322,7 +1326,7 @@ describe("the live harness adapter's own mapping", () => {
       // Only `sessionStatus` is scripted: what is under test is the adapter's mapping of
       // one answer, and every other member answering dully is what makes that legible.
       stubHarness({
-        instance: { ...STUB_INSTANCE, instanceId: OPENCODE_INSTANCE },
+        instance: { ...STUB_INSTANCE, instanceId: ROW_INSTANCE },
         sessionStatus: () => answer,
       }),
     );
@@ -1333,7 +1337,7 @@ describe("the live harness adapter's own mapping", () => {
     Effect.runPromise(
       Effect.scoped(
         Effect.flatMap(HarnessSessionStatus, (harness) =>
-          harness.of("ses_old", "opencode"),
+          harness.of("ses_old", "claude-code"),
         ).pipe(
           Effect.provide(
             HarnessSessionStatus.layer.pipe(
@@ -1352,12 +1356,11 @@ describe("the live harness adapter's own mapping", () => {
    * The regression this whole slice is about, at the seam where it was wrong.
    *
    * This test used to read "a session with no terminal outcome is still running", and it
-   * passed, and it was the defect written down as an assertion. The answer below is
-   * exactly what OpenCode gives for a session whose server has been restarted: the row is
-   * there, nothing is executing it, and `idle_outcome` was never written — because
-   * `projectIdle` returns early for an interrupt tagged `reason: "shutdown"`, which is
-   * what a closing server's own teardown produces, and because an unclean death publishes
-   * no terminal event at all.
+   * passed, and it was the defect written down as an assertion. The answer below is what a
+   * harness gives for a session that survived a restart with nothing running it: the
+   * session is there, nothing is executing it, and no outcome was ever written — a closing
+   * process's own teardown may skip it, and an unclean death publishes no terminal event at
+   * all. (Measured on the first harness bit drove, since removed.)
    *
    * Read as `running` it left the attempt row `running`, the write fence unmoved and the
    * credential live, with nothing that would ever look again.
@@ -1387,9 +1390,9 @@ describe("the live harness adapter's own mapping", () => {
   /**
    * The second defect, defended at this seam as well as in each driver.
    *
-   * OpenCode's `Execution.Started` sets `time_busy` and never clears `idle_outcome`, and
-   * Claude Code's pump overwrites `record.outcome` on each `result`, so on both drivers a
-   * session in its second turn *holds* the first turn's outcome. Both drivers now drop it,
+   * Claude Code's pump overwrites `record.outcome` on each `result`, so a session in its
+   * second turn *holds* the first turn's outcome (the first harness bit drove had the same
+   * defect by another route). The drivers drop it,
    * but this mapping must not depend on them remembering to: an outcome beside a turn in
    * flight is an answer about a turn that is over, and recovery would settle the attempt
    * on it.
@@ -1454,9 +1457,7 @@ describe("an intent claim a dead process left behind", () => {
       yield* store.openGoal(HOST, {
         operationId: "open-goal",
         goalId: "goal-1",
-        name: "",
-        description:
-          "Determine whether authentication rate limits can be bypassed.",
+        title: "Determine whether authentication rate limits can be bypassed.",
       });
       yield* store.addIntent(HOST, {
         operationId: "add-intent",
@@ -1491,10 +1492,10 @@ describe("an intent claim a dead process left behind", () => {
           store.claimIntent(HOST, INTENT, "att-retry"),
         );
         const stuckAbandon = yield* Effect.result(
-          store.abandonIntent(HOST, {
+          store.rejectIntent(HOST, {
             operationId: "abandon-stuck",
             intentId: INTENT,
-            reason: "",
+            reason: "dropped",
           }),
         );
         // The attempt sweep cannot see it: there is no row for it to enumerate.
@@ -1647,7 +1648,7 @@ describe("a planner round a process left running", () => {
       goalId: "goal-1",
       roundId,
       budget: 5,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       harnessSessionId,
@@ -1677,6 +1678,68 @@ describe("a planner round a process left running", () => {
     // The restart answer, and the one that matters most for a round: left `running`, the
     // goal takes no further rounds for ever, because `openRound` refuses a second one.
     expect(mapObservedRound("abandoned")).toBe("uncertain");
+  });
+
+  test("a steer a killed server (SIGKILL) left queued is marked not delivered by the sweep, even on a round left running", async () => {
+    const path = newDatabasePath();
+    const goalAgent = {
+      _tag: "goal" as const,
+      callerScope: `${TARGET}/goal/goal-1`,
+      targetId: TARGET,
+      goalId: "goal-1",
+      goalSessionId: "goal-1",
+    };
+    // The process dies with the steer queued: no finalizer ran, so the row says `queued`.
+    await withRecovery(path, {}, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openRound(store, "rnd-1");
+        yield* store.queueRoundSteer(goalAgent, {
+          operationId: "op-1",
+          roundId: "rnd-1",
+          urgency: "queued",
+          messageId: "msg-1",
+          directive: "Look at the refund path first.",
+        });
+      }),
+    );
+    // The harness still reports the round's session live, so the round is left running —
+    // but no process drives it, so its queued steer can never be delivered.
+    const outcome = await withRecovery(
+      path,
+      { [ROUND_SESSION]: "running" },
+      (store) =>
+        Effect.gen(function* () {
+          const swept = yield* reconcileRunningRounds();
+          return {
+            swept,
+            steers: yield* store.roundSteers("rnd-1"),
+            events: (yield* store.eventsAfter()).filter((event) =>
+              event.kind.startsWith("plan.round.steer"),
+            ),
+            round: yield* store.loadRound("rnd-1"),
+          };
+        }),
+    );
+    expect(outcome.round?.status).toBe("running");
+    expect(
+      outcome.steers.map((steer) => `${steer.state}:${steer.reason ?? "-"}`),
+    ).toEqual(["not_delivered:server_stopped"]);
+    expect(outcome.events.map((event) => event.kind)).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    const shown = projectEvent(outcome.events[1]!);
+    expect(shown.goalId).toBe("goal-1");
+    expect(shown.body).toContain(
+      "was not delivered: the server stopped before the round's main agent ran.",
+    );
+    expect(shown.body).toContain("Look at the refund path first.");
+    // A second sweep finds nothing left to mark.
+    const again = await withRecovery(path, {}, () =>
+      Effect.map(abandonQueuedSteers(), (given) => given.length),
+    );
+    expect(again).toBe(0);
   });
 
   test("sweeps to uncertain when the harness cannot answer, and the goal takes a round again", async () => {
@@ -1917,22 +1980,13 @@ describe("a planner round a process left running", () => {
  * The property S7 is built on, stated as a sweep over real rows: **after the sweep, no
  * attempt and no round whose owning process is gone is left `running`.**
  *
- * This is the test that would have caught the OpenCode recovery defect, and it is driven
- * through `HarnessSessionStatus.layer` rather than `fromAnswers` for exactly that reason.
- * The scripted layer takes a `HarnessObservedStatus`, so it starts *after* the mapping that
- * was wrong; the live layer starts from what a driver answers. The answer below —
- * `{ activity: "idle" }` with no outcome — is what OpenCode gives for a session whose
- * server has restarted, verified against its own source:
- *
- * - the session row is still there, because sessions live in one SQLite file under the
- *   user's XDG data directory and a freshly spawned server finds them by primary key;
- * - nothing is executing it, because `/api/session/active` reports only drains this
- *   process owns and a new process owns none — the sweep that would resume them
- *   (`SessionRestart.resumeSuspendedSessions`) is attached only under `--service`, and we
- *   spawn `serve --stdio`;
- * - and `idle_outcome` was never written, because `projectIdle` returns early for an
- *   interrupt tagged `reason: "shutdown"`, which is what a closing server's own teardown
- *   produces, and because an unclean death publishes no terminal event at all.
+ * This is the test that would have caught the first driver's recovery defect, and it is
+ * driven through `HarnessSessionStatus.layer` rather than `fromAnswers` for exactly that
+ * reason. The scripted layer takes a `HarnessObservedStatus`, so it starts *after* the
+ * mapping that was wrong; the live layer starts from what a driver answers. The answer
+ * below — `{ activity: "idle" }` with no outcome — is what a harness gives for a session
+ * that outlived the process running it: the session is still there, nothing is executing
+ * it, and no outcome was ever written.
  *
  * Before the fix this reached `mapObserved` as `running`, so the attempt row stayed
  * `running` with `still_running` filed against it, the write fence never moved, the
@@ -1947,7 +2001,7 @@ describe("a restart leaves nothing reading as running", () => {
    * The whole recovery path over one real database file, with the drivers' own mapping in
    * the loop.
    *
-   * `HarnessResolver.single` because the rows name `opencode` and one configured instance
+   * `HarnessResolver.single` because the rows name `claude-code` and one configured instance
    * is what makes the mapping — rather than the foreign-instance branch — the thing under
    * test; that branch has its own coverage in `harness/resolver.test.ts`.
    */
@@ -1976,7 +2030,8 @@ describe("a restart leaves nothing reading as running", () => {
                     stubHarness({
                       instance: {
                         ...STUB_INSTANCE,
-                        instanceId: defaultInstanceIdForDriver(OPENCODE_DRIVER),
+                        instanceId:
+                          defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER),
                       },
                       sessionStatus: () => Effect.succeed(status),
                     }),
@@ -2031,7 +2086,7 @@ describe("a restart leaves nothing reading as running", () => {
           goalId: "goal-1",
           roundId: "rnd-1",
           budget: 5,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           harnessSessionId: "ses_round_abandoned",
@@ -2049,7 +2104,7 @@ describe("a restart leaves nothing reading as running", () => {
             goalId: "goal-1",
             roundId: "rnd-2",
             budget: 5,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             harnessSessionId: "ses_round_2",
@@ -2095,5 +2150,333 @@ describe("a restart leaves nothing reading as running", () => {
       outcome[0]?.outcome.fenceBefore,
     );
     expect(outcome[0]?.revokedGrants).toBe(0);
+  });
+});
+
+describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
+  const challenger = (
+    status: "done" | "running",
+    harnessSessionId: string | null,
+  ) => ({ kind: "challenger" as const, status, harnessSessionId });
+  const main = (
+    status: "waiting" | "running" | "done",
+    harnessSessionId: string | null,
+  ) => ({ kind: "main" as const, status, harnessSessionId });
+
+  test("a challenger's session that ended cleanly is not the round's answer: uncertain", () => {
+    // The process died between stages: the row names challenger 1's finished session.
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_c1",
+        stages: [challenger("done", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("uncertain");
+    // Died while challenger 1 ran, and its session finished since.
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_c1",
+        stages: [challenger("running", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("uncertain");
+  });
+
+  test("settled only when the main agent's stage finished", () => {
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_m",
+        stages: [challenger("done", "ses_c1"), main("running", "ses_m")],
+      }),
+    ).toBe("settled");
+    expect(
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses_m",
+        stages: [main("done", "ses_m")],
+      }),
+    ).toBe("settled");
+  });
+
+  test("other answers, and rounds from before the chain, keep the plain mapping", () => {
+    expect(
+      sweptRoundStatus({
+        proposed: "interrupted",
+        sessionId: "ses_c1",
+        stages: [challenger("running", "ses_c1"), main("waiting", null)],
+      }),
+    ).toBe("interrupted");
+    expect(
+      sweptRoundStatus({ proposed: "settled", sessionId: "ses", stages: [] }),
+    ).toBe("settled");
+  });
+});
+
+describe("the startup sweep and this process's own rounds (slice 4a review 3, carried into 4b)", () => {
+  const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET };
+  const CHAIN = {
+    plannerChain: [
+      {
+        definitionId: "challenger",
+        brief: "Narrow it.",
+        pill: { harness: "claude-code", model: "m", thinking: null },
+      },
+      {
+        definitionId: "main-agent",
+        brief: "",
+        pill: { harness: null, model: null, thinking: null },
+      },
+    ],
+    intentsPerRound: 2,
+    requireApproval: false,
+    endAsNotMetAfter: 2,
+    defaultWorker: {
+      definitionId: "worker",
+      pill: { harness: "claude-code", model: "m", thinking: null },
+    },
+  };
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+    goalSessionId: goalId,
+  });
+  const openChainRound = (
+    store: ObservationStore["Service"],
+    goalId: string,
+    roundId: string,
+  ) =>
+    store.openRound(HOST, {
+      goalId,
+      roundId,
+      budget: 2,
+      harnessInstanceId: null,
+      providerId: null,
+      modelId: null,
+      harnessSessionId: null,
+      chain: CHAIN,
+    });
+  /** Runs a body with scripted answers, collecting the sessions the sweep ended. */
+  const withEnds = <A, E>(
+    path: string,
+    answers: Readonly<Record<string, HarnessObservedStatus>>,
+    ended: string[],
+    use: (
+      store: ObservationStore["Service"],
+    ) => Effect.Effect<
+      A,
+      E,
+      ObservationStore | HarnessSessionStatus | McpCredentials
+    >,
+  ): Promise<A> =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ObservationStore.layer(path),
+              HarnessSessionStatus.fromAnswers(answers, ended),
+              McpCredentials.layer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+  test("4b: a chain round whose stage the harness reports live is ended and settled uncertain, and its note waits for the next round", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* store.sendNote(goalAgent("goal-1"), {
+          operationId: "op-note",
+          text: "Try the export route.",
+          intentIds: [],
+        });
+        yield* openChainRound(store, "goal-1", "rnd-chain");
+        yield* store.startStage("rnd-chain", 1, {
+          harnessSessionId: "ses_stage_1",
+          instanceId: "claude-code",
+          providerId: "p",
+          modelId: "m",
+          thinking: null,
+          message: "stage 1",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+      }),
+    );
+    // A restart: the harness outlived bit, so the stage's session still has a turn in flight.
+    const outcome = await withEnds(
+      path,
+      { ses_stage_1: "running" },
+      ended,
+      (store) =>
+        Effect.gen(function* () {
+          const swept = yield* reconcileRunningRounds();
+          return {
+            swept,
+            round: yield* store.loadRound("rnd-chain"),
+            stages: yield* store.roundStages("rnd-chain"),
+            notes: yield* store.plannerNotes("goal-1"),
+            next: yield* Effect.result(
+              openChainRound(store, "goal-1", "rnd-next"),
+            ),
+            nextNotes: yield* store.roundNotes("rnd-next"),
+          };
+        }),
+    );
+    expect(ended).toEqual(["ses_stage_1"]);
+    expect(outcome.swept[0]?.observed).toBe("running");
+    expect(outcome.round?.status).toBe("uncertain");
+    expect(outcome.round?.writeFence).toBe(1);
+    expect(outcome.stages.map((stage) => stage.status)).toEqual([
+      "interrupted",
+      "not_run",
+    ]);
+    // A server stop cut it, and it says so rather than reading as Stop round.
+    expect(outcome.stages[0]?.failure).toBe(STAGE_STOPPED_BY_SERVER);
+    // The goal is free: Plan next opens a round again.
+    expect(outcome.next._tag).toBe("Success");
+    // The note the swept round took is still waiting, and the next round took it.
+    expect(outcome.notes.map((note) => note.state)).toEqual(["waiting"]);
+    expect(outcome.nextNotes.map((note) => note.number)).toEqual([1]);
+  });
+
+  test("a stage a killed server left running reads as cut by a server stop, not as Stop round (goal port P4 review, low)", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-killed");
+        yield* store.startStage("rnd-killed", 1, {
+          harnessSessionId: "ses_stage_k",
+          instanceId: "claude-code",
+          providerId: "p",
+          modelId: "m",
+          thinking: null,
+          message: "stage 1",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+      }),
+    );
+    // A SIGKILL: Pi reads the session file as abandoned, Claude Code as missing.
+    for (const observed of ["abandoned", "missing"] as const) {
+      const roundId = observed === "abandoned" ? "rnd-killed" : "rnd-killed-2";
+      if (observed === "missing") {
+        await withEnds(path, {}, ended, (store) =>
+          Effect.gen(function* () {
+            yield* openChainRound(store, "goal-1", roundId);
+            yield* store.startStage(roundId, 1, {
+              harnessSessionId: "ses_stage_k2",
+              instanceId: "claude-code",
+              providerId: "p",
+              modelId: "m",
+              thinking: null,
+              message: "stage 1",
+              givenDrafts: 0,
+              givenSuggestions: 0,
+            });
+          }),
+        );
+      }
+      const stages = await withEnds(
+        path,
+        { ses_stage_k: observed, ses_stage_k2: observed },
+        ended,
+        (store) =>
+          Effect.gen(function* () {
+            yield* reconcileRunningRounds();
+            return yield* store.roundStages(roundId);
+          }),
+      );
+      expect(stages.map((stage) => [stage.status, stage.failure])).toEqual([
+        ["interrupted", STAGE_STOPPED_BY_SERVER],
+        ["not_run", null],
+      ]);
+    }
+  });
+
+  test("4a: a round this process opened while the sweep ran, and a steer queued into it, are left alone", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-old");
+        yield* store.queueRoundSteer(goalAgent("goal-1"), {
+          operationId: "op-old",
+          roundId: "rnd-old",
+          urgency: "queued",
+          messageId: "msg-old",
+          directive: "An old steer.",
+        });
+      }),
+    );
+    await Bun.sleep(5);
+    const processStartedAt = Date.now();
+    await Bun.sleep(5);
+    const outcome = await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        // This process opens a round on another goal and queues a steer into it while
+        // its own sweep has not run yet.
+        yield* store.openGoal(HOST, {
+          operationId: "op-goal-2",
+          goalId: "goal-2",
+          title: "A second goal.",
+        });
+        yield* openChainRound(store, "goal-2", "rnd-new");
+        yield* store.queueRoundSteer(goalAgent("goal-2"), {
+          operationId: "op-new",
+          roundId: "rnd-new",
+          urgency: "queued",
+          messageId: "msg-new",
+          directive: "A fresh steer.",
+        });
+        const swept = yield* reconcileRunningRounds({
+          startedBefore: processStartedAt,
+        });
+        return {
+          swept: swept.map((entry) => entry.round.roundId),
+          old: yield* store.loadRound("rnd-old"),
+          fresh: yield* store.loadRound("rnd-new"),
+          oldSteers: yield* store.roundSteers("rnd-old"),
+          freshSteers: yield* store.roundSteers("rnd-new"),
+        };
+      }),
+    );
+    expect(outcome.swept).toEqual(["rnd-old"]);
+    expect(outcome.old?.status).toBe("uncertain");
+    expect(outcome.fresh?.status).toBe("running");
+    expect(outcome.oldSteers.map((steer) => steer.state)).toEqual([
+      "not_delivered",
+    ]);
+    expect(outcome.freshSteers.map((steer) => steer.state)).toEqual(["queued"]);
+  });
+
+  test("4a: a round this process is driving is never swept, whatever its start time", async () => {
+    const path = newDatabasePath();
+    const ended: string[] = [];
+    await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* openChainRound(store, "goal-1", "rnd-driven");
+      }),
+    );
+    const outcome = await withEnds(path, {}, ended, (store) =>
+      Effect.gen(function* () {
+        const swept = yield* reconcileRunningRounds({
+          driving: new Set(["rnd-driven"]),
+        });
+        return { swept, round: yield* store.loadRound("rnd-driven") };
+      }),
+    );
+    expect(outcome.swept).toEqual([]);
+    expect(outcome.round?.status).toBe("running");
   });
 });

@@ -20,7 +20,12 @@
   `bun run lint` stays ESLint: it owns the browser-safety import boundary and
   unused-vars, and the Effect Oxlint preset carries neither. `bun run lint:oxlint`
   is the Effect-rule pass, and it currently reports pre-existing findings, so do not
-  treat a non-zero exit as a regression without diffing against the baseline.
+  treat a non-zero exit as a regression without diffing against the baseline. It is the
+  one command that runs under a 2.5 GB cap, not 2 GB:
+  `systemd-run --user --scope -q -p MemoryMax=2560M -p MemorySwapMax=0 timeout 900 bun run lint:oxlint`.
+  Its type-aware side (tsgolint) peaks at 1.8–2.0 GB whatever `--threads` says (measured
+  with 2 and 1), so under 2 GB it is OOM-killed about one run in three. The script keeps
+  `--threads=2`.
   `bun run typecheck` stays stock `tsc` at the pinned TypeScript; the Effect
   diagnostics come from `effect-tsgo tsc -p <project>`, which brings its own
   TypeScript 7 and never changes what CI compiles with.
@@ -67,7 +72,10 @@
   them one package at a time under a 2 GB limit instead:
   `systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 900 bun run typecheck --concurrency=1`,
   and the same for `bun run build --concurrency=1` and `bun install --frozen-lockfile`.
-  `NODE_OPTIONS` does not help: turbo's strict env mode drops it. The known cause of a
+  `NODE_OPTIONS` does not help: turbo's strict env mode drops it. The server's own
+  `typecheck` script therefore sets `NODE_OPTIONS=--max-old-space-size=1536` inside the
+  script: Node sizes its heap from the cgroup limit (~1.2 GB under 2 GB), and the server's
+  `tsc` no longer fits in that. The known cause of a
   runaway test is a failing assertion on happy-dom nodes: never `toEqual` a node or an
   array of nodes — compare strings (`outerHTML`, `textContent`).
   When a test mutates a file to prove it can fail, copy the file first and restore from

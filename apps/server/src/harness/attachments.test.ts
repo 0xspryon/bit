@@ -13,8 +13,6 @@ import { join } from "node:path";
 import {
   attachmentLine,
   attachmentReader,
-  inlinesOnOpenCode,
-  OPENCODE_INLINE_MAX_BYTES,
   splitAttachmentLines,
   withAttachmentLines,
   type MessageAttachment,
@@ -410,24 +408,6 @@ describe("steers stored as one entry", () => {
     expect(read(`third\n\n${line("a.png")}`).attachments).toEqual([
       png("a.png"),
     ]);
-  });
-});
-
-describe("what OpenCode is given inline", () => {
-  test("an image and a PDF, up to the 20 MiB OpenCode reads; not text, which it would write after the operator's words (U13 review 3)", () => {
-    expect(inlinesOnOpenCode(file("a.png", "image", "image/png"))).toBe(true);
-    expect(inlinesOnOpenCode(file("a.txt", "file", "text/plain"))).toBe(false);
-    expect(inlinesOnOpenCode(file("a.pdf", "file", "application/pdf"))).toBe(
-      true,
-    );
-    expect(inlinesOnOpenCode(file("a.har", "file", "application/json"))).toBe(
-      false,
-    );
-    expect(
-      inlinesOnOpenCode(
-        file("a.png", "image", "image/png", OPENCODE_INLINE_MAX_BYTES + 1),
-      ),
-    ).toBe(false);
   });
 });
 

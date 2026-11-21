@@ -15,7 +15,7 @@
  * and no default caller. The resolved grant is provided as {@link McpInvocation} for the
  * duration of that request only.
  *
- * Streamable HTTP is what OpenCode's remote MCP client speaks. The revision served is
+ * Streamable HTTP is what a harness's remote MCP client speaks. The revision served is
  * **`McpProtocol.v2026_07_28`, and only that one** — the single stateless adapter in
  * `effect/ai` (`effect/src/ai/McpProtocol.ts:211`; every other revision is
  * `StatefulRuntimeDescriptor`). It carries request-scoped metadata instead of an
@@ -23,12 +23,10 @@
  * keep, expire or reconcile, and a request either carries everything it needs or is
  * refused.
  *
- * **The client has to be pinned to match.** OpenCode's remote MCP config has a
- * `protocol` field with three accepted values, and its default is the handshake-based
- * one, which opens with `initialize` and speaks revisions only up to 2025-11-25
- * (`@opencode/schema`'s `Mcp.Protocol`). A default-configured client against this
- * endpoint fails, by design: `openCodeClient.ts` sends `protocol: "2026-07-28"` on the
- * remote server config, and the two have to move together. Nothing is served for
+ * **The client has to speak it too.** A handshake-based client that opens with
+ * `initialize` and speaks revisions only up to 2025-11-25 fails against this endpoint, by
+ * design (Pi's built-in MCP is one: `pi-mcp-isolation-spike`). Claude Code's speaks it, and
+ * Pi reaches bit through bit's own extension tools rather than MCP. Nothing is served for
  * earlier revisions — there is no fallback path to drift.
  *
  * **This module no longer serves.** It builds {@link mcpApplicationLayer} — tools,
@@ -42,8 +40,8 @@
  *
  * A worker attempt is offered `record_observation`, `record_asset` and `list_assets`; a
  * planner round is offered `add_intent`, `record_round_disposition`, the graph reads and
- * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner`, `end_goal` and
- * reads, and **no `add_intent`**; the scope importer is offered `add_scope_entry`,
+ * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner` and reads (no
+ * `end_goal`: ending a goal is the operator's), and **no `add_intent`**; the scope importer is offered `add_scope_entry`,
  * `record_imported_asset` and `read_scope`, and **nothing else is**. No role sees
  * another's. That is the slice-7 ruling extended to the fourth role, and the shape it takes
  * here is **one `McpServer` per path** — {@link MCP_PATH}, {@link PLANNER_MCP_PATH},
@@ -76,7 +74,7 @@
  * That gives three independent layers over the same property, which is deliberate, because
  * DECISIONS.md §24.2 question 1 measured that the weakest of them is weaker than it looks:
  *
- * 1. **The directory.** Under OpenCode an MCP registration belongs to a *directory*, so a
+ * 1. **The directory.** On a harness whose MCP registration belongs to a *directory*, a
  *    worker in `targets/<id>/workspace/` sees only the `bit-<attemptId>` servers registered
  *    there, all of which point at the worker URL. A round's registration lives in
  *    `targets/<id>/planning/<roundId>/`, which is a sibling. §24.2 also showed what this
@@ -90,6 +88,7 @@
  * And behind all three, the store's own authority paths refuse the write regardless of how
  * the call arrived — which is the layer slice 4 built and the one this does not replace.
  */
+import { SessionTasks } from "../agent/sessionTasks";
 import { apiPath } from "@bit/contracts";
 import { Context, Effect, Layer, type Types } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
@@ -109,6 +108,7 @@ import {
   PlannerToolkitLayer,
 } from "./plannerTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
+import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
@@ -134,7 +134,7 @@ export const MCP_PATH = apiPath("mcp");
  */
 export const PLANNER_MCP_PATH = apiPath("planner/mcp");
 /**
- * Where a **goal agent**'s MCP client connects. `steer_planner` and `end_goal` live here.
+ * Where a **goal agent**'s MCP client connects. `steer_planner` and `wake_planner` live here.
  *
  * A third sibling path, for {@link PLANNER_MCP_PATH}'s reason. The three are peers rather
  * than a hierarchy because the roles are peers: no credential is a weaker form of another,
@@ -142,6 +142,8 @@ export const PLANNER_MCP_PATH = apiPath("planner/mcp");
  * kind of planner. It is the opposite — it is the thing that cannot write intents.
  */
 export const GOAL_MCP_PATH = apiPath("goal/mcp");
+/** A challenger stage's endpoint (goal-loop slice 4a): its own toolkit, its own credential. */
+export const CHALLENGER_MCP_PATH = apiPath("challenger/mcp");
 /**
  * Where the **scope importer**'s MCP client connects. Its three tools live here (D13).
  *
@@ -163,7 +165,7 @@ export const IMPORTER_MCP_PATH = apiPath("importer/mcp");
  * The total is what it always was: enough to assert a worker really reached us.
  *
  * **The per-scope tally is new, and it is there to make one invisible failure visible.**
- * DECISIONS.md §24.2 caveat 1 measured that an OpenCode registration can be connected and
+ * DECISIONS.md §24.2 caveat 1 measured that a registration can be connected and
  * *not yet callable*: the tool registry reloads behind a lock and a debounce, and in 3 of
  * 8 first prompts after a registration the model reported the tool was not exposed and
  * the endpoint saw no call. There is no API to read that registry, so a readiness check is
@@ -227,6 +229,7 @@ const bearerOf = (header: string | undefined): string =>
 const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
   attempt: "a worker attempt",
   round: "a planner round",
+  challenger: "a challenger stage of a planner round",
   goal: "a goal agent",
   importer: "the scope importer",
 };
@@ -326,6 +329,13 @@ const plannerRegistered = plannerRegistration as Layer.Layer<
   Exclude<Layer.Services<typeof plannerRegistration>, McpInvocation>
 >;
 
+const challengerRegistration = McpServer.toolkit(ChallengerToolkit);
+const challengerRegistered = challengerRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof challengerRegistration>, McpInvocation>
+>;
+
 const goalRegistration = McpServer.toolkit(GoalToolkit);
 const goalRegistered = goalRegistration as Layer.Layer<
   never,
@@ -399,8 +409,7 @@ const roleEndpoint = <RIn>(options: {
  * harness catalogue, and that has to be **passed in as a value**. The reason is on
  * `main.ts`'s `endpoint`: this layer is built inside `HttpRouter.toWebHandler`'s own memo
  * map, so anything *provided to* it is built a second time — for `HarnessResolver` that
- * would mean a second set of built harnesses, which for OpenCode means a second child
- * process. {@link PlannerHarnesses} is the small, credential-free reduction that crosses
+ * would mean a second set of built harnesses. {@link PlannerHarnesses} is the small, credential-free reduction that crosses
  * the boundary instead, and {@link PlannerHarnesses.none} is the honest default for a
  * server that configures no harness.
  */
@@ -444,12 +453,37 @@ export const mcpApplicationLayer = (options?: {
    * server with no harness, because such a server starts no imports.
    */
   readonly scopeImports?: Layer.Layer<ScopeImportProgress> | undefined;
+  /**
+   * The run supervisor and the harness resolver, as built values (goal-loop slice 5a): the
+   * main agent's `steer_attempt` delivers through the supervisor, and `read_attempt` reads a
+   * transcript through the resolver. Handed across the router's memo-map boundary for the
+   * reason `planning` is — a second supervisor would steer nothing. Absent in tests that do
+   * not need them: the tools then say no worker runs here.
+   */
+  /**
+   * The worker chain's services the planner's tools read, each optionally: the run
+   * supervisor's steer (`WorkerSteering`) and stop (`WorkerStopping`, slice 6c), the goal
+   * loop's signals (`LoopSignals`) and the resolver. Any subset of them: typed as a layer
+   * that provides nothing the tools *require*, since every one is read with `serviceOption`.
+   */
+  readonly workers?: Layer.Layer<never> | undefined;
+  /**
+   * Every live session's task and write gate (goal port slice F), as the built instance the
+   * supervisors register into — `bit_read_task` and every gated write read it. Handed across
+   * for `planning`'s reason: a second registry would hold no session, so every gate would
+   * be open and every task unreadable. Absent: {@link SessionTasks.none}.
+   */
+  readonly tasks?: Layer.Layer<SessionTasks> | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({
       path: MCP_PATH,
       serves: "attempt",
-      registration: workerRegistered.pipe(Layer.provide(WorkerToolkitLayer)),
+      registration: workerRegistered.pipe(
+        Layer.provide(WorkerToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
     }),
     roleEndpoint({
       path: PLANNER_MCP_PATH,
@@ -457,6 +491,8 @@ export const mcpApplicationLayer = (options?: {
       registration: plannerRegistered.pipe(
         Layer.provide(PlannerToolkitLayer),
         Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
+        Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     /**
@@ -475,12 +511,23 @@ export const mcpApplicationLayer = (options?: {
      * tested when the test is somewhere else.
      */
     roleEndpoint({
+      path: CHALLENGER_MCP_PATH,
+      serves: "challenger",
+      registration: challengerRegistered.pipe(
+        Layer.provide(ChallengerToolkitLayer),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
+    }),
+    roleEndpoint({
       path: GOAL_MCP_PATH,
       serves: "goal",
       registration: goalRegistered.pipe(
         Layer.provide(GoalToolkitLayer),
         Layer.provide(options?.planning ?? GoalPlanning.unavailable),
         Layer.provide(options?.briefingCeiling ?? GoalBriefingCeiling.default),
+        // `read_attempt`'s transcript (slice 6a), through the resolver the workers' tools use.
+        Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),
     /**

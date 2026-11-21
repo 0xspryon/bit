@@ -30,10 +30,7 @@
  * and the first entry — reads idle; the Stop button's status read is the exact answer and is
  * a harness call, which this list does not make.
  */
-import {
-  type AgentSessionActivity,
-  BIT_MCP_SERVER_PREFIX,
-} from "@bit/contracts";
+import { type AgentSessionActivity, shownToolName } from "@bit/contracts";
 
 import type {
   HarnessNarration,
@@ -61,7 +58,7 @@ export const activityKey = (subject: NarrationSubject): string => {
     case "round":
       return `round:${subject.roundId}`;
     case "goal":
-      return `goal:${subject.goalId}`;
+      return `goal:${subject.goalSessionId}`;
     case "import":
       return `import:${subject.importId}`;
   }
@@ -95,21 +92,12 @@ export const lastLine = (text: string): string | null => {
  *
  * Claude Code names an MCP tool `mcp__<server>__<tool>`, and every server bit registers is
  * bit's own per-session one (`bit-<id>`), so "Running mcp__bit-imp_4f…__read_scope" said the
- * session's id and buried the tool. Any Claude Code server prefix is dropped — a line on a
- * list names the tool, and the transcript keeps the full name. OpenCode's form,
- * `<server>.<tool>`, is dropped only for bit's own servers: a harness's own dotted tool name
- * is not to be renamed on a guess (`bareToolName`'s rule).
+ * session's id and buried the tool. Any Claude Code server prefix is dropped, and bit's Pi
+ * prefix (`bit_<tool>`, goal port D1) — a line on a list names the tool, and the transcript
+ * keeps the full name. Any other name — a harness's own tool, a dotted one included — is
+ * not renamed on a guess (`shownToolName`).
  */
-export const listedToolName = (raw: string): string => {
-  const claude = /^mcp__.+?__(.+)$/su.exec(raw);
-  if (claude?.[1] !== undefined) return claude[1];
-  if (raw.startsWith(BIT_MCP_SERVER_PREFIX)) {
-    const dot = raw.indexOf(".");
-    if (dot > BIT_MCP_SERVER_PREFIX.length && dot < raw.length - 1)
-      return raw.slice(dot + 1);
-  }
-  return raw;
-};
+export const listedToolName = (raw: string): string => shownToolName(raw);
 
 /**
  * A harness's error as one line on the list: the first non-empty line, whitespace
@@ -315,24 +303,8 @@ export class SessionActivities {
       const held = this.#waiting.get(key);
       held?.delete(detail.questionId);
       if (held?.size === 0) this.#waiting.delete(key);
-    } else if (
-      detail._tag === "connection" &&
-      (detail.state === "closed" || detail.state === "lost")
-    ) {
-      // `closed`: the session's requests went with it. `lost`: the harness has been
-      // unreachable long enough that nothing waiting on it can be answered through it — an
-      // OpenCode process killed for good never comes back, and its question would count in
-      // Needs you until bit restarted (A7-Q review 1). Should it come back after all, the
-      // driver's re-listing on `restored` brings back what is still real.
-      //
-      // **Not `restored`** (A7-Q review 2): the set is the driver's to correct then. It
-      // re-lists what is pending straight after (OpenCode's `form.list` on every
-      // connection) and narrates a `questionSettled` for each it knew of that the list no
-      // longer holds — and when that list fails, nothing, so a question still real is not
-      // dropped from Needs you by a list that could not be read.
-      //
-      // V2(chat): between a break and its `lost` (about half a minute) a question settled
-      // in the gap still counts in Needs you.
+    } else if (detail._tag === "connection" && detail.state === "closed") {
+      // `closed`: the session's requests went with it.
       this.#waiting.delete(key);
     }
   }

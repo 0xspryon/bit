@@ -31,13 +31,27 @@
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
 import {
+  SettingsConflict,
+  SettingsGoalMissing,
+  type StoredGoalDefaults,
+  type StoredGoalSettings,
+} from "../persistence/goalSettingsStore";
+import {
   AttemptNotFound,
   BitApi,
   dimensionsOf,
   GoalBriefingRefused,
   GoalNotFound,
   GoalMessageDraft,
+  PlannerQuestionRefused,
+  type GoalPlannerChannelsView,
   GoalRefused,
+  GoalSettingsConflict,
+  GoalSettingsInvalid,
+  builtInGoalSettings,
+  targetConcurrentProblem,
+  type GoalDefaultsView,
+  type GoalSettingsView,
   ImporterConversationDraft,
   ImporterConversationRefused,
   ImporterMessageDraft,
@@ -64,19 +78,27 @@ import {
   type GoalBriefingView,
   type GoalObservationView,
   type GoalView,
+  goalIsOpen,
+  goalSettingsCheck,
+  goalSettingsProblems,
+  normalizedGoalSettings,
+  type GoalSettings,
+  type SettingsCatalogue,
+  type SettingsCheckScope,
   type HarnessInstanceView,
-  type IntentView,
   type HostScopeLabel,
+  type IntentView,
   type PlanRoundView,
+  type RoundNoteView,
   type ScopeEntry,
   type ScopeImportView,
   type ScopeState,
   type ScopeView,
   type TargetCounts,
   type TargetSummary,
+  goalGlance,
 } from "@bit/contracts";
 import {
-  Clock,
   Context,
   Effect,
   Layer,
@@ -102,9 +124,11 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
+import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
+  STAGE_SESSIONS_LISTED,
   WORKER_SESSIONS_LISTED,
 } from "./agentSessions";
 import {
@@ -122,32 +146,49 @@ import {
   ObservationStore,
   operatorScope,
   type MutationError,
+  type AssetObservations,
   type StoredAssetWithProvenance,
   type StoredGoal,
-  type StoredIntent,
   type StoredRound,
+  type StoredSteer,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import type { StoredStage } from "../persistence/chainStore";
+import {
+  answerQuestionMessage,
+  renderScopeBlock,
+  renderWhatChanged,
+} from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import {
-  AGENTS,
   DEFAULT_AGENT_ID,
   agentById,
-  agentView,
   unknownAgentDetail,
 } from "../agent/registry";
+import {
+  agentDefinitionsFor,
+  briefText,
+  workerChoiceProblem,
+  importerAgentsFor,
+} from "../agent/promptTexts";
+import {
+  agentFolderView,
+  initialiseAgents,
+  refreshAgents,
+  setAgentFolder,
+} from "../agent/agentSets";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
 import { ScopeImporter } from "../import/scopeImporter";
 import { GoalConversations } from "../plan/goalConversation";
-import { PlanSupervisor } from "../plan/planSupervisor";
-import {
-  GOAL_NARRATION_ROUND_LIMIT,
-  roundNarration,
-} from "../plan/roundNarration";
+import { GoalCriticalActions } from "../plan/criticalActions";
+import { goalAgentStopAction } from "../plan/criticalQuestion";
+import { isCriticalActionId } from "../plan/criticalQuestion";
+import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
+import { LoopSignals, announce } from "../run/steering";
+import { roundNarration } from "../plan/roundNarration";
 import { liveTranscript } from "../run/liveTranscript";
 import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
@@ -619,19 +660,195 @@ const openableTarget = Effect.fnUntraced(function* (
 const goalView = (goal: StoredGoal): GoalView => ({
   goalId: goal.goalId,
   targetId: goal.targetId,
-  name: goal.name,
-  description: goal.description,
+  title: goal.title,
   status: goal.status,
   createdAt: goal.createdAt,
   endedAt: goal.endedAt,
   endedBy: goal.endedBy,
   endReason: goal.endReason,
+  endedInRound:
+    goal.endedRoundId === null
+      ? null
+      : {
+          roundId: goal.endedRoundId,
+          number: goal.endedRoundNumber,
+          nothingNewRounds:
+            goal.status === "completed_not_met" ? goal.endedRoundStreak : null,
+        },
   counts: {
     intents: goal.intentCount,
     attempts: goal.attemptCount,
     observations: goal.observationCount,
   },
+  intentStatus: goal.intentStatus,
+  openPlannerQuestions: goal.openPlannerQuestions,
+  pendingCriticalActions: goal.pendingCriticalActions,
+  pinned: goal.pinned,
+  attention: goal.attention,
+  updatedAt: goal.updatedAt,
 });
+
+/** A target's goal defaults as the defaults page reads them; built-in while none are saved. */
+const goalDefaultsView = (
+  targetId: string,
+  saved: StoredGoalDefaults | undefined,
+  catalogue: SettingsCatalogue,
+  /** The target's "Run at most (whole target)" (goal port W1). */
+  targetMaxConcurrent: number,
+): GoalDefaultsView => ({
+  targetId,
+  targetMaxConcurrent,
+  settings: saved?.settings ?? builtInGoalSettings(),
+  version: saved?.version ?? 0,
+  updatedAt: saved?.updatedAt ?? null,
+  updatedBy: saved?.updatedBy ?? null,
+  builtIn: builtInGoalSettings(),
+  definitions: catalogue.definitions,
+  // Checked against itself as the stored record, so a pill naming an instance taken out of
+  // the configuration shows as the warning a save would keep it under (D3).
+  warnings: goalSettingsCheck(
+    saved?.settings ?? builtInGoalSettings(),
+    catalogue,
+    {
+      previous: saved?.settings,
+    },
+  ).warnings,
+});
+
+/** One goal's settings as its Settings tab reads them. */
+const goalSettingsView = (
+  stored: StoredGoalSettings,
+  defaultsVersion: number,
+  catalogue: SettingsCatalogue,
+  /** The target's "Run at most (whole target)" (goal port W1). */
+  targetMaxConcurrent: number,
+): GoalSettingsView => ({
+  goalId: stored.goalId,
+  targetMaxConcurrent,
+  settings: stored.settings,
+  version: stored.version,
+  origin: stored.origin,
+  // H6 does not show the goal agent (it is chosen in the Chat tab), so its strip never
+  // says the goal agent changed.
+  changedSince: stored.changedSince.filter(
+    (section) => section !== "goal_agent",
+  ),
+  defaultsVersion,
+  definitions: catalogue.definitions,
+  // The goal agent is picked in the Chat tab's composer and checked there, not on H6.
+  warnings: goalSettingsCheck(stored.settings, catalogue, {
+    goalAgent: false,
+    previous: stored.settings,
+  }).warnings,
+});
+
+/**
+ * Refuses a goal id this target's file does not hold, or holds under another target, as the
+ * store's own missing-goal refusal so {@link settingsRefusal} answers it as `GoalNotFound`.
+ */
+const settingsGoal = (
+  store: Pick<ObservationStore["Service"], "loadGoal">,
+  targetId: string,
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.targetId !== targetId) {
+      return yield* new SettingsGoalMissing({ goalId });
+    }
+    return goal;
+  });
+
+/**
+ * Keeps the two refusals an operator can act on, and turns everything else — a file that
+ * would not open or answer, a stored record this build cannot read — into a defect, as the
+ * other goal routes do.
+ */
+const keepSettingsRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalNotFound ||
+      error instanceof GoalSettingsInvalid
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for a route that copies rather than checks: Reset. */
+const keepConflictOrMissing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict || error instanceof GoalNotFound
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for a route that can only miss its goal. */
+const keepGoalNotFound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalNotFound ? Effect.fail(error) : Effect.die(error),
+    ),
+  );
+
+/** {@link keepSettingsRefusals} for the defaults, which belong to no goal. */
+const keepConflict = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof GoalSettingsConflict ||
+      error instanceof GoalSettingsInvalid
+        ? Effect.fail(error)
+        : Effect.die(error),
+    ),
+  );
+
+/**
+ * Refuses a settings record that breaks the settings' rules, naming every problem: the one
+ * check every save route runs (goal defaults, a goal's settings, Save as defaults), against
+ * the definitions the target may name and the harnesses this server configures.
+ */
+const checkSettings = (
+  record: string,
+  settings: GoalSettings,
+  catalogue: SettingsCatalogue,
+  scope: SettingsCheckScope = {},
+): Effect.Effect<void, GoalSettingsInvalid> => {
+  const problems = goalSettingsProblems(settings, catalogue, scope);
+  return problems.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new GoalSettingsInvalid({
+          record,
+          problems,
+          detail: problems.map((problem) => problem.message).join(" "),
+        }),
+      );
+};
+
+/** The store's settings refusals, as the contract's. */
+const settingsRefusal = (targetId: string) =>
+  Effect.catchTags({
+    SettingsConflict: (conflict: SettingsConflict) =>
+      Effect.fail(
+        new GoalSettingsConflict({
+          reason: conflict.reason,
+          record: conflict.record,
+          expected: conflict.expected,
+          current: conflict.current,
+          detail: conflict.detail,
+        }),
+      ),
+    SettingsGoalMissing: (missing: SettingsGoalMissing) =>
+      Effect.fail(
+        new GoalNotFound({
+          targetId,
+          goalId: missing.goalId,
+          detail: `no goal '${missing.goalId}' is recorded in this target`,
+        }),
+      ),
+  });
 
 /**
  * One stored asset as the Assets screen reads it.
@@ -644,8 +861,19 @@ const goalView = (goal: StoredGoal): GoalView => ({
 const assetView = (
   asset: StoredAssetWithProvenance,
   scope: ScopeState,
+  linked?: AssetObservations,
 ): AssetView => ({
   scope,
+  testedCount: linked?.tested ?? 0,
+  usedCount: linked?.used ?? 0,
+  observations: (linked?.refs ?? []).map((ref) => ({
+    observationId: ref.observationId,
+    relation: ref.relation,
+    outcome: ref.outcome,
+    testedClaim: ref.testedClaim,
+    intentId: ref.intentId,
+    goalId: ref.goalId,
+  })),
   assetId: asset.id,
   // The column is `TEXT` with a `CHECK`, so the store types it as `string`; the contract
   // narrows it to the two kinds. A third value in the column would be a row the schema
@@ -788,7 +1016,7 @@ export const goalRefusal = (
     }
     if (error.reason === "conflict") {
       const goal = yield* store.loadGoal(goalId);
-      if (goal !== undefined && goal.status !== "active") {
+      if (goal !== undefined && !goalIsOpen(goal.status)) {
         return yield* new GoalRefused({
           reason: "already_ended",
           goalId,
@@ -800,30 +1028,6 @@ export const goalRefusal = (
   });
 
 /**
- * One stored intent as the contract's view of it, field by field.
- *
- * Not a spread, for the reason {@link goalView} is not. The suggestion is carried as a
- * suggestion — its own sub-object, every field nullable — so a client has no way to
- * mistake it for what ran; that is the attempt's.
- */
-const intentView = (intent: StoredIntent): IntentView => ({
-  intentId: intent.intentId,
-  goalId: intent.goalId,
-  question: intent.question,
-  status: intent.status,
-  anchoredTo: intent.anchoredTo,
-  addressesDimension: intent.addressesDimension,
-  createdAt: intent.createdAt,
-  claimedByAttemptId: intent.claimedByAttemptId,
-  suggestion: {
-    instanceId: intent.suggestion.instanceId,
-    model: intent.suggestion.model,
-    modelOptions: intent.suggestion.modelOptions,
-  },
-  attempts: intent.attemptCount,
-});
-
-/**
  * One stored round as the contract's view of it, field by field.
  *
  * Not a spread, for {@link goalView}'s reason. `intentsAdded` is not a column — the store
@@ -832,7 +1036,49 @@ const intentView = (intent: StoredIntent): IntentView => ({
  */
 const planRoundView = (
   round: StoredRound & { readonly intentsAdded: number },
+  extra: {
+    readonly number: number;
+    readonly stages: readonly StoredStage[];
+    readonly closed: number;
+    readonly steers?: readonly StoredSteer[] | undefined;
+    readonly notes?: readonly RoundNoteView[] | undefined;
+  } = { number: 0, stages: [], closed: 0 },
 ): PlanRoundView => ({
+  number: extra.number,
+  notes: extra.notes ?? [],
+  steers: (extra.steers ?? []).map((steer) => ({
+    messageId: steer.messageId,
+    directive: steer.directive,
+    urgency: steer.urgency,
+    state: steer.state,
+    reason: steer.reason,
+    queuedAt: steer.queuedAt,
+    settledAt: steer.settledAt,
+  })),
+  stages: extra.stages.map((stage) => ({
+    stage: stage.stage,
+    kind: stage.kind,
+    definitionId: stage.definitionId,
+    brief: stage.brief,
+    requested: stage.requested,
+    ran: stage.ran,
+    status: stage.status,
+    failure: stage.failure,
+    harnessSessionId: stage.harnessSessionId,
+    startedAt: stage.startedAt,
+    endedAt: stage.endedAt,
+    drafts: 0,
+    suggestions: 0,
+    given: { drafts: stage.givenDrafts, suggestions: stage.givenSuggestions },
+    messageChars: stage.messageChars,
+  })),
+  closed: extra.closed,
+  nothingNew: round.nothingNew,
+  nothingNewStreak: round.nothingNewStreak,
+  nothingNewInFlight: round.nothingNewInFlight,
+  startedBy: round.startedBy,
+  startedFor: round.startedFor,
+  notMetAfter: round.chain?.endAsNotMetAfter ?? null,
   roundId: round.roundId,
   goalId: round.goalId,
   targetId: round.targetId,
@@ -849,6 +1095,91 @@ const planRoundView = (
   startedAt: round.startedAt,
   endedAt: round.endedAt,
 });
+
+/** A goal's planner questions and notes, newest first (goal-loop slice 4b). */
+const plannerChannelsView = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.map(
+    Effect.all({
+      questions: store.plannerQuestions(goalId),
+      notes: store.plannerNotes(goalId),
+    }),
+    (read): GoalPlannerChannelsView => ({ goalId, ...read }),
+  );
+
+/**
+ * A goal's rounds as views: each with its number, its stages (with what each saved) and how
+ * many drafts its main agent closed. `rounds` is newest first, as the store reads them.
+ */
+/**
+ * The Briefing tab's stand-in for a round's "why it started" line (goal port G2): the tab
+ * shows the next round's briefing before anything has started one.
+ */
+export const NEXT_ROUND_WHY =
+  "WHY THIS ROUND STARTED: decided when it starts — the goal's heartbeat, an intent reaching an outcome, Plan next, or the goal agent.";
+
+/**
+ * How many rounds the Planner tab's list reads at a time (goal port G2, G1 review L4): the
+ * newest this many unless the request asks for more, up to {@link GOAL_ROUNDS_MAX}.
+ */
+export const GOAL_ROUNDS_PAGE = 50;
+export const GOAL_ROUNDS_MAX = 1000;
+
+/**
+ * Each round's view, with its number in the goal: its stages, drafts, steers and notes read
+ * for the whole set at once — four reads (five statements) whatever the set's size, where a
+ * read per round made the polled Planner tab linear in the goal's rounds (goal port G2, G1
+ * review L4).
+ */
+const roundViews = (
+  store: ObservationStore["Service"],
+  goalId: string,
+  rounds: readonly {
+    readonly round: StoredRound & { readonly intentsAdded: number };
+    readonly number: number;
+  }[],
+) =>
+  Effect.gen(function* () {
+    const intents = yield* store.intentsForGoal(goalId);
+    const ids = rounds.map((each) => each.round.roundId);
+    const stagesOf = yield* store.roundStagesFor(ids);
+    const draftsOf = yield* store.roundDraftsFor(ids);
+    const steersOf = yield* store.roundSteersFor(ids);
+    const notesOf = yield* store.roundNotesFor(ids);
+    return rounds.map(({ round, number }) => {
+      const stages = stagesOf.get(round.roundId) ?? [];
+      const drafts =
+        stages.length === 0 ? [] : (draftsOf.get(round.roundId) ?? []);
+      const steers =
+        stages.length === 0 ? [] : (steersOf.get(round.roundId) ?? []);
+      const view = planRoundView(round, {
+        number,
+        stages,
+        steers,
+        notes: notesOf.get(round.roundId) ?? [],
+        closed: intents.filter(
+          (intent) => intent.closure?.roundId === round.roundId,
+        ).length,
+      });
+      return {
+        ...view,
+        stages: view.stages.map((stage) => ({
+          ...stage,
+          drafts: drafts.filter((draft) => draft.stage === stage.stage).length,
+          suggestions: drafts.reduce(
+            (sum, draft) =>
+              sum +
+              draft.suggestions.filter(
+                (suggestion) => suggestion.stage === stage.stage,
+              ).length,
+            0,
+          ),
+        })),
+      };
+    });
+  });
 
 /**
  * What a refused `addIntent` becomes at the HTTP surface.
@@ -884,7 +1215,7 @@ export const addIntentRefusal = (error: MutationError) =>
  * the claim is checked against the row — `not_abandonable` is said only if the intent is
  * really no longer `open` or `proposed` when re-read. Anything else is a defect.
  */
-export const abandonRefusal = (
+export const rejectRefusal = (
   store: Pick<ObservationStore["Service"], "intent">,
   targetId: string,
   intentId: string,
@@ -906,13 +1237,45 @@ export const abandonRefusal = (
         intent.status !== "proposed"
       ) {
         return yield* new IntentRefused({
-          reason: "not_abandonable",
+          reason: "not_rejectable",
           detail: error.detail,
         });
       }
     }
     return yield* Effect.die(error);
   });
+
+/** A round this goal does not hold, as the typed 404 every round route answers. */
+const roundNotFound = (
+  targetId: string,
+  params: { readonly goalId: string; readonly roundId: string },
+) =>
+  Effect.fail(
+    new RoundNotFound({
+      targetId,
+      goalId: params.goalId,
+      roundId: params.roundId,
+      detail: `no planner round '${params.roundId}' is recorded under goal '${params.goalId}' in this target`,
+    }),
+  );
+
+/**
+ * What a refused approve or reopen becomes (goal-loop slice 4a): `invalid` from the store is
+ * an intent this target does not have; `conflict` is one in the wrong state or under a goal
+ * that has ended, refused `invalid` with the store's sentence.
+ */
+const intentMoveRefusal = (
+  targetId: string,
+  intentId: string,
+  error: MutationError,
+): Effect.Effect<never, IntentNotFound | IntentRefused> =>
+  error.reason === "invalid"
+    ? Effect.fail(
+        new IntentNotFound({ targetId, intentId, detail: error.detail }),
+      )
+    : Effect.fail(
+        new IntentRefused({ reason: "invalid", detail: error.detail }),
+      );
 
 /* ── Deriving an id ──────────────────────────────────────────────────────────── */
 
@@ -978,15 +1341,169 @@ const fleetHandlers = HttpApiBuilder.group(
     // Same reason, same place: the supervisor holds the fiber map for the whole process,
     // so resolving it per request would be asking for a second one.
     const supervisor = yield* RunSupervisor;
-    // And the resolver holds the built harnesses — for OpenCode, a child process. One per
-    // process, resolved here, for exactly the reason the two above are.
+    // And the resolver holds the built harnesses. One per process, resolved here, for exactly the reason the two above are.
     const harnesses = yield* HarnessResolver;
+    /**
+     * A goal's planner channels, with each chat named by its harness title where it has one
+     * (fix 1: Overview names the chat as the design does, never by a bare session id). Asked
+     * of the harness after the rows, on the importer list's short budget: a harness that is
+     * down costs the titles and nothing else.
+     */
+    const titledChannels = (targetId: string, goalId: string) =>
+      Effect.gen(function* () {
+        const read = yield* withTargetStore(stores, targetId, (store) =>
+          Effect.all({
+            view: plannerChannelsView(store, goalId),
+            session: store.goalSession(goalId),
+          }),
+        ).pipe(Effect.orDie);
+        const ids = new Set<string>();
+        for (const note of read.view.notes)
+          if (note.harnessSessionId !== null) ids.add(note.harnessSessionId);
+        for (const question of read.view.questions)
+          for (const answer of [
+            ...(question.answer === null ? [] : [question.answer]),
+            ...question.earlierAnswers,
+          ])
+            if (answer.harnessSessionId !== null)
+              ids.add(answer.harnessSessionId);
+        const titles =
+          ids.size === 0
+            ? new Map<string, string>()
+            : yield* importerSessionTitles({
+                resolver: harnesses,
+                sessions: [...ids].map((harnessSessionId) => ({
+                  harnessSessionId,
+                  harnessInstanceId: read.session?.harnessInstanceId ?? null,
+                })),
+              });
+        const title = (id: string | null) =>
+          id === null ? null : (titles.get(id) ?? null);
+        return {
+          ...read.view,
+          notes: read.view.notes.map((note) => ({
+            ...note,
+            chatTitle: title(note.harnessSessionId),
+          })),
+          questions: read.view.questions.map((question) => ({
+            ...question,
+            answer:
+              question.answer === null
+                ? null
+                : {
+                    ...question.answer,
+                    chatTitle: title(question.answer.harnessSessionId),
+                  },
+            earlierAnswers: question.earlierAnswers.map((answer) => ({
+              ...answer,
+              chatTitle: title(answer.harnessSessionId),
+            })),
+          })),
+        } satisfies GoalPlannerChannelsView;
+      });
+    /** Every configured harness instance as the browser sees it, ready or not. */
+    const harnessViews = (): HarnessInstanceView[] =>
+      harnesses.instances.map((listing): HarnessInstanceView => ({
+        instanceId: listing.instance.instanceId,
+        driver: listing.instance.driver,
+        displayName: listing.instance.displayName,
+        version: listing.instance.version,
+        ready: isReady(listing),
+        ...(listing.reason === undefined ? {} : { reason: listing.reason }),
+        ...(listing.setup === undefined ? {} : { setup: listing.setup }),
+        auth: listing.instance.auth,
+        isDefault: listing.isDefault,
+        defaultModel: listing.instance.defaultModel,
+        models: listing.instance.models,
+        ...(listing.instance.notice === undefined
+          ? {}
+          : { notice: listing.instance.notice }),
+        // A placeholder listing, or a catalogue that could not be read, is not a list a
+        // settings check may refuse a model against.
+        catalogueKnown:
+          isReady(listing) && listing.instance.catalogueRead !== false,
+      }));
+    /**
+     * What a target's settings are checked against: its loaded agents (`agentDefinitionsFor`,
+     * goal port slice F) and this server's harnesses. One read, outside any transaction.
+     */
+    const settingsCatalogue = (
+      targetId: string,
+    ): Effect.Effect<SettingsCatalogue> =>
+      withTargetStore(stores, targetId, (store) =>
+        agentDefinitionsFor(store, targetId),
+      ).pipe(
+        Effect.orDie,
+        Effect.map((definitions) => ({
+          definitions,
+          instances: harnessViews(),
+        })),
+      );
+    /** The target's "Run at most (whole target)" (goal port W1), for the settings views. */
+    const targetMaxOf = (targetId: string): Effect.Effect<number> =>
+      withTargetStore(stores, targetId, (store) =>
+        store.targetRunLimit(targetId),
+      ).pipe(
+        Effect.orDie,
+        Effect.map((limit) => limit.maxConcurrent),
+      );
+    /** Approve or reopen, as the operator, answered with the intent as it now stands. */
+    const operatorIntentMove = (
+      params: { readonly targetId: string; readonly intentId: string },
+      move: "approve" | "reopen",
+    ) =>
+      Effect.gen(function* () {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const host = {
+          callerScope: operatorScope(row.targetId),
+          targetId: row.targetId,
+        };
+        const moved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* (
+              move === "approve"
+                ? store.approveIntent(host, params.intentId)
+                : store.reopenIntent(host, params.intentId)
+            ).pipe(
+              Effect.catchTag("MutationError", (error) =>
+                intentMoveRefusal(row.targetId, params.intentId, error),
+              ),
+            );
+            const intent = yield* store.intent(params.intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (moved === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `intent ${params.intentId} was moved and could not be read back`,
+            ),
+          );
+        }
+        if (moved.status === "open")
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: row.targetId,
+            goalId: moved.goalId,
+            intentId: moved.intentId,
+          });
+        return moved;
+      });
     // The plan supervisor, for the same reason and in the same place as `RunSupervisor`
     // above: it holds the fiber map for the whole process, and `main.ts` hands this layer
     // the instance the rest of the program uses rather than letting a second one be built
     // inside the router's own memo map — which would be a second credential registry and a
     // round whose bearer the MCP endpoint rejects.
     const planner = yield* PlanSupervisor;
+    // The goal loop's signals (slice 6c), when the process runs one: an approval, a reopen,
+    // a settings save and a pause or resume each tell the loop to look again.
+    const signals = yield* Effect.serviceOption(LoopSignals);
     // The in-process bus the live transcript's activity channel reads. Same place, same
     // reason — and for this one it is load-bearing beyond tidiness: it is a single `PubSub`
     // that the supervisor publishes into, so a second instance would be a bus with a
@@ -998,6 +1515,21 @@ const fleetHandlers = HttpApiBuilder.group(
     // second instance built inside the router's memo map would be a second set of sessions
     // whose grants the first one could not close.
     const conversations = yield* GoalConversations;
+    // Critical actions (slice 6a): answered from the goal chat's dock, by question id.
+    const critical = yield* GoalCriticalActions;
+    /**
+     * Answer's briefs already sent, by target, goal and question (goal port P4 review, low):
+     * the goal-agent session each opened (`undefined` while the send is in flight) and how
+     * many earlier answers the question had then. Answer opens a new goal-agent session with
+     * the brief (slice 6a); a second Answer is refused while the question is still open,
+     * nothing was reopened since, and the session the first one opened is still held — so a
+     * double click or a second tab does not open two sessions with the same brief. After a
+     * restart, that session's end or a Reopen, Answer opens another.
+     */
+    const answerBriefs = new Map<
+      string,
+      { sessionId: string | undefined; readonly reopens: number }
+    >();
     // The scope importer, in the same place and for the same reason as the supervisors
     // above: it holds every live import's fiber, scope and credential, and a second
     // instance built inside the router's own memo map would mint importer credentials into
@@ -1219,8 +1751,8 @@ const fleetHandlers = HttpApiBuilder.group(
          * non-worker role directory — a planner round's, a goal agent's, a scope
          * import's — is made under it. `roleDirectory` (`harness/roleDirectory.ts`) refuses
          * a role directory inside the workspace, for the reason recorded there: a worker
-         * that can reach a planner's directory can read and tamper with its machinery, and
-         * OpenCode keeps one MCP set per directory. So a folder that contains this target's fleet directory
+         * that can reach a planner's directory can read and tamper with its machinery. So a
+         * folder that contains this target's fleet directory
          * produces a target that cannot plan, cannot converse and cannot import — the
          * operator finds out one session at a time, starting with whichever they open
          * first, and nothing they do on the target changes the answer.
@@ -1341,6 +1873,22 @@ const fleetHandlers = HttpApiBuilder.group(
           );
 
         yield* fleet.migrateTarget(targetId).pipe(Effect.orDie);
+        /*
+         * Its agent definitions folder (goal port slice F): `<workspace>/agent_definitions/`,
+         * seeded with bit's built-in agents when bit makes it — never written into when it
+         * is already there — and loaded, so the import below and the first goal have their
+         * agents. A folder bit cannot write is logged, and the target is created anyway:
+         * Target settings › Agents says what is missing, and every session needing an agent
+         * is refused by name.
+         */
+        yield* initialiseAgents(fleet, stores, targetId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "a new target's agent definitions folder could not be prepared",
+              { targetId, cause },
+            ),
+          ),
+        );
         const target = yield* describeTarget(fleet, row).pipe(Effect.orDie);
 
         /*
@@ -1416,11 +1964,11 @@ const fleetHandlers = HttpApiBuilder.group(
        * in the server's own scope owning the rest. This handler has no part in how the
        * run ends.
        *
-       * **One run per engagement folder.** A second concurrent start against a folder a
-       * run is already in is refused `workspace_busy`. The guard is in the supervisor
-       * rather than here, because it has to hold for every caller and because it must key
-       * off what is actually running rather than off rows saying so; the reasoning is on
-       * `RunSupervisor`'s `claimedWorkspaces`.
+       * **"Run at most (whole target)".** A start past the target's cap is refused
+       * `target_at_capacity`, naming what runs (goal port W1). The guard is in the
+       * supervisor rather than here, because it has to hold for every caller and because it
+       * keys off what is actually running rather than off rows saying so. Each attempt works
+       * in a folder of its own inside the target's, so two of them never share a cwd.
        *
        * **The harness and the model are the operator's now, and both are optional.**
        * Passed through verbatim rather than validated here: whether an instance can be run
@@ -1435,6 +1983,8 @@ const fleetHandlers = HttpApiBuilder.group(
         const started = yield* supervisor.start({
           targetId: row.targetId,
           workspace: row.workspacePath ?? config.workspaceRoot,
+          // A target without a folder runs in the root itself, as before (goal port W1).
+          targetFolder: row.workspacePath !== undefined,
           // The intent to claim. Everything the run is *about* — the prompt, the goal, the
           // question — comes from that intent, which is why none of them is below.
           intentId: payload.intentId,
@@ -1463,15 +2013,64 @@ const fleetHandlers = HttpApiBuilder.group(
        * mistake worth refusing rather than silently honouring, because the two ids
        * together are what a browser tab believes it is looking at.
        */
-      stopRun: Effect.fn(function* ({ params }) {
-        const stopped = yield* supervisor.stop(params.attemptId);
+      stopRun: Effect.fn(function* ({ params, payload }) {
+        /*
+         * Whether the goal agent's stop request, approved by the operator, stopped it first
+         * (slice 6a fix 4, L4): the first stop recorded on an attempt is its stop, so this
+         * one and its reason were not recorded, and the operator is told rather than left
+         * to think their own reason is on the attempt.
+         */
+        const approvedAgentStop = Effect.gen(function* () {
+          const found = yield* withTargetStore(
+            stores,
+            params.targetId,
+            (store) =>
+              Effect.gen(function* () {
+                const attempt = yield* store.loadAttempt(
+                  params.attemptId,
+                  params.targetId,
+                );
+                const actionId = goalAgentStopAction(
+                  attempt?.stop_reason ?? null,
+                );
+                if (attempt === undefined || actionId === undefined)
+                  return undefined;
+                return yield* store.criticalAction(actionId);
+              }),
+          );
+          return found?.settledAt ?? found?.claimedAt ?? undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        const stopped = yield* supervisor
+          .stop(params.attemptId, payload?.reason)
+          .pipe(
+            Effect.catchTag("RunRefused", (refused) =>
+              refused.reason !== "unknown_attempt"
+                ? Effect.fail(refused)
+                : Effect.flatMap(approvedAgentStop, (approvedAt) =>
+                    Effect.fail(
+                      approvedAt === undefined
+                        ? refused
+                        : new RunRefused({
+                            reason: "unknown_attempt",
+                            // The time is the browser's to say, in its own zone.
+                            detail:
+                              "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+                            alreadyStoppedAtGoalAgentRequest: approvedAt,
+                          }),
+                    ),
+                  ),
+            ),
+          );
         if (stopped.targetId !== "" && stopped.targetId !== params.targetId) {
           return yield* new RunRefused({
             reason: "unknown_attempt",
             detail: `${params.attemptId} is running against target '${stopped.targetId}', not '${params.targetId}'`,
           });
         }
-        return stopped;
+        const approvedAt = yield* approvedAgentStop;
+        return approvedAt === undefined
+          ? stopped
+          : { ...stopped, alreadyStoppedAtGoalAgentRequest: approvedAt };
       }),
 
       /** Every run this process is supervising. See the contract for why it is not scoped. */
@@ -1515,14 +2114,16 @@ const fleetHandlers = HttpApiBuilder.group(
       },
 
       /**
-       * The agents a conversation can run as: the registry, as the chip lists it. Never
-       * fails — the registry is this build's own, and it always has the importer.
+       * The agents an importer conversation can run as on this target, as the chip lists
+       * them: this target's definitions whose role the importer's session admits.
        */
-      agents: () =>
-        Effect.succeed({
-          agents: AGENTS.map(agentView),
-          defaultAgentId: DEFAULT_AGENT_ID,
-        }),
+      agents: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const agents = yield* withTargetStore(stores, row.targetId, (store) =>
+          importerAgentsFor(store, row.targetId),
+        ).pipe(Effect.orDie);
+        return { agents, defaultAgentId: DEFAULT_AGENT_ID };
+      }),
 
       /**
        * Starts one import against a target that already exists.
@@ -1922,25 +2523,14 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      harnesses: () =>
-        Effect.succeed(
-          harnesses.instances.map((listing): HarnessInstanceView => ({
-            instanceId: listing.instance.instanceId,
-            driver: listing.instance.driver,
-            displayName: listing.instance.displayName,
-            version: listing.instance.version,
-            ready: isReady(listing),
-            ...(listing.reason === undefined ? {} : { reason: listing.reason }),
-            ...(listing.setup === undefined ? {} : { setup: listing.setup }),
-            auth: listing.instance.auth,
-            isDefault: listing.isDefault,
-            defaultModel: listing.instance.defaultModel,
-            models: listing.instance.models,
-            ...(listing.instance.notice === undefined
-              ? {}
-              : { notice: listing.instance.notice }),
-          })),
-        ),
+      /** The server's briefing ceiling, for the settings pages to show read-only. */
+      briefingCeiling: () =>
+        Effect.succeed({
+          maxChars:
+            config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        }),
+
+      harnesses: () => Effect.succeed(harnessViews()),
 
       /**
        * One past attempt's transcript, asked of the harness now. This server keeps no copy.
@@ -2015,6 +2605,10 @@ const fleetHandlers = HttpApiBuilder.group(
               WORKER_SESSIONS_LISTED,
             ),
             planners: store.plannerSessionsForTarget(row.targetId),
+            stages: store.stageSessionsForTarget(
+              row.targetId,
+              STAGE_SESSIONS_LISTED,
+            ),
           }),
         ).pipe(Effect.orDie);
         // "Held", not "a run is in flight": a session is open between turns (S2), and the
@@ -2044,6 +2638,7 @@ const fleetHandlers = HttpApiBuilder.group(
           ...read.goals.map((goal) => ({
             _tag: "goal" as const,
             goalId: goal.goalId,
+            goalSessionId: goal.goalSessionId,
           })),
           ...read.importers.flatMap((session) =>
             session.importIds.map((importId) => ({
@@ -2060,6 +2655,12 @@ const fleetHandlers = HttpApiBuilder.group(
               ? []
               : [{ _tag: "round" as const, roundId: lineage.round.roundId }],
           ),
+          ...read.stages
+            .filter((stage) => stage.status === "running")
+            .map((stage) => ({
+              _tag: "round" as const,
+              roundId: stage.roundId,
+            })),
         ];
         const summaries = new Map<string, AgentSessionActivity>();
         const waiting = new Map<string, string>();
@@ -2085,8 +2686,13 @@ const fleetHandlers = HttpApiBuilder.group(
             goalLive: conversations.live,
             importers,
             instanceRun: (instanceId) => instancesRun.has(instanceId),
+            driverOf: (instanceId) =>
+              harnesses.instances.find(
+                (listing) => listing.instance.instanceId === instanceId,
+              )?.instance.driver,
             workers: read.workers,
             planners: read.planners,
+            stages: read.stages,
             activity: (subject) => summaries.get(activityKey(subject)),
             waiting: (subject) => waiting.get(activityKey(subject)),
           }),
@@ -2168,11 +2774,20 @@ const fleetHandlers = HttpApiBuilder.group(
         // `assetsWithScope` is the one read that implements the D5 ladder, and it already
         // filters to this target. A handler that read the assets and the scope separately
         // and joined them here would be a second implementation of the ladder.
-        const assets = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.assetsWithScope(row.targetId),
+        const { assets, linked } = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) =>
+            Effect.all({
+              assets: store.assetsWithScope(row.targetId),
+              // Each asset's observations (goal port G1).
+              linked: store.assetObservations(row.targetId),
+            }),
         ).pipe(Effect.orDie);
         return {
-          assets: assets.map((entry) => assetView(entry.asset, entry.scope)),
+          assets: assets.map((entry) =>
+            assetView(entry.asset, entry.scope, linked.get(entry.asset.id)),
+          ),
         };
       }),
 
@@ -2355,6 +2970,10 @@ const fleetHandlers = HttpApiBuilder.group(
        * operator did.
        */
       createGoal: Effect.fn(function* ({ params, payload }) {
+        // The new goal copies the defaults (or the built-in ones) **without checking them**,
+        // by decision: a goal is a snapshot of its defaults, and a check here would refuse
+        // to create goals at all while, say, a harness the defaults name is gone. Anything
+        // wrong with the copy is marked on the goal's Settings tab, as after a Reset.
         const row = yield* openableTarget(fleet, params.targetId);
         const goalId = identifier.newGoalId();
         const created = yield* withTargetStore(stores, row.targetId, (store) =>
@@ -2367,8 +2986,8 @@ const fleetHandlers = HttpApiBuilder.group(
               {
                 operationId: identifier.prefixed("op"),
                 goalId,
-                name: payload.name ?? "",
-                description: payload.description,
+                title: payload.title,
+                settingsFrom: payload.settingsFrom ?? "defaults",
               },
             );
             return yield* store.loadGoal(goalId);
@@ -2379,6 +2998,12 @@ const fleetHandlers = HttpApiBuilder.group(
             new Error(`goal ${goalId} was written and could not be read back`),
           );
         }
+        // A new goal arms its loop's heartbeat (slice 6c), when it plans by itself.
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: created.goalId,
+        });
         return goalView(created);
       }),
 
@@ -2389,6 +3014,308 @@ const fleetHandlers = HttpApiBuilder.group(
           store.loadGoal(params.goalId),
         ).pipe(Effect.orDie);
         if (goal === undefined || goal.targetId !== row.targetId) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return goalView(goal);
+      }),
+
+      /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
+      agentFolder: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* agentFolderView(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** Points the target at another folder and loads it, as Refresh does. */
+      setAgentFolder: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* setAgentFolder(
+          fleet,
+          stores,
+          row.targetId,
+          payload.folder,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "AgentFolderInvalid"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Refresh: the only read of the folder. */
+      refreshAgents: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* refreshAgents(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /**
+       * The target's goal defaults: the saved record, or the built-in one while the target
+       * has saved none (version 0). Read-only and transaction-free.
+       */
+      goalDefaults: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.goalDefaults(row.targetId),
+        ).pipe(Effect.orDie);
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
+        );
+      }),
+
+      /**
+       * Saves the target's goal defaults over the version the edit started from.
+       *
+       * The version check and the write are one transaction in the store, so of two tabs
+       * saving over the same version exactly one wins and the other is refused
+       * `GoalSettingsConflict` naming both numbers. The save is logged on the target's
+       * event log (`goal.defaults.saved`). Goals that already exist are not touched: they
+       * hold copies.
+       */
+      saveGoalDefaults: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // `default` is stored as `null`, whoever sent it (H4).
+        const settings = normalizedGoalSettings(payload.settings);
+        // The record as stored: D3's unchanged pills, and the chain, so an archived
+        // challenger already in it may stay and one being added is refused (fix 1, L3).
+        const stored = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.goalDefaults(row.targetId),
+        ).pipe(Effect.orDie);
+        yield* checkSettings(
+          "defaults",
+          settings,
+          yield* settingsCatalogue(row.targetId),
+          {
+            previous: stored?.settings,
+          },
+        );
+        const saved = yield* keepConflict(
+          withTargetStore(stores, row.targetId, (store) =>
+            store
+              .saveGoalDefaults(row.targetId, settings, payload.version)
+              .pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalDefaultsView(
+          row.targetId,
+          saved,
+          yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
+        );
+      }),
+
+      /**
+       * Saves the target's "Run at most (whole target)" (goal port W1). Nothing running is
+       * stopped: the next start counts against it. Every goal of the target is told its
+       * settings changed, so the loop checks for work that now has room.
+       */
+      saveTargetRunLimit: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const problem = targetConcurrentProblem(payload.maxConcurrent);
+        if (problem !== undefined) {
+          return yield* new GoalSettingsInvalid({
+            record: "target",
+            problems: [{ path: "maxConcurrent", message: problem }],
+            detail: problem,
+          });
+        }
+        const saved = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const limit = yield* store.saveTargetRunLimit(
+              row.targetId,
+              payload.maxConcurrent,
+            );
+            const goals = yield* store.runningGoals();
+            return { limit, goals };
+          }),
+        ).pipe(Effect.orDie);
+        for (const goalId of saved.goals)
+          yield* announce(signals, {
+            _tag: "goalChanged",
+            targetId: row.targetId,
+            goalId,
+          });
+        return {
+          targetId: row.targetId,
+          maxConcurrent: saved.limit.maxConcurrent,
+          updatedAt: saved.limit.updatedAt,
+        };
+      }),
+
+      /** One goal's settings, where they came from and what changed since. */
+      goalSettings: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepGoalNotFound(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const goal = yield* store.goalSettings(params.goalId);
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
+        );
+      }),
+
+      /** Saves one goal's settings over the version the edit started from. */
+      saveGoalSettings: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepSettingsRefusals(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const settings = normalizedGoalSettings(payload.settings);
+              const stored = yield* store.goalSettings(params.goalId);
+              // H6 does not show the goal agent (it is picked in the Chat tab's composer
+              // and checked there), so a goal's own save does not check it either.
+              yield* checkSettings(
+                params.goalId,
+                settings,
+                yield* settingsCatalogue(row.targetId),
+                {
+                  goalAgent: false,
+                  previous: stored.settings,
+                },
+              );
+              const goal = yield* store.saveGoalSettings(
+                params.goalId,
+                settings,
+                payload.version,
+              );
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
+        );
+      }),
+
+      /**
+       * Copies the target's current defaults over one goal's settings.
+       *
+       * **A copy, not a check** (fix round 2, by decision). A goal is a snapshot of its
+       * defaults, and refusing to copy them because, say, a harness they name has since gone
+       * would strand the operator with no way back to the defaults. Whatever is wrong with
+       * the copy shows on the goal's Settings tab as marked fields, and the next save there
+       * is checked.
+       */
+      resetGoalSettings: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const read = yield* keepConflictOrMissing(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              const goal = yield* store.resetGoalSettings(
+                row.targetId,
+                params.goalId,
+                payload.version,
+              );
+              const defaults = yield* store.goalDefaults(row.targetId);
+              return { goal, defaultsVersion: defaults?.version ?? 0 };
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
+        return goalSettingsView(
+          read.goal,
+          read.defaultsVersion,
+          yield* settingsCatalogue(row.targetId),
+          yield* targetMaxOf(row.targetId),
+        );
+      }),
+
+      /** One goal's saved settings become the target's goal defaults. */
+      saveGoalSettingsAsDefaults: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const saved = yield* keepSettingsRefusals(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              // What would become the defaults is the goal's saved record, checked as any
+              // defaults save is since every new goal will copy it — except the goal agent,
+              // which H6 does not show and the store does not copy (the defaults keep theirs).
+              const current = yield* store.goalSettings(params.goalId);
+              const defaults = yield* store.goalDefaults(row.targetId);
+              yield* checkSettings(
+                "defaults",
+                current.settings,
+                yield* settingsCatalogue(row.targetId),
+                // The defaults are what changes here, so a pill on an instance no longer
+                // configured is kept only where the defaults already hold it (D3), and an
+                // archived challenger only where they already name it (fix 1, L3).
+                {
+                  goalAgent: false,
+                  previous: defaults?.settings,
+                },
+              );
+              return yield* store.saveGoalSettingsAsDefaults(
+                row.targetId,
+                params.goalId,
+                payload.goalVersion,
+                payload.defaultsVersion,
+              );
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        return {
+          goal: goalSettingsView(
+            saved.goal,
+            saved.defaults.version,
+            yield* settingsCatalogue(row.targetId),
+            yield* targetMaxOf(row.targetId),
+          ),
+          defaults: goalDefaultsView(
+            row.targetId,
+            saved.defaults,
+            yield* settingsCatalogue(row.targetId),
+            yield* targetMaxOf(row.targetId),
+          ),
+        };
+      }),
+
+      /** Pins a goal to the top of the list, or unpins it. */
+      pinGoal: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* keepGoalNotFound(
+          withTargetStore(stores, row.targetId, (store) =>
+            Effect.gen(function* () {
+              yield* settingsGoal(store, row.targetId, params.goalId);
+              yield* store.setGoalPinned(params.goalId, payload.pinned);
+              return yield* store.loadGoal(params.goalId);
+            }).pipe(settingsRefusal(row.targetId)),
+          ),
+        );
+        if (goal === undefined) {
           return yield* new GoalNotFound({
             targetId: row.targetId,
             goalId: params.goalId,
@@ -2416,11 +3343,6 @@ const fleetHandlers = HttpApiBuilder.group(
        * Code — would otherwise stay until the server stops. Closing ends that session and
        * revokes its credential; the transcript stays the harness's and still replays. A
        * turn still running is cut, as a Stop would: the goal it worked for is over.
-       *
-       * V2(chat): a goal the goal agent ends itself (`end_goal`, `mcp/goalTools.ts`) keeps
-       * its conversation until the server stops — the call comes from inside that
-       * session's own turn, and closing it there would cut the agent's reply to it. Proper
-       * V2: close it when that turn ends.
        */
       endGoal: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
@@ -2463,8 +3385,90 @@ const fleetHandlers = HttpApiBuilder.group(
           );
         }
         // Idempotent, never fails, and a goal with no session held here closes nothing.
-        yield* conversations.close(params.goalId);
+        yield* conversations.closeGoal(params.goalId);
+        // Its pending critical actions are withdrawn (slice 6a fix 1) — after its end is
+        // recorded, which refuses any new one (fix 2) — and nothing is sent or stopped for
+        // an ended goal; an answer after it is refused.
+        yield* critical.withdrawForGoal(row.targetId, params.goalId);
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
         return goalView(ended);
+      }),
+
+      /**
+       * Pauses a running goal or resumes a paused one, as the operator. Paused: no new
+       * planner rounds and no new attempts start (the store's `openRound` and `claimIntent`
+       * refuse them). Nothing running is stopped this slice; the wind-down is slice 6's.
+       */
+      pauseGoal: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* store
+              .setGoalPaused(
+                {
+                  callerScope: operatorScope(row.targetId),
+                  targetId: row.targetId,
+                },
+                params.goalId,
+                payload.paused,
+              )
+              .pipe(
+                Effect.catchTag("MutationError", (error) =>
+                  goalRefusal(store, row.targetId, params.goalId, error),
+                ),
+              );
+            return yield* store.loadGoal(params.goalId);
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (goal === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `goal ${params.goalId} was paused and could not be read back`,
+            ),
+          );
+        }
+        yield* announce(signals, {
+          _tag: "goalChanged",
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
+        return goalView(goal);
+      }),
+
+      /**
+       * Overview's At a glance (goal-loop slice 5b, A9 H1): `goalGlance` over the very intent
+       * views the `intents` route answers, so the two read the same.
+       */
+      goalGlance: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const goal = yield* store.loadGoal(params.goalId);
+            if (goal === undefined || goal.targetId !== row.targetId) {
+              return undefined;
+            }
+            return yield* intentViewsOf(
+              store,
+              yield* store.intentsForGoal(params.goalId),
+            );
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return goalGlance(params.goalId, found);
       }),
 
       /** The intents under one goal. A goal another target holds is not found here. */
@@ -2476,7 +3480,27 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* store.intentsForGoal(params.goalId);
+            const views = yield* intentViewsOf(
+              store,
+              yield* store.intentsForGoal(params.goalId),
+            );
+            // An Open intent held only by a cap says so on its row (goal port D1).
+            const waits = yield* capacityWaits(
+              store,
+              row.targetId,
+              params.goalId,
+            );
+            // An Open intent the loop leaves to the operator says so too (goal port G1, L3).
+            const paused = yield* pausedForOperator(store, params.goalId);
+            return views.map((view) => {
+              const waiting =
+                view.status === "open" ? waits.get(view.intentId) : undefined;
+              const marked: IntentView =
+                waiting === undefined ? view : { ...view, waiting };
+              return view.status === "open" && paused.has(view.intentId)
+                ? { ...marked, pausedForYou: true as const }
+                : marked;
+            });
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -2486,7 +3510,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { intents: found.map(intentView) };
+        return { intents: found };
       }),
 
       /**
@@ -2530,6 +3554,8 @@ const fleetHandlers = HttpApiBuilder.group(
               address: entry.address,
               text: entry.dimension,
             })),
+            attemptId: observation.provenance.attemptId,
+            assets: observation.assets ?? [],
           })),
         };
       }),
@@ -2558,7 +3584,18 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* buildGoalBriefing(params.goalId, maxChars).pipe(
+            // What changed since the goal's previous round, in the briefing where the next
+            // round's opening goes (goal port G2: one renderer for the task and the tab).
+            // Only "why it started" is the round's own, decided when it starts.
+            const opening = `${NEXT_ROUND_WHY}\n\n${renderWhatChanged(
+              whatChangedOf(
+                yield* store.whatChangedSince(params.goalId),
+                yield* store.roundsForGoal(params.goalId),
+              ),
+            )}`;
+            return yield* buildGoalBriefing(params.goalId, maxChars, {
+              opening,
+            }).pipe(
               Effect.map((prepared) => ({ _tag: "built", prepared }) as const),
               // Kept as a value so this route can turn it into the contract's refusal.
               // Everything else stays on the error channel for the `orDie` below, which
@@ -2602,8 +3639,7 @@ const fleetHandlers = HttpApiBuilder.group(
           preparedAtSequence: briefing.preparedAtSequence,
           intentCount: briefing.intents.length,
           observationCount: briefing.observations.length,
-          omittedObservationIds: briefing.omittedObservationIds,
-          truncated: briefing.truncated,
+          condensedObservationIds: briefing.condensedObservationIds,
         } satisfies GoalBriefingView;
       }),
 
@@ -2628,6 +3664,15 @@ const fleetHandlers = HttpApiBuilder.group(
             const goal = yield* store.loadGoal(params.goalId);
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
+            }
+            // An ended goal takes no new intent from the operator either (goal port G2 fix 2,
+            // G2 review 2 nit): nothing under it is dispatched any more, and a planner round
+            // and the goal agent are refused the same.
+            if (!goalIsOpen(goal.status)) {
+              return yield* new IntentRefused({
+                reason: "not_allowed",
+                detail: `goal ${params.goalId} is ${goal.status}, so it takes no new intent and nothing was added: nothing under an ended goal is run. An ended goal is not reopened; a different conclusion is a new goal.`,
+              });
             }
             yield* store
               .addIntent(
@@ -2656,7 +3701,10 @@ const fleetHandlers = HttpApiBuilder.group(
                 },
               )
               .pipe(Effect.catchTag("MutationError", addIntentRefusal));
-            return yield* store.intent(intentId);
+            const intent = yield* store.intent(intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
           }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
@@ -2683,53 +3731,182 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        return intentView(created);
+        // An intent the operator added open is a dispatch check (goal port B1): the loop
+        // may start it now rather than at the next heartbeat.
+        if (created.status === "open")
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: row.targetId,
+            goalId: created.goalId,
+            intentId: created.intentId,
+          });
+        return created;
       }),
 
       /**
-       * Abandons an open intent as the operator. The store does the refusing — missing,
-       * another target's, claimed, answered, already abandoned — and this handler only
-       * translates, through {@link abandonRefusal}, so the two cannot drift.
+       * Rejects a proposed or open intent as the operator, with the reason it requires
+       * (goal-loop slice 5a). The store does the refusing and this handler only
+       * translates, through {@link rejectRefusal}.
        */
-      abandonIntent: Effect.fn(function* ({ params, payload }) {
+      rejectIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const abandoned = yield* withTargetStore(
+        const rejected = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            yield* store
+              .rejectIntent(
+                {
+                  callerScope: operatorScope(row.targetId),
+                  targetId: row.targetId,
+                },
+                {
+                  operationId: identifier.prefixed("op"),
+                  intentId: params.intentId,
+                  reason: payload.reason,
+                },
+              )
+              .pipe(
+                Effect.catchTag("MutationError", (error) =>
+                  rejectRefusal(store, row.targetId, params.intentId, error),
+                ),
+              );
+            const intent = yield* store.intent(params.intentId);
+            return intent === undefined
+              ? undefined
+              : (yield* intentViewsOf(store, [intent]))[0];
+          }),
+        ).pipe(
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+          Effect.catchTag("StoredRowError", Effect.die),
+        );
+        if (rejected === undefined) {
+          return yield* Effect.die(
+            new Error(
+              `intent ${params.intentId} was rejected and could not be read back`,
+            ),
+          );
+        }
+        return rejected;
+      }),
+
+      /**
+       * Suggest a worker… (H4f): a worker for the end of the intent's chain, recorded in its
+       * history as suggested by the operator.
+       */
+      suggestWorker: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const why = payload.why?.trim() ?? "";
+        // An active worker definition of this target (slice 5b): an archived one keeps
+        // running where it is, and is never added to a chain.
+        const definitionProblem = workerChoiceProblem(
+          (yield* settingsCatalogue(row.targetId)).definitions,
+          payload.definitionId,
+        );
+        if (definitionProblem !== undefined)
+          return yield* new IntentRefused({
+            reason: "invalid",
+            detail: `${definitionProblem} Nothing was added.`,
+          });
+        const suggested = yield* withTargetStore(
           stores,
           row.targetId,
           (store) =>
             Effect.gen(function* () {
               yield* store
-                .abandonIntent(
+                .suggestWorker(
                   {
                     callerScope: operatorScope(row.targetId),
                     targetId: row.targetId,
                   },
+                  params.intentId,
                   {
-                    operationId: identifier.prefixed("op"),
-                    intentId: params.intentId,
-                    reason: payload.reason,
+                    definitionId: payload.definitionId,
+                    pill: payload.pill,
+                    from: "operator",
+                    stage: null,
+                    why: why === "" ? null : why,
                   },
                 )
                 .pipe(
-                  Effect.catchTag("MutationError", (error) =>
-                    abandonRefusal(store, row.targetId, params.intentId, error),
+                  Effect.catchTag(
+                    "ChainStepRefused",
+                    (
+                      refusal,
+                    ): Effect.Effect<never, IntentNotFound | IntentRefused> =>
+                      refusal.reason === "unknown_intent"
+                        ? Effect.fail(
+                            new IntentNotFound({
+                              targetId: row.targetId,
+                              intentId: params.intentId,
+                              detail: refusal.detail,
+                            }),
+                          )
+                        : Effect.fail(
+                            new IntentRefused({
+                              reason: "not_allowed",
+                              detail: refusal.detail,
+                            }),
+                          ),
                   ),
                 );
-              return yield* store.intent(params.intentId);
+              const intent = yield* store.intent(params.intentId);
+              return intent === undefined
+                ? undefined
+                : (yield* intentViewsOf(store, [intent]))[0];
             }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
           Effect.catchTag("DatabaseError", Effect.die),
           Effect.catchTag("StoredRowError", Effect.die),
         );
-        if (abandoned === undefined) {
+        if (suggested === undefined) {
           return yield* Effect.die(
             new Error(
-              `intent ${params.intentId} was abandoned and could not be read back`,
+              `intent ${params.intentId} was given a worker and could not be read back`,
             ),
           );
         }
-        return intentView(abandoned);
+        return suggested;
+      }),
+
+      /** Resume in another worker… (H4g): a new attempt from a stopped or uncertain one. */
+      resumeIntent: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // Another worker for the chain worker (slice 5b): one of the target's loaded
+        // workers, by name (goal port slice F).
+        if (payload.definitionId !== undefined) {
+          const definitions = (yield* settingsCatalogue(row.targetId))
+            .definitions;
+          const problem = workerChoiceProblem(
+            definitions,
+            payload.definitionId,
+          );
+          if (problem !== undefined)
+            return yield* new RunRefused({
+              reason: "definition_unavailable",
+              detail: `${problem} Nothing was started.`,
+            });
+        }
+        return yield* supervisor.resume({
+          targetId: row.targetId,
+          intentId: params.intentId,
+          fromAttemptId: payload.fromAttemptId,
+          workerIndex: payload.workerIndex,
+          definitionId: payload.definitionId,
+          workspace: row.workspacePath ?? config.workspaceRoot,
+          targetFolder: row.workspacePath !== undefined,
+          title: `bit: ${row.name}`,
+        });
+      }),
+
+      /** Approves a proposed intent: it becomes `open` and may run. */
+      approveIntent: Effect.fn(function* ({ params }) {
+        return yield* operatorIntentMove(params, "approve");
+      }),
+
+      /** Reopens an intent a planner round closed: it becomes `open`. */
+      reopenIntent: Effect.fn(function* ({ params }) {
+        return yield* operatorIntentMove(params, "reopen");
       }),
 
       /**
@@ -2783,6 +3960,7 @@ const fleetHandlers = HttpApiBuilder.group(
             title: `bit planner: ${row.name}`,
             briefingMaxChars:
               config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+            trigger: { startedBy: "plan_next" },
           })
           .pipe(
             Effect.catchTag("GoalBriefingTooLarge", (refusal) =>
@@ -2812,7 +3990,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * `add_intent` receipts — so a round that stopped because its budget ran out is
        * distinguishable from one that stopped because it had nothing more to say.
        */
-      goalRounds: Effect.fn(function* ({ params }) {
+      goalRounds: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const found = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
@@ -2820,7 +3998,26 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* store.roundsForGoal(params.goalId);
+            // The newest page only (goal port G2, G1 review L4): this is polled while a
+            // round runs, and a goal's rounds grow with the loop.
+            const limit = Math.min(
+              GOAL_ROUNDS_MAX,
+              Math.max(1, Math.floor(query.limit ?? GOAL_ROUNDS_PAGE)),
+            );
+            const page = yield* store.roundPageForGoal(params.goalId, limit);
+            return {
+              rounds: yield* roundViews(
+                store,
+                params.goalId,
+                page.rounds.map((round, index) => ({
+                  round,
+                  number: page.total - index,
+                })),
+              ),
+              total: page.total,
+              // A round the loop could not start, said in the round list (goal port B1).
+              loopRefusal: yield* store.pendingLoopRoundRefusal(params.goalId),
+            };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -2830,60 +4027,20 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { rounds: found.map(planRoundView) };
-      }),
-
-      /**
-       * One goal's planner narration, replayed from the harness.
-       *
-       * The other half of `goalRounds`, and the half this build cannot promise: narration
-       * is never stored (the spec's decision 14), so the prose comes from the harness's own
-       * retention and each round says which of the four answers it got
-       * (`plan/roundNarration.ts`). Nothing here is an error — a goal whose rounds the
-       * harness has entirely deleted is a `200` with four `forgotten` rounds and four
-       * sentences saying so.
-       *
-       * **Newest rounds first into the budget, oldest first out of it.** The rows arrive
-       * newest first, the newest `GOAL_NARRATION_ROUND_LIMIT` of them are the ones worth a
-       * harness call, and the answer is reversed so it reads in the order the chat renders
-       * them. `skipped` is the rest, which still have their separators and dispositions
-       * from `goalRounds`.
-       *
-       * The reads run concurrently and each is bounded by its own fetch timeout, so eight
-       * rounds cost one slow harness rather than eight. `Effect.forEach` with
-       * `concurrency: "unbounded"` is safe at this width because the width *is* the limit
-       * above.
-       */
-      goalNarration: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const found = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.gen(function* () {
-            const goal = yield* store.loadGoal(params.goalId);
-            if (goal === undefined || goal.targetId !== row.targetId) {
-              return undefined;
-            }
-            return yield* store.roundsForGoal(params.goalId);
-          }),
-        ).pipe(Effect.orDie);
-        if (found === undefined) {
-          return yield* new GoalNotFound({
-            targetId: row.targetId,
-            goalId: params.goalId,
-            detail: `no goal '${params.goalId}' is recorded in this target`,
-          });
-        }
-        const asked = found.slice(0, GOAL_NARRATION_ROUND_LIMIT);
-        const replayed = yield* Effect.forEach(
-          asked,
-          (round) => roundNarration({ resolver: harnesses, round }),
-          { concurrency: "unbounded" },
-        );
         return {
-          goalId: params.goalId,
-          targetId: row.targetId,
-          rounds: [...replayed].reverse(),
-          skipped: found.length - asked.length,
-          at: yield* Clock.currentTimeMillis,
+          rounds: found.rounds,
+          total: found.total,
+          ...(found.loopRefusal === undefined
+            ? {}
+            : {
+                loopRefusal: {
+                  at: found.loopRefusal.at,
+                  detail: found.loopRefusal.detail,
+                  ...(found.loopRefusal.trigger === undefined
+                    ? {}
+                    : { trigger: found.loopRefusal.trigger }),
+                },
+              }),
         };
       }),
 
@@ -2891,7 +4048,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * One goal's conversation, replayed from the harness.
        *
        * The goal is checked here so a stale deep link is a `404` rather than a `200` with
-       * an empty conversation, exactly as `goalNarration` does. After that this route
+       * an empty conversation. After that this route
        * **cannot fail**: every way of having no prose is one of
        * {@link GoalConversationSource}'s five answers with a sentence, and for a
        * conversation last opened weeks ago "the harness has deleted it" is the expected
@@ -2903,13 +4060,62 @@ const fleetHandlers = HttpApiBuilder.group(
        * "absent"` is a goal nobody has talked to, which is a different fact from a
        * conversation whose words are gone.
        */
-      goalConversation: Effect.fn(function* ({ params }) {
+      goalConversation: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.replay({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
         });
+      }),
+
+      /** A goal's goal-agent sessions, for the Chat tab's picker (slice 6a, A9 H2b). */
+      goalSessions: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* conversations.sessions({
+          targetId: row.targetId,
+          goalId: params.goalId,
+        });
+      }),
+
+      /** New session (A9 H2b): a fresh goal-agent session with this first message. */
+      newGoalSession: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const { draft, uploads } = yield* messageWithFiles(
+          payload,
+          GoalMessageDraft,
+          uploadLimitsOf(config),
+        );
+        return yield* conversations.send({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          newSession: true,
+          text: draft.text,
+          ...(uploads.length === 0 ? {} : { uploads }),
+        });
+      }),
+
+      /** Ends one goal-agent session from the picker (slice 6a). */
+      endGoalSession: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const began = Date.now();
+        const ended = yield* conversations.endSession({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          goalSessionId: params.goalSessionId,
+        });
+        // Its pending critical actions, after its end is recorded (fix 2, F2): each under
+        // its permit, and never one an Approve once or a Stop worker already claimed.
+        const withdrawn = yield* critical.withdrawForSession(
+          row.targetId,
+          params.goalSessionId,
+          began,
+        );
+        return { ...ended, withdrawnCritical: withdrawn };
       }),
 
       /**
@@ -2933,7 +4139,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * nameable here — and a goal this target does not hold is a `404` before a session is
        * opened for it.
        */
-      sendGoalMessage: Effect.fn(function* ({ params, payload }) {
+      sendGoalMessage: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         const { draft, uploads } = yield* messageWithFiles(
@@ -2944,6 +4150,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return yield* conversations.send({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           text: draft.text,
           ...(uploads.length === 0 ? {} : { uploads }),
           ...(draft.urgency === undefined ? {} : { urgency: draft.urgency }),
@@ -2956,13 +4163,198 @@ const fleetHandlers = HttpApiBuilder.group(
        * A goal this target does not hold is a `404` before anything is asked; the rest is
        * {@link GoalConversations.stopTurn}'s.
        */
-      stopGoalTurn: Effect.fn(function* ({ params }) {
+      stopGoalTurn: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.stopTurn({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
         });
+      }),
+
+      /**
+       * Answers the question in the goal chat's dock (goal-loop slice 4b): the agent's own,
+       * or — by its `cra_` id — a critical action of the session (slice 6a), which bit
+       * answers itself and acts on only here.
+       */
+      answerGoalQuestion: Effect.fn(function* ({ params, payload, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isCriticalActionId(params.questionId)) {
+          return yield* critical.answer({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            actionId: params.questionId,
+            answers: payload.answers,
+          });
+        }
+        return yield* conversations.answerQuestion({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          goalSessionId: query.session,
+          questionId: params.questionId,
+          answers: payload.answers,
+        });
+      }),
+
+      /** Dismisses the dock's question: nothing of a critical action is sent or stopped. */
+      dismissGoalQuestion: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isCriticalActionId(params.questionId)) {
+          return yield* critical.dismiss({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            actionId: params.questionId,
+          });
+        }
+        return yield* conversations.dismissQuestion({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          goalSessionId: query.session,
+          questionId: params.questionId,
+        });
+      }),
+
+      /** One goal's planner questions and notes, newest first (goal-loop slice 4b, H1). */
+      plannerChannels: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        return yield* titledChannels(row.targetId, params.goalId);
+      }),
+
+      /**
+       * Answer on a planner question (H1): the "Answer the planner's question" brief, as this
+       * target has it, opens a NEW goal-agent session (slice 6a, as the design says), whose
+       * agent records the answer the operator confirms. Its id is in the answer, and the
+       * Chat tab opens on it. Nothing is recorded as answered here.
+       */
+      answerPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (!goalIsOpen(goal.status)) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "goal_ended",
+            detail: `goal ${params.goalId} is ${goal.status}; nothing is asked or answered under an ended goal`,
+          });
+        }
+        const read = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.all({
+            questions: store.plannerQuestions(params.goalId),
+            template: briefText(store, row.targetId, "answer-question"),
+          }),
+        ).pipe(Effect.orDie);
+        const question = read.questions.find(
+          (candidate) => candidate.questionId === params.questionId,
+        );
+        if (question === undefined) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "unknown_question",
+            detail: `goal ${params.goalId} has no planner question ${params.questionId}`,
+          });
+        }
+        if (question.state !== "open") {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "not_open",
+            detail: `planner question #${String(question.number)} is ${question.state}; Reopen it first to answer it again`,
+          });
+        }
+        const key = `${row.targetId}/${params.goalId}/${params.questionId}`;
+        const reopens = question.earlierAnswers.length;
+        // Checked and claimed with no yield between, so two requests cannot both pass.
+        const sent = answerBriefs.get(key);
+        if (
+          sent !== undefined &&
+          sent.reopens === reopens &&
+          (sent.sessionId === undefined ||
+            conversations.live(sent.sessionId) !== undefined)
+        ) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "already_sent",
+            detail: `Answer for planner question #${String(question.number)} was already sent to a goal-agent session that is still open, and no answer is recorded yet, so it was not sent again. Carry on in that session of the goal chat.`,
+          });
+        }
+        const claim: {
+          sessionId: string | undefined;
+          readonly reopens: number;
+        } = { sessionId: undefined, reopens };
+        answerBriefs.set(key, claim);
+        const accepted = yield* conversations
+          .send({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            // Answer opens a new goal-agent session with the brief (slice 6a, A9).
+            newSession: true,
+            bitMessage: true,
+            text: answerQuestionMessage(read.template, {
+              questionId: question.questionId,
+              question: question.question,
+              suggestedAnswers: question.suggestedAnswers,
+              why: question.why,
+              // A reopened question: the brief says so and quotes the answer before.
+              earlierAnswers: question.earlierAnswers.map(
+                (earlier) => earlier.answer,
+              ),
+            }),
+          })
+          .pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (answerBriefs.get(key) !== claim) return;
+                if (exit._tag === "Success") {
+                  claim.sessionId = exit.value.goalSessionId;
+                } else {
+                  answerBriefs.delete(key);
+                }
+              }),
+            ),
+          );
+        return accepted;
+      }),
+
+      /** Reopen on an answered planner question (H1e): open again, its answer kept. */
+      reopenPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (!goalIsOpen(goal.status)) {
+          return yield* new PlannerQuestionRefused({
+            questionId: params.questionId,
+            reason: "goal_ended",
+            detail: `goal ${params.goalId} is ${goal.status}; an ended goal's questions are not reopened`,
+          });
+        }
+        const reopened = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.result(
+            store.reopenQuestion({
+              targetId: row.targetId,
+              goalId: params.goalId,
+              questionId: params.questionId,
+              callerScope: operatorScope(row.targetId),
+            }),
+          ),
+        ).pipe(Effect.orDie);
+        if (reopened._tag === "Failure") {
+          const failure = reopened.failure;
+          if (failure._tag === "ChannelWriteRefused") {
+            return yield* new PlannerQuestionRefused({
+              questionId: params.questionId,
+              reason:
+                failure.reason === "unknown_question"
+                  ? "unknown_question"
+                  : "not_answered",
+              detail: failure.detail,
+            });
+          }
+          return yield* Effect.die(failure);
+        }
+        return yield* titledChannels(row.targetId, params.goalId);
       }),
 
       /**
@@ -2972,12 +4364,13 @@ const fleetHandlers = HttpApiBuilder.group(
        * the pinned harness, the catalogue, the live session, the row — is
        * {@link GoalConversations.switchModel}'s.
        */
-      switchGoalModel: Effect.fn(function* ({ params, payload }) {
+      switchGoalModel: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
         return yield* conversations.switchModel({
           targetId: row.targetId,
           goalId: params.goalId,
+          goalSessionId: query.session,
           model: payload.model,
           ...(payload.modelOptions === undefined
             ? {}
@@ -3020,7 +4413,17 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         yield* planner.stop(params.roundId);
         const settled = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.roundsForGoal(params.goalId),
+          Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) => {
+            const index = rounds.findIndex(
+              (round) => round.roundId === params.roundId,
+            );
+            const round = rounds[index];
+            return round === undefined
+              ? Effect.succeed([])
+              : roundViews(store, params.goalId, [
+                  { round, number: rounds.length - index },
+                ]);
+          }),
         ).pipe(Effect.orDie);
         const found = settled.find((round) => round.roundId === params.roundId);
         if (found === undefined) {
@@ -3032,7 +4435,146 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        return planRoundView(found);
+        return found;
+      }),
+
+      /** One round's drafts and what its main agent promoted or closed (H3, H3b). */
+      roundDrafts: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            const drafts = yield* store.roundDrafts(params.roundId);
+            const intents = yield* intentViewsOf(
+              store,
+              (yield* store.intentsForGoal(params.goalId)).filter(
+                (intent) => intent.promotion?.roundId === params.roundId,
+              ),
+            );
+            return { drafts, intents };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
+        return {
+          roundId: params.roundId,
+          drafts: found.drafts.map((draft) => ({
+            draftId: draft.draftId,
+            stage: draft.stage,
+            thesis: draft.thesis,
+            conditions: draft.conditions,
+            requests: draft.requests,
+            whyNew: draft.whyNew,
+            createdAt: draft.createdAt,
+            suggestions: draft.suggestions.map((suggestion) => ({
+              suggestionId: suggestion.suggestionId,
+              stage: suggestion.stage,
+              text: suggestion.text,
+              createdAt: suggestion.createdAt,
+            })),
+            intentId: draft.intentId,
+          })),
+          promoted: found.intents,
+        };
+      }),
+
+      /** One stage's exact message, read-only. */
+      stageBriefing: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            const stages = yield* store.roundStages(params.roundId);
+            if (!stages.some((stage) => stage.stage === params.stage))
+              return { _tag: "noStage" as const, stages: stages.length };
+            return {
+              _tag: "found" as const,
+              text: yield* store.stageMessage(params.roundId, params.stage),
+            };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
+        // A stage the round does not have is not found, rather than an empty briefing
+        // (goal port P4, P3 review nit).
+        if (found._tag === "noStage")
+          return yield* Effect.fail(
+            new RoundNotFound({
+              targetId: row.targetId,
+              goalId: params.goalId,
+              roundId: params.roundId,
+              detail: `planner round '${params.roundId}' has no stage ${String(params.stage)}: it has ${String(found.stages)}`,
+            }),
+          );
+        const text = found.text ?? "";
+        return {
+          roundId: params.roundId,
+          stage: params.stage,
+          text,
+          chars: text.length,
+        };
+      }),
+
+      /** One stage's transcript, replayed from its harness session. */
+      stageNarration: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const round = yield* store.loadRound(params.roundId);
+            if (
+              round === undefined ||
+              round.targetId !== row.targetId ||
+              round.goalId !== params.goalId
+            )
+              return undefined;
+            const stages = yield* store.roundStages(params.roundId);
+            return {
+              round,
+              stage: stages.find((stage) => stage.stage === params.stage),
+            };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined)
+          return yield* roundNotFound(row.targetId, params);
+        const stage = found.stage;
+        // A stage is narrated from its own session, as a round once was from its one.
+        return yield* roundNarration({
+          resolver: harnesses,
+          round: {
+            ...found.round,
+            status:
+              stage?.status === "running" || stage?.status === "waiting"
+                ? "running"
+                : found.round.status === "running"
+                  ? "settled"
+                  : found.round.status,
+            harnessSessionId: stage?.harnessSessionId ?? null,
+            harnessInstanceId: stage?.ran?.instanceId ?? null,
+          },
+          stage:
+            stage === undefined
+              ? undefined
+              : {
+                  label:
+                    stage.kind === "main"
+                      ? "The main agent"
+                      : `Challenger ${String(stage.stage)}`,
+                  status: stage.status,
+                  failure: stage.failure,
+                },
+        });
       }),
 
       /**

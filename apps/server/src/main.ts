@@ -38,8 +38,8 @@
  * design brief specifies was unreachable against a real server. A fresh fleet now has no
  * targets until an operator creates one.
  *
- * **This process can start runs.** It owns an `opencode serve` and a client over it, and
- * `run/supervisor.ts` turns a request into a detached run: the request returns an attempt
+ * **This process can start runs.** It drives the configured harness instances (Claude
+ * Code over the Agent SDK, Pi over RPC, `harness/resolver.ts`), and `run/supervisor.ts` turns a request into a detached run: the request returns an attempt
  * id as soon as the prompt is accepted, and a fiber in this process's scope owns the rest.
  * A harness that will not start is **not** fatal — see `harness` below — because a server
  * that would not boot without one could not be used to look at what earlier runs recorded.
@@ -95,25 +95,14 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
-import { join } from "node:path";
-
+import { SessionTasks } from "./agent/sessionTasks";
+import { initialiseEveryTargetsAgents } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
-import { Context, Effect, Latch, Layer } from "effect";
+import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
+import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
-import { DEFAULT_GOAL_BRIEFING_MAX_CHARS } from "./briefing/goalBriefing";
 import { browserApiRoutes } from "./http/browserApi";
-import {
-  DEFAULT_UPLOAD_MAX_BYTES,
-  DEFAULT_UPLOAD_MAX_FILES,
-  DEFAULT_UPLOAD_MAX_IMAGE_BYTES,
-  DEFAULT_UPLOAD_MAX_TOTAL_BYTES,
-} from "./upload/uploads";
-import {
-  BrowserSessions,
-  PASSWORD_ENV_VAR,
-  ensureServerPassword,
-  takeConfiguredPassword,
-} from "./http/browserSessions";
+import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
 import { resolveRoot } from "./http/folders";
 import {
@@ -122,24 +111,19 @@ import {
 } from "./harness/claudeCodeClient";
 import {
   CLAUDE_CODE_DRIVER,
-  OPENCODE_DRIVER,
   PI_DRIVER,
   defaultInstanceIdForDriver,
   type InstanceId,
 } from "./harness/identity";
 import {
   HARNESS_INSTANCES_SETTING,
+  modelLabelsOf,
   modelsWithoutSpelling,
   readInstanceConfig,
   type ClaudeCodeInstanceConfig,
   type InstanceConfig,
   type PiInstanceConfig,
 } from "./harness/instanceConfig";
-import {
-  OPENCODE_DEFAULT_MODEL,
-  openCodeHarness,
-} from "./harness/openCodeClient";
-import { OpenCodeServer } from "./harness/openCodeServer";
 import {
   learnedModelNamesFile,
   readLearnedModelNames,
@@ -170,30 +154,38 @@ import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses, plannerHarnessesOf } from "./mcp/plannerTools";
 import { GoalConversations } from "./plan/goalConversation";
-import { DEFAULT_ROUND_BUDGET, PlanSupervisor } from "./plan/planSupervisor";
+import { GoalCriticalActions } from "./plan/criticalActions";
+import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
-import { FleetStore } from "./persistence/fleet";
+import { FleetStore, startupRefusal } from "./persistence/fleet";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
+import { WorkerActivity } from "./run/workerActivity";
+import {
+  AttemptSettlements,
+  LoopSignals,
+  WorkerSteering,
+  WorkerStopping,
+} from "./run/steering";
+import { GoalLoop } from "./plan/goalLoop";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
   continuationAllowed,
   continuationSettingFor,
   readTranscriptSummary,
-  type ContinuationRequest,
 } from "./recovery/continuation";
 import {
   dispatchContinuations,
   enqueueContinuations,
   renderContinuationDecided,
   renderContinuationDispatched,
-  type ContinuationOutcome,
 } from "./recovery/continuationDispatcher";
+import { continuationDelivery } from "./recovery/continuationDelivery";
 import {
   reconcileRunningRounds,
   reconcileUnsettledAttempts,
@@ -205,6 +197,24 @@ import {
 } from "./recovery/reconcile";
 
 /**
+ * This process's settings, from the environment, **before anything else in this file**.
+ *
+ * Every variable bit reads is an entry in `@bit/env`'s catalogue, with its type, its
+ * default and the reasons for both; this is the one place the server reads them, and no
+ * other server module reads `process.env` for one of bit's own settings
+ * (`mainEnvironment.test.ts` holds that). An unset variable takes its default. **A
+ * malformed one stops startup here**, with a sentence naming the variable, the value and
+ * what was expected — before a database is opened or a child is spawned.
+ *
+ * First, too, because loading **deletes `BIT_PASSWORD` from `process.env`**, and it has to
+ * be gone before anything can spawn a child: a child inherits what is in `process.env` at
+ * the moment it is spawned. The reasoning is on the catalogue's `BIT_PASSWORD` entry; the
+ * short version is that the child here is an agent running model-chosen shell commands,
+ * and `env` is a command. Deliberately not inside an effect, for the same reason.
+ */
+const SETTINGS = settingsOrExit(ALL_KEYS);
+
+/**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
  * slow work starts.
  *
@@ -212,7 +222,7 @@ import {
  * harness resolution and the startup reconciliation — so for that whole window there was
  * no handler of ours and a signal was answered by the platform's default, which
  * terminates the process without running a single finalizer in this file. Measured, that
- * is survivable today: a `SIGINT` during boot leaves no `opencode serve` behind, because
+ * is survivable today: a `SIGINT` during boot leaves no harness child behind, because
  * the child dies with the process that spawned it. What it is not is *this file's*
  * shutdown path. Arming here means one mechanism answers a stop at every moment of the
  * process's life — the scope unwinds, the listener closes, the harness child is killed by
@@ -243,148 +253,42 @@ process.on("SIGINT", requestShutdown);
 process.on("SIGTERM", requestShutdown);
 
 /**
- * Where the fleet lives.
- *
- * A directory, not a file: the control database and every target's directory sit under
- * it. There is deliberately no in-memory default any more — the layout is a filesystem
- * guarantee, and an in-memory fleet would be a different thing wearing the same name.
- * The default is under the gitignored `.runtime/`.
+ * Where the fleet lives: a directory holding the control database and every target's
+ * directory. Default and reasons on the catalogue's `HUNT_ROOT` entry.
  */
-const HUNT_ROOT =
-  process.env["HUNT_ROOT"] ?? join(process.cwd(), ".runtime", "hunt");
-const PORT = Number(process.env["PORT"] ?? 3000);
+const HUNT_ROOT = SETTINGS.huntRoot;
+const PORT = SETTINGS.port;
 
 /**
- * How many intents one planner round may add, from `PLANNER_ROUND_BUDGET`.
- *
- * **Five by default**, which is `plan/planSupervisor.ts`'s `DEFAULT_ROUND_BUDGET` and a
- * starting point rather than a finding. It is read here, with the rest of this process's
- * configuration, and written onto each round's row — so the limit a round was opened under
- * is a fact about that round and not about whatever this variable happens to say later.
- * **`add_intent` is what enforces it**, inside the write transaction (the spec's decision
- * 10): `addRoundIntent` re-reads the round's budget and its count in the same transaction
- * as the insert, and refuses `budget_spent` naming what to do instead. That is the whole
- * reason the budget is a column rather than a constant — the limit a round was opened under
- * is a fact about that round. This comment used to say nothing enforced it, which was true
- * for one slice.
- *
- * An unparseable or non-positive value falls back to the default and says so, rather than
- * opening rounds with a budget of `NaN`. A budget is a ceiling on writes, and a ceiling
- * nobody can read is worse than the default.
+ * The ceiling on how many intents one planner round may add, from `PLANNER_ROUND_BUDGET`:
+ * a round's own limit is its goal's "Intents per round", capped at this. The limit a round
+ * was opened under is written onto its row, so it is a fact about that round; `add_intent`
+ * enforces it. The default and the reasons are on the catalogue entry.
  */
-const PLANNER_ROUND_BUDGET = ((raw: string | undefined): number => {
-  if (raw === undefined) return DEFAULT_ROUND_BUDGET;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `PLANNER_ROUND_BUDGET='${raw}' is not a positive whole number; using the default of ${String(DEFAULT_ROUND_BUDGET)}`,
-    );
-    return DEFAULT_ROUND_BUDGET;
-  }
-  return parsed;
-})(process.env["PLANNER_ROUND_BUDGET"]);
+const PLANNER_ROUND_BUDGET = SETTINGS.plannerRoundBudget;
 
 /**
  * The ceiling on a rendered goal briefing, in characters, from `GOAL_BRIEFING_MAX_CHARS`.
- *
- * **320 000 by default**, which is `briefing/goalBriefing.ts`'s
- * `DEFAULT_GOAL_BRIEFING_MAX_CHARS`. It is a bound on the planner's whole input: a goal
- * briefing omits nothing, so the only thing standing between a long investigation and a
- * prompt no provider will take is this number. Above it the briefing is **refused naming
- * both figures** rather than shortened, because a planner given a silently shorter brief
- * would reason from a gap it cannot see.
- *
- * Characters rather than tokens, and that is an approximation stated as one: no tokenizer
- * exists on this seam, since the brief is tokenised inside whichever provider the round's
- * harness is pointed at. The reasoning is written out on the default constant.
- *
- * An unparseable or non-positive value falls back to the default and says so, like
- * {@link PLANNER_ROUND_BUDGET}. A ceiling of `NaN` would refuse every briefing, including
- * the ones that are nowhere near it.
+ * Above it a briefing is refused naming both figures, never shortened. The default and the
+ * reasons are on the catalogue entry.
  */
-const GOAL_BRIEFING_MAX_CHARS = ((raw: string | undefined): number => {
-  if (raw === undefined) return DEFAULT_GOAL_BRIEFING_MAX_CHARS;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `GOAL_BRIEFING_MAX_CHARS='${raw}' is not a positive whole number; using the default of ${String(DEFAULT_GOAL_BRIEFING_MAX_CHARS)}`,
-    );
-    return DEFAULT_GOAL_BRIEFING_MAX_CHARS;
-  }
-  return parsed;
-})(process.env["GOAL_BRIEFING_MAX_CHARS"]);
-
-/**
- * A positive whole number from the environment, or the default with a sentence.
- *
- * The third and fourth copy of {@link PLANNER_ROUND_BUDGET}'s little parser, so it stops
- * being copied: a cap of `NaN` refuses everything, including the uploads that are nowhere
- * near the limit, and falling back silently would leave an operator who mistyped a figure
- * wondering why raising it changed nothing.
- */
-const wholeNumberFromEnv = (
-  name: string,
-  raw: string | undefined,
-  fallback: number,
-): number => {
-  if (raw === undefined) return fallback;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(
-      `${name}='${raw}' is not a positive whole number; using the default of ${String(fallback)}`,
-    );
-    return fallback;
-  }
-  return parsed;
-};
+const GOAL_BRIEFING_MAX_CHARS = SETTINGS.goalBriefingMaxChars;
 
 /*
- * The upload caps (A6 F9), each from its variable or its default in `upload/uploads.ts`:
- * the environment wins, nothing else is consulted. Enforced on the server and **nowhere
- * else** — the browser is not told these figures, so there is no second copy to drift — and
- * a file over one is refused with the figure in the sentence, so an operator can tell
- * whether to send less or raise the number.
- *
- * - `UPLOAD_MAX_IMAGE_BYTES`, 10 MiB: per image. An image is a file too, so the cap in
- *   force is the smaller of this and `UPLOAD_MAX_BYTES`.
- * - `UPLOAD_MAX_BYTES`, 50 MiB: per file. Was 10 MiB when the goal attach route (retired
- *   in U13) was the only upload; the variable is the same.
- * - `UPLOAD_MAX_FILES`, 100: per message.
- * - `UPLOAD_MAX_TOTAL_BYTES`, 100 MiB: one request's files together, which is the memory a
- *   request can hold while it is read. The listener's body ceiling follows it.
+ * The upload caps (A6 F9), each from its variable or its default in the catalogue.
+ * Enforced on the server and **nowhere else** — the browser is not told these figures, so
+ * there is no second copy to drift. What each one bounds, and why, is on its entry.
  */
-const UPLOAD_MAX_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_BYTES",
-  process.env["UPLOAD_MAX_BYTES"],
-  DEFAULT_UPLOAD_MAX_BYTES,
-);
-const UPLOAD_MAX_IMAGE_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_IMAGE_BYTES",
-  process.env["UPLOAD_MAX_IMAGE_BYTES"],
-  DEFAULT_UPLOAD_MAX_IMAGE_BYTES,
-);
-const UPLOAD_MAX_FILES = wholeNumberFromEnv(
-  "UPLOAD_MAX_FILES",
-  process.env["UPLOAD_MAX_FILES"],
-  DEFAULT_UPLOAD_MAX_FILES,
-);
-const UPLOAD_MAX_TOTAL_BYTES = wholeNumberFromEnv(
-  "UPLOAD_MAX_TOTAL_BYTES",
-  process.env["UPLOAD_MAX_TOTAL_BYTES"],
-  DEFAULT_UPLOAD_MAX_TOTAL_BYTES,
-);
+const UPLOAD_MAX_BYTES = SETTINGS.uploadMaxBytes;
+const UPLOAD_MAX_IMAGE_BYTES = SETTINGS.uploadMaxImageBytes;
+const UPLOAD_MAX_FILES = SETTINGS.uploadMaxFiles;
+const UPLOAD_MAX_TOTAL_BYTES = SETTINGS.uploadMaxTotalBytes;
 
 /**
- * The configured server password, read and **removed from this process's environment**
- * at module scope.
- *
- * Deliberately the first thing this file does with the environment, and deliberately not
- * inside an effect: it has to happen before anything can spawn a child, and a child
- * inherits what is in `process.env` at the moment it is spawned. The reasoning is on
- * `http/browserSessions.ts`; the short version is that the child here is an agent running
- * model-chosen shell commands, and `env` is a command.
+ * The configured server password, already **removed from this process's environment** by
+ * the load above (see {@link SETTINGS}).
  */
-const CONFIGURED_PASSWORD = takeConfiguredPassword();
+const CONFIGURED_PASSWORD = SETTINGS.password;
 
 /**
  * The only directory the browser's folder picker may look inside.
@@ -400,9 +304,7 @@ const CONFIGURED_PASSWORD = takeConfiguredPassword();
  * single-operator tool is pointed at actually live. It is not the fleet root: the fleet
  * root holds what we recorded, and the picker is for choosing what to record *about*.
  */
-const WORKSPACE_ROOT = resolveRoot(
-  process.env["WORKSPACE_ROOT"] ?? process.env["HOME"] ?? process.cwd(),
-);
+const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
 const fleet = FleetStore.layer(HUNT_ROOT);
 
@@ -423,18 +325,16 @@ const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
 const PI_SCOPES = piScopePrefix(serverScopeId(HUNT_ROOT));
 
 /**
- * Ends `opencode serve` processes a previous run of this process left behind.
+ * Ends harness processes a previous run of this process left behind: the Pi processes it
+ * recorded, and the systemd scopes its Pi sessions ran in.
  *
  * It exists because of one measured fact: `bun --watch` restarts us *in place*, reusing
  * the pid, and tears the old JavaScript context down in the same tick as the `SIGTERM` it
  * sends itself. The handler's synchronous body runs and then nothing asynchronous ever
- * does — no timer, no microtask — so the scope finalizer that owns the harness child never
- * gets a turn, and every edit under `apps/server/src` used to leave a live
- * `opencode serve` behind. They accumulated until a fresh one could not answer
- * `/api/info` inside its readiness bound, at which point the model picker degraded to a
- * single entry: a symptom nowhere near its cause. The reasoning, the measurement and the
- * identity check that keeps this from being worse than the leak are on
- * `harness/ownedProcesses.ts`.
+ * does — no timer, no microtask — so the scope finalizer that owns a harness child never
+ * gets a turn, and an edit under `apps/server/src` could leave a live child behind. The
+ * reasoning, the measurement and the identity check that keeps this from being worse than
+ * the leak are on `harness/ownedProcesses.ts`.
  *
  * **Before anything of ours is spawned**, because the record is scoped to the installation
  * rather than to a process: a sweep running after the harness layer was built would find
@@ -511,10 +411,10 @@ const prepareFleet = Effect.gen(function* () {
   // otherwise one is generated on the first boot against this fleet root, stored in
   // `control.sqlite` as an argon2id hash, and printed here exactly once — nothing keeps
   // the plaintext, so nothing can print it again. Why the variable is read and deleted
-  // before anything spawns a child is on `http/browserSessions.ts`.
+  // before anything spawns a child is on the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
   const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
   if (CONFIGURED_PASSWORD !== undefined) {
-    console.log(`server password: taken from ${PASSWORD_ENV_VAR}`);
+    console.log(`server password: taken from ${CATALOGUE.password.name}`);
   }
   if (password.generated !== undefined) {
     console.log("");
@@ -547,13 +447,26 @@ const prepareFleet = Effect.gen(function* () {
   if (unavailable.length > 0) {
     // Loud, and not fatal. The policy and its cost are recorded on `fleet.ts`: one
     // unreadable file must not stop work on an unrelated engagement, and the targets it
-    // does affect are refused by name rather than served as empty graphs.
+    // does affect are refused by name rather than served as empty graphs. Not "until a
+    // forward migration fixes them": a file another build wrote, or one damaged by hand,
+    // is fixed by no migration (P1 review, L3). Each one's line above says why.
     console.error(
-      `fleet: ${String(unavailable.length)} target(s) unavailable until a forward migration fixes them: ${unavailable
+      `fleet: ${String(unavailable.length)} target(s) unavailable, each for the reason on its line above, and refused by name until that is fixed: ${unavailable
         .map((outcome) => outcome.targetId)
         .join(", ")}`,
     );
   }
+});
+
+/**
+ * Every target's agent definitions, before anything is served (goal port slice F): a target
+ * with no loaded set yet has its default folder seeded (when bit makes it) and loaded, and
+ * the edits the retired in-app editor left are written out as files there, once. Outside any
+ * SQL transaction: files first, then rows. A target this fails for is logged and its
+ * sessions are refused by name until its folder is loaded from Target settings.
+ */
+const prepareAgents = Effect.gen(function* () {
+  yield* initialiseEveryTargetsAgents(yield* FleetStore, yield* TargetStores);
 });
 
 /**
@@ -610,7 +523,7 @@ const workerEndpoints = WorkerEndpoints.pending();
  * The mapping — including why an unset variable now means *every* driver this build has,
  * and why a typo is still not a fallback — is on `run/model.ts`.
  */
-const SELECTED_HARNESS = harnessSelection(process.env["HARNESS"]);
+const SELECTED_HARNESS = harnessSelection(SETTINGS.harness);
 
 /**
  * The instances an operator configured in a file, from `HARNESS_INSTANCES`, or `undefined`
@@ -622,7 +535,7 @@ const SELECTED_HARNESS = harnessSelection(process.env["HARNESS"]);
  * could trust, which is the reason `HARNESS`'s typos are reported too.
  */
 const INSTANCE_CONFIG = ((): readonly InstanceConfig[] | undefined => {
-  const result = readInstanceConfig(process.env["HARNESS_INSTANCES"]);
+  const result = readInstanceConfig(SETTINGS.harnessInstances);
   if (result === undefined) return undefined;
   if (result._tag === "invalid") {
     console.error(result.sentence);
@@ -632,77 +545,13 @@ const INSTANCE_CONFIG = ((): readonly InstanceConfig[] | undefined => {
 })();
 
 /**
- * The OpenCode harness: an `opencode serve` this process owns, and a client over it.
- *
- * Spawned with `WORKSPACE_ROOT` as its working directory rather than the fleet root,
- * because the fleet root holds what we recorded and the harness should be nowhere near it
- * by default. Which directory a *run* happens in is a per-session decision — the
- * engagement's own folder, from the target's registry row — so this only sets where the
- * server process itself starts and where it discovers its configuration.
- *
- * The server runs as the user and so reads the user's own stored provider credentials; we
- * never read, copy or pass those (DECISIONS.md §12).
- *
- * At most one per process (`instanceConfig.ts` refuses a second): it is one child process.
- */
-const openCodeCandidate = (
-  config: {
-    readonly instanceId: InstanceId;
-    readonly displayName: string;
-    readonly defaultModel: string | undefined;
-  } = {
-    instanceId: defaultInstanceIdForDriver(OPENCODE_DRIVER),
-    displayName: "OpenCode",
-    defaultModel: undefined,
-  },
-): HarnessCandidate => {
-  const defaultModel = config.defaultModel ?? OPENCODE_DEFAULT_MODEL;
-  return {
-    driver: OPENCODE_DRIVER,
-    displayName: config.displayName,
-    layer: Layer.suspend(() =>
-      openCodeHarness({
-        instanceId: config.instanceId,
-        displayName: config.displayName,
-        defaultModel,
-      }).pipe(
-        Layer.provide(
-          OpenCodeServer.layer({
-            cwd: WORKSPACE_ROOT,
-            recordDirectory: OWNED_PROCESSES,
-          }),
-        ),
-      ),
-    ),
-    setup:
-      "Install `opencode` and make sure it is on this server's PATH, then log into a provider with `opencode auth login`.",
-    placeholder: {
-      instanceId: config.instanceId,
-      driver: OPENCODE_DRIVER,
-      displayName: config.displayName,
-      version: "unknown",
-      // The one place `installed: false` is ever reported: the harness did not come up, so
-      // this process is not holding one. Everything that *does* come up reports `true`.
-      installed: false,
-      auth: "unknown",
-      defaultModel,
-      // One entry and no option descriptors: a harness that never came up reported no
-      // catalogue, so there is nothing it can be asked about either.
-      models: [{ id: defaultModel }],
-    },
-  };
-};
-
-/**
  * One Claude Code instance, over the Claude Agent SDK.
  *
  * **No process of ours, and no `cwd` here.** The SDK spawns and owns the CLI per session,
- * and the directory is a per-session argument, so this layer has nothing of
- * `OpenCodeServer`'s shape to set up — which is exactly the asymmetry
- * `harness/agentHarness.ts` refuses to put on the interface. The stock instance reads the
- * user's own Claude Code login, the same way `opencode serve` reads theirs; a configured
- * one reads the login or provider settings in its own config folder, which bit passes as a
- * path and never opens.
+ * and the directory is a per-session argument, so this layer has no long-lived process to
+ * set up. The stock instance reads the user's own Claude Code login; a configured one reads
+ * the login or provider settings in its own config folder, which bit passes as a path and
+ * never opens.
  *
  * Any number per process: each is its own layer, so the resolver builds each once.
  */
@@ -743,6 +592,7 @@ const claudeCodeCandidate = (
         ),
       }),
     ),
+    modelLabels: modelLabelsOf(config),
     setup:
       config.configDir === undefined
         ? "Install or upgrade `@anthropic-ai/claude-agent-sdk` in this server, and log in with `claude` once so it has a session to read."
@@ -791,6 +641,7 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
         ...(defaultModel === undefined ? {} : { defaultModel }),
       }),
     ),
+    modelLabels: modelLabelsOf(config),
     setup:
       config.agentDir === undefined
         ? "Install pi-coding-agent so `pi` is on this server's PATH (or name it in the instance's `binary`), and log into a provider once with `pi` and `/login`, or add one to ~/.pi/agent/models.json."
@@ -831,17 +682,12 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
  * Without `HARNESS_INSTANCES`, these are the stock instances, one per driver, as `HARNESS`
  * selects them. With it, the file's entries in its order.
  */
-const CANDIDATES: readonly HarnessCandidate[] = [
-  openCodeCandidate(),
-  claudeCodeCandidate(),
-];
+const CANDIDATES: readonly HarnessCandidate[] = [claudeCodeCandidate()];
 
 const candidateOf = (config: InstanceConfig): HarnessCandidate =>
   config.driver === "claude-code"
     ? claudeCodeCandidate({ ...config, instanceId: config.id })
-    : config.driver === "pi"
-      ? piCandidate(config)
-      : openCodeCandidate({ ...config, instanceId: config.id });
+    : piCandidate(config);
 
 /** The candidates the file, or else `HARNESS`, asked for, in the order it asked for them. */
 const configured: readonly HarnessCandidate[] =
@@ -870,6 +716,9 @@ const withoutHarness = Layer.mergeAll(
   // previous conversation can still be reported as absent or as forgotten without one,
   // which is why this variant reads the store rather than refusing both operations.
   GoalConversations.unavailable.pipe(Layer.provide(targetStores)),
+  // No harness, so no worker runs and no critical action can be asked (slice 6a). It still
+  // sweeps what a process with one left pending, so it reads the store.
+  GoalCriticalActions.unavailable.pipe(Layer.provide(targetStores)),
   HarnessSessionStatus.fromAnswers({}),
   // And once more: a process with no harness still creates targets, and a target created
   // with program links still has to be told why nothing read them. `start` refuses with a
@@ -882,6 +731,8 @@ const withoutHarness = Layer.mergeAll(
   // the same `ScopeImportNotFound` a forgotten import gets — which is the true answer on a
   // server that starts no imports.
   ScopeImportProgress.none,
+  // Nothing runs, so nothing is watched; present so the shape matches the graph above.
+  WorkerActivity.layer,
   // An empty resolver rather than no resolver, so the shape of this graph does not depend
   // on whether a harness was configured: the browser's picker asks the same service either
   // way and gets an empty list, which is the true answer.
@@ -891,13 +742,17 @@ const withoutHarness = Layer.mergeAll(
   // make a watcher on a harness-less server a compile-time special case rather than a
   // stream that is simply quiet.
   RunNarrations.layer,
+  // No session runs, so no task is held (goal port slice F).
+  SessionTasks.none,
+  // Nothing runs, so nothing publishes; present so the goal loop's shape is the same.
+  LoopSignals.layer,
 );
 
 /**
  * The resolver, the supervisor and the recovery adapter.
  *
  * **A harness that will not start is not fatal — now per instance rather than per
- * process.** `opencode` may be missing, the wrong version or unauthenticated, and the
+ * process.** `pi` may be missing, the wrong version or unauthenticated, and the
  * Claude Agent SDK may not start; on any of those this process still has a job: serving the browser the evidence earlier runs
  * recorded, sweeping the fleet, and reconciling attempts a previous process left unsettled.
  * Refusing to boot would make a missing agent into an inability to read what the agent
@@ -924,6 +779,16 @@ const withoutHarness = Layer.mergeAll(
  * recovery can reach an implementation to branch on it: the supervisor is handed one
  * `AgentHarness` per run and the recovery adapter one per attempt.
  */
+/**
+ * The goal agents' critical actions (slice 6a), as one layer value: the plan supervisor and
+ * the shared graph both take it, and a layer is memoised by reference, so there is exactly
+ * one instance — one set of permits, one subscriber to settled attempts.
+ */
+const goalCriticalActionsLayer = GoalCriticalActions.layer.pipe(
+  Layer.provide(GoalConversations.layer),
+  Layer.provide(RunSupervisor.layer),
+);
+
 const agent =
   configured.length === 0
     ? Layer.effectDiscard(
@@ -945,7 +810,15 @@ const agent =
         // supervisor; everything else it needs is a service below. `FleetStore` is a
         // requirement `RunSupervisor` does not have, because a round runs in a directory
         // this installation lays out rather than in the operator's own folder.
-        PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }),
+        // The goal conversations are provided so a goal the planner finishes (Met, or Not met
+        // after its nothing-new rounds) has its goal-agent sessions closed. The same layer
+        // value as the one merged below, so the build memoises one instance.
+        PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
+          Layer.provide(GoalConversations.layer),
+          // The same instance as the one merged below: a goal the planner finishes has its
+          // pending critical actions withdrawn (slice 6a fix 1).
+          Layer.provide(goalCriticalActionsLayer),
+        ),
         // The goal conversations, in this graph rather than inside the listener's, for the
         // reason the plan supervisor is here: it holds every live goal session and each
         // one's credential, and a second instance built in the router's own memo map would
@@ -953,6 +826,10 @@ const agent =
         // failure recorded on `endpoint` below, which was observed once already for
         // workers.
         GoalConversations.layer,
+        // Critical actions (slice 6a): over this graph's run supervisor and goal
+        // conversations, so an Approve once delivers through the supervisor that runs the
+        // worker and the answer reaches the session this process holds.
+        goalCriticalActionsLayer,
         // Opens a round from a target and a goal, which is all the goal agent's tool has.
         // `provideMerge` below puts it in this graph's context so it can be handed across
         // the listener's memo-map boundary as a value.
@@ -964,7 +841,7 @@ const agent =
         ScopeImporter.layer,
       ).pipe(
         // One resolver for the process, provided to all three: a second would be a second
-        // set of built harnesses, which for OpenCode means a second child process.
+        // set of built harnesses, each reading its catalogue again.
         Layer.provideMerge(harnessResolverLayer(configured)),
         Layer.provide(targetStores),
         Layer.provide(fleet),
@@ -977,6 +854,20 @@ const agent =
         // be handed to *both* the importer's toolkit (inside the listener) and the browser
         // API's read. The importer above requires it; everything else just reads it.
         Layer.provideMerge(ScopeImportProgress.layer),
+        // What each running worker has done so far (goal-loop slice 5a): the run supervisor
+        // writes it, a round's briefing reads it for "Running now". One instance, in this
+        // graph, so both supervisors see the same one.
+        Layer.provideMerge(WorkerActivity.layer),
+        // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
+        // the critical actions withdraw what waited on it. One hub, so both see it.
+        Layer.provideMerge(AttemptSettlements.layer),
+        // The goal loop's signals (slice 6c): both supervisors, the planner's tools and the
+        // browser API publish into this one hub, and the goal loop reads it.
+        Layer.provideMerge(LoopSignals.layer),
+        // Every live session's task and write gate (goal port slice F): the supervisors and
+        // the goal conversations register into it, `bit_read_task` and the gated tools read
+        // it. One instance, handed to the listener below as a value.
+        Layer.provideMerge(SessionTasks.layer),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.
@@ -1040,6 +931,9 @@ const endpoint = Layer.unwrap(
       // composer has to talk to the *same* service whose goal credentials the MCP endpoint
       // accepts, and whose sessions this process's shutdown closes.
       | GoalConversations
+      // The critical actions (slice 6a), for the same reason: the dock's answer and the
+      // goal agent's tool must reach the one instance whose pending rows they settle.
+      | GoalCriticalActions
       // The round opener, so the goal agent's `wake_planner` and the browser's "Plan next"
       // assemble one answer to where planning happens.
       | RoundOpener
@@ -1059,6 +953,14 @@ const endpoint = Layer.unwrap(
       // records calls into it and the browser API reads them out. One instance, or the
       // panel is a receipt for writes it cannot see.
       | ScopeImportProgress
+      // Every live session's task and write gate (goal port slice F).
+      | SessionTasks
+      // The goal loop's one signal hub (slice 6c): the browser API's approvals, reopens,
+      // settings saves and pauses publish into the hub the loop reads.
+      | LoopSignals
+      // What running workers have done (goal-loop slice 5a): the browser's briefing panel
+      // shows "Running now" from the one registry the run supervisor writes.
+      | WorkerActivity
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({
@@ -1073,8 +975,8 @@ const endpoint = Layer.unwrap(
         // Read out of *this* graph's context and reduced by `plannerHarnessesOf`, which is
         // where the "no credential material reaches a planner" claim lives. Handing the
         // resolver over instead would put a `HarnessResolver` requirement inside the
-        // router's own memo map, and that memo map builds what it is given — which for
-        // OpenCode means a second `opencode serve` child process.
+        // router's own memo map, and that memo map builds what it is given — a second set
+        // of built harnesses.
         harnesses: PlannerHarnesses.listing(
           plannerHarnessesOf(Context.get(shared, HarnessResolver).instances),
         ),
@@ -1097,6 +999,14 @@ const endpoint = Layer.unwrap(
           GoalPlanning.of({
             steer: Context.get(shared, PlanSupervisor).steer,
             openRound: Context.get(shared, RoundOpener).open,
+            // The goal agent's worker tools (slice 6a): a message sent at once goes through
+            // this graph's run supervisor; a critical one through this graph's critical
+            // actions, which hold it for the operator.
+            // Both go through the critical actions (fix 2, F1): one receipt per operation id
+            // across both tables, so a message sent at once and a critical one can never
+            // share one.
+            messageWorker: Context.get(shared, GoalCriticalActions).messageNow,
+            requestCritical: Context.get(shared, GoalCriticalActions).request,
           }),
         ),
         /**
@@ -1110,6 +1020,20 @@ const endpoint = Layer.unwrap(
          * environment. Decision 11 says the *configured* ceiling refuses.
          */
         briefingCeiling: GoalBriefingCeiling.at(GOAL_BRIEFING_MAX_CHARS),
+        // The worker chain's tools (goal-loop slice 5a): `steer_attempt` through this
+        // graph's supervisor, `read_attempt`'s transcript through this graph's resolver.
+        workers: Layer.mergeAll(
+          Layer.succeed(WorkerSteering, {
+            steer: Context.get(shared, RunSupervisor).steer,
+          }),
+          // `stop_attempt` (slice 6c) through the same supervisor, and the loop's signals
+          // `add_intent` announces an intent promoted open on.
+          Layer.succeed(WorkerStopping, {
+            stop: Context.get(shared, RunSupervisor).plannerStop,
+          }),
+          Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
+          Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
+        ),
         /**
          * The registry the importer's tool calls land in, as the one instance.
          *
@@ -1124,6 +1048,10 @@ const endpoint = Layer.unwrap(
           ScopeImportProgress,
           Context.get(shared, ScopeImportProgress),
         ),
+        // The one task registry (goal port slice F), for `planning`'s reason: a second one
+        // built inside the router's memo map would hold no session, so every gate would be
+        // open and every `bit_read_task` would find nothing.
+        tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
         extraRoutes: browserApiRoutes({
           workspaceRoot: WORKSPACE_ROOT,
           goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
@@ -1198,14 +1126,28 @@ interface SweptTarget {
   readonly attempts: readonly Reconciliation[];
 }
 
+/**
+ * When this process started, taken when the module loads — before the layer graph, so before
+ * the listener accepts anything. The startup sweep runs after the listener accepts goal,
+ * planner and challenger work, so it sweeps only what started before this moment
+ * (slice 4a review 3's carry-over, 4a): a round this process opens while the sweep runs, and
+ * a steer queued into it, are this process's own.
+ */
+const PROCESS_STARTED_AT = Date.now();
+
 const reconcile = Effect.gen(function* () {
-  if (process.env["RECONCILE_ON_START"] === "0") {
+  if (!SETTINGS.reconcileOnStart) {
     console.log("startup reconciliation skipped (RECONCILE_ON_START=0)");
     return [] as readonly SweptTarget[];
   }
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
+  const critical = yield* GoalCriticalActions;
   const rows = yield* registry.targets();
+  // And never a round this process is driving, whatever its start time.
+  const driving = new Set(
+    (yield* (yield* PlanSupervisor).running).map((round) => round.roundId),
+  );
   const sweptTargets: SweptTarget[] = [];
   let swept = 0;
   let attempts = 0;
@@ -1223,7 +1165,10 @@ const reconcile = Effect.gen(function* () {
           Effect.gen(function* () {
             return {
               attempts: yield* reconcileUnsettledAttempts(),
-              rounds: yield* reconcileRunningRounds(),
+              rounds: yield* reconcileRunningRounds({
+                startedBefore: PROCESS_STARTED_AT,
+                driving,
+              }),
             };
           }).pipe(Effect.provideService(ObservationStore, store)),
         ),
@@ -1235,6 +1180,21 @@ const reconcile = Effect.gen(function* () {
       );
       continue;
     }
+    // The critical actions a stopped server left pending (slice 6a), through the service
+    // that answers them (fix 2, F2): each under its permit, and never one this process's
+    // Approve once already claimed.
+    const settledCritical = yield* critical.sweep(
+      row.targetId,
+      PROCESS_STARTED_AT,
+    );
+    for (const actionId of settledCritical.withdrawn)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action pending->withdrawn`,
+      );
+    for (const actionId of settledCritical.cut)
+      console.log(
+        `  ${row.targetId}: ${actionId}  critical action claimed->approved (cut by the stop)`,
+      );
     swept += 1;
     attempts += outcome.success.attempts.length;
     rounds += outcome.success.rounds.length;
@@ -1261,27 +1221,12 @@ const reconcile = Effect.gen(function* () {
 /**
  * The environment variable that writes the global continuation setting.
  *
- * `CONTINUATION=0` or `=off` stores `off`; `=1` or `=on` stores `on`. It is how the switch
- * is *set* on a build with no screen for it, exactly as `BIT_PASSWORD` is how the browser
- * password is set — and like that one, what is stored in `control.sqlite` is what later
- * boots read, so it only has to be passed once.
- *
- * **A value that is neither is a refusal for this boot**, and nothing is stored: a server
- * that cannot tell what it was told does not prompt a model (S7.4, "never resume on a
- * guess"). Storing the odd value instead would make the mistake permanent.
+ * `on`/`1` or `off`/`0` is stored in `control.sqlite`, and what is stored is what later
+ * boots read, so it only has to be passed once. A value that is neither **stops startup**
+ * (`@bit/env`): a server that cannot tell what it was told does not prompt a model (S7.4,
+ * "never resume on a guess"), and nothing is stored. The reasons are on its catalogue entry.
  */
-const CONTINUATION_ENV_VAR = "CONTINUATION";
-
-const continuationFromEnvironment = ():
-  | { readonly _tag: "unset" }
-  | { readonly _tag: "set"; readonly value: "on" | "off" }
-  | { readonly _tag: "unreadable"; readonly raw: string } => {
-  const raw = process.env[CONTINUATION_ENV_VAR];
-  if (raw === undefined || raw === "") return { _tag: "unset" };
-  if (raw === "0" || raw === "off") return { _tag: "set", value: "off" };
-  if (raw === "1" || raw === "on") return { _tag: "set", value: "on" };
-  return { _tag: "unreadable", raw };
-};
+const CONTINUATION_ENV_VAR = CATALOGUE.continuation.name;
 
 /**
  * The turn that gets dispatched after the sweep: S7's second half.
@@ -1310,28 +1255,22 @@ const continuationFromEnvironment = ():
  */
 const continueInterrupted = (swept: readonly SweptTarget[]) =>
   Effect.gen(function* () {
-    if (process.env["CONTINUE_ON_START"] === "0") {
+    if (!SETTINGS.continueOnStart) {
       console.log(
         "startup continuation skipped (CONTINUE_ON_START=0): nothing interrupted was picked back up, and anything already queued stays queued",
       );
       return;
     }
-    const asked = continuationFromEnvironment();
-    if (asked._tag === "unreadable") {
-      console.error(
-        `startup continuation skipped: ${CONTINUATION_ENV_VAR}='${asked.raw}' is neither 'on'/'1' nor 'off'/'0', and a continuation is a prompt into a model — this server does not send one on a setting it cannot read. Nothing was stored; fix the value or unset it.`,
-      );
-      return;
-    }
+    const asked = SETTINGS.continuation;
     const registry = yield* FleetStore;
-    if (asked._tag === "set") {
+    if (asked !== "unset") {
       const stored = yield* Effect.result(
-        registry.setSetting(CONTINUATION_SETTING, asked.value),
+        registry.setSetting(CONTINUATION_SETTING, asked),
       );
       console.log(
         stored._tag === "Success"
-          ? `continuation after a restart: ${asked.value}, from ${CONTINUATION_ENV_VAR} and now stored in control.sqlite (per target: '${continuationSettingFor("<targetId>")}')`
-          : `continuation after a restart: ${CONTINUATION_ENV_VAR}=${asked.value} could not be stored (${stored.failure.message}); the stored setting still decides`,
+          ? `continuation after a restart: ${asked}, from ${CONTINUATION_ENV_VAR} and now stored in control.sqlite (per target: '${continuationSettingFor("<targetId>")}')`
+          : `continuation after a restart: ${CONTINUATION_ENV_VAR}=${asked} could not be stored (${stored.failure.message}); the stored setting still decides`,
       );
     }
     if (swept.length === 0) return;
@@ -1345,6 +1284,7 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
     let sent = 0;
     let refused = 0;
     let switchedOff = 0;
+    let chained = 0;
 
     for (const target of swept) {
       const row = yield* Effect.result(registry.target(target.targetId));
@@ -1367,81 +1307,14 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         continue;
       }
 
-      /**
-       * How a continuation reaches its surface, and the only place the three are named.
-       *
-       * Each one is the surface's *ordinary* entry point, which is the point of S7.3's
-       * split: the two conversations take a message through the same `send` an operator's
-       * message goes through — so the resume it performs is slice 6's and there is not a
-       * second one — and the worker takes `continueAttempt`, which is a new attempt
-       * identity rather than a message into an old one.
-       */
-      const deliver = Effect.fnUntraced(function* (input: {
-        readonly request: ContinuationRequest;
-        readonly instruction: string;
-      }) {
-        // The decoded subject, not a cast of it: the switch below is exhaustive over
-        // `ContinuationSubject`, so a fourth surface is a compile error here rather than a
-        // continuation that is queued and silently never delivered.
-        const subject = input.request.subject;
-        switch (subject.kind) {
-          case "attempt": {
-            const started = yield* Effect.result(
-              supervisor.continueAttempt({
-                targetId: target.targetId,
-                replacesAttemptId: subject.attemptId,
-                workspace: engagement.workspacePath ?? WORKSPACE_ROOT,
-                title: `bit: ${engagement.name}`,
-                note: input.instruction,
-              }),
-            );
-            return started._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `attempt ${started.success.attemptId} carries on from ${subject.attemptId} on session ${started.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${started.failure.reason}: ${started.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-          case "importer": {
-            const accepted = yield* Effect.result(
-              importer.send({
-                targetId: target.targetId,
-                importId: subject.importId,
-                text: input.instruction,
-              }),
-            );
-            return accepted._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `import ${accepted.success.importId} (${accepted.success.conversation}) on session ${accepted.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${accepted.failure.reason}: ${accepted.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-          case "goal": {
-            const accepted = yield* Effect.result(
-              conversations.send({
-                targetId: target.targetId,
-                goalId: subject.goalId,
-                text: input.instruction,
-              }),
-            );
-            return accepted._tag === "Success"
-              ? ({
-                  _tag: "dispatched",
-                  detail: `goal ${subject.goalId} (${accepted.success.conversation}) on session ${accepted.success.harnessSessionId}`,
-                } as const satisfies ContinuationOutcome)
-              : ({
-                  _tag: "refused",
-                  detail: `${accepted.failure.reason}: ${accepted.failure.detail}`,
-                } as const satisfies ContinuationOutcome);
-          }
-        }
+      const deliver = continuationDelivery({
+        supervisor,
+        importer,
+        conversations,
+        targetId: target.targetId,
+        workspace: engagement.workspacePath ?? WORKSPACE_ROOT,
+        targetFolder: engagement.workspacePath !== undefined,
+        title: `bit: ${engagement.name}`,
       });
 
       const outcome = yield* Effect.result(
@@ -1474,6 +1347,13 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
         continue;
       }
       for (const entry of outcome.success.decided) {
+        if (entry.chain === true) {
+          chained += 1;
+          console.log(
+            `  ${target.targetId}: ${renderContinuationDecided(entry)}`,
+          );
+          continue;
+        }
         if (entry.outboxId === undefined) continue;
         queued += 1;
         console.log(
@@ -1497,10 +1377,12 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
      */
     console.log(
       queued > 0 || sent > 0 || refused > 0
-        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent`
-        : switchedOff > 0
-          ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
-          : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
+        ? `startup continuation: ${String(queued)} queued, ${String(sent)} dispatched, ${String(refused)} not sent${chained > 0 ? `; ${String(chained)} interrupted chain attempt(s) not continued, their intents waiting for Resume in another worker…` : ""}`
+        : chained > 0
+          ? `startup continuation: ${String(chained)} interrupted chain attempt(s) not continued automatically — their intents wait for Resume in another worker…; nothing else was interrupted`
+          : switchedOff > 0
+            ? `startup continuation: switched off for ${String(switchedOff)} target(s), so nothing was asked about or continued on ${switchedOff === 1 ? "it" : "them"}`
+            : "startup continuation: nothing was interrupted by the loss of a process, so nothing was continued",
     );
   });
 
@@ -1516,8 +1398,40 @@ const continueInterrupted = (swept: readonly SweptTarget[]) =>
  * start's claim can be returned to `open` from under it. Requests that arrive in the
  * meantime are held, not refused.
  */
+/**
+ * Drives every waiting worker chain on, after the sweep has settled what a dead process left
+ * running (goal-loop slice 5a). An attempt the sweep settled `uncertain` sends its intent back
+ * to open; one that finished hands over to the next worker, without a summary — its session
+ * went with the old process.
+ */
+const resumeWorkerChains = Effect.gen(function* () {
+  const registry = yield* FleetStore;
+  const supervisor = yield* RunSupervisor;
+  const rows = yield* registry.targets();
+  const driven = yield* supervisor.resumeChains(
+    rows
+      .filter((row) => row.archivedAt === undefined)
+      .map((row) => ({
+        targetId: row.targetId,
+        workspace: row.workspacePath ?? WORKSPACE_ROOT,
+        targetFolder: row.workspacePath !== undefined,
+        title: `bit: ${row.name}`,
+      })),
+  );
+  if (driven > 0)
+    console.log(
+      `startup: ${String(driven)} worker chain(s) driven on from their stored position`,
+    );
+}).pipe(
+  Effect.catchCause((cause) =>
+    Effect.logError("worker chains could not be driven on at startup", {
+      cause,
+    }),
+  ),
+);
+
 const releaseOrphans = Effect.gen(function* () {
-  if (process.env["RECONCILE_ON_START"] === "0") return;
+  if (!SETTINGS.reconcileOnStart) return;
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
   const rows = yield* registry.targets();
@@ -1561,6 +1475,7 @@ const program = Effect.gen(function* () {
   yield* workerEndpoints.publish({
     mcp: control.mcpUrl,
     plannerMcp: control.plannerMcpUrl,
+    challengerMcp: control.challengerMcpUrl,
     goalMcp: control.goalMcpUrl,
     importerMcp: control.importerMcpUrl,
   });
@@ -1573,10 +1488,20 @@ const program = Effect.gen(function* () {
    */
   const swept = yield* reconcile;
   yield* continueInterrupted(swept);
+  // The chain survives a restart (goal-loop slice 5a): every intent whose chain waits on a
+  // settled attempt is driven on from its stored position.
+  yield* resumeWorkerChains;
+  // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
+  // goal, only now the sweep is done and the chains are driven on — nothing it starts can
+  // race them, and nothing starts twice.
+  yield* (yield* GoalLoop).begin;
   console.log(`bit control plane: ${control.healthUrl}`);
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(
     `  mcp, planner tools (bearer required): ${control.plannerMcpUrl}`,
+  );
+  console.log(
+    `  mcp, challenger tools (bearer required): ${control.challengerMcpUrl}`,
   );
   // V2(chat): the pre-execution policy gate and its unauthenticated decide route were
   // removed on 2026-11-06 at the operator's request; the harnesses run on the operator's
@@ -1591,10 +1516,15 @@ const program = Effect.gen(function* () {
   console.log(
     INSTANCE_CONFIG === undefined
       ? `  harness (HARNESS): ${renderSelection(SELECTED_HARNESS)}`
-      : `  harness instances (${HARNESS_INSTANCES_SETTING}): ${process.env["HARNESS_INSTANCES"] ?? ""}, ${String(INSTANCE_CONFIG.length)} configured${
-          process.env["HARNESS"] === undefined
-            ? ""
-            : ` — HARNESS='${process.env["HARNESS"]}' is ignored while ${HARNESS_INSTANCES_SETTING} is set`
+      : `  harness instances (${HARNESS_INSTANCES_SETTING}): ${SETTINGS.harnessInstances ?? ""}, ${String(INSTANCE_CONFIG.length)} configured${
+          // Not read at all while the file is set, so a malformed one is named here
+          // rather than stopping startup (as before the goal port; P1 review, L4).
+          ignoredSettings(ALL_KEYS)
+            .map(
+              (ignored) =>
+                ` — ${ignored.name}='${ignored.value ?? ""}' is ignored while ${ignored.because} is set`,
+            )
+            .join("")
         }`,
   );
   // A model with no `reportedAs` is named by what its sessions report, which is kept in
@@ -1644,7 +1574,7 @@ const program = Effect.gen(function* () {
   const planner = yield* PlanSupervisor;
   const planning = yield* planner.running;
   console.log(
-    `  planner rounds supervised right now: ${String(planning.length)} (budget per round: ${String(PLANNER_ROUND_BUDGET)} intent(s), from PLANNER_ROUND_BUDGET)`,
+    `  planner rounds supervised right now: ${String(planning.length)} (a goal's Intents per round, capped at ${String(PLANNER_ROUND_BUDGET)} by PLANNER_ROUND_BUDGET)`,
   );
   console.log(
     `  goal briefing ceiling: ${String(GOAL_BRIEFING_MAX_CHARS)} characters, from GOAL_BRIEFING_MAX_CHARS (a goal over it is refused, never shortened)`,
@@ -1664,7 +1594,7 @@ const program = Effect.gen(function* () {
 // built, because `targetStoreLayer` asks the registry whether that target migrated and
 // refuses it when nothing has swept it. Running the sweep as part of the same layer would
 // make that ordering a matter of luck.
-await Effect.runPromise(
+const booted = await Effect.runPromiseExit(
   Effect.scoped(
     // `raceFirst`, so a signal arriving mid-boot interrupts the boot instead of being
     // acted on once it finishes: the loser is interrupted either way, and the scope this
@@ -1676,7 +1606,13 @@ await Effect.runPromise(
       Effect.andThen(
         Effect.andThen(
           Effect.andThen(reapOrphanedHarnesses, checkPiContainment),
-          prepareFleet.pipe(Effect.provide(fleet)),
+          Effect.andThen(
+            prepareFleet.pipe(Effect.provide(fleet)),
+            prepareAgents.pipe(
+              Effect.provide(targetStores),
+              Effect.provide(fleet),
+            ),
+          ),
         ),
         program.pipe(
           Effect.provide(
@@ -1697,10 +1633,24 @@ await Effect.runPromise(
                * needs: it reads the opener *and* the supervisor out of this context and
                * hands both across the listener's own memo-map boundary as values.
                */
-              RoundOpener.layer({
-                briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+              /*
+               * The goal loop (slice 6c) on top of the opener: it opens its rounds through
+               * the same `RoundOpener` as Plan next and the goal agent, and starts its
+               * workers through the same `RunSupervisor` as Run this intent.
+               */
+              GoalLoop.layer({
+                heartbeatMs: SETTINGS.roundHeartbeatMs,
+                workspaceRoot: WORKSPACE_ROOT,
               }).pipe(
-                Layer.provideMerge(Layer.mergeAll(agent, targetStores, fleet)),
+                Layer.provideMerge(
+                  RoundOpener.layer({
+                    briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+                  }).pipe(
+                    Layer.provideMerge(
+                      Layer.mergeAll(agent, targetStores, fleet),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1710,6 +1660,16 @@ await Effect.runPromise(
     ),
   ),
 );
+// A data folder this build must not write is refused in one sentence, like the other
+// unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
+if (Exit.isFailure(booted)) {
+  const refusal = startupRefusal(booted.cause);
+  if (refusal !== undefined) {
+    console.error(refusal);
+    process.exit(1);
+  }
+  throw Cause.squash(booted.cause);
+}
 
 /**
  * Ends the process, because finishing the work is not the same thing as finishing. **This
@@ -1718,7 +1678,7 @@ await Effect.runPromise(
  *
  * **The scope is already released by the time this runs** — the listener is closed, the
  * harness child is killed, the databases are shut. Measured after a `SIGINT` under
- * `bun --watch`: the health route refuses the connection and the `opencode serve` child is
+ * `bun --watch`: the health route refuses the connection and the harness child is
  * gone, while the process itself is still there, indefinitely. So this is not a way of
  * skipping cleanup; cleanup has already happened and nobody has left.
  *
@@ -1734,8 +1694,8 @@ await Effect.runPromise(
  * Unconditional rather than `if (watching)`, because there is nothing to detect and nothing
  * to lose: under plain `bun` the process was going to exit here anyway, and this only says
  * so. `0` because arriving here *is* the successful path — the only way out of the race
- * above is a signal we asked for or a boot that failed, and a failed boot rejects the
- * promise rather than reaching this line.
+ * above is a signal we asked for or a boot that failed, and a failed boot exits or throws
+ * just above rather than reaching this line.
  */
 console.log("bit control plane: stopped");
 process.exit(0);

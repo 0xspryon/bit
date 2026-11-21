@@ -26,6 +26,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -36,6 +37,9 @@ import { join } from "node:path";
 
 import {
   IMPORTER_MESSAGE_MAX_CHARS,
+  builtInGoalSettings,
+  goalGlance,
+  type IntentView,
   LIVE_HEARTBEAT_SECONDS,
   LIVE_SILENCE_LIMIT_SECONDS,
   RunRefused,
@@ -52,11 +56,12 @@ import {
   Exit,
   Layer,
   ManagedRuntime,
+  PubSub,
   Redacted,
 } from "effect";
 
 import {
-  abandonRefusal,
+  rejectRefusal,
   addIntentRefusal,
   browserApiRoutes,
   goalRefusal,
@@ -74,6 +79,7 @@ import { multiCaseInput } from "../persistence/fixtures";
 import {
   MutationError,
   ObservationStore,
+  operatorScope,
   type AttemptCaller,
   type StoredGoal,
   type StoredIntent,
@@ -86,9 +92,19 @@ import type { NarrationDetail } from "../harness/agentHarness";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
+import { GoalCriticalActions } from "../plan/criticalActions";
 import { PlanSupervisor } from "../plan/planSupervisor";
-import { RunSupervisor, type RunInput } from "../run/supervisor";
+import {
+  AttemptSteerRefused,
+  RunSupervisor,
+  type RunInput,
+} from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
+import {
+  AttemptStopRefused,
+  LoopSignals,
+  type LoopSignal,
+} from "../run/steering";
 
 const scratch = mkdtempSync(join(tmpdir(), "bit-browser-api-"));
 /** `realpath` because the OS temporary directory is itself a link on some systems. */
@@ -210,6 +226,36 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
         }),
       ),
     running: Effect.succeed([SUPERVISED]),
+    resume: (input) =>
+      Effect.fail(
+        new RunRefused({
+          reason: "no_harness",
+          detail: `intent ${input.intentId} cannot be resumed: this suite configures no harness`,
+        }),
+      ),
+    steer: (input) =>
+      Effect.fail(
+        new AttemptSteerRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this suite`,
+        }),
+      ),
+    goalMessage: (input) =>
+      Effect.fail(
+        new AttemptSteerRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this suite`,
+        }),
+      ),
+    resumeChains: () => Effect.succeed(0),
+    plannerStop: (input) =>
+      Effect.fail(
+        new AttemptStopRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running here`,
+        }),
+      ),
+    active: Effect.succeed([]),
   }),
 );
 
@@ -265,13 +311,58 @@ const recordUploads = (
 /** Every goal whose conversation a route closed, oldest first (U13 review 3). */
 const conversationsClosed: string[] = [];
 
-/** `GoalConversations.unavailable`, with each `close` recorded. */
+/** Every whole message of bit's a route gave a goal's agent (slice 4b's Answer). */
+const bitMessagesSent: {
+  goalId: string;
+  text: string;
+  newSession: boolean;
+}[] = [];
+
+/**
+ * `GoalConversations.unavailable`, with each `close` recorded — and a message of bit's
+ * (Answer's brief) accepted and recorded rather than refused, so the route can be read.
+ */
 const conversationsRecordingClose = Layer.effect(
   GoalConversations,
   Effect.map(GoalConversations, (base) =>
     GoalConversations.of({
       ...base,
-      close: (goalId) =>
+      send: (input) =>
+        input.bitMessage === true
+          ? Effect.sync(() => {
+              bitMessagesSent.push({
+                goalId: input.goalId,
+                text: input.text,
+                newSession: input.newSession === true,
+              });
+              return {
+                targetId: input.targetId,
+                goalId: input.goalId,
+                goalSessionId: `gas_test_${input.goalId}`,
+                harnessSessionId: "ses_goal_test",
+                instanceId: "stub",
+                providerId: "stub",
+                modelId: "stub",
+                conversation: "opened" as const,
+                priorUnavailable: false,
+                note: "",
+                acceptedAt: Date.now(),
+              };
+            })
+          : base.send(input),
+      // A goal-agent session a brief opened is held, as a live one is, until its goal is
+      // closed.
+      live: (goalSessionId) => {
+        const goalId = goalSessionId.startsWith("gas_test_")
+          ? goalSessionId.slice("gas_test_".length)
+          : undefined;
+        return goalId !== undefined &&
+          bitMessagesSent.some((sent) => sent.goalId === goalId) &&
+          !conversationsClosed.includes(goalId)
+          ? { sessionId: "ses_goal_test", model: "stub/stub", goalId }
+          : base.live(goalSessionId);
+      },
+      closeGoal: (goalId) =>
         Effect.sync(() => {
           conversationsClosed.push(goalId);
         }),
@@ -333,7 +424,7 @@ const importerHoldingOne = Layer.effect(
  * Which also means a test can get the same reference out of the runtime and publish into it.
  */
 const endpoint = Layer.unwrap(
-  Effect.map(Effect.context<RunNarrations>(), (shared) =>
+  Effect.map(Effect.context<RunNarrations | LoopSignals>(), (shared) =>
     ControlPlaneEndpoint.layer({
       extraRoutes: browserApiRoutes({
         workspaceRoot,
@@ -343,6 +434,7 @@ const endpoint = Layer.unwrap(
         uploadMaxTotalBytes: SUITE_UPLOAD_MAX_TOTAL_BYTES,
       }).pipe(
         Layer.provide(BrowserSessions.layer),
+        Layer.provide(GoalCriticalActions.unavailable),
         // No harness in this suite, so no import can be started. `unavailable` refuses one
         // by name, which is exactly what a server without a harness answers — and keeps
         // `createTarget` on one code path, since D15 makes a failed import a value rather
@@ -418,6 +510,8 @@ const testLayer = Layer.mergeAll(
   McpCallCounter.layer,
 ).pipe(
   Layer.provideMerge(RunNarrations.layer),
+  // The goal loop's hub (goal port B1): a test subscribes to what the routes announce.
+  Layer.provideMerge(LoopSignals.layer),
   Layer.provideMerge(McpCredentials.layer),
   Layer.provideMerge(McpCallCounter.layer),
   // The MCP route on this listener dispatches by credential, so it takes a resolver. The
@@ -1076,6 +1170,7 @@ describe("a workspace that would contain the target's own fleet directory", () =
             workspaceRoot: ownWorkspaceRoot,
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(ownPassword)),
+            Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
             Layer.provide(ownFleet),
@@ -1287,7 +1382,7 @@ describe("opening a target", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_seed", "acme-corp", "seeded for the counts test", 1],
       );
       database.run(
@@ -1602,15 +1697,33 @@ describe("the harness listing", () => {
   });
 });
 
-describe("the agent registry", () => {
-  test("lists the importer with its label and what it writes, and nothing of its prompt or grant", async () => {
-    const listed = await read(await signedIn("/agents"));
+describe("a target's agents and prompts (goal-loop slice 3)", () => {
+  const targetId = "agents-one";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  test("lists this target's importer with its label and what it writes, and nothing of its prompt or grant", async () => {
+    const listed = await read(await signedIn(`/targets/${targetId}/agents`));
     expect(listed.status).toBe(200);
     expect(listed.body).toEqual({
       agents: [
         {
           id: "importer",
-          label: "Importer",
+          // Its name, from its file (goal port slice F).
+          label: "importer",
           writes:
             "Scope entries and the hosts they name, from the program pages you give it",
         },
@@ -1621,9 +1734,221 @@ describe("the agent registry", () => {
   });
 
   test("the listing needs a session like everything else", async () => {
-    const refused = await read(await call("/agents"));
+    const refused = await read(await call(`/targets/${targetId}/agents`));
     expect(refused.status).toBe(401);
     expect(refused.body["_tag"]).toBe("Unauthenticated");
+  });
+});
+
+describe("a target's agent definitions folder (goal port slice F)", () => {
+  const targetId = "agents-files";
+  const workspace = () => join(workspaceRoot, targetId);
+  const seeded = () => join(workspace(), "agent_definitions");
+  /** An operator's own git-tracked folder, outside any target. */
+  const external = () => join(base, "operator-agents");
+  const file = (
+    name: string,
+    role: string,
+    description: string,
+    persona: string,
+  ) =>
+    `---\nname: ${name}\nrole: ${role}\ndescription: ${description}\n---\n\n${persona}\n`;
+
+  beforeAll(async () => {
+    mkdirSync(workspace(), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: workspace(), name: targetId, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  test("a new target's workspace gets agent_definitions/, seeded with bit's agents, and loaded", async () => {
+    expect(readdirSync(seeded()).sort()).toEqual([
+      "challenger.md",
+      "goal-agent.md",
+      "importer.md",
+      "main-agent.md",
+      "worker.md",
+    ]);
+    const view = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(view.status).toBe(200);
+    expect(view.body["folder"]).toBe(seeded());
+    expect(view.body["defaultFolder"]).toBe(seeded());
+    expect(view.body["error"]).toBeNull();
+    expect(view.body["problems"]).toEqual([]);
+    expect(
+      (view.body["agents"] as { name: string; role: string }[]).map(
+        (agent) => `${agent.role}:${agent.name}`,
+      ),
+    ).toEqual([
+      "challenger:challenger",
+      "goal:goal-agent",
+      "importer:importer",
+      "main:main-agent",
+      "worker:worker",
+    ]);
+  });
+
+  test("pointing it at another folder loads it: a custom worker is offered, a bad file and a duplicate name are listed and not offered", async () => {
+    mkdirSync(external(), { recursive: true });
+    for (const [name, text] of [
+      ["main-agent.md", file("main-agent", "main", "Decides.", "You decide.")],
+      ["worker.md", file("worker", "worker", "Tests.", "You test.")],
+      [
+        "racer.md",
+        file("racer", "worker", "Races two requests.", "RACER persona."),
+      ],
+      ["bad-role.md", file("oddity", "hacker", "Nope.", "x")],
+      ["no-front.md", "just text"],
+      [
+        "model.md",
+        "---\nname: modelled\nrole: worker\ndescription: d\nmodel: gpt\n---\n\np\n",
+      ],
+      ["twin-a.md", file("twin", "challenger", "One.", "a")],
+      ["twin-b.md", file("twin", "challenger", "Two.", "b")],
+      ["notes.txt", "not an agent"],
+    ] as const)
+      writeFileSync(join(external(), name), text);
+    const loaded = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
+        method: "PUT",
+        body: { folder: external() },
+      }),
+    );
+    expect(loaded.status).toBe(200);
+    expect(loaded.body["folder"]).toBe(external());
+    expect(
+      (loaded.body["agents"] as { name: string }[]).map((agent) => agent.name),
+    ).toEqual(["main-agent", "racer", "worker"]);
+    const problems = loaded.body["problems"] as {
+      file: string;
+      problem: string;
+    }[];
+    expect(problems.map((each) => each.file)).toEqual([
+      "bad-role.md",
+      "model.md",
+      "no-front.md",
+      "twin-a.md",
+      "twin-b.md",
+    ]);
+    expect(problems[0]?.problem).toContain(
+      "'hacker' is not one of bit's roles",
+    );
+    expect(problems[1]?.problem).toContain("'model'");
+    expect(problems[3]?.problem).toContain("used by 2 files");
+    // The pickers list what was loaded: the custom worker by name, with its description.
+    const defaults = await read(
+      await signedIn(`/targets/${targetId}/goal-defaults`),
+    );
+    expect(
+      (
+        defaults.body["definitions"] as {
+          id: string;
+          role: string;
+          description: string;
+        }[]
+      )
+        .filter((each) => each.role === "worker")
+        .map((each) => `${each.id}: ${each.description}`),
+    ).toEqual(["racer: Races two requests.", "worker: Tests."]);
+  });
+
+  test("an edit in the folder changes nothing until Refresh, which is the only read", async () => {
+    writeFileSync(
+      join(external(), "racer.md"),
+      file(
+        "racer",
+        "worker",
+        "Races three requests.",
+        "RACER persona, edited.",
+      ),
+    );
+    const before = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(
+      (before.body["agents"] as { name: string; description: string }[]).find(
+        (each) => each.name === "racer",
+      )?.description,
+    ).toBe("Races two requests.");
+    const refreshed = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/refresh`, {
+        method: "POST",
+      }),
+    );
+    expect(refreshed.status).toBe(200);
+    expect(
+      (
+        refreshed.body["agents"] as { name: string; description: string }[]
+      ).find((each) => each.name === "racer")?.description,
+    ).toBe("Races three requests.");
+  });
+
+  test("a folder that cannot be read is said beside the field, and the last loaded set stays", async () => {
+    const missing = join(base, "no-such-agents");
+    const answered = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
+        method: "PUT",
+        body: { folder: missing },
+      }),
+    );
+    expect(answered.status).toBe(200);
+    expect(answered.body["folder"]).toBe(missing);
+    expect(String(answered.body["error"])).toContain("does not exist");
+    expect(
+      (answered.body["agents"] as { name: string }[]).map(
+        (agent) => agent.name,
+      ),
+    ).toEqual(["main-agent", "racer", "worker"]);
+  });
+
+  test("a path that is not absolute is refused, and nothing changes", async () => {
+    const refused = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
+        method: "PUT",
+        body: { folder: "relative/agents" },
+      }),
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
+  });
+
+  test("a workspace that already has agent_definitions/ is not written into", async () => {
+    const id = "agents-existing";
+    const folder = join(workspaceRoot, id, "agent_definitions");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "mine.md"),
+      file("mine", "worker", "Mine.", "M"),
+    );
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, id),
+          name: id,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+    expect(readdirSync(folder)).toEqual(["mine.md"]);
+    const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
+    expect(
+      (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
+    ).toEqual(["mine"]);
+  });
+
+  test("the folder routes need a session like everything else", async () => {
+    const refused = await read(
+      await call(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(refused.status).toBe(401);
   });
 });
 
@@ -2423,17 +2748,15 @@ describe("a target's goals", () => {
 
     const created = await read(
       await create(first, {
-        name: "Auth bypass",
-        description: "  Can the login limiter be bypassed?  ",
+        title: "  Can the login limiter be bypassed?  ",
       }),
     );
     // A resource exists that did not, and the objective was trimmed on the way in.
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
       targetId: first,
-      name: "Auth bypass",
-      description: "Can the login limiter be bypassed?",
-      status: "active",
+      title: "Can the login limiter be bypassed?",
+      status: "running",
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -2454,18 +2777,21 @@ describe("a target's goals", () => {
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(opened.status).toBe(200);
-    expect(opened.body).toMatchObject({ goalId, status: "active" });
+    expect(opened.body).toMatchObject({ goalId, status: "running" });
 
     const ended = await read(
       await signedIn(`/targets/${first}/goals/${goalId}/end`, {
         method: "POST",
-        body: { status: "met", reason: "Shown with 40 rapid requests." },
+        body: {
+          status: "completed_met",
+          reason: "Shown with 40 rapid requests.",
+        },
       }),
     );
     expect(ended.status).toBe(200);
     expect(ended.body).toMatchObject({
       goalId,
-      status: "met",
+      status: "completed_met",
       // The route is the operator's, and the payload had no say in it.
       endedBy: "operator",
       endReason: "Shown with 40 rapid requests.",
@@ -2483,21 +2809,29 @@ describe("a target's goals", () => {
     ]);
   });
 
-  test("a name is optional", async () => {
+  test("a new goal is running, unpinned and needs nothing, and can start from the built-in defaults", async () => {
     const created = await read(
-      await create(first, { description: "Map the unauthenticated surface." }),
+      await create(first, {
+        title: "Map the unauthenticated surface.",
+        settingsFrom: "built_in",
+      }),
     );
     expect(created.status).toBe(201);
-    expect(created.body["name"]).toBe("");
+    expect(created.body).toMatchObject({
+      status: "running",
+      pinned: false,
+      attention: { needed: false, reasons: [] },
+    });
+    expect(created.body["name"]).toBeUndefined();
   });
 
   test("an empty or blank objective is refused before anything is written", async () => {
     const before = await read(await signedIn(`/targets/${second}/goals`));
-    for (const description of ["", "   \n\t "]) {
-      const refused = await create(second, { description });
+    for (const title of ["", "   \n\t "]) {
+      const refused = await create(second, { title });
       expect(refused.status).toBe(400);
     }
-    const missing = await create(second, { name: "no objective" });
+    const missing = await create(second, { description: "no title" });
     expect(missing.status).toBe(400);
 
     const after = await read(await signedIn(`/targets/${second}/goals`));
@@ -2518,7 +2852,7 @@ describe("a target's goals", () => {
 
   test("ending is refused by name the second time, and the first ending stands", async () => {
     const created = await read(
-      await create(first, { description: "Enumerate tenant ids." }),
+      await create(first, { title: "Enumerate tenant ids." }),
     );
     const goalId = String(created.body["goalId"]);
     const end = (status: string, reason: string) =>
@@ -2527,9 +2861,9 @@ describe("a target's goals", () => {
         body: { status, reason },
       });
 
-    expect((await end("abandoned", "out of scope")).status).toBe(200);
+    expect((await end("ended", "out of scope")).status).toBe(200);
     const closedAfterFirst = conversationsClosed.length;
-    const again = await read(await end("met", "never mind"));
+    const again = await read(await end("completed_met", "never mind"));
     expect(again.status).toBe(409);
     // A refused end closes nothing more: only a recorded end does.
     expect(conversationsClosed.length).toBe(closedAfterFirst);
@@ -2538,32 +2872,650 @@ describe("a target's goals", () => {
       reason: "already_ended",
       goalId,
     });
-    expect(String(again.body["detail"])).toContain("already abandoned");
+    expect(String(again.body["detail"])).toContain("already ended");
     expect(String(again.body["detail"])).toContain("operator");
 
     const after = await read(
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(after.body).toMatchObject({
-      status: "abandoned",
+      status: "ended",
       endReason: "out of scope",
     });
   });
 
   test("an end status other than met or abandoned is not accepted", async () => {
     const created = await read(
-      await create(first, { description: "A goal that stays open." }),
+      await create(first, { title: "A goal that stays open." }),
     );
-    const refused = await signedIn(
-      `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
-      { method: "POST", body: { status: "active", reason: "" } },
+    for (const status of ["running", "paused", "completed_not_met"]) {
+      // Open statuses are not endings, and "not met" is the planner's finding.
+      const refused = await signedIn(
+        `/targets/${first}/goals/${String(created.body["goalId"])}/end`,
+        { method: "POST", body: { status, reason: "" } },
+      );
+      expect(refused.status).toBe(400);
+    }
+  });
+
+  test("pause and resume flip a goal between running and paused, and an ended goal refuses both", async () => {
+    const created = await read(
+      await create(first, { title: "Pause me, then carry on." }),
     );
-    expect(refused.status).toBe(400);
+    const goalId = String(created.body["goalId"]);
+    const pause = (paused: boolean) =>
+      signedIn(`/targets/${first}/goals/${goalId}/pause`, {
+        method: "POST",
+        body: { paused },
+      });
+
+    const paused = await read(await pause(true));
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({ goalId, status: "paused" });
+    // Pausing twice is no error: it answers the goal as it is.
+    expect((await read(await pause(true))).body).toMatchObject({
+      status: "paused",
+    });
+    const resumed = await read(await pause(false));
+    expect(resumed.body).toMatchObject({ goalId, status: "running" });
+
+    await signedIn(`/targets/${first}/goals/${goalId}/end`, {
+      method: "POST",
+      body: { status: "ended", reason: "" },
+    });
+    const refused = await read(await pause(true));
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "GoalRefused",
+      reason: "already_ended",
+    });
+    const missing = await signedIn(
+      `/targets/${first}/goals/goal_nobody/pause`,
+      { method: "POST", body: { paused: true } },
+    );
+    expect(missing.status).toBe(404);
+  });
+
+  test("every settings save route refuses a record that breaks the rules, with a typed 400 naming each problem", async () => {
+    const created = await read(
+      await create(first, { title: "Settings that must be checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const instance = STUB_INSTANCE.instanceId;
+    const pill = (
+      harness: string | null,
+      model: string | null,
+      thinking: string | null,
+    ) => ({ harness, model, thinking });
+    const base = builtInGoalSettings();
+    const withChain = (challenger: object, main = base.plannerChain[0]) => ({
+      ...base,
+      plannerChain: [challenger, main],
+    });
+    const challenger = {
+      definitionId: "challenger",
+      brief: "Race two checkouts.",
+      pill: pill(null, null, null),
+    };
+    const cases: ReadonlyArray<readonly [string, object, string]> = [
+      [
+        "an unknown challenger definition",
+        withChain({ ...challenger, definitionId: "challenger-doesnotexist" }),
+        "plannerChain.0.definitionId",
+      ],
+      [
+        "an unknown worker definition",
+        {
+          ...base,
+          defaultWorker: {
+            ...base.defaultWorker,
+            definitionId: "worker-ghost",
+          },
+        },
+        "defaultWorker.definitionId",
+      ],
+      [
+        "a harness and model this server does not have, on the main agent",
+        withChain(challenger, {
+          definitionId: "main-agent",
+          brief: "",
+          pill: pill("nope", "nomodel", null),
+        }),
+        "plannerChain.1.pill",
+      ],
+      [
+        "a thinking level on a model that offers none",
+        withChain({
+          ...challenger,
+          pill: pill(instance, "scripted/other", "ultra-mega"),
+        }),
+        "plannerChain.0.pill",
+      ],
+      [
+        "a thinking level the model does not offer",
+        { ...base, goalAgent: pill(instance, "scripted/model", "ultra-mega") },
+        "goalAgent",
+      ],
+      [
+        "a challenger with no brief",
+        withChain({ ...challenger, brief: "" }),
+        "plannerChain.0.brief",
+      ],
+    ];
+    for (const [what, settings, path] of cases) {
+      for (const route of [
+        `/targets/${first}/goal-defaults`,
+        // A goal's own save does not check the goal agent: its tab does not show it.
+        ...(path === "goalAgent"
+          ? []
+          : [`/targets/${first}/goals/${goalId}/settings`]),
+      ]) {
+        const refused = await read(
+          await signedIn(route, {
+            method: "PUT",
+            body: { settings, version: route.endsWith("defaults") ? 0 : 1 },
+          }),
+        );
+        expect([what, route, refused.status]).toEqual([what, route, 400]);
+        expect(refused.body["_tag"]).toBe("GoalSettingsInvalid");
+        const problems = refused.body["problems"] as ReadonlyArray<{
+          path: string;
+          message: string;
+        }>;
+        expect([what, problems.map((problem) => problem.path)]).toEqual([
+          what,
+          [path],
+        ]);
+        expect(String(refused.body["detail"])).toBe(problems[0]?.message ?? "");
+      }
+    }
+    // Nothing was written: the defaults are still the built-in ones, never saved.
+    const defaults = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(defaults.body["version"]).toBe(0);
+
+    // A valid record on a real harness, model and thinking level is saved.
+    const valid = withChain({
+      ...challenger,
+      pill: pill(instance, "scripted/model", "high"),
+    });
+    const saved = await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+      method: "PUT",
+      body: { settings: valid, version: 1 },
+    });
+    expect(saved.status).toBe(200);
+
+    // Save as defaults checks the goal's stored record, which a database edit broke.
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(
+          withChain({ ...challenger, definitionId: "challenger-gone" }),
+        ),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const asDefaults = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: { goalVersion: 2, defaultsVersion: 0 },
+        },
+      ),
+    );
+    expect(asDefaults.status).toBe(400);
+    expect(asDefaults.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(asDefaults.body["record"]).toBe("defaults");
+  });
+
+  test("a harness that is configured but down: its pill is kept with a warning; an unknown one is refused; a ready one is checked strictly", async () => {
+    const created = await read(
+      await create(first, { title: "Settings while a harness is down." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "challenger",
+          brief: "Race two checkouts.",
+          pill,
+        },
+        base.plannerChain[0],
+      ],
+    });
+    const put = async (settings: object) => {
+      const current = await read(await signedIn(route));
+      return read(
+        await signedIn(route, {
+          method: "PUT",
+          body: { settings, version: current.body["version"] },
+        }),
+      );
+    };
+    // Down: the model and level cannot be checked, so the choice is kept with a warning.
+    const down = withPill({
+      harness: "absent-harness",
+      model: "anthropic/claude-opus-5",
+      thinking: "high",
+    });
+    const saved = await put(down);
+    expect(saved.status).toBe(200);
+    expect(saved.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Absent harness is not available right now; this choice is kept and checked again when it is.",
+      },
+    ]);
+    // An unrelated edit with that pill still in the record saves too.
+    const unrelated = await put({ ...down, planAutomatically: true });
+    expect(unrelated.status).toBe(200);
+    // Not configured at all: refused.
+    const unknown = await put(
+      withPill({ harness: "never-configured", model: null, thinking: null }),
+    );
+    expect(unknown.status).toBe(400);
+    expect(String(unknown.body["detail"])).toContain(
+      "'never-configured', which this server does not configure",
+    );
+    // Ready, with a model it does not list: refused, as before.
+    const unlisted = await put(
+      withPill({
+        harness: STUB_INSTANCE.instanceId,
+        model: "nomodel",
+        thinking: null,
+      }),
+    );
+    expect(unlisted.status).toBe(400);
+    expect(String(unlisted.body["detail"])).toContain(
+      "'nomodel', which Scripted harness does not list",
+    );
+  });
+
+  test("a pill on an instance taken out of the configuration saves unchanged with a warning, and is refused once changed (goal port, D3)", async () => {
+    const created = await read(
+      await create(first, { title: "Settings naming a removed instance." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withMain = (harness: string) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "main-agent",
+          brief: "",
+          pill: { harness, model: "glm-5.3", thinking: null },
+        },
+      ],
+    });
+    // Saved while `cc-removed` was configured, as the instance file then said.
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(withMain("cc-removed")),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const shown = await read(await signedIn(route));
+    expect(shown.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "The main agent names the harness 'cc-removed', which this server no longer configures; this choice is kept, and a run on it is refused until it is configured again or the pill is changed.",
+      },
+    ]);
+    // An unrelated edit with that pill unchanged saves, and still says so.
+    const unrelated = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: { ...withMain("cc-removed"), intentsPerRound: 3 },
+          version: shown.body["version"],
+        },
+      }),
+    );
+    expect(unrelated.status).toBe(200);
+    expect(
+      (unrelated.body["warnings"] as ReadonlyArray<{ path: string }>).map(
+        (warning) => warning.path,
+      ),
+    ).toEqual(["plannerChain.0.pill"]);
+    // Changed to another instance that is not configured: refused.
+    const changed = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withMain("cc-also-removed"),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(changed.status).toBe(400);
+    expect(String(changed.body["detail"])).toContain(
+      "'cc-also-removed', which this server does not configure",
+    );
+  });
+
+  test("a thinking level saved as `default` is stored as null, the one spelling of the model's default (goal port, H4)", async () => {
+    const current = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: STUB_INSTANCE.instanceId,
+        model: null,
+        thinking: "default",
+      },
+    };
+    const saved = await read(
+      await signedIn(`/targets/${first}/goal-defaults`, {
+        method: "PUT",
+        body: { settings, version: current.body["version"] },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    const stored = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(
+      (stored.body["settings"] as { goalAgent: object }).goalAgent,
+    ).toEqual({
+      harness: STUB_INSTANCE.instanceId,
+      model: null,
+      thinking: null,
+    });
+  });
+
+  test("Run at most (whole target): 1 until saved, saved on its own route, said on the defaults and every goal's settings, refused outside 1–20 (goal port W1)", async () => {
+    const created = await read(
+      await create(first, { title: "A goal beside the target's cap." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(before.body["targetMaxConcurrent"]).toBe(1);
+    for (const bad of [0, 21, 1.5]) {
+      const refused = await read(
+        await signedIn(`/targets/${first}/run-limit`, {
+          method: "PUT",
+          body: { maxConcurrent: bad },
+        }),
+      );
+      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
+        bad,
+        400,
+        "GoalSettingsInvalid",
+      ]);
+      expect(String(refused.body["detail"])).toContain(
+        "Run at most (whole target) is a whole number from 1 to 20.",
+      );
+    }
+    const saved = await read(
+      await signedIn(`/targets/${first}/run-limit`, {
+        method: "PUT",
+        body: { maxConcurrent: 3 },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body["maxConcurrent"]).toBe(3);
+    expect(typeof saved.body["updatedAt"]).toBe("number");
+    const defaults = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(defaults.body["targetMaxConcurrent"]).toBe(3);
+    // Not part of the defaults record: its version did not move.
+    expect(defaults.body["version"]).toBe(before.body["version"]);
+    const goal = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(goal.body["targetMaxConcurrent"]).toBe(3);
+    await signedIn(`/targets/${first}/run-limit`, {
+      method: "PUT",
+      body: { maxConcurrent: 1 },
+    });
+  });
+
+  test("a goal's own save does not check the goal agent, which its tab does not show; the defaults do", async () => {
+    const created = await read(
+      await create(first, { title: "Goal agent picked elsewhere." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const settings = {
+      ...builtInGoalSettings(),
+      goalAgent: {
+        harness: STUB_INSTANCE.instanceId,
+        model: "unlisted/model",
+        thinking: null,
+      },
+    };
+    const goalSave = await signedIn(
+      `/targets/${first}/goals/${goalId}/settings`,
+      {
+        method: "PUT",
+        body: { settings, version: 1 },
+      },
+    );
+    expect(goalSave.status).toBe(200);
+    const current = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const defaultsSave = await read(
+      await signedIn(`/targets/${first}/goal-defaults`, {
+        method: "PUT",
+        body: { settings, version: current.body["version"] },
+      }),
+    );
+    expect(defaultsSave.status).toBe(400);
+    expect(
+      (defaultsSave.body["problems"] as ReadonlyArray<{ path: string }>).map(
+        (problem) => problem.path,
+      ),
+    ).toEqual(["goalAgent"]);
+  });
+
+  test("creating a goal and Reset copy the defaults unchanged, problem and all", async () => {
+    // Defaults that no longer pass the check: a definition this target does not have,
+    // written into the file the way an older build or a removed definition leaves them.
+    const broken = {
+      ...builtInGoalSettings(),
+      defaultWorker: {
+        definitionId: "worker-retired",
+        pill: { harness: null, model: null, thinking: null },
+      },
+    };
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      const version = Number(before.body["version"]) + 1;
+      database.run(
+        `INSERT INTO goal_defaults (target_id, settings, version, updated_at, updated_by)
+         VALUES (?, ?, ?, 1, 'operator')
+         ON CONFLICT(target_id) DO UPDATE SET settings = excluded.settings,
+           version = excluded.version`,
+        [first, JSON.stringify(broken), version],
+      );
+    } finally {
+      database.close();
+    }
+    const created = await read(
+      await create(first, { title: "Copies what the defaults hold." }),
+    );
+    expect(created.status).toBe(201);
+    const goalId = String(created.body["goalId"]);
+    const copied = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(copied.body["settings"]).toEqual(broken);
+    const reset = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings/reset`, {
+        method: "POST",
+        body: { version: copied.body["version"] },
+      }),
+    );
+    expect(reset.status).toBe(200);
+    expect(reset.body["settings"]).toEqual(broken);
+  });
+
+  test("a pill of the wrong shape is refused whether its harness is up or down, on both routes, in short messages", async () => {
+    const created = await read(
+      await create(first, { title: "Pill shapes are checked." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const base = builtInGoalSettings();
+    const withPill = (pill: object) => ({
+      ...base,
+      plannerChain: [
+        { definitionId: "challenger", brief: "Race two checkouts.", pill },
+        base.plannerChain[0],
+      ],
+    });
+    const shapes: ReadonlyArray<
+      readonly [string, (harness: string) => object]
+    > = [
+      [
+        "a 50,000-character thinking level",
+        (harness) => ({ harness, model: null, thinking: "x".repeat(50_000) }),
+      ],
+      [
+        "control characters in the model",
+        (harness) => ({
+          harness,
+          model: "bad\u0000model\u001b[31m\r\nnext",
+          thinking: null,
+        }),
+      ],
+      [
+        "a 1 MB model id",
+        (harness) => ({
+          harness,
+          model: "m".repeat(1_000_000),
+          thinking: null,
+        }),
+      ],
+      ["an empty model", (harness) => ({ harness, model: "", thinking: null })],
+      [
+        "an empty thinking level",
+        (harness) => ({ harness, model: null, thinking: "  " }),
+      ],
+      [
+        "a thinking level that is not a token",
+        (harness) => ({ harness, model: null, thinking: "very high!" }),
+      ],
+      [
+        "a 65-character harness id",
+        () => ({ harness: "h".repeat(65), model: null, thinking: null }),
+      ],
+    ];
+    for (const harness of ["absent-harness", STUB_INSTANCE.instanceId]) {
+      for (const [what, pill] of shapes) {
+        for (const route of [
+          `/targets/${first}/goal-defaults`,
+          `/targets/${first}/goals/${goalId}/settings`,
+        ]) {
+          const current = await read(await signedIn(route));
+          const response = await signedIn(route, {
+            method: "PUT",
+            body: {
+              settings: withPill(pill(harness)),
+              version: current.body["version"],
+            },
+          });
+          const raw = await response.text();
+          expect([harness, what, route, response.status]).toEqual([
+            harness,
+            what,
+            route,
+            400,
+          ]);
+          const body = JSON.parse(raw) as {
+            _tag: string;
+            problems: ReadonlyArray<{ path: string; message: string }>;
+          };
+          expect(body._tag).toBe("GoalSettingsInvalid");
+          expect(body.problems.map((problem) => problem.path)).toEqual([
+            "plannerChain.0.pill",
+          ]);
+          // Never an echo of the value: every message stays short, the body small.
+          for (const problem of body.problems) {
+            expect(problem.message.length).toBeLessThan(220);
+          }
+          expect(raw.length).toBeLessThan(1_000);
+        }
+      }
+    }
+  });
+
+  test("Save as defaults from a goal with a broken goal agent succeeds and leaves the defaults' goal agent alone", async () => {
+    const created = await read(
+      await create(first, {
+        title: "Save as defaults ignores the goal agent.",
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    // A goal agent this server cannot run, and the goal's own save does not check it.
+    const broken = {
+      ...builtInGoalSettings(),
+      goalAgent: { harness: "never-configured", model: "x/y", thinking: null },
+    };
+    const goalSave = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`, {
+        method: "PUT",
+        body: { settings: broken, version: 1 },
+      }),
+    );
+    expect(goalSave.status).toBe(200);
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    const beforeSettings = before.body["settings"] as { goalAgent: unknown };
+    const saved = await read(
+      await signedIn(
+        `/targets/${first}/goals/${goalId}/settings/save-as-defaults`,
+        {
+          method: "POST",
+          body: {
+            goalVersion: goalSave.body["version"],
+            defaultsVersion: before.body["version"],
+          },
+        },
+      ),
+    );
+    expect(saved.status).toBe(200);
+    const after = await read(await signedIn(`/targets/${first}/goal-defaults`));
+    expect(after.body["version"]).toBe(Number(before.body["version"]) + 1);
+    expect(
+      (after.body["settings"] as { goalAgent: unknown }).goalAgent,
+    ).toEqual(beforeSettings.goalAgent);
+    // H6's strip never names the goal agent as a change.
+    const goal = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(goal.body["changedSince"]).not.toContain("goal_agent");
+  });
+
+  test("the briefing ceiling is readable, and is the server's configured one", async () => {
+    const ceiling = await read(await signedIn(`/briefing-ceiling`));
+    expect(ceiling.status).toBe(200);
+    expect(ceiling.body).toEqual({ maxChars: SUITE_BRIEFING_CEILING });
   });
 
   test("two targets keep their own goals", async () => {
     const mine = await read(
-      await create(second, { description: "Only the second target has this." }),
+      await create(second, { title: "Only the second target has this." }),
     );
     const secondGoals = await read(await signedIn(`/targets/${second}/goals`));
     const firstGoals = await read(await signedIn(`/targets/${first}/goals`));
@@ -2590,14 +3542,14 @@ describe("a target's goals", () => {
     const crossEnd = await read(
       await signedIn(
         `/targets/${first}/goals/${String(mine.body["goalId"])}/end`,
-        { method: "POST", body: { status: "met", reason: "" } },
+        { method: "POST", body: { status: "completed_met", reason: "" } },
       ),
     );
     expect(crossEnd.status).toBe(404);
     const untouched = await read(
       await signedIn(`/targets/${second}/goals/${String(mine.body["goalId"])}`),
     );
-    expect(untouched.body["status"]).toBe("active");
+    expect(untouched.body["status"]).toBe("running");
   });
 
   test("a goal nobody created is a 404 that names it", async () => {
@@ -2612,7 +3564,7 @@ describe("a target's goals", () => {
     const end = await read(
       await signedIn(`/targets/${first}/goals/goal_nowhere/end`, {
         method: "POST",
-        body: { status: "met", reason: "" },
+        body: { status: "completed_met", reason: "" },
       }),
     );
     expect(end.status).toBe(404);
@@ -2624,12 +3576,12 @@ describe("a target's goals", () => {
       readonly [method: string, path: string, body?: unknown]
     > = [
       ["GET", `/targets/${unknown}/goals`],
-      ["POST", `/targets/${unknown}/goals`, { description: "x" }],
+      ["POST", `/targets/${unknown}/goals`, { title: "x" }],
       ["GET", `/targets/${unknown}/goals/goal_1`],
       [
         "POST",
         `/targets/${unknown}/goals/goal_1/end`,
-        { status: "met", reason: "" },
+        { status: "completed_met", reason: "" },
       ],
     ];
     for (const [method, path, body] of paths) {
@@ -2655,7 +3607,7 @@ describe("a target's goals", () => {
       _tag: "TargetUnavailable",
       reason: "folder_missing",
     });
-    const refusedWrite = await create(gone, { description: "x" });
+    const refusedWrite = await create(gone, { title: "x" });
     expect(refusedWrite.status).toBe(409);
   });
 
@@ -2664,7 +3616,7 @@ describe("a target's goals", () => {
     expect(response.status).toBe(401);
     const write = await call(`/targets/${first}/goals`, {
       method: "POST",
-      body: { description: "x" },
+      body: { title: "x" },
     });
     expect(write.status).toBe(401);
   });
@@ -2683,6 +3635,8 @@ describe("a target's goals", () => {
         .map((row) => row.kind);
       expect(kinds).toContain("goal.added");
       expect(kinds).toContain("goal.ended");
+      expect(kinds).toContain("goal.paused");
+      expect(kinds).toContain("goal.resumed");
     } finally {
       database.close();
     }
@@ -2693,16 +3647,33 @@ describe("what a goal refusal is allowed to claim", () => {
   const stored = (status: StoredGoal["status"]): StoredGoal => ({
     goalId: "goal_x",
     targetId: "t",
-    name: "",
-    description: "d",
+    title: "d",
     status,
     createdAt: 1,
-    endedAt: status === "active" ? null : 2,
-    endedBy: status === "active" ? null : "operator",
-    endReason: status === "active" ? null : "",
+    endedAt: status === "running" ? null : 2,
+    endedBy: status === "running" ? null : "operator",
+    endReason: status === "running" ? null : "",
+    endedRoundId: null,
+    endedRoundNumber: 0,
+    endedRoundStreak: null,
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
+    openPlannerQuestions: 0,
+    pendingCriticalActions: 0,
+    intentStatus: {
+      proposed: 0,
+      open: 0,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    },
+    pinned: false,
+    attention: { needed: false, reasons: [] },
+    updatedAt: 1,
   });
   const storeHolding = (goal: StoredGoal | undefined) => ({
     loadGoal: () => Effect.succeed(goal),
@@ -2714,7 +3685,12 @@ describe("what a goal refusal is allowed to claim", () => {
 
   test("a conflict about a goal that is ended is already_ended", async () => {
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("met")), "t", "goal_x", conflict),
+      goalRefusal(
+        storeHolding(stored("completed_met")),
+        "t",
+        "goal_x",
+        conflict,
+      ),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(JSON.stringify(exit)).toContain("already_ended");
@@ -2724,7 +3700,7 @@ describe("what a goal refusal is allowed to claim", () => {
     // A reused operation id with different input: the store says `conflict`, and the goal
     // is open. Naming that `already_ended` would be a 409 that misdescribes what happened.
     const exit = await Effect.runPromiseExit(
-      goalRefusal(storeHolding(stored("active")), "t", "goal_x", conflict),
+      goalRefusal(storeHolding(stored("running")), "t", "goal_x", conflict),
     );
     expect(Exit.hasDies(exit)).toBe(true);
     expect(JSON.stringify(exit)).not.toContain("already_ended");
@@ -2781,7 +3757,7 @@ describe("a goal's intents", () => {
     const created = await read(
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
-        body: { description: "Can the login limiter be bypassed?" },
+        body: { title: "Can the login limiter be bypassed?" },
       }),
     );
     return String(created.body["goalId"]);
@@ -2902,6 +3878,31 @@ describe("a goal's intents", () => {
     expect(listed.body).toEqual({ intents: [] });
   });
 
+  test("an ended goal takes no new intent: refused with a sentence, nothing written (goal port G2 fix 2)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const ended = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/end`, {
+        method: "POST",
+        body: { status: "completed_met", reason: "" },
+      }),
+    );
+    expect(ended.status).toBe(200);
+    const refused = await read(await addIntent(targetId, goalId, draft()));
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "not_allowed",
+    });
+    expect(String(refused.body["detail"])).toBe(
+      `goal ${goalId} is completed_met, so it takes no new intent and nothing was added: nothing under an ended goal is run. An ended goal is not reopened; a different conclusion is a new goal.`,
+    );
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    expect(listed.body).toEqual({ intents: [] });
+  });
+
   test("an anchoring refusal comes back as the store's own sentence, and writes nothing", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
@@ -2948,7 +3949,7 @@ describe("a goal's intents", () => {
           question: "q",
           attemptId: "att_seed",
           workerId: "wk_seed",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -3062,35 +4063,68 @@ describe("a goal's intents", () => {
     expect(untouched.body).toEqual({ intents: [] });
   });
 
-  test("abandoning drops an open intent once, as the operator, and says why on the second try", async () => {
+  test("Reject… needs a reason, rejects an open intent once, and Reopen puts it back with its history", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const created = await read(await addIntent(targetId, goalId, draft()));
     const intentId = String(created.body["intentId"]);
 
-    const abandoned = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+    const blank = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
+        method: "POST",
+        body: { reason: "   " },
+      }),
+    );
+    expect(blank.status).toBe(400);
+
+    const rejected = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
         body: { reason: "Out of scope." },
       }),
     );
-    expect(abandoned.status).toBe(200);
-    expect(abandoned.body).toMatchObject({ intentId, status: "abandoned" });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body).toMatchObject({
+      intentId,
+      status: "rejected",
+      rejection: { reason: "Out of scope." },
+    });
 
     const again = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "" },
+        body: { reason: "Twice." },
       }),
     );
     expect(again.status).toBe(409);
     expect(again.body).toMatchObject({
       _tag: "IntentRefused",
-      reason: "not_abandonable",
+      reason: "not_rejectable",
     });
-    expect(String(again.body["detail"])).toContain("already abandoned");
+    expect(String(again.body["detail"])).toContain("already rejected");
 
-    // And the abandonment is in the target's record, attributed to the operator.
+    const reopened = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reopen`, {
+        method: "POST",
+      }),
+    );
+    expect(reopened.status).toBe(200);
+    expect(reopened.body).toMatchObject({
+      intentId,
+      status: "open",
+      rejection: null,
+    });
+    const history = reopened.body["history"] as ReadonlyArray<{
+      who: string;
+      text: string;
+    }>;
+    expect(history.map((line) => line.text)).toEqual([
+      "Added it.",
+      "Rejected it: Out of scope.",
+      "Reopened it.",
+    ]);
+
+    // And the rejection is in the target's record, attributed to the operator.
     const database = new Database(
       join(fleetRoot, "targets", targetId, HUNT_FILE),
       { readonly: true },
@@ -3098,18 +4132,140 @@ describe("a goal's intents", () => {
     try {
       const events = database
         .query<{ kind: string; caller_scope: string }, []>(
-          "SELECT kind, caller_scope FROM events WHERE kind = 'intent.abandoned'",
+          "SELECT kind, caller_scope FROM events WHERE kind = 'intent.rejected'",
         )
         .all();
       expect(events).toEqual([
-        { kind: "intent.abandoned", caller_scope: `${targetId}/operator` },
+        { kind: "intent.rejected", caller_scope: `${targetId}/operator` },
       ]);
     } finally {
       database.close();
     }
   });
 
-  test("an intent a run holds cannot be abandoned from under it, and the refusal names the attempt", async () => {
+  test("At a glance (slice 5b) is the one derivation over the intents the Intents tab reads, newest change first", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const ids: string[] = [];
+    for (const question of [
+      "Does the limiter reset on a new window?",
+      "Does the limiter key on the forwarded address?",
+      "Does a second session share the window?",
+    ]) {
+      const created = await read(
+        await addIntent(targetId, goalId, draft({ question })),
+      );
+      ids.push(String(created.body["intentId"]));
+    }
+    // One rejected, one claimed by a run: two status changes after the three adds.
+    await Bun.sleep(5);
+    await signedIn(`/targets/${targetId}/intents/${ids[0] ?? ""}/reject`, {
+      method: "POST",
+      body: { reason: "Out of scope." },
+    });
+    await Bun.sleep(5);
+    await withHunt(targetId, (store) =>
+      store.claimIntent(
+        { callerScope: `${targetId}/operator`, targetId },
+        ids[2] ?? "",
+        "att_glance",
+      ),
+    );
+    const glance = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/glance`),
+    );
+    expect(glance.status).toBe(200);
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    // The same derivation over the same views: the two can never disagree.
+    expect(glance.body).toEqual(
+      goalGlance(goalId, listed.body["intents"] as IntentView[]) as never,
+    );
+    expect(glance.body["counts"]).toEqual({
+      proposed: 0,
+      open: 1,
+      claimed: 1,
+      completed_positive: 0,
+      completed_inconclusive: 0,
+      completed_negative: 0,
+      closed_by_planner: 0,
+      rejected: 1,
+    });
+    const recent = glance.body["recent"] as ReadonlyArray<{
+      intentId: string;
+      status: string;
+    }>;
+    // The reject came after every add; the claim's time is its attempt's start, and a
+    // claim with no attempt row yet leaves the intent at its add.
+    expect(recent[0]).toMatchObject({ intentId: ids[0], status: "rejected" });
+    expect(recent).toHaveLength(3);
+
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/goals/goal_nobody/glance`),
+    );
+    expect(unknown.status).toBe(404);
+  });
+
+  test("Suggest a worker… appends to the chain after the goal's default worker, as the operator's", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const created = await read(await addIntent(targetId, goalId, draft()));
+    const intentId = String(created.body["intentId"]);
+    expect(created.body["chain"]).toMatchObject([{ from: "default" }]);
+
+    const suggested = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
+        method: "POST",
+        body: {
+          definitionId: "worker",
+          pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
+          why: "A second model.",
+        },
+      }),
+    );
+    expect(suggested.status).toBe(200);
+    expect(suggested.body["chain"]).toMatchObject([
+      { from: "default" },
+      {
+        from: "operator",
+        pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
+        why: "A second model.",
+      },
+    ]);
+    const history = suggested.body["history"] as ReadonlyArray<{
+      who: string;
+      text: string;
+    }>;
+    // The pill goes as itself, for the browser to say in its labels (goal port P6, Q2).
+    expect(history.at(-1)).toMatchObject({
+      who: "you",
+      text: "Suggested {pill} as a worker: A second model.",
+      pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
+    });
+
+    // A rejected intent takes no worker.
+    await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
+      method: "POST",
+      body: { reason: "No." },
+    });
+    const refused = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
+        method: "POST",
+        body: {
+          definitionId: "worker",
+          pill: { harness: null, model: null, thinking: null },
+        },
+      }),
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "not_allowed",
+    });
+  });
+
+  test("an intent a run holds cannot be rejected from under it, and the refusal names the attempt", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const created = await read(await addIntent(targetId, goalId, draft()));
@@ -3123,15 +4279,15 @@ describe("a goal's intents", () => {
     );
 
     const refused = await read(
-      await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "" },
+        body: { reason: "No." },
       }),
     );
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({
       _tag: "IntentRefused",
-      reason: "not_abandonable",
+      reason: "not_rejectable",
     });
     expect(String(refused.body["detail"])).toContain("att_running");
     // The view of it says who holds it.
@@ -3154,15 +4310,15 @@ describe("a goal's intents", () => {
     );
     for (const intentId of ["int_nonesuch", othersIntent]) {
       const refused = await read(
-        await signedIn(`/targets/${targetId}/intents/${intentId}/abandon`, {
+        await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
           method: "POST",
-          body: { reason: "" },
+          body: { reason: "No." },
         }),
       );
       expect(refused.status).toBe(404);
       expect(refused.body).toMatchObject({ _tag: "IntentNotFound", intentId });
     }
-    // Not abandoned by the attempt.
+    // Not rejected by the attempt.
     const listed = await read(
       await signedIn(`/targets/${other}/goals/${othersGoal}/intents`),
     );
@@ -3179,7 +4335,7 @@ describe("a goal's intents", () => {
     const refused = await read(
       await signedIn(`/targets/${targetId}/runs`, {
         method: "POST",
-        body: { intentId, instanceId: "opencode", model: "gpt" },
+        body: { intentId, instanceId: "pi", model: "gpt" },
       }),
     );
     // This suite's supervisor refuses every start; what matters is what it was given.
@@ -3189,13 +4345,61 @@ describe("a goal's intents", () => {
     expect(startedWith[0]).toMatchObject({
       targetId,
       intentId,
-      instanceId: "opencode",
+      instanceId: "pi",
       model: "gpt",
     });
     // No free text reaches the supervisor: the prompt is the intent's, claimed there.
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("task");
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("question");
     expect(Object.keys(startedWith[0] ?? {})).not.toContain("goal");
+  });
+
+  test("an intent the operator adds open tells the goal loop at once (goal port B1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const heard = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* LoopSignals;
+          const subscription = yield* PubSub.subscribe(signals.published);
+          const created = yield* Effect.promise(async () =>
+            read(await addIntent(targetId, goalId, draft())),
+          );
+          const all = yield* PubSub.takeAll(subscription);
+          return { created, all: [...all] as LoopSignal[] };
+        }),
+      ),
+    );
+    expect(heard.all).toContainEqual({
+      _tag: "intentOpened",
+      targetId,
+      goalId,
+      intentId: String(heard.created.body["intentId"]),
+    });
+  });
+
+  test("saving the target's Run at most (whole target) tells the goal loop about each running goal, so work with room starts (goal port W1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const heard = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* LoopSignals;
+          const subscription = yield* PubSub.subscribe(signals.published);
+          yield* Effect.promise(async () =>
+            read(
+              await signedIn(`/targets/${targetId}/run-limit`, {
+                method: "PUT",
+                body: { maxConcurrent: 2 },
+              }),
+            ),
+          );
+          const all = yield* PubSub.takeAll(subscription);
+          return [...all] as LoopSignal[];
+        }),
+      ),
+    );
+    expect(heard).toContainEqual({ _tag: "goalChanged", targetId, goalId });
   });
 
   test("the old one-instruction run is no longer accepted", async () => {
@@ -3215,7 +4419,7 @@ describe("a goal's intents", () => {
       ["GET", `/targets/${targetId}/goals/g/intents`, undefined],
       ["GET", `/targets/${targetId}/goals/g/briefing`, undefined],
       ["POST", `/targets/${targetId}/goals/g/intents`, draft()],
-      ["POST", `/targets/${targetId}/intents/i/abandon`, { reason: "" }],
+      ["POST", `/targets/${targetId}/intents/i/reject`, { reason: "x" }],
     ] as const) {
       const response = await call(path, {
         method,
@@ -3230,7 +4434,7 @@ describe("a goal's intents", () => {
       ["GET", "/targets/no-such-target/goals/g/intents", undefined],
       ["GET", "/targets/no-such-target/goals/g/briefing", undefined],
       ["POST", "/targets/no-such-target/goals/g/intents", draft()],
-      ["POST", "/targets/no-such-target/intents/i/abandon", { reason: "" }],
+      ["POST", "/targets/no-such-target/intents/i/reject", { reason: "x" }],
     ] as const) {
       const response = await read(
         await signedIn(path, {
@@ -3257,6 +4461,14 @@ describe("what an intent refusal is allowed to claim", () => {
     claimedByAttemptId: status === "claimed" ? "att_1" : null,
     suggestion: { instanceId: null, model: null, modelOptions: null },
     attemptCount: 0,
+    promotion: null,
+    workers: [],
+    closure: null,
+    rejection: null,
+    suggestedWorkers: [],
+    chainRun: 0,
+    chainNext: null,
+    completedAt: null,
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),
@@ -3288,28 +4500,32 @@ describe("what an intent refusal is allowed to claim", () => {
     }
   });
 
-  test("a conflict about an intent that is no longer open is not_abandonable", async () => {
-    for (const status of ["claimed", "answered", "abandoned"] as const) {
+  test("a conflict about an intent that is no longer open is not_rejectable", async () => {
+    for (const status of [
+      "claimed",
+      "completed_negative",
+      "rejected",
+    ] as const) {
       const exit = await Effect.runPromiseExit(
-        abandonRefusal(storeHolding(stored(status)), "t", "int_x", conflict),
+        rejectRefusal(storeHolding(stored(status)), "t", "int_x", conflict),
       );
-      expect(JSON.stringify(exit)).toContain("not_abandonable");
+      expect(JSON.stringify(exit)).toContain("not_rejectable");
     }
   });
 
   test("a conflict about an intent that is still open is not claimed to be a status", async () => {
     // A reused operation id: the store says `conflict` and the intent is open. Calling
-    // that `not_abandonable` would tell an operator an open intent cannot be dropped.
+    // that `not_rejectable` would tell an operator an open intent cannot be rejected.
     const exit = await Effect.runPromiseExit(
-      abandonRefusal(storeHolding(stored("open")), "t", "int_x", conflict),
+      rejectRefusal(storeHolding(stored("open")), "t", "int_x", conflict),
     );
     expect(Exit.hasDies(exit)).toBe(true);
-    expect(JSON.stringify(exit)).not.toContain("not_abandonable");
+    expect(JSON.stringify(exit)).not.toContain("not_rejectable");
   });
 
   test("an invalid refusal is an IntentNotFound carrying the store's sentence", async () => {
     const exit = await Effect.runPromiseExit(
-      abandonRefusal(
+      rejectRefusal(
         storeHolding(undefined),
         "t",
         "int_x",
@@ -3347,8 +4563,7 @@ describe("a goal's planner briefing", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3390,7 +4605,7 @@ describe("a goal's planner briefing", () => {
           question: `Probe the limiter, from ${intentId}.`,
           attemptId: `att_${intentId}`,
           workerId: `wk_${intentId}`,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt",
           modelOptions: null,
@@ -3429,8 +4644,7 @@ describe("a goal's planner briefing", () => {
       maxChars: SUITE_BRIEFING_CEILING,
       intentCount: 0,
       observationCount: 0,
-      omittedObservationIds: [],
-      truncated: false,
+      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     // Not an error and not blank: the text says the graph has nothing yet.
@@ -3439,7 +4653,27 @@ describe("a goal's planner briefing", () => {
     expect(response.body["sizeChars"]).toBe(rendered.length);
   });
 
-  test("the text carries every observation of every intent, and says nothing was omitted", async () => {
+  test("the briefing carries what changed since the goal's previous round inside its text, where its next round's task does (slice 6c §6, goal port D1; one renderer since G2)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    await seedObservations(targetId, goalId, "int_c", 1);
+
+    const response = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),
+    );
+    expect(response.status).toBe(200);
+    const changed = String(response.body["rendered"]);
+    expect(changed).toContain("## Why this round started and what changed");
+    expect(changed).toContain("WHY THIS ROUND STARTED: decided when it starts");
+    expect(changed).toContain(
+      "WHAT CHANGED SINCE THE GOAL BEGAN (THIS IS ITS FIRST ROUND)",
+    );
+    expect(response.body).not.toHaveProperty("whatChanged");
+    expect(changed).toContain("Observations recorded (1)");
+    expect(changed).toMatch(/- obs_\S+ \(intent int_c\) · positive/);
+  });
+
+  test("the text names every observation of every intent, and says how many it condensed (goal port G2)", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     await seedObservations(targetId, goalId, "int_a", 1);
@@ -3452,13 +4686,14 @@ describe("a goal's planner briefing", () => {
     expect(response.body).toMatchObject({
       intentCount: 2,
       observationCount: 2,
-      omittedObservationIds: [],
-      truncated: false,
+      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     expect(rendered).toContain("under intent int_a");
     expect(rendered).toContain("under intent int_b");
-    expect(rendered).toContain("Observations above: 2. Omitted: 0.");
+    expect(rendered).toContain(
+      "Observations named: 2. In full under Records: 2. Condensed to their line: 0.",
+    );
     // The whole record of each, not a digest of it: a case's interior is on the page.
     expect(rendered).toContain("case case-saturate:");
     expect(response.body["sizeChars"]).toBe(rendered.length);
@@ -3526,6 +4761,336 @@ describe("a goal's planner briefing", () => {
 
 /* ── The planner routes ──────────────────────────────────────────────────────── */
 
+describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
+  const targetId = "channels-target";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+  });
+
+  const withHunt = <A, E>(
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  /** A goal with one running round that asked one question, and one note waiting. */
+  const seeded = async () => {
+    const created = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Does each account see only its own records?" },
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const roundId = `rnd_${goalId}`;
+    const ids = await withHunt((store) =>
+      Effect.gen(function* () {
+        yield* store.openRound(
+          { callerScope: operatorScope(targetId), targetId },
+          {
+            goalId,
+            roundId,
+            budget: 2,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          },
+        );
+        const asked = yield* store.askOperator(
+          {
+            callerScope: `${targetId}/round/${roundId}`,
+            targetId,
+            goalId,
+            roundId,
+            roundFence: 0,
+          },
+          {
+            operationId: "op-q",
+            question: "Is acct_7731 a test account?",
+            suggestedAnswers: ["Test account", "Real customer"],
+            why: "Two drafts would change its invoices.",
+            intentIds: [],
+          },
+        );
+        const note = yield* store.sendNote(
+          {
+            callerScope: `${targetId}/goal/${goalId}`,
+            targetId,
+            goalId,
+          },
+          { operationId: "op-n", text: "Try the export route.", intentIds: [] },
+        );
+        return { questionId: asked.questionId, noteId: note.noteId };
+      }),
+    );
+    return { goalId, ...ids };
+  };
+
+  test("the rounds list reads the newest page, numbered within the goal, with the goal's total (goal port G2, G1 review L4)", async () => {
+    const created = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Paging the rounds" },
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    await withHunt((store) =>
+      Effect.forEach([1, 2, 3], (n) =>
+        Effect.gen(function* () {
+          const roundId = `rnd_page_${String(n)}`;
+          yield* store.openRound(
+            { callerScope: operatorScope(targetId), targetId },
+            {
+              goalId,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          );
+          yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
+          yield* Effect.sleep("3 millis");
+        }),
+      ),
+    );
+    const paged = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/rounds?limit=2`),
+    );
+    expect(paged.status).toBe(200);
+    expect(paged.body["total"]).toBe(3);
+    const rounds = paged.body["rounds"] as {
+      roundId: string;
+      number: number;
+    }[];
+    expect(
+      rounds.map((round) => `${round.roundId}:${String(round.number)}`),
+    ).toEqual(["rnd_page_3:3", "rnd_page_2:2"]);
+    const all = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/rounds`),
+    );
+    expect((all.body["rounds"] as unknown[]).length).toBe(3);
+  });
+
+  test("the channels read lists the question and the note; the goal counts the question and needs attention", async () => {
+    const { goalId, questionId, noteId } = await seeded();
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect(channels.status).toBe(200);
+    expect(channels.body).toMatchObject({
+      goalId,
+      questions: [
+        {
+          questionId,
+          number: 1,
+          state: "open",
+          roundNumber: 1,
+          suggestedAnswers: ["Test account", "Real customer"],
+          answer: null,
+        },
+      ],
+      notes: [{ noteId, number: 1, state: "waiting", resolution: null }],
+    });
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body).toMatchObject({
+      openPlannerQuestions: 1,
+      pendingCriticalActions: 0,
+      attention: { needed: true, reasons: ["planner_questions"] },
+    });
+  });
+
+  test("Answer sends the Answer the planner's question brief to the goal agent, tagged, with the question and its id", async () => {
+    const { goalId, questionId } = await seeded();
+    const before = bitMessagesSent.length;
+    const answered = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(answered.status).toBe(202);
+    const sent = bitMessagesSent.slice(before);
+    expect(sent.map((each) => each.goalId)).toEqual([goalId]);
+    // Into a new goal-agent session (slice 6a).
+    expect(sent[0]?.newSession).toBe(true);
+    const text = sent[0]?.text ?? "";
+    expect(text.startsWith('<bit_message kind="answer-question">')).toBe(true);
+    expect(text).toContain("Is acct_7731 a test account?");
+    expect(text).toContain(questionId);
+    // Nothing is recorded as answered by the click.
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect((channels.body["questions"] as { state: string }[])[0]?.state).toBe(
+      "open",
+    );
+  });
+
+  test("a second Answer while the session the first opened is held is refused, not delivered twice; after a Reopen the brief goes again and quotes the earlier answer (goal port P4 review, lows)", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`;
+    const before = bitMessagesSent.length;
+    // Two at once, as a double click or a second tab sends them.
+    const [one, two] = await Promise.all([
+      signedIn(path, { method: "POST" }).then(read),
+      signedIn(path, { method: "POST" }).then(read),
+    ]);
+    expect([one.status, two.status].sort()).toEqual([202, 409]);
+    expect((one.status === 409 ? one : two).body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "already_sent",
+    });
+    const again = await read(await signedIn(path, { method: "POST" }));
+    expect(again.status).toBe(409);
+    expect(bitMessagesSent.slice(before)).toHaveLength(1);
+    expect(bitMessagesSent.slice(before)[0]?.text).not.toContain("reopened");
+
+    // The goal agent records the answer, the operator reopens it: Answer goes again.
+    await withHunt((store) =>
+      store.answerQuestion(
+        { callerScope: `${targetId}/goal/${goalId}`, targetId, goalId },
+        {
+          operationId: "op-a-dbl",
+          questionId,
+          answer: "A test account; workers may change it.",
+        },
+      ),
+    );
+    const reopened = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopened.status).toBe(200);
+    const afterReopen = await read(await signedIn(path, { method: "POST" }));
+    expect(afterReopen.status).toBe(202);
+    const brief = bitMessagesSent.at(-1)?.text ?? "";
+    expect(bitMessagesSent.slice(before)).toHaveLength(2);
+    expect(brief).toContain(
+      "The operator reopened this question to answer it again. The answer recorded before, which is no longer settled: “A test account; workers may change it.”",
+    );
+    const twice = await read(await signedIn(path, { method: "POST" }));
+    expect(twice.body).toMatchObject({ reason: "already_sent" });
+  });
+
+  test("Answer refuses an unknown question, and Reopen refuses one that is not answered", async () => {
+    const { goalId, questionId } = await seeded();
+    const unknown = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/pq_nope/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(unknown.status).toBe(409);
+    expect(unknown.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "unknown_question",
+    });
+    const reopen = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopen.status).toBe(409);
+    expect(reopen.body).toMatchObject({ reason: "not_answered" });
+  });
+
+  test("Reopen opens an answered question again and keeps its answer as an earlier one", async () => {
+    const { goalId, questionId } = await seeded();
+    await withHunt((store) =>
+      store.answerQuestion(
+        { callerScope: `${targetId}/goal/${goalId}`, targetId, goalId },
+        {
+          operationId: "op-a",
+          questionId,
+          answer: "A test account; workers may change it.",
+        },
+      ),
+    );
+    const answeredGoal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(answeredGoal.body).toMatchObject({ openPlannerQuestions: 0 });
+    const notOpen = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`,
+        { method: "POST" },
+      ),
+    );
+    expect(notOpen.body).toMatchObject({ reason: "not_open" });
+    const reopened = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/reopen`,
+        { method: "POST" },
+      ),
+    );
+    expect(reopened.status).toBe(200);
+    expect(reopened.body).toMatchObject({
+      questions: [
+        {
+          questionId,
+          state: "open",
+          answer: null,
+          earlierAnswers: [
+            {
+              answer: "A test account; workers may change it.",
+              confirmedBy: "operator",
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("the goal chat's question routes answer 409 settled when no question waits", async () => {
+    const { goalId } = await seeded();
+    for (const path of ["answer", "dismiss"]) {
+      const answer = await read(
+        await signedIn(
+          `/targets/${targetId}/goals/${goalId}/conversation/questions/toolu_x/${path}`,
+          {
+            method: "POST",
+            ...(path === "answer" ? { body: { answers: {} } } : {}),
+          },
+        ),
+      );
+      expect(answer.status).toBe(409);
+      expect(answer.body).toMatchObject({
+        _tag: "QuestionRefused",
+        reason: "settled",
+      });
+    }
+  });
+});
+
 describe("opening a planner round over HTTP", () => {
   let counter = 0;
 
@@ -3548,8 +5113,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(`/targets/${targetId}/goals`, {
         method: "POST",
         body: {
-          name: "Login limiter",
-          description: "Can the login limiter be bypassed?",
+          title: "Can the login limiter be bypassed?",
         },
       }),
     );
@@ -3571,7 +5135,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(path, {
         method: "POST",
         body: {
-          instanceId: "opencode",
+          instanceId: "pi",
           model: "gpt",
           workspace: "/etc",
           briefingMaxChars: 1,
@@ -3624,7 +5188,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(`/targets/${targetId}/goals/${goalId}/rounds`),
     );
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ rounds: [] });
+    expect(response.body).toEqual({ rounds: [], total: 0 });
   });
 
   test("the rounds of a goal this target does not hold are a 404", async () => {
@@ -3648,28 +5212,42 @@ describe("opening a planner round over HTTP", () => {
     expect(await response.json()).toEqual([]);
   });
 
-  test("a goal with no rounds has no narration either, and that is a 200", async () => {
-    // **Not a 404 and not an error.** A round the harness has forgotten is the expected
-    // state of anything old enough, so this route's shape has to make the common case a
-    // success — the same reason `transcript` answers 200 with `source: "absent"`.
+  test("the goal narration route is retired: nothing reads it, and a chain round has one transcript per stage", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const response = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/narration`),
     );
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ goalId, targetId, rounds: [] });
-    // Nothing was left out, and the figure is present rather than implied by an absence.
-    expect(response.body["skipped"]).toBe(0);
+    expect(response.status).toBe(404);
   });
 
-  test("the narration of a goal this target does not hold is a 404", async () => {
+  test("a stage's briefing is read for a stage the round has, and a stage it does not have is a 404 (goal port P4)", async () => {
     const targetId = await freshTarget();
-    const response = await read(
-      await signedIn(`/targets/${targetId}/goals/goal_nonesuch/narration`),
+    const goalId = await newGoal(targetId);
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
     );
-    expect(response.status).toBe(404);
-    expect(response.body).toMatchObject({ _tag: "GoalNotFound" });
+    try {
+      database.run(
+        `INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence, budget, started_at, ended_at)
+         VALUES ('rnd_stage', ?, ?, 'settled', 0, 3, 1, 2)`,
+        [goalId, targetId],
+      );
+      database.run(
+        `INSERT INTO round_stages (round_id, stage, kind, definition_id, brief, status, message)
+         VALUES ('rnd_stage', 1, 'main', 'main-agent', '', 'done', 'the main agent was told this')`,
+      );
+    } finally {
+      database.close();
+    }
+    const base = `/targets/${targetId}/goals/${goalId}/rounds/rnd_stage/stages`;
+    const had = await read(await signedIn(`${base}/1/briefing`));
+    expect(had.status).toBe(200);
+    expect(had.body).toMatchObject({ text: "the main agent was told this" });
+    const lacked = await read(await signedIn(`${base}/2/briefing`));
+    expect(lacked.status).toBe(404);
+    expect(lacked.body).toMatchObject({ _tag: "RoundNotFound" });
+    expect(String(lacked.body["detail"])).toContain("has no stage 2");
   });
 
   test("stopping a round this goal does not hold is a 404, not a 409", async () => {
@@ -3701,7 +5279,6 @@ describe("opening a planner round over HTTP", () => {
     for (const [path, method] of [
       [`/targets/${targetId}/goals/${goalId}/plan`, "POST"],
       [`/targets/${targetId}/goals/${goalId}/rounds`, "GET"],
-      [`/targets/${targetId}/goals/${goalId}/narration`, "GET"],
       [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/stop`, "POST"],
       ["/rounds", "GET"],
     ] as const) {
@@ -3729,7 +5306,7 @@ describe("the goal attach route is retired (U13)", () => {
     const goal = await read(
       await signedIn("/targets/attach-gone/goals", {
         method: "POST",
-        body: { name: "Uploads", description: "Read what I send." },
+        body: { title: "Uploads: read what I send." },
       }),
     );
     const form = new FormData();
@@ -3921,6 +5498,7 @@ describe("a live connection that has nothing to say", () => {
             // not the heartbeat ever fired — which is the one thing being measured.
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(password)),
+            Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
             Layer.provide(ownFleet),
@@ -4243,7 +5821,7 @@ describe("a target's importer sessions", () => {
             r.importId,
             r.targetId,
             r.session,
-            "opencode",
+            "pi",
             "openai/gpt-5.6-sol",
             r.scope,
             r.openedAt,
@@ -4324,10 +5902,10 @@ describe("a target's importer sessions", () => {
       sessions: [
         {
           sessionId: "ses_new",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           model: "openai/gpt-5.6-sol",
           openedAt: 2_000,
-          // Null, and the list answered all the same: the rows name an `opencode` instance
+          // Null, and the list answered all the same: the rows name a `pi` instance
           // this test server does not run, so the harness is not asked at all (S9). The
           // titled path is `import/importerTitle.test.ts`'s.
           title: null,
@@ -4343,7 +5921,7 @@ describe("a target's importer sessions", () => {
         },
         {
           sessionId: "ses_old",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           model: "openai/gpt-5.6-sol",
           openedAt: 1_000,
           title: null,
@@ -4682,7 +6260,7 @@ describe("a target's importer sessions", () => {
           `INSERT INTO import_sessions (
              import_id, target_id, harness_session_id, harness_instance_id, model,
              caller_scope, opened_at
-           ) VALUES ('imp_never', ?, 'ses_never', 'opencode', 'openai/gpt-5.6-sol', ?, 3000)`,
+           ) VALUES ('imp_never', ?, 'ses_never', 'pi', 'openai/gpt-5.6-sol', ?, 3000)`,
           [withSessions, `${withSessions}/import/imp_never`],
         );
       } finally {
@@ -4804,7 +6382,7 @@ describe("a target's assets", () => {
     );
     try {
       database.run(
-        "INSERT INTO goals (id, target_id, description, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
         ["goal_assets", targetId, "seeded for the assets route", 1],
       );
       database.run(
@@ -4992,6 +6570,9 @@ describe("a target's assets", () => {
       // `assetsComponent.test.ts`, where the sentence is asserted.
       imports: 0,
       firstSourceUrl: null,
+      observations: [],
+      testedCount: 0,
+      usedCount: 0,
       // Nothing is authored on this target yet, so it is out by default — covered by
       // nothing rather than excluded by anyone, which the view shows as a third state.
       scope: { state: "out", by: { _tag: "default" }, overrode: null },
@@ -5486,7 +7067,7 @@ describe("a target's agent sessions", () => {
         `INSERT INTO import_sessions (
            import_id, target_id, harness_session_id, harness_instance_id, model,
            caller_scope, opened_at, session_created_at, ended_at, ended_reason
-         ) VALUES (?, ?, ?, 'opencode', 'openai/gpt-5.6-sol', ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, 'pi', 'openai/gpt-5.6-sol', ?, ?, ?, ?, ?)`,
         tag === "main"
           ? [
               LIVE_IMPORT_ID,
@@ -5510,15 +7091,23 @@ describe("a target's agent sessions", () => {
             ],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Find auth bypasses in the billing API', ?, ?, 'active')`,
-        [`goal_${tag}`, targetId, base, `Billing auth ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}`, targetId, `Billing auth ${tag}`, base],
       );
       database.run(
         `INSERT INTO goal_sessions (
-           goal_id, target_id, harness_session_id, harness_instance_id, opened_at
-         ) VALUES (?, ?, ?, 'claude-code', ?)`,
-        [`goal_${tag}`, targetId, `ses_goal_${tag}`, base + 20],
+           id, goal_id, target_id, harness_session_id, harness_instance_id, opened_at,
+           last_active_at
+         ) VALUES (?, ?, ?, ?, 'claude-code', ?, ?)`,
+        [
+          `goal_${tag}`,
+          `goal_${tag}`,
+          targetId,
+          `ses_goal_${tag}`,
+          base + 20,
+          base + 20,
+        ],
       );
       database.run(
         `INSERT INTO intents (id, goal_id, target_id, question, created_at)
@@ -5560,13 +7149,13 @@ describe("a target's agent sessions", () => {
         `INSERT INTO planner_rounds (
            id, goal_id, target_id, status, harness_session_id, harness_instance_id,
            provider_id, model_id, started_at_sequence, budget, started_at
-         ) VALUES (?, ?, ?, 'running', ?, 'opencode', 'openai', 'gpt-5.5', 0, 3, ?)`,
+         ) VALUES (?, ?, ?, 'running', ?, 'pi', 'openai', 'gpt-5.5', 0, 3, ?)`,
         [`round_${tag}`, `goal_${tag}`, targetId, `pses_${tag}`, base + 3],
       );
       database.run(
-        `INSERT INTO goals (id, target_id, description, created_at, name, status)
-         VALUES (?, ?, 'Quiet', ?, ?, 'active')`,
-        [`goal_${tag}_quiet`, targetId, base, `Quiet ${tag}`],
+        `INSERT INTO goals (id, target_id, title, created_at, status)
+         VALUES (?, ?, ?, ?, 'running')`,
+        [`goal_${tag}_quiet`, targetId, `Quiet ${tag}`, base],
       );
       database.run(
         `INSERT INTO planner_lineages (goal_id, harness_session_id, created_at)
@@ -5592,7 +7181,7 @@ describe("a target's agent sessions", () => {
         `INSERT INTO import_sessions (
            import_id, target_id, harness_session_id, harness_instance_id, model,
            caller_scope, opened_at, session_created_at
-         ) VALUES (?, ?, 'ses_idle', 'opencode', 'openai/gpt-5.6-sol', ?, 100, 101)`,
+         ) VALUES (?, ?, 'ses_idle', 'pi', 'openai/gpt-5.6-sol', ?, 100, 101)`,
         [IDLE_HELD_IMPORT_ID, idle, `${idle}/import/${IDLE_HELD_IMPORT_ID}`],
       );
     } finally {
@@ -6179,7 +7768,7 @@ describe("a message's files, on the wire (A6 F9)", () => {
     const created = await read(
       await signedIn(`/targets/${TARGET}/goals`, {
         method: "POST",
-        body: { name: "Files", description: "Read what I send." },
+        body: { title: "Files: read what I send." },
       }),
     );
     const goalId = String(created.body["goalId"]);

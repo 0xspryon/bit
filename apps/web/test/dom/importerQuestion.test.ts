@@ -413,70 +413,11 @@ describe("the importer's question dock (A7-Q)", () => {
     );
   });
 
-  test("a lost connection reads the rail's count again: the server no longer counts its question", async () => {
+  test("a closed session's frame reads the list and the replay again", async () => {
     const fake = new FakeServer();
-    const app = await continueWith(fake);
+    await continueWith(fake);
     fake.watch.send(liveOpened());
-    fake.onAgentSessions = () =>
-      ok(
-        agentSessionsPage([], {
-          counts: { active: 1, ended: 0, all: 1, needsYou: 1 },
-        }),
-      );
-    fake.watch.send(frame({ question: QUESTION() }));
     await settle();
-    expect(app.agentSessionCounts?.needsYou).toBe(1);
-    fake.onAgentSessions = () =>
-      ok(
-        agentSessionsPage([], {
-          counts: { active: 1, ended: 0, all: 1, needsYou: 0 },
-        }),
-      );
-    const reconnecting = fake.countOf("agentSessions");
-    fake.watch.send({
-      _tag: "connection",
-      state: "reconnecting",
-      detail: "socket",
-      attemptId: null,
-      roundId: null,
-      goalId: null,
-      importId: "imp_newest",
-      at: Date.now(),
-    });
-    await settle();
-    // A break alone is not a reason: the stream may be back in a moment.
-    expect(fake.countOf("agentSessions")).toBe(reconnecting);
-    fake.watch.send({
-      _tag: "connection",
-      state: "lost",
-      detail: "socket",
-      attemptId: null,
-      roundId: null,
-      goalId: null,
-      importId: "imp_newest",
-      at: Date.now(),
-    });
-    await settle();
-    expect(fake.countOf("agentSessions")).toBe(reconnecting + 1);
-    expect(app.agentSessionCounts?.needsYou).toBe(0);
-  });
-
-  test("a closed session's frame clears a connection notice and reads the list and the replay again", async () => {
-    const fake = new FakeServer();
-    const app = await continueWith(fake);
-    fake.watch.send(liveOpened());
-    fake.watch.send({
-      _tag: "connection",
-      state: "lost",
-      detail: "gone",
-      attemptId: null,
-      roundId: null,
-      goalId: null,
-      importId: "imp_newest",
-      at: Date.now(),
-    });
-    await settle();
-    expect(document.body.textContent).toContain("could not be reconnected");
     const lists = fake.countOf("importerSessions");
     const replays = fake.countOf("importerMessages");
     fake.watch.send({
@@ -490,8 +431,6 @@ describe("the importer's question dock (A7-Q)", () => {
       at: Date.now(),
     });
     await settle();
-    expect(app.liveConnection["import:imp_newest"]).toBeUndefined();
-    expect(document.body.textContent).not.toContain("could not be reconnected");
     expect(fake.countOf("importerSessions")).toBeGreaterThan(lists);
     expect(fake.countOf("importerMessages")).toBe(replays + 1);
   });

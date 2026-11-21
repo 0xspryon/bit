@@ -1,0 +1,365 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+
+import {
+  BIT_ONLY_NAMES,
+  CATALOGUE,
+  ENV_NAMES,
+  SECRET_NAMES,
+  literalDefault,
+} from "./catalogue";
+import {
+  ALL_KEYS,
+  EnvironmentError,
+  ignoredSettings,
+  loadSettings,
+  loadSettingsSync,
+} from "./load";
+
+const load = (environment: Record<string, string | undefined>) =>
+  loadSettingsSync(ALL_KEYS, {
+    environment,
+    cwd: "/srv/bit",
+  });
+
+const refusal = (
+  environment: Record<string, string | undefined>,
+): EnvironmentError => {
+  const result = Effect.runSync(
+    Effect.result(loadSettings(ALL_KEYS, { environment, cwd: "/srv/bit" })),
+  );
+  if (result._tag === "Success") throw new Error("loaded, but should not have");
+  return result.failure;
+};
+
+describe("the catalogue", () => {
+  test("names each variable once", () => {
+    expect(new Set(ENV_NAMES).size).toBe(ENV_NAMES.length);
+    expect(ENV_NAMES.length).toBeGreaterThanOrEqual(15);
+  });
+
+  test("every entry is bit's own, and the password is its one secret", () => {
+    expect(BIT_ONLY_NAMES).toEqual(ENV_NAMES);
+    expect(SECRET_NAMES).toEqual(["BIT_PASSWORD"]);
+  });
+
+  test("every entry has a one-line description", () => {
+    for (const entry of Object.values(CATALOGUE)) {
+      expect(entry.description.length, entry.name).toBeGreaterThan(10);
+      expect(entry.description.includes("\n"), entry.name).toBe(false);
+    }
+  });
+
+  test("a literal default is readable without loading", () => {
+    expect(literalDefault("plannerRoundBudget")).toBe(50);
+    expect(literalDefault("goalBriefingMaxChars")).toBe(320_000);
+    expect(() => literalDefault("huntRoot")).toThrow(/computed/);
+  });
+});
+
+describe("an unset variable takes its default", () => {
+  test("with nothing set, every default", () => {
+    const settings = load({ HOME: "/home/operator" });
+    expect(settings.password).toBeUndefined();
+    expect(settings.serverUrl).toBeUndefined();
+    expect(settings.huntRoot).toBe("/srv/bit/.runtime/hunt");
+    expect(settings.workspaceRoot).toBe("/home/operator");
+    expect(settings.port).toBe(3000);
+    expect(settings.harness).toBeUndefined();
+    expect(settings.reconcileOnStart).toBe(true);
+    expect(settings.continuation).toBe("unset");
+    expect(settings.continueOnStart).toBe(true);
+    expect(settings.plannerRoundBudget).toBe(50);
+    expect(settings.goalBriefingMaxChars).toBe(320_000);
+    expect(settings.uploadMaxBytes).toBe(50 * 1024 * 1024);
+    expect(settings.uploadMaxFiles).toBe(100);
+    expect(settings.uploadMaxImageBytes).toBe(10 * 1024 * 1024);
+    expect(settings.uploadMaxTotalBytes).toBe(100 * 1024 * 1024);
+  });
+
+  test("the workspace root falls back to the working directory without HOME", () => {
+    expect(load({}).workspaceRoot).toBe("/srv/bit");
+    expect(load({ HOME: "" }).workspaceRoot).toBe("/srv/bit");
+  });
+
+  test("an empty value is unset, so `.env.example`'s lines copy as they are", () => {
+    const settings = load({
+      PORT: "",
+      GOAL_BRIEFING_MAX_CHARS: "",
+      HARNESS: "",
+      CONTINUATION: "",
+      RECONCILE_ON_START: "",
+    });
+    expect(settings.port).toBe(3000);
+    expect(settings.goalBriefingMaxChars).toBe(320_000);
+    expect(settings.harness).toBeUndefined();
+    expect(settings.continuation).toBe("unset");
+    expect(settings.reconcileOnStart).toBe(true);
+  });
+});
+
+describe("a set variable is read as its type", () => {
+  test("each type", () => {
+    const settings = load({
+      BIT_SERVER_URL: "http://10.0.0.2:4000",
+      HUNT_ROOT: " /data/fleet ",
+      WORKSPACE_ROOT: "/data/work",
+      PORT: "3100",
+      HARNESS: "claude-code, 0,claude-code",
+      RECONCILE_ON_START: "0",
+      CONTINUATION: "on",
+      CONTINUE_ON_START: "off",
+      PLANNER_ROUND_BUDGET: "12",
+      GOAL_BRIEFING_MAX_CHARS: "1000",
+      UPLOAD_MAX_BYTES: "1",
+      UPLOAD_MAX_FILES: "2",
+      UPLOAD_MAX_IMAGE_BYTES: "3",
+      UPLOAD_MAX_TOTAL_BYTES: "4",
+    });
+    expect(settings.serverUrl).toBe("http://10.0.0.2:4000");
+    expect(settings.huntRoot).toBe("/data/fleet");
+    expect(settings.workspaceRoot).toBe("/data/work");
+    expect(settings.port).toBe(3100);
+    expect(settings.harness).toEqual(["claude-code", "0"]);
+    expect(settings.reconcileOnStart).toBe(false);
+    expect(settings.continuation).toBe("on");
+    expect(settings.continueOnStart).toBe(false);
+    expect(settings.plannerRoundBudget).toBe(12);
+    expect(settings.goalBriefingMaxChars).toBe(1000);
+    expect(settings.uploadMaxBytes).toBe(1);
+    expect(settings.uploadMaxFiles).toBe(2);
+    expect(settings.uploadMaxImageBytes).toBe(3);
+    expect(settings.uploadMaxTotalBytes).toBe(4);
+  });
+
+  test("the continuation tri-state reads both spellings of each side", () => {
+    expect(load({ CONTINUATION: "1" }).continuation).toBe("on");
+    expect(load({ CONTINUATION: "0" }).continuation).toBe("off");
+    expect(load({ CONTINUATION: "off" }).continuation).toBe("off");
+  });
+
+  test("HARNESS=0 is a choice, and so is one driver", () => {
+    expect(load({ HARNESS: "0" }).harness).toEqual(["0"]);
+    expect(load({ HARNESS: "claude-code" }).harness).toEqual(["claude-code"]);
+  });
+
+  test("only the entries asked for are read", () => {
+    const settings = loadSettingsSync(["port", "serverUrl"], {
+      environment: { PORT: "3200", GOAL_BRIEFING_MAX_CHARS: "abc" },
+    });
+    // A malformed variable the caller did not ask about is not the caller's problem.
+    expect(settings).toEqual({ port: 3200, serverUrl: undefined });
+  });
+});
+
+describe("a malformed variable stops startup", () => {
+  test("the sentence names the variable, the value and what was expected", () => {
+    const error = refusal({ GOAL_BRIEFING_MAX_CHARS: "abc" });
+    expect(error._tag).toBe("EnvironmentError");
+    expect(error.problems).toEqual([
+      {
+        name: "GOAL_BRIEFING_MAX_CHARS",
+        value: "abc",
+        expected: "a positive whole number",
+        fallback: "320000",
+      },
+    ]);
+    expect(error.message).toBe(
+      [
+        "bit did not start: an environment variable is malformed.",
+        "  GOAL_BRIEFING_MAX_CHARS='abc': expected a positive whole number. Fix the value, or unset it for the default (320000).",
+      ].join("\n"),
+    );
+  });
+
+  test("each type refuses what is not it", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["PORT", "http"],
+      ["PORT", "0"],
+      ["PORT", "70000"],
+      ["PLANNER_ROUND_BUDGET", "0"],
+      ["PLANNER_ROUND_BUDGET", "-3"],
+      ["PLANNER_ROUND_BUDGET", "2.5"],
+      ["UPLOAD_MAX_BYTES", "10MiB"],
+      ["RECONCILE_ON_START", "maybe"],
+      ["CONTINUE_ON_START", "2"],
+      ["CONTINUATION", "yes please"],
+      ["HARNESS", "opencod"],
+      ["HUNT_ROOT", "   "],
+    ];
+    for (const [name, value] of cases) {
+      const error = refusal({ [name]: value });
+      expect(
+        error.problems.map((problem) => problem.name),
+        `${name}=${value}`,
+      ).toEqual([name]);
+      expect(error.message).toContain(`${name}='${value}'`);
+    }
+  });
+
+  test("HARNESS is not read while HARNESS_INSTANCES is set, so a bad one stops nothing (P1 review, L4)", () => {
+    const environment = {
+      HARNESS: "opencod",
+      HARNESS_INSTANCES: "/etc/bit/instances.json",
+    };
+    const settings = load(environment);
+    expect(settings.harness).toBeUndefined();
+    expect(settings.harnessInstances).toBe("/etc/bit/instances.json");
+    expect(ignoredSettings(ALL_KEYS, { environment })).toEqual([
+      { name: "HARNESS", value: "opencod", because: "HARNESS_INSTANCES" },
+    ]);
+    // A good one is not read either: the file names the instances.
+    expect(
+      load({ ...environment, HARNESS: "claude-code" }).harness,
+    ).toBeUndefined();
+    // Without the file it is read, and refused, as before.
+    expect(
+      refusal({ HARNESS: "opencod", HARNESS_INSTANCES: "" }).message,
+    ).toContain("HARNESS='opencod'");
+    expect(
+      ignoredSettings(ALL_KEYS, { environment: { HARNESS: "0" } }),
+    ).toEqual([]);
+    // An empty HARNESS is unset, so the startup line does not call it ignored (P2 review).
+    expect(
+      ignoredSettings(ALL_KEYS, {
+        environment: { HARNESS: "", HARNESS_INSTANCES: "/etc/bit/i.json" },
+      }),
+    ).toEqual([]);
+  });
+
+  test("CONTINUATION that is neither on nor off is a refusal, not a skipped pass", () => {
+    expect(refusal({ CONTINUATION: "sometimes" }).message).toContain(
+      "CONTINUATION='sometimes': expected on/1 or off/0.",
+    );
+  });
+
+  test("a list names the entries that are not choices", () => {
+    expect(refusal({ HARNESS: "claude-code,claude-cod" }).message).toContain(
+      "HARNESS='claude-code,claude-cod': expected a comma-separated list of claude-code, 0 ('claude-cod' is not). Fix the value, or unset it to allow every harness.",
+    );
+  });
+
+  test("a driver this build no longer has is refused by name, not dropped", () => {
+    // OpenCode was removed (goal port C1). A deployment still naming it stops at startup
+    // with the sentence, rather than quietly running on whatever is left.
+    expect(refusal({ HARNESS: "opencode" }).message).toContain(
+      "HARNESS='opencode': expected a comma-separated list of claude-code, 0 ('opencode' is not).",
+    );
+    // …and told it was removed and what to configure instead (goal port W1, C1 review nit).
+    expect(refusal({ HARNESS: "opencode,claude-code" }).message).toContain(
+      "('opencode' is not). OpenCode was removed from bit: name claude-code here, or configure Pi through HARNESS_INSTANCES; what ran on OpenCode stays readable. Fix the value",
+    );
+    // A typo is not called removed.
+    expect(refusal({ HARNESS: "claude-cod" }).message).not.toContain("removed");
+  });
+
+  test("every malformed variable is reported at once", () => {
+    const error = refusal({
+      PORT: "x",
+      UPLOAD_MAX_FILES: "many",
+      PLANNER_ROUND_BUDGET: "7",
+    });
+    expect(error.problems.map((problem) => problem.name)).toEqual([
+      "PORT",
+      "UPLOAD_MAX_FILES",
+    ]);
+    expect(error.message).toStartWith(
+      "bit did not start: 2 environment variables are malformed.",
+    );
+  });
+});
+
+describe("a secret is read once and deleted", () => {
+  test("from the environment it was read from, and only once", () => {
+    // The removal is the whole point: the server spawns an agent that runs model-chosen
+    // shell commands, a child inherits what is in its parent's environment at spawn time,
+    // and `env` is a command. Nothing downstream should be able to find it.
+    const environment: Record<string, string | undefined> = {
+      BIT_PASSWORD: "set-by-the-operator",
+      PORT: "3000",
+    };
+    expect(load(environment).password).toBe("set-by-the-operator");
+    expect("BIT_PASSWORD" in environment).toBe(false);
+    // The other variables stay: only a secret is taken.
+    expect(environment["PORT"]).toBe("3000");
+    // Idempotent, and an unset variable is indistinguishable from an already-taken one.
+    expect(load(environment).password).toBeUndefined();
+  });
+
+  test("an empty value is not a password, and is deleted all the same", () => {
+    // An empty password would be one that opens everything.
+    const environment: Record<string, string | undefined> = {
+      BIT_PASSWORD: "",
+    };
+    expect(load(environment).password).toBeUndefined();
+    expect("BIT_PASSWORD" in environment).toBe(false);
+  });
+
+  test("even when loading refuses, and the refusal never shows it", () => {
+    const environment: Record<string, string | undefined> = {
+      BIT_PASSWORD: "set-by-the-operator",
+      PORT: "nope",
+    };
+    const error = refusal(environment);
+    expect("BIT_PASSWORD" in environment).toBe(false);
+    expect(error.message).not.toContain("set-by-the-operator");
+  });
+
+  test("from process.env itself, which is what a spawned child inherits", () => {
+    const previous = process.env["BIT_PASSWORD"];
+    try {
+      process.env["BIT_PASSWORD"] = "from-the-real-environment";
+      const settings = loadSettingsSync(["password"]);
+      expect(settings.password).toBe("from-the-real-environment");
+      expect(process.env["BIT_PASSWORD"]).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env["BIT_PASSWORD"];
+      else process.env["BIT_PASSWORD"] = previous;
+    }
+  });
+
+  test("an entry not asked for is left where it is", () => {
+    const environment: Record<string, string | undefined> = {
+      BIT_PASSWORD: "kept",
+    };
+    loadSettingsSync(["port"], { environment });
+    expect(environment["BIT_PASSWORD"]).toBe("kept");
+  });
+});
+
+describe("what the deletion does and does not reach (Bun 1.4.3, measured)", () => {
+  test("a child spawned with an explicit env, or by node:child_process, does not see it; Bun's default spawn does", () => {
+    // The script runs in a Bun of its own, started with the variable in its *initial*
+    // environment the way the server is started with `BIT_PASSWORD`, then deletes it and
+    // spawns three ways. If a Bun release makes the default spawn honour the deletion, the
+    // last expectation fails and the caveat on the catalogue's `BIT_PASSWORD` entry (and the
+    // explicit-env rule `mainEnvironment.test.ts` enforces) can be revisited.
+    const directory = mkdtempSync(join(tmpdir(), "bit-env-spawn-"));
+    const script = join(directory, "probe.ts");
+    writeFileSync(
+      script,
+      [
+        'import { spawnSync } from "node:child_process";',
+        'delete process.env["BIT_ENV_PROBE"];',
+        'const show = ["sh", "-c", "echo [$BIT_ENV_PROBE]"] as const;',
+        "const out = (bytes: { toString(): string }) => bytes.toString().trim();",
+        "console.log(JSON.stringify({",
+        "  explicit: out(Bun.spawnSync([...show], { env: process.env }).stdout),",
+        "  node: out(spawnSync(show[0], show.slice(1)).stdout),",
+        "  bunDefault: out(Bun.spawnSync([...show]).stdout),",
+        "}));",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([process.execPath, script], {
+      env: { ...process.env, BIT_ENV_PROBE: "planted" },
+    });
+    rmSync(directory, { recursive: true, force: true });
+    const seen = JSON.parse(run.stdout.toString()) as Record<string, string>;
+    expect(seen["explicit"]).toBe("[]");
+    expect(seen["node"]).toBe("[]");
+    expect(seen["bunDefault"]).toBe("[planted]");
+  });
+});

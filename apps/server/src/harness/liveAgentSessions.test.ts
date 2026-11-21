@@ -44,6 +44,7 @@ const IMPORT = "imp_concurrent";
 const URLS: WorkerUrls = {
   mcp: "http://127.0.0.1:9/api/v1/mcp",
   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
 };
@@ -56,7 +57,11 @@ afterEach(() => {
 });
 
 interface Recorder {
-  readonly created: { sessionId: string; multiTurn: boolean }[];
+  readonly created: {
+    sessionId: string;
+    multiTurn: boolean;
+    permissions?: string | undefined;
+  }[];
   readonly registrations: { name: string; url: string; bearer: string }[];
   readonly unregistrations: string[];
   readonly prompts: { sessionId: string; delivery: string }[];
@@ -105,6 +110,7 @@ const gatedHarness = (
         recorder.created.push({
           sessionId: id,
           multiTurn: input.multiTurn === true,
+          permissions: input.permissions,
         });
         return { id };
       }),
@@ -157,6 +163,60 @@ const gatedHarness = (
 };
 
 /**
+ * The durable turn marks as a set in memory, with every write in order: what
+ * `conversation/turnMarks.ts` does to the target's store, without the store.
+ */
+interface TurnMarksRecorder {
+  readonly marked: { readonly has: (sessionId: string) => boolean };
+  readonly trail: string[];
+  readonly role: {
+    readonly open: (entry: {
+      readonly sessionId: string;
+    }) => Effect.Effect<number | undefined>;
+    readonly settled: (
+      entry: { readonly sessionId: string },
+      mark?: number,
+    ) => Effect.Effect<void>;
+  };
+}
+
+/**
+ * Each mark gets an identity as the store's `opened_at` does, and a settle that names one
+ * takes away only that one. `beforeSettle` runs between a settle being asked for and its
+ * delete, where a store's open and statement are.
+ */
+const turnMarksRecorder = (
+  beforeSettle: Effect.Effect<void> = Effect.void,
+): TurnMarksRecorder => {
+  const marks = new Map<string, number>();
+  const marked = { has: (sessionId: string) => marks.has(sessionId) };
+  const trail: string[] = [];
+  let next = 0;
+  return {
+    marked,
+    trail,
+    role: {
+      open: (entry) =>
+        Effect.sync(() => {
+          next += 1;
+          marks.set(entry.sessionId, next);
+          trail.push(`open:${entry.sessionId}`);
+          return next;
+        }),
+      settled: (entry, mark) =>
+        Effect.andThen(
+          beforeSettle,
+          Effect.sync(() => {
+            if (mark === undefined || marks.get(entry.sessionId) === mark)
+              marks.delete(entry.sessionId);
+            trail.push(`settled:${entry.sessionId}`);
+          }),
+        ),
+    },
+  };
+};
+
+/**
  * Runs `body` with an importer-shaped registry in a scope that is closed afterwards, and
  * hands back the credential registry so a test can count grants after the close.
  */
@@ -167,6 +227,10 @@ const withImporterSessions = async <A>(
     readonly plan: OpenPlan<undefined>;
     readonly credentials: McpCredentials["Service"];
   }) => Effect.Effect<A, unknown, Scope.Scope>,
+  options?: {
+    /** The surface's durable turn marks (`LiveSessionRole.turns`), as a test records them. */
+    readonly turns?: TurnMarksRecorder;
+  },
 ) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-live-sessions-"));
   scratches.push(scratch);
@@ -191,6 +255,7 @@ const withImporterSessions = async <A>(
         { endpoints: { urls: Effect.succeed(URLS) } },
         {
           endpoint: (urls) => urls.importerMcp,
+          permissions: "preapproved",
           issue: (input) =>
             credentials.issueWithoutExpiry({
               _tag: "importer",
@@ -198,6 +263,9 @@ const withImporterSessions = async <A>(
               importId: input.id,
             }),
           revokeStray: credentials.revokeImport,
+          ...(options?.turns === undefined
+            ? {}
+            : { turns: options.turns.role }),
           afterClose: (entry, reason) =>
             Effect.sync(() => {
               ended.push(entry.id);
@@ -288,7 +356,10 @@ describe("opening an import session", () => {
     );
 
     expect(outcome.result.answers).toEqual(["opened", "joined"]);
-    expect(recorder.created).toEqual([{ sessionId: "ses_1", multiTurn: true }]);
+    // The surface's permissions reach the harness as they are (slice 6b).
+    expect(recorder.created).toEqual([
+      { sessionId: "ses_1", multiTurn: true, permissions: "preapproved" },
+    ]);
     expect(recorder.registrations).toHaveLength(1);
     expect(recorder.registrations[0]?.url).toBe(URLS.importerMcp);
     expect(outcome.result.grants).toBe(1);
@@ -1027,7 +1098,7 @@ describe("a later message and a Stop (A6 F5)", () => {
 describe("every close ends the harness session", () => {
   /*
    * A conversation's session does not end itself: a Claude Code query stays open between
-   * turns and across a Stop, and an OpenCode session lives in its server's database. Before
+   * turns and across a Stop, and a Pi process runs until it is told to stop. Before
    * this, a close revoked the credential and unregistered the MCP server and left the agent
    * running — a review watched an ended import's CLI dequeue a follow-up and run `curl`.
    */
@@ -1329,7 +1400,7 @@ describe("a Stop's answer about a follow-up", () => {
   });
 
   test("on a harness that holds it, the operator is told the message is held for their next one", async () => {
-    // OpenCode: the interrupted turn goes idle and the follow-up stays in its inbox.
+    // Pi: the interrupted turn goes idle and the follow-up stays in its queue.
     const { harness } = turnHarness({
       queuedOnInterrupt: "held",
       holding: () => Effect.succeed(true),
@@ -1351,9 +1422,9 @@ describe("a Stop's answer about a follow-up", () => {
 
   test("on a harness that holds it, a Stop of the follow-up that had become the turn does not claim it is held", async () => {
     /*
-     * OpenCode starts a queued message the moment the turn ahead of it finishes, with no idle
-     * between, so the spine still counts it as a follow-up when the operator stops it. The
-     * inbox is empty — the message is the turn that was stopped — and the harness says so.
+     * A harness can start a queued message the moment the turn ahead of it finishes, with no
+     * idle between, so the spine still counts it as a follow-up when the operator stops it.
+     * The queue is empty — the message is the turn that was stopped — and the harness says so.
      */
     const { harness } = turnHarness({
       queuedOnInterrupt: "held",
@@ -1428,7 +1499,7 @@ describe("a Stop's answer about a follow-up", () => {
   test("an idle the watcher saw before a later message landed does not clear that message's turn", async () => {
     /*
      * Each turn has its own idle here, as on a real harness, and the answer to the
-     * watcher's first wait is still in flight — an OpenCode idle is an HTTP answer — when
+     * watcher's first wait is still in flight — an idle is an answer that takes time — when
      * the next message is accepted. The watcher must then wait again, for that message's
      * turn, rather than mark the session quiet while it runs: otherwise a message sent
      * behind *it* is not counted, and a Stop says there was none.
@@ -1615,4 +1686,240 @@ describe("closing, against a resume and against a hung harness (A6 F5, second re
     expect(SHUTDOWN_CLOSE_CONCURRENCY).toBeGreaterThanOrEqual(3);
     expect(took).toBeLessThan(650);
   }, 10_000);
+});
+
+/* ── The durable turn mark (goal port P5, P4 review 2 L1/L2) ─────────────────────── */
+
+describe("a turn marked in flight for a restart", () => {
+  /** Lets every forked watcher run as far as it can. */
+  const settleFibers = Effect.gen(function* () {
+    for (let step = 0; step < 20; step += 1) yield* Effect.yieldNow;
+  });
+
+  /**
+   * One idle per turn, opened by each prompt and settled by the test, as on a real harness;
+   * `waitForIdle` answers at once when nothing is running.
+   */
+  const perTurnHarness = (overrides: Partial<AgentHarness["Service"]> = {}) => {
+    let current: Deferred.Deferred<void> | undefined;
+    const endTurn = Effect.suspend(() => {
+      const ending = current;
+      current = undefined;
+      return ending === undefined
+        ? Effect.void
+        : Effect.asVoid(Deferred.succeed(ending, undefined));
+    });
+    const harness = stubHarness({
+      prompt: () =>
+        Effect.sync(() => {
+          current ??= Effect.runSync(Deferred.make<void>());
+          return { delivered: true };
+        }),
+      waitForIdle: () =>
+        Effect.suspend(() =>
+          current === undefined ? Effect.void : Deferred.await(current),
+        ),
+      ...overrides,
+    });
+    return { harness, endTurn };
+  };
+
+  test("a follow-up sent after the conversation went idle is marked before it goes, and settled when its turn ends (E)", async () => {
+    const turns = turnMarksRecorder();
+    const { harness, endTurn } = perTurnHarness();
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          const sessionId = entry.sessionId;
+          const openingMarked = turns.marked.has(sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          const afterOpening = turns.marked.has(sessionId);
+          yield* sessions.deliver(entry, "and the API hosts", "queued");
+          const followUpMarked = turns.marked.has(sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          return {
+            sessionId,
+            openingMarked,
+            afterOpening,
+            followUpMarked,
+            afterFollowUp: turns.marked.has(sessionId),
+          };
+        }),
+      { turns },
+    );
+    expect(outcome.result.openingMarked).toBe(true);
+    expect(outcome.result.afterOpening).toBe(false);
+    expect(outcome.result.followUpMarked).toBe(true);
+    expect(outcome.result.afterFollowUp).toBe(false);
+    const id = outcome.result.sessionId;
+    expect(turns.trail.slice(0, 4)).toEqual([
+      `open:${id}`,
+      `settled:${id}`,
+      `open:${id}`,
+      `settled:${id}`,
+    ]);
+  });
+
+  test("a wait for idle that fails — the CLI or Pi gone mid-turn — keeps the mark, so a restart owes the turn its note (B)", async () => {
+    const turns = turnMarksRecorder();
+    const gone = Effect.runSync(Deferred.make<void>());
+    const harness = stubHarness({
+      prompt: () => Effect.succeed({ delivered: true }),
+      waitForIdle: () =>
+        Effect.andThen(
+          Deferred.await(gone),
+          Effect.fail(
+            new HarnessTransportError({
+              operation: "waitForIdle",
+              status: undefined,
+              tag: "SessionProcessGone",
+              detail: "the process holding the session exited",
+              cause: undefined,
+            }),
+          ),
+        ),
+    });
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          yield* settleFibers;
+          yield* Deferred.succeed(gone, undefined);
+          yield* settleFibers;
+          return {
+            sessionId: entry.sessionId,
+            marked: turns.marked.has(entry.sessionId),
+          };
+        }),
+      { turns },
+    );
+    expect(outcome.result.marked).toBe(true);
+    expect(turns.trail).toEqual([`open:${outcome.result.sessionId}`]);
+  });
+
+  test("an idle the earlier turn's watcher sees while a follow-up is being accepted does not take the follow-up's mark (L2)", async () => {
+    /*
+     * The follow-up's mark is written before its prompt is accepted, and the epoch moves
+     * only on acceptance. The earlier turn ends in exactly that window — the harness's
+     * accept is parked — so the watcher sees idle with the epoch unchanged. It must not
+     * settle: the mark is the follow-up's, whose turn has not even started.
+     */
+    const turns = turnMarksRecorder();
+    let current: Deferred.Deferred<void> | undefined;
+    const acceptEntered = Effect.runSync(Deferred.make<void>());
+    const acceptGate = Effect.runSync(Deferred.make<void>());
+    const harness = stubHarness({
+      prompt: (_sessionId, _text, delivery = { _tag: "open" as const }) =>
+        Effect.gen(function* () {
+          if (delivery._tag !== "open") {
+            yield* Deferred.succeed(acceptEntered, undefined);
+            yield* Deferred.await(acceptGate);
+          }
+          current ??= Effect.runSync(Deferred.make<void>());
+          return { delivered: true };
+        }),
+      waitForIdle: () =>
+        Effect.suspend(() =>
+          current === undefined ? Effect.void : Deferred.await(current),
+        ),
+    });
+    const endTurn = Effect.suspend(() => {
+      const ending = current;
+      current = undefined;
+      return ending === undefined
+        ? Effect.void
+        : Effect.asVoid(Deferred.succeed(ending, undefined));
+    });
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          yield* settleFibers;
+          const delivering = yield* Effect.forkChild(
+            sessions.deliver(entry, "and the API hosts", "queued"),
+          );
+          yield* Deferred.await(acceptEntered);
+          // The opening turn ends now, with the follow-up's mark written and its prompt
+          // not yet accepted.
+          yield* endTurn;
+          yield* settleFibers;
+          const inWindow = turns.marked.has(entry.sessionId);
+          yield* Deferred.succeed(acceptGate, undefined);
+          yield* Fiber.join(delivering);
+          yield* settleFibers;
+          const whileFollowUpRuns = turns.marked.has(entry.sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          return {
+            inWindow,
+            whileFollowUpRuns,
+            afterFollowUp: turns.marked.has(entry.sessionId),
+          };
+        }),
+      { turns },
+    );
+    expect(outcome.result.inWindow).toBe(true);
+    expect(outcome.result.whileFollowUpRuns).toBe(true);
+    expect(outcome.result.afterFollowUp).toBe(false);
+  });
+
+  test("a follow-up marked between the earlier turn's settle check and its delete keeps its mark (P5 review F3)", async () => {
+    /*
+     * The earlier turn's watcher has checked that no mark was written since its wait began
+     * and is on its way to the store — parked here where the store's open and statement are.
+     * The follow-up's mark goes in then. The delete names the earlier mark, so the
+     * follow-up's stays until its own turn ends.
+     */
+    const settleEntered = Effect.runSync(Deferred.make<void>());
+    const settleGate = Effect.runSync(Deferred.make<void>());
+    let parked = false;
+    const turns = turnMarksRecorder(
+      Effect.suspend(() => {
+        if (parked) return Effect.void;
+        parked = true;
+        return Effect.andThen(
+          Deferred.succeed(settleEntered, undefined),
+          Deferred.await(settleGate),
+        );
+      }),
+    );
+    const { harness, endTurn } = perTurnHarness();
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          yield* endTurn;
+          yield* Deferred.await(settleEntered);
+          // The opening turn's settle is past its check; the follow-up is marked now.
+          yield* sessions.deliver(entry, "and the API hosts", "queued");
+          yield* Deferred.succeed(settleGate, undefined);
+          yield* settleFibers;
+          const whileFollowUpRuns = turns.marked.has(entry.sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          return {
+            whileFollowUpRuns,
+            afterFollowUp: turns.marked.has(entry.sessionId),
+          };
+        }),
+      { turns },
+    );
+    expect(outcome.result.whileFollowUpRuns).toBe(true);
+    expect(outcome.result.afterFollowUp).toBe(false);
+  });
 });

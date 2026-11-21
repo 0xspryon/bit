@@ -4,8 +4,8 @@
  * Sibling of `plan/roundNarration.ts` and built on the same accepted cost: nothing in this
  * build stores a word of a conversation (`docs/design/goal-and-planner-flow.md` decisions
  * 14 and 15), so the only other copy belongs to the **harness**, and this module asks for
- * it. Claude Code deletes its transcripts after about thirty days; an OpenCode session dies
- * with the server process that held it. For an older conversation, *gone* is the normal
+ * it. Claude Code deletes its transcripts after about thirty days; Pi keeps its session
+ * files until they are deleted. For an older conversation, *gone* is the normal
  * answer and must read as one rather than as a fault.
  *
  * ## Five answers, and why the extra one exists
@@ -42,29 +42,35 @@
  * Replayed as it is, the preamble was the dominant content of the operator's own chat; a
  * review observed exactly that in the browser.
  *
- * So the framing is trimmed and the words are kept. **There is nothing to guess**, which an
- * earlier version of this comment claimed there was: `plan/goalPrompt.ts` ends the preamble
- * with {@link GOAL_PROMPT_DELIMITER}, a fixed string it writes itself, and appends the
- * operator's text after it unaltered — so {@link operatorTextOf} is an exact split. It is
- * the same technique `isRoundPromptText` uses one file over, and for the same reason.
+ * So the framing is trimmed and the words are kept. **There is nothing to guess**: bit wraps
+ * every message it sends in a `<bit_message kind="…">` tag and appends the operator's text
+ * after the closing tag unaltered (`@bit/prompts`'s `tag.ts`), so `operatorWordsOf` is an
+ * exact split however the target has edited the goal agent's text. The importer and round
+ * replays recognise bit's messages the same way (goal-loop slice 3).
  *
- * **It is not only the first entry any more.** Slice 11 put an attachment list above the
- * same delimiter on *every* message of a goal that has files attached
- * (`plan/goalPrompt.ts`'s header has the two reasons), so a conversation can have framing
- * on several of its `user` entries and a long one can have it on all of them. Nothing here
- * needed changing — the trim is per entry and the delimiter is the same string — but the
- * count is now *n* rather than one, which is why {@link FRAMING_NOTE} does not promise that
- * only the first message was trimmed. An entry with no delimiter in it is still left
- * exactly as it is: a later message on a goal with no attachments travels verbatim and has
- * nothing to remove.
+ * **It is not only the first entry.** A resumed session's first message carries the resume
+ * text in its own tag, so a conversation can have framing on several of its `user` entries,
+ * which is why {@link FRAMING_NOTE} does not promise that only the first message was
+ * trimmed. An entry with no tag is left exactly as it is: a later message travels verbatim
+ * and has nothing to remove.
  */
 import { Effect, type Duration } from "effect";
 
 import type { GoalConversationView } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
-import { operatorTextOf } from "./goalPrompt";
+import {
+  answerBriefLine,
+  bitMessagePieces,
+  isBitOnlyKind,
+  operatorWordsOf,
+  type BitMessagePiece,
+  CRITICAL_OPERATOR_WORDS_PREFIX,
+  restoreTag,
+} from "@bit/prompts";
+import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
 import type { HarnessResolver } from "../harness/resolver";
+import type { MessageEntry } from "../harness/agentHarness";
 import { projectReplay } from "../run/liveTranscript";
 
 /** How long the harness is given to answer about one conversation. */
@@ -82,6 +88,7 @@ export interface RecordedGoalSession {
 const empty = (input: {
   readonly targetId: string;
   readonly goalId: string;
+  readonly goalSessionId: string | null;
   readonly harnessSessionId: string | null;
   readonly live: boolean;
   readonly source: "pending" | "forgotten" | "none" | "absent";
@@ -90,6 +97,7 @@ const empty = (input: {
 }): GoalConversationView => ({
   targetId: input.targetId,
   goalId: input.goalId,
+  goalSessionId: input.goalSessionId,
   harnessSessionId: input.harnessSessionId,
   live: input.live,
   source: input.source,
@@ -111,11 +119,10 @@ const empty = (input: {
  * reader comparing this screen against the harness's own log would otherwise find a message
  * that does not match.
  *
- * **"Your messages", not "your first message".** It was the first one only while the
- * preamble was the one thing this server put above a message. Since slice 11 a goal with
- * files attached carries the attachment list above the same delimiter on every turn, so the
- * trim can touch several entries — and a sentence naming only the first would be the
- * understatement this note exists to prevent.
+ * **"Your messages", not "your first message".** A resumed conversation carries bit's
+ * framing on the first message of each authority period, so the trim can touch several
+ * entries — and a sentence naming only the first would be the understatement this note
+ * exists to prevent.
  */
 const FRAMING_NOTE =
   "Your messages are shown as you wrote them; what this server puts above them for the agent — the opening briefing, and the list of any files you have attached — is not replayed.";
@@ -149,6 +156,8 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   readonly resolver: HarnessResolver["Service"] | undefined;
   readonly targetId: string;
   readonly goalId: string;
+  /** The goal-agent session read (slice 6a), or null when the goal has none yet. */
+  readonly goalSessionId: string | null;
   /** The session recorded for this goal, or `undefined` if none ever was. */
   readonly recorded: RecordedGoalSession | undefined;
   /** The session **this process** is holding for this goal, if any. */
@@ -160,10 +169,25 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   readonly uploadsFolder?: string | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
+  /**
+   * The goal's planner questions by id (goal-loop slice 4b fix 1, M2): an Answer brief in
+   * the transcript is drawn as bit's line naming the question, never as the operator's.
+   */
+  readonly plannerQuestions?:
+    | ReadonlyMap<
+        string,
+        { readonly number: number; readonly question: string }
+      >
+    | undefined;
 }) {
   const at = Date.now();
   const limit = input.limit ?? GOAL_NARRATION_READ_LIMIT;
-  const base = { targetId: input.targetId, goalId: input.goalId, at };
+  const base = {
+    targetId: input.targetId,
+    goalId: input.goalId,
+    goalSessionId: input.goalSessionId,
+    at,
+  };
 
   if (input.recorded === undefined) {
     return empty({
@@ -244,7 +268,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       live,
       source: "forgotten",
       note: deleted
-        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days, and an OpenCode session dies with its server — so this is the normal answer for a conversation that has been left for a while.${restart}`
+        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`
         : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${restart}`,
     });
   }
@@ -266,14 +290,14 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    *
    * Before the blanks and before the limit, for `roundNarration.ts`'s reason in the same
    * position: an entry whose text is about to change size should change size before a
-   * budget is spent on it. An entry with no delimiter is untouched — which is every entry
-   * on a goal with no files attached but the first, and may be no entry at all on one that
-   * has had files attached from the start. See this module's header.
+   * budget is spent on it. An entry bit did not tag is untouched — every entry but the
+   * opener and a resume's first message. See this module's header.
    */
-  const trimmed = fetched.success.map((entry) => {
-    const operator = operatorTextOf(entry.text);
-    return operator === undefined ? entry : { ...entry, text: operator };
-  });
+  // `user` entries only, and every tag in one: Claude Code merges sends delivered together
+  // into one entry (L9).
+  const trimmed = fetched.success.flatMap((entry) =>
+    bitAndOperatorEntries(entry, input.plannerQuestions),
+  );
   const framingOmitted = trimmed.some(
     (entry, index) => entry.text !== fetched.success[index]?.text,
   );
@@ -284,7 +308,11 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
    */
   const { items, blank } = projectReplay({
     entries: trimmed,
-    subject: { _tag: "goal", goalId: input.goalId },
+    subject: {
+      _tag: "goal",
+      goalId: input.goalId,
+      goalSessionId: input.goalSessionId ?? input.goalId,
+    },
     harnessSessionId: sessionId,
     users: "operator",
     fallbackAt: at,
@@ -293,6 +321,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
     return {
       targetId: input.targetId,
       goalId: input.goalId,
+      goalSessionId: input.goalSessionId,
       harnessSessionId: sessionId,
       live,
       // Still `harness`, not `none`: the harness **does** hold this session and did answer
@@ -325,6 +354,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   return {
     targetId: input.targetId,
     goalId: input.goalId,
+    goalSessionId: input.goalSessionId,
     harnessSessionId: sessionId,
     live,
     source: "harness",
@@ -345,3 +375,179 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
     at,
   } satisfies GoalConversationView;
 });
+
+/**
+ * The first line of the message bit sends a conversation it continues after a restart
+ * (`recovery/continuation.ts`'s `continuationMessage`), which goes after the resume tag where
+ * the operator's words would: bit's words, never the operator's (slice 4b fix 1, M2). A test
+ * holds the two together.
+ */
+export { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
+
+const QUESTION_ID = /\bpq_[0-9a-f]{26}\b/u;
+
+/**
+ * The line a restart's continuation replays as, in the goal chat. It says what the note asks
+ * since P4 fix 1 — finish the cut-off request, start nothing new — and not "carry on", which
+ * is what the note no longer says (goal port P5, P4 review 2 L3).
+ */
+export const CONTINUATION_LINE =
+  "bit told the goal agent this server had restarted mid-turn and asked it to finish only what you had asked in that turn.";
+
+/**
+ * Whether a piece of bit's carries the restart continuation **inside** its tag: since goal
+ * port P3 the note goes in the resume tag, and since P4 in the opener's when the session
+ * could not be resumed. Bit-only kinds never carry it.
+ */
+const continuationInside = (piece: BitMessagePiece): boolean =>
+  piece.kind === "bit" &&
+  !isBitOnlyKind(piece.messageKind) &&
+  piece.framing.includes(CONTINUATION_FIRST_LINE);
+
+/**
+ * One stored entry as a replay draws it (slice 4b fix 1, M2): bit's framing taken off the
+ * operator's words, as before, and **nothing bit wrote under the operator**:
+ *
+ * - a bit-only message (an Answer brief) is its own line, marked `bit`, in its place;
+ * - the restart continuation, which travels where operator words would, is too;
+ * - the operator's words, if the entry holds any, stay theirs, with the files and the steer
+ *   ids the entry carried.
+ *
+ * An entry Claude Code merged from several sends can hold both, and is split in its order.
+ * An entry with no operator words and nothing bit-only keeps its framing, as before (it is
+ * the operator's opening with nothing after it, which bit never sends).
+ */
+const bitAndOperatorEntries = (
+  entry: MessageEntry,
+  questions:
+    | ReadonlyMap<
+        string,
+        { readonly number: number; readonly question: string }
+      >
+    | undefined,
+): readonly MessageEntry[] => {
+  if (entry.type !== "user" || entry.marker !== undefined) return [entry];
+  const message = operatorWordsOf(entry.text);
+  const pieces = bitMessagePieces(entry.text);
+  const bitOnly = pieces.some(
+    (piece) => piece.kind === "bit" && isBitOnlyKind(piece.messageKind),
+  );
+  const continued = pieces.some(
+    (piece) =>
+      (piece.kind === "other" &&
+        piece.text.trimStart().startsWith(CONTINUATION_FIRST_LINE)) ||
+      continuationInside(piece),
+  );
+  if (message === undefined && !continued) return [entry];
+  if (!bitOnly && !continued) {
+    return message === undefined
+      ? [entry]
+      : [{ ...entry, text: message.words ?? message.framing }];
+  }
+  const out: MessageEntry[] = [];
+  /** The entry without what belongs to the operator's first words (files, steer ids). */
+  const bare: MessageEntry = {
+    type: entry.type,
+    text: entry.text,
+    error: undefined,
+    parts: [],
+    model: entry.model,
+    at: entry.at,
+    ...(entry.endedAt === undefined ? {} : { endedAt: entry.endedAt }),
+  };
+  let words: string[] = [];
+  let wordsTaken = false;
+  const flush = () => {
+    const text = words.join("\n");
+    words = [];
+    if (text.trim() === "") return;
+    // The entry's files and steer ids are the operator's words', so they go with the first
+    // group of them.
+    out.push(wordsTaken ? { ...bare, text } : { ...entry, text, parts: [] });
+    wordsTaken = true;
+  };
+  const bitLine = (text: string) => out.push({ ...bare, text, marker: "bit" });
+  for (const piece of pieces) {
+    if (piece.kind === "other") {
+      if (piece.text.trimStart().startsWith(CONTINUATION_FIRST_LINE)) {
+        flush();
+        bitLine(CONTINUATION_LINE);
+      } else words.push(piece.text);
+      continue;
+    }
+    if (!isBitOnlyKind(piece.messageKind)) {
+      // The opening or resume text is taken off — unless it carries the continuation inside
+      // it (goal port P3/P4), which is bit's line in its place.
+      if (continuationInside(piece)) {
+        flush();
+        bitLine(CONTINUATION_LINE);
+      }
+      continue;
+    }
+    flush();
+    const id = QUESTION_ID.exec(piece.framing)?.[0];
+    bitLine(
+      piece.messageKind === "answer-question"
+        ? answerBriefLine(id === undefined ? undefined : questions?.get(id))
+        : piece.messageKind === "critical-action-answer"
+          ? criticalAnswerLine(piece.framing)
+          : piece.messageKind === "task-revision"
+            ? taskRevisionLine(piece.framing)
+            : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+    );
+  }
+  flush();
+  // A `user` entry carries no parts of its own; any the driver gave stay on the last line.
+  const last = out.at(-1);
+  if (last !== undefined && entry.parts.length > 0)
+    out[out.length - 1] = { ...last, parts: entry.parts };
+  return out;
+};
+
+/**
+ * What a goal chat shows for the task notice bit sent ahead of a message (slice F fix 1): the
+ * goal changed since its agent last read its task, and bit said so with the next message.
+ */
+const taskRevisionLine = (framing: string): string => {
+  const revision = /^Revision (\d+) /.exec(framing.trim())?.[1];
+  return revision === undefined
+    ? "bit told the goal agent its task has changed since it last read it."
+    : `bit told the goal agent its task has changed since it last read it (revision ${revision}).`;
+};
+
+/**
+ * What a goal chat shows for bit's answer to a critical action (slice 6a): bit's whole
+ * answer as bit's line — every line of it before the operator's own words, the action line
+ * included (slice 6b, 6a review 5: it showed only the second), or the one line of a
+ * withdrawal (`criticalActionAnswerMessage`) — and the operator's own words, from the line
+ * that starts with their prefix, as they wrote them: the escaping is for the agent's eyes
+ * (fix 2).
+ */
+const criticalAnswerLine = (framing: string): string => {
+  const lines = framing.split("\n");
+  const first = lines[0]?.trim() ?? "";
+  if (first.startsWith("Your critical action "))
+    return `bit told the goal agent: ${restoreTag(first)}`;
+  const at = lines.findIndex((line) =>
+    line.startsWith(CRITICAL_OPERATOR_WORDS_PREFIX),
+  );
+  const said = (at < 0 ? lines : lines.slice(0, at))
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join(" ");
+  const own =
+    at < 0
+      ? ""
+      : restoreTag(
+          lines
+            .slice(at)
+            .join("\n")
+            .slice(CRITICAL_OPERATOR_WORDS_PREFIX.length)
+            .trim(),
+        );
+  const line =
+    said === ""
+      ? "bit told the goal agent what you chose on its critical action."
+      : `bit told the goal agent: ${restoreTag(said)}`;
+  return own === "" ? line : `${line} Your words: “${own}”`;
+};

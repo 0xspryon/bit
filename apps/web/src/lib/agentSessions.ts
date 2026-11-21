@@ -108,16 +108,34 @@ export const tallySentence = (
  * nothing in the app writes one.
  */
 export const placeOfSession = (
-  session: Pick<AgentSessionView, "kind" | "sessionId" | "subjectId">,
+  session: Pick<
+    AgentSessionView,
+    "kind" | "sessionId" | "subjectId" | "goalSessionId"
+  >,
   targetId: string,
 ): Place | null => {
   switch (session.kind) {
     case "importer":
       return { kind: "chat", targetId, sessionId: session.sessionId };
-    // The planner lives on its goal's page, beside the conversation (A7 U8b).
+    // Both live on their goal's page, each on its own tab (A9); a goal-agent session's row
+    // opens the Chat tab on that session (slice 6a).
     case "goal":
+      return {
+        kind: "goal",
+        targetId,
+        goalId: session.subjectId,
+        tab: "chat",
+        ...(session.goalSessionId === undefined
+          ? {}
+          : { session: session.goalSessionId }),
+      };
     case "planner":
-      return { kind: "goal", targetId, goalId: session.subjectId };
+      return {
+        kind: "goal",
+        targetId,
+        goalId: session.subjectId,
+        tab: "planner",
+      };
     case "worker":
       return null;
   }

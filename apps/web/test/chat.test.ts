@@ -16,19 +16,15 @@ import {
   bareToolName,
   bitMcpServerName,
   claudeCodeToolName,
-  openCodeToolName,
-  type GoalNarrationView,
   type LiveItem,
   type LiveUsage,
   type PlanRoundView,
 } from "@bit/contracts";
 
 import {
-  CHAT_ROUNDS_SHOWN,
   OPERATOR_TURN_KIND,
   retryNote,
   activityOrder,
-  buildChat,
   buildGoalConversation,
   contextMeter,
   contextMeterLabel,
@@ -41,7 +37,6 @@ import {
   outcomeTint,
   roundUsageScope,
   rowsFor,
-  turnModel,
   turnModels,
   turnEndedAt,
   durationLabel,
@@ -79,12 +74,23 @@ const round = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   budget: 5,
   intentsAdded: 0,
   harnessSessionId: "ses_1",
-  instanceId: "opencode",
+  instanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   startedAtSequence: 4,
   startedAt: AT,
   endedAt: null,
+  number: 1,
+  stages: [],
+  closed: 0,
+  nothingNew: null,
+  nothingNewStreak: 0,
+  nothingNewInFlight: false,
+  startedBy: "plan_next",
+  startedFor: [],
+  notMetAfter: null,
+  steers: [],
+  notes: [],
   ...over,
 });
 
@@ -152,9 +158,8 @@ const SERVER = bitMcpServerName(ROUND);
 /**
  * One call to one of *our* tools, named the way a driver names it.
  *
- * `driver` picks between the two observed wire forms — `mcp__<server>__<tool>` for Claude
- * Code, read out of a live round's DOM, and `<server>.<tool>` for OpenCode, recorded from
- * the harness's own refusal message in DECISIONS.md §24.2 Q1. **Neither the namespaced name
+ * The wire form is `mcp__<server>__<tool>`, Claude Code's, read out of a live round's
+ * DOM. **Neither the namespaced name
  * nor the reduced one is written by hand**: the first comes from the constructors and the
  * second from `bareToolName`, the very function `run/liveTranscript.ts` calls to produce
  * `LiveItem.toolName`.
@@ -162,13 +167,9 @@ const SERVER = bitMcpServerName(ROUND);
 const call = (
   callId: string,
   bare = "add_intent",
-  driver: "claude-code" | "opencode" = "claude-code",
   input = `{"question":"can the limiter be bypassed?"}`,
 ) => {
-  const wire =
-    driver === "opencode"
-      ? openCodeToolName(SERVER, bare)
-      : claudeCodeToolName(SERVER, bare);
+  const wire = claudeCodeToolName(SERVER, bare);
   return activity({
     kind: "tool.call",
     tool: wire,
@@ -196,53 +197,20 @@ const result = (callId: string, failed: boolean) =>
     outcome: failed ? "failed" : "ok",
   });
 
-const narration = (
-  over: Partial<GoalNarrationView> = {},
-): GoalNarrationView => ({
-  goalId: GOAL,
-  targetId: "acme-corp",
-  rounds: [],
-  skipped: 0,
-  // After every round these tests build, so a missing entry reads as past the budget
-  // rather than as a round newer than the replay.
-  at: AT + 60_000,
-  ...over,
-});
-
+/** One round's rows, as the shared row rules build them (`rowsFor`). */
 const chat = (input: {
   rounds?: readonly PlanRoundView[];
   items?: readonly LiveItem[];
-  narration?: GoalNarrationView | undefined;
-  narrationFloor?: number | undefined;
-  inFlight?: readonly string[];
-}) =>
-  buildChat({
-    rounds: input.rounds ?? [round()],
-    items: input.items ?? [],
-    narration: input.narration,
-    narrationFloor: input.narrationFloor,
-    inFlight: new Set(input.inFlight ?? []),
-  });
-
-describe("a take in the planner panel (A6 U4 review)", () => {
-  test("is not a row: no empty 'Message taken' under a round", () => {
-    const view = chat({
-      items: [
-        activity({ body: "reading" }),
-        activity({
-          kind: "turn.taken",
-          headline: "Taken",
-          body: "",
-          messageIds: ["aaaaaaaabbbbbbbbccccccccdddddddd"],
-        }),
-      ],
-    });
-    expect(
-      view.groups.flatMap((group) => group.rows.map((row) => row.item.kind)),
-    ).toEqual(["turn.reply"]);
-  });
+}) => ({
+  groups: [
+    {
+      rows: rowsFor(
+        input.items ?? [],
+        (input.rounds?.[0] ?? round()).status === "running",
+      ),
+    },
+  ],
 });
-
 describe("labels", () => {
   test("a kind this build knows reads as words, and one it does not reads as itself", () => {
     expect(kindLabel("plan.round.settled")).toBe("Planner round settled");
@@ -270,6 +238,10 @@ describe("labels", () => {
 
   test("an outcome vocabulary that is not ours is left plain rather than guessed at", () => {
     expect(outcomeTint("failed")).toBe("danger");
+    // A goal ending's chip, in the status's words (goal.ended's outcome).
+    expect(outcomeTint("Completed · Met")).toBe("success");
+    expect(outcomeTint("Completed · Not met")).toBe("plain");
+    expect(outcomeTint("Ended by operator")).toBe("plain");
     expect(outcomeTint("uncertain")).toBe("warning");
     expect(outcomeTint("unheard-of")).toBe("plain");
   });
@@ -301,31 +273,26 @@ describe("the tool name the merge rule has to match", () => {
    * matched nothing against a real round — every write rendered twice, no write state was
    * ever computed, and `unresolved` was unreachable — and the suite could not catch it
    * because it fabricated the bare name in both fields. These cases build the name the way
-   * the system does and assert the rule fires on both drivers' forms.
+   * the system does and assert the rule fires on it.
    */
 
-  test("the fixtures carry the namespaced name a driver really sends", () => {
+  test("the fixtures carry the namespaced name the driver really sends", () => {
     const claude = call("call-1");
-    const opencode = call("call-2", "add_intent", "opencode");
-    // Not `add_intent`: the round id is in the name, and the two drivers differ.
+    // Not `add_intent`: the round id is in the name.
     expect(claude.tool).toBe(`mcp__bit-${ROUND}__add_intent`);
-    expect(opencode.tool).toBe(`bit-${ROUND}.add_intent`);
     expect(claude.tool).not.toBe(claude.toolName);
     // And the reduced field is what the rule matches on, produced by the same function the
     // server calls.
     expect(claude.toolName).toBe("add_intent");
-    expect(opencode.toolName).toBe("add_intent");
   });
 
-  test("the rule fires on both drivers' forms, and `tool` alone would match neither", () => {
-    for (const driver of ["claude-code", "opencode"] as const) {
-      const view = chat({
-        items: [call("call-1", "add_intent", driver), record({})],
-      });
-      const rows = view.groups[0]?.rows ?? [];
-      expect(rows.length).toBe(1);
-      expect(rows[0]?.write).toBe("recorded");
-    }
+  test("the rule fires on the driver's form, and `tool` alone would not match", () => {
+    const view = chat({
+      items: [call("call-1", "add_intent"), record({})],
+    });
+    const rows = view.groups[0]?.rows ?? [];
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.write).toBe("recorded");
   });
 
   test("a harness's own tool is not namespaced and is not a write", () => {
@@ -355,12 +322,11 @@ describe("the one-line domain summary", () => {
         call(
           "call-1",
           "record_round_disposition",
-          "claude-code",
           `{"disposition":"objective_met","rationale":"the limiter is bypassable"}`,
         ),
       ],
     });
-    // The same sentence `PlanPanel` prints for it, so one round does not read as two
+    // The same sentence the Planner tab prints for it, so one round does not read as two
     // different conclusions on one page.
     expect(view.groups[0]?.rows[0]?.summary).toBe(
       "Objective met — this ended the goal",
@@ -518,234 +484,6 @@ describe("the pending-until-recorded merge rule", () => {
   });
 });
 
-describe("grouping", () => {
-  test("rounds read oldest first, and items land under the round that owns them", () => {
-    const first = round({ roundId: "rnd_old", startedAt: AT - 10_000 });
-    const second = round({ roundId: "rnd_new" });
-    const view = chat({
-      // The server orders rounds newest first; the chat shows them newest last.
-      rounds: [second, first],
-      items: [
-        activity({ roundId: "rnd_old", body: "older" }),
-        activity({ roundId: "rnd_new", body: "newer" }),
-        // A worker's narration, which belongs to no round and must not be adopted by one.
-        activity({ roundId: null, attemptId: "attempt-1", body: "a worker" }),
-      ],
-    });
-    expect(view.groups.map((entry) => entry.key)).toEqual([
-      "rnd_old",
-      "rnd_new",
-    ]);
-    expect(view.groups[0]?.rows.map((row) => row.item.body)).toEqual(["older"]);
-    expect(view.groups[1]?.rows.map((row) => row.item.body)).toEqual(["newer"]);
-  });
-
-  test("a round this process is driving says so", () => {
-    const view = chat({ inFlight: [ROUND] });
-    expect(view.groups[0]?.subject.inFlight).toBe(true);
-    // A row saying `running` is not the same claim: a dead process leaves exactly that.
-    expect(chat({}).groups[0]?.subject.inFlight).toBe(false);
-  });
-
-  test("rounds past the shown budget are counted rather than quietly dropped", () => {
-    const many = Array.from({ length: CHAT_ROUNDS_SHOWN + 3 }, (_, index) =>
-      round({ roundId: `rnd_${String(index)}`, startedAt: AT - index }),
-    );
-    const view = chat({ rounds: many });
-    expect(view.groups.length).toBe(CHAT_ROUNDS_SHOWN);
-    expect(view.older).toBe(3);
-  });
-});
-
-describe("the three absences, which must never be one", () => {
-  test("a round the replay has not answered for yet is loading, not empty", () => {
-    expect(chat({}).groups[0]?.prose._tag).toBe("loading");
-  });
-
-  test("a round with no narration yet says so and is worth waiting for", () => {
-    const view = chat({
-      narration: narration({
-        rounds: [
-          {
-            roundId: ROUND,
-            harnessSessionId: "ses_1",
-            source: "pending",
-            ephemeral: false,
-            note: "OpenCode holds nothing for this round yet.",
-            items: [],
-            truncated: false,
-            omittedBlank: 0,
-            promptOmitted: false,
-          },
-        ],
-      }),
-    });
-    expect(view.groups[0]?.prose._tag).toBe("pending");
-  });
-
-  test("a round whose prose the harness has forgotten says that, and is not an error", () => {
-    const view = chat({
-      rounds: [round({ status: "settled", endedAt: AT + 1_000 })],
-      narration: narration({
-        rounds: [
-          {
-            roundId: ROUND,
-            harnessSessionId: "ses_1",
-            source: "forgotten",
-            ephemeral: false,
-            note: "OpenCode no longer holds session ses_1.",
-            items: [],
-            truncated: false,
-            omittedBlank: 0,
-            promptOmitted: false,
-          },
-        ],
-      }),
-    });
-    const prose = view.groups[0]?.prose;
-    expect(prose?._tag).toBe("forgotten");
-    expect(prose && "note" in prose ? prose.note : "").toContain(
-      "no longer holds",
-    );
-    // The structure is untouched: the separator and the conclusion come from the row.
-    expect(view.groups[0]?.subject.round.status).toBe("settled");
-  });
-
-  test("a round that never produced any narration is a third thing again", () => {
-    const view = chat({
-      rounds: [round({ status: "settled", endedAt: AT + 1_000 })],
-      narration: narration({
-        rounds: [
-          {
-            roundId: ROUND,
-            harnessSessionId: "ses_1",
-            source: "none",
-            ephemeral: false,
-            note: "OpenCode still holds this round's session and there are no messages under it.",
-            items: [],
-            truncated: false,
-            omittedBlank: 0,
-            promptOmitted: false,
-          },
-        ],
-      }),
-    });
-    expect(view.groups[0]?.prose._tag).toBe("none");
-  });
-
-  test("a round past the replay budget says it was not read, not that it is empty", () => {
-    const view = chat({
-      rounds: [round({ startedAt: AT - 10_000 })],
-      narration: narration({ rounds: [], skipped: 1 }),
-    });
-    expect(view.groups[0]?.prose._tag).toBe("unasked");
-  });
-
-  test("a round newer than the replay is loading rather than unasked", () => {
-    // The round an operator has just opened from this page. The read that covers it is
-    // already on its way, and calling it "not asked for" would be wrong by a second.
-    const view = chat({
-      rounds: [round({ startedAt: AT + 120_000 })],
-      narration: narration({ rounds: [] }),
-    });
-    expect(view.groups[0]?.prose._tag).toBe("loading");
-  });
-});
-
-describe("the replay and the live tail", () => {
-  const replayed = (over = {}) =>
-    narration({
-      rounds: [
-        {
-          roundId: ROUND,
-          harnessSessionId: "ses_1",
-          source: "harness",
-          ephemeral: true,
-          note: "From OpenCode, which may delete it.",
-          items: [replayItem(0, "turn.reply", "two dimensions are untested")],
-          truncated: false,
-          omittedBlank: 0,
-          promptOmitted: false,
-          ...over,
-        },
-      ],
-    });
-
-  test("a replayed round carries the harness's messages and is marked ephemeral", () => {
-    const view = chat({ narration: replayed() });
-    const prose = view.groups[0]?.prose;
-    expect(prose?._tag).toBe("replayed");
-    expect(prose && "ephemeral" in prose ? prose.ephemeral : false).toBe(true);
-    expect(replayedRows(view.groups[0]).length).toBe(1);
-  });
-
-  test("a replay and the live tail are shown together, which is what a refresh mid-round needs", () => {
-    // The regression this guards: hiding the replay the moment one live entry arrived would
-    // make a refresh mid-round lose everything the round had already said.
-    const view = chat({
-      items: [activity({ id: "activity:50", body: "live now" })],
-      narration: replayed(),
-      narrationFloor: 10,
-    });
-    expect(view.groups[0]?.prose._tag).toBe("replayed");
-    expect(replayedRows(view.groups[0]).length).toBe(1);
-    expect(liveRows(view.groups[0]).map((row) => row.item.body)).toEqual([
-      "live now",
-    ]);
-  });
-
-  test("a round whose replay holds nothing but which this tab is watching is live", () => {
-    // The narrow case `live` is for: the harness had not flushed the round's prose when the
-    // replay was read, and this tab saw it anyway.
-    const view = chat({
-      items: [activity({ body: "live now" })],
-      narration: narration({
-        rounds: [
-          {
-            roundId: ROUND,
-            harnessSessionId: "ses_1",
-            source: "pending",
-            ephemeral: false,
-            note: "OpenCode holds nothing for this round yet.",
-            items: [],
-            truncated: false,
-            omittedBlank: 0,
-            promptOmitted: false,
-          },
-        ],
-      }),
-    });
-    expect(view.groups[0]?.prose._tag).toBe("live");
-    expect(replayedRows(view.groups[0]).length).toBe(0);
-    expect(liveRows(view.groups[0]).length).toBe(1);
-  });
-
-  test("narration already inside the replay is dropped from the live tail", () => {
-    const early = activity({ id: "activity:5", body: "already replayed" });
-    const late = activity({ id: "activity:9", body: "after the read" });
-    const view = chat({
-      items: [early, late],
-      narration: replayed(),
-      narrationFloor: 5,
-    });
-    expect(liveRows(view.groups[0]).map((row) => row.item.body)).toEqual([
-      "after the read",
-    ]);
-  });
-
-  test("a record is never dropped by the floor, because it is the evidence of a write", () => {
-    const view = chat({
-      items: [record({ id: "record:evt-kept", sequence: 1 })],
-      narration: replayed(),
-      narrationFloor: 9_999,
-    });
-    const rows = liveRows(view.groups[0]);
-    expect(rows.map((row) => row.item.id)).toEqual(["record:evt-kept"]);
-    // A record on its own is not a live narration, so the replayed block still shows.
-    expect(view.groups[0]?.prose._tag).toBe("replayed");
-  });
-});
-
 /* ── The goal conversation ───────────────────────────────────────────────────── */
 
 describe("the goal conversation", () => {
@@ -754,11 +492,12 @@ describe("the goal conversation", () => {
   ): GoalConversationView => ({
     targetId: "acme-corp",
     goalId: GOAL,
+    goalSessionId: GOAL,
     harnessSessionId: "ses_goal",
     live: true,
     source: "harness",
     ephemeral: true,
-    note: "From OpenCode, which may delete it.",
+    note: "From Pi, which may delete it.",
     items: [],
     truncated: false,
     omittedBlank: 0,
@@ -1048,13 +787,9 @@ describe("the goal conversation", () => {
     const goalCall = (
       bare: string,
       callId: string,
-      driver: "claude-code" | "opencode" = "claude-code",
       input: string | null = null,
     ): LiveItem => {
-      const wire =
-        driver === "opencode"
-          ? openCodeToolName(GOAL_SERVER, bare)
-          : claudeCodeToolName(GOAL_SERVER, bare);
+      const wire = claudeCodeToolName(GOAL_SERVER, bare);
       return activity({
         kind: "tool.call",
         // The goal agent's narration is published under the goal subject, so a goal id and
@@ -1100,6 +835,56 @@ describe("the goal conversation", () => {
       expect(rows[0]?.write).toBe("recorded");
     });
 
+    test("a queued steer folds into its queued record; steered and not delivered are records of their own (fix 2)", () => {
+      /*
+       * A steer queued while the challengers run writes `plan.round.steer.queued`, not
+       * `plan.round.steered`: the call pairs with that, by the `how` its result names. The
+       * later `plan.round.steered` (delivered) or `plan.round.steer.not_delivered` has no
+       * call behind it and stands as its own row.
+       */
+      const queuedResult = activity({
+        kind: "tool.result",
+        goalId: GOAL,
+        roundId: null,
+        callId: "toolu_steer",
+        output: JSON.stringify({
+          round_id: "rnd_1",
+          round_number: 2,
+          how: "queued",
+          steer_state: "queued",
+          delivered: true,
+          recorded: true,
+        }),
+        outcome: "ok",
+      });
+      const view = built({
+        items: [
+          goalCall("steer_planner", "toolu_steer"),
+          queuedResult,
+          goalRecord(
+            "plan.round.steer.queued",
+            "The goal agent's steer is queued for the main agent of round 2.",
+          ),
+          goalRecord(
+            "plan.round.steer.not_delivered",
+            "The goal agent's steer for round 2 was not delivered: the round was stopped before its main agent ran.",
+          ),
+        ],
+        conversation: conversation(),
+      });
+      const rows = liveRows(view.groups[0]);
+      expect(
+        rows.map((row) => `${row.item.kind}:${String(row.write)}`),
+      ).toEqual([
+        "plan.round.steer.queued:recorded",
+        "plan.round.steer.not_delivered:null",
+      ]);
+      expect(rows[0]?.proposedBy?.toolName).toBe("steer_planner");
+      expect(kindLabel("plan.round.steer.not_delivered")).toBe(
+        "Steer not delivered",
+      );
+    });
+
     test("a goal ending renders once, under the same rule", () => {
       const view = built({
         items: [
@@ -1113,20 +898,6 @@ describe("the goal conversation", () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]?.item.kind).toBe("goal.ended");
       expect(rows[0]?.write).toBe("recorded");
-    });
-
-    test("both wire forms reduce, so neither driver renders twice", () => {
-      // The OpenCode form as well as Claude Code's, because the reduction is what the merge
-      // rule is keyed on and a table keyed on the raw name matched neither.
-      const view = built({
-        items: [
-          goalCall("end_goal", "toolu_end", "opencode"),
-          goalRecord("goal.ended", "this goal was ended: met"),
-        ],
-        conversation: conversation(),
-      });
-      expect(view.groups[0]?.rows).toHaveLength(1);
-      expect(view.groups[0]?.rows[0]?.write).toBe("recorded");
     });
 
     test("a wake is not a write here, because its record never reaches this chat", () => {
@@ -1216,8 +987,7 @@ describe("the goal conversation", () => {
  *
  * 1. **The numerator is one model call.** Both drivers publish running totals that re-count
  *    the cached prefix per call, so a meter built from those reads four to five times high
- *    (DECISIONS.md §24.4: 65 838 against 13 753 on OpenCode, 90 784 against 23 179 on
- *    Claude Code). The fixture below carries both figures so a regression to the easy one
+ *    (DECISIONS.md §24.4: 90 784 against 23 179 on Claude Code). The fixture below carries both figures so a regression to the easy one
  *    fails here.
  * 2. **No limit, no percentage.** Ruling 3. An honest "14,870 tokens" beats a fabricated
  *    "7%".
@@ -1314,8 +1084,8 @@ describe("the context meter", () => {
     /*
      * The number the meter would otherwise imply does not exist.
      *
-     * bit's default model: OpenCode rewrites the session at 231 200 tokens, which is 58 %
-     * of the 400 000 the bar is drawn against. So a bar with no mark on it tells an
+     * a model whose harness rewrites the session at 231 200 tokens, 58 % of the 400 000
+     * the bar is drawn against. So a bar with no mark on it tells an
      * operator that nothing happens until it reads full, and the thing they would actually
      * act on arrives a little past halfway.
      */
@@ -1402,72 +1172,6 @@ describe("the context meter", () => {
 
 /* ── One renderer for live and replay (A6 F10) ──────────────────────────────── */
 
-describe("a replayed round's rows", () => {
-  const replayedRound = (items: readonly LiveItem[]) =>
-    narration({
-      rounds: [
-        {
-          roundId: ROUND,
-          harnessSessionId: "ses_1",
-          source: "harness",
-          ephemeral: true,
-          note: "From Claude Code, which may delete it.",
-          items,
-          truncated: false,
-          omittedBlank: 0,
-          promptOmitted: false,
-        },
-      ],
-    });
-
-  test("a replayed write call folds into the record the live feed brought, as live", () => {
-    // The pairing a reload could never make before: the replay had no calls, so a settled
-    // round's `intent.added` stood alone and its call was nowhere.
-    const call = replayItem(0, "tool.call", "", {
-      roundId: ROUND,
-      tool: "mcp__bit-rnd_1__add_intent",
-      toolName: "add_intent",
-      callId: "toolu_1",
-      input: '{"question":"does the limiter reset?"}',
-    });
-    const answered = replayItem(1, "tool.result", "", {
-      roundId: ROUND,
-      callId: "toolu_1",
-      output: '{"intentId":"int_real"}',
-      outcome: "ok",
-    });
-    const view = chat({
-      rounds: [round({ status: "settled", endedAt: AT + 1_000 })],
-      items: [record({ id: "record:evt-intent" })],
-      narration: replayedRound([call, answered]),
-      narrationFloor: 0,
-    });
-    const rows = view.groups[0]?.rows ?? [];
-    expect(
-      rows.map((row) => [row.key, row.write, row.proposedBy?.callId]),
-    ).toEqual([["record:evt-intent", "recorded", "toolu_1"]]);
-  });
-
-  test("the model a turn's footer names is the transcript's, the newest the turn carries", () => {
-    const view = chat({
-      narration: replayedRound([
-        replayItem(0, "turn.reply", "first", {
-          roundId: ROUND,
-          model: "claude-haiku-4-5-20251001",
-        }),
-        replayItem(1, "turn.reply", "after the switch", {
-          roundId: ROUND,
-          model: "claude-sonnet-5",
-        }),
-        // A result names no model, and does not hide the call's.
-        replayItem(2, "tool.result", "", { roundId: ROUND, callId: "x" }),
-      ]),
-    });
-    expect(turnModel(view.groups[0] ?? { rows: [] })).toBe("claude-sonnet-5");
-    expect(turnModel({ rows: [] })).toBeUndefined();
-  });
-});
-
 /* ── A6 U4: a thread's turn, as D3 and D4 draw it ─────────────────────────── */
 
 describe("U4: consecutive tool calls fold into one line", () => {
@@ -1533,7 +1237,7 @@ describe("U4: consecutive tool calls fold into one line", () => {
   });
 
   test("a run of question calls says how many were asked, on every harness's tool (Pi's too)", () => {
-    for (const tool of ["AskUserQuestion", "question", "ask_user_question"]) {
+    for (const tool of ["AskUserQuestion", "ask_user_question"]) {
       const [run] = threadEntries(
         rowsFor(
           [
@@ -1619,7 +1323,7 @@ describe("U4: a turn footer's facts", () => {
   });
 
   test("a turn holding an item whose end the harness did not keep has no end, so no length", () => {
-    // A6 U4 review: an OpenCode message never marked completed is replayed at its start.
+    // A6 U4 review: a message the harness never marked completed is replayed at its start.
     const rows = rowsFor(
       [
         activity({ body: "a", at: AT + 1_000 }),
@@ -1631,7 +1335,7 @@ describe("U4: a turn footer's facts", () => {
   });
 
   test("a harness note live never draws does not stretch the turn; its error does end it", () => {
-    // OpenCode stores a `system` entry when the next turn starts, before that turn's message.
+    // A harness that stores a `system` entry when the next turn starts, before that turn's message.
     const rows = rowsFor(
       [
         activity({ body: "a", at: AT + 4_000 }),

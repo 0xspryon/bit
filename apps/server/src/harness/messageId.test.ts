@@ -5,9 +5,8 @@
  * seam's promise is that the same message id is delivered at most once per session
  * (`claudeCodeClient.test.ts` asserts the dedupe itself); what is asserted here is that a
  * *retry* presents the same id at all, that two different operations do not, and that the
- * two per-driver mappings produce values the drivers will actually accept — a UUID for the
- * Claude Agent SDK, and a `msg_`-prefixed string for OpenCode's branded
- * `SessionMessage.ID`. A mapping that produced an invalid id would fail at the one moment
+ * per-driver mapping produces values the driver will actually accept — a UUID for the
+ * Claude Agent SDK. A mapping that produced an invalid id would fail at the one moment
  * nobody is watching: a steer into a live round.
  */
 import { describe, expect, test } from "bun:test";
@@ -17,7 +16,6 @@ import {
   claudeCodeMessageId,
   derivedMessageId,
   isDerivedMessageId,
-  openCodeMessageId,
 } from "./messageId";
 
 const SCOPE = "alpha/goal/goal_1";
@@ -52,16 +50,6 @@ describe("deriving a steer's message id", () => {
 });
 
 describe("the same id in each driver's own space", () => {
-  test("OpenCode gets the `msg_` prefix its brand checks for", () => {
-    // `@opencode/schema`'s `SessionMessage.ID` is `Schema.isStartingWith("msg_")`, so this
-    // is the whole of what it requires — and the mapping is total, so an id that is not in
-    // the derived shape is still prefixed rather than replaced.
-    expect(openCodeMessageId(derivedMessageId(SCOPE, "op-1"))).toMatch(
-      /^msg_[0-9a-f]{32}$/,
-    );
-    expect(openCodeMessageId("anything")).toBe("msg_anything");
-  });
-
   test("Claude Code gets a syntactically valid UUID, and the same one every time", () => {
     const id = derivedMessageId(SCOPE, "op-1");
     const uuid = claudeCodeMessageId(id);

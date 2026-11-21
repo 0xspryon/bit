@@ -30,9 +30,10 @@
  *     "models": [ { "id": "opus", "label": "GLM-5.3", "reportedAs": "glm-5.3" },
  *                 { "id": "sonnet", "label": "GLM-5.3 Flash", "reportedAs": "glm-5.3-flash" } ],
  *     "defaultModel": "sonnet", "maxRetries": 1 },
- *   { "id": "opencode", "driver": "opencode" },
  *   { "id": "pi-zai", "driver": "pi", "displayName": "Pi · z.ai",
- *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] }
+ *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] },
+ *   { "id": "claude-code-2", "driver": "claude-code", "displayName": "Claude Code (work)",
+ *     "modelLabels": { "claude-haiku-4-5": "Claude Haiku 4.5" } }
  * ] }
  * ```
  *
@@ -68,6 +69,12 @@
  *   labels. Absent: every model Pi lists for the providers it holds credentials for, read
  *   once at startup (`piClient.ts`). Pi's frames name a model the way it was asked for, so
  *   there is no `reportedAs`.
+ * - `modelLabels` (either driver): `{ "<model id>": "<label>" }`, what a screen shows for a
+ *   model of the instance's catalogue whichever way that catalogue came — Claude Code's
+ *   written-down list (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's discovered one,
+ *   or `models`. It beats a name the driver reports (Pi names every model it lists), but a
+ *   `models` entry's own `label` wins. It only labels: a model it names that the catalogue
+ *   lacks is not added. Nothing in code labels a model by name.
  * - `memoryMax` (Pi): a cap on each session's systemd scope — Pi and everything it starts —
  *   in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
  *   A session over it is stopped whole and ends as a process death that says so
@@ -84,12 +91,11 @@ import { Schema } from "effect";
 import {
   CLAUDE_CODE_DRIVER,
   InstanceId,
-  OPENCODE_DRIVER,
   PI_DRIVER,
   type DriverKind,
 } from "./identity";
 
-/** The environment variable naming the file. Listed in `agentEnvironment.ts`'s catalogue. */
+/** The environment variable naming the file. An entry in `@bit/env`'s catalogue, read there. */
 export const HARNESS_INSTANCES_SETTING = "HARNESS_INSTANCES";
 
 const Trimmed = Schema.NonEmptyString.check(Schema.isTrimmed());
@@ -102,10 +108,18 @@ const ConfiguredModel = Schema.Struct({
 });
 export type ConfiguredModel = typeof ConfiguredModel.Type;
 
+/**
+ * Labels for models by id, over whatever catalogue the instance has (goal port D1): the
+ * driver's own written-down list, Pi's discovered one, or `models`. Labels only; it never
+ * adds a model or takes one away.
+ */
+const ModelLabels = Schema.Record(Trimmed, Trimmed);
+
 const ClaudeCodeEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("claude-code"),
   displayName: Schema.optionalKey(Trimmed),
+  modelLabels: Schema.optionalKey(ModelLabels),
   configDir: Schema.optionalKey(Trimmed),
   provider: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(ConfiguredModel)),
@@ -113,13 +127,6 @@ const ClaudeCodeEntry = Schema.Struct({
   maxRetries: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
-});
-
-const OpenCodeEntry = Schema.Struct({
-  id: InstanceId,
-  driver: Schema.Literal("opencode"),
-  displayName: Schema.optionalKey(Trimmed),
-  defaultModel: Schema.optionalKey(Trimmed),
 });
 
 /** A Pi model: `provider/model`, as Pi's `--model` takes it. */
@@ -137,6 +144,7 @@ const PiEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("pi"),
   displayName: Schema.optionalKey(Trimmed),
+  modelLabels: Schema.optionalKey(ModelLabels),
   binary: Schema.optionalKey(Trimmed),
   agentDir: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(PiModel)),
@@ -166,14 +174,8 @@ export interface ClaudeCodeInstanceConfig {
   readonly models: readonly ConfiguredModel[] | undefined;
   readonly defaultModel: string | undefined;
   readonly maxRetries: number | undefined;
-}
-
-/** An OpenCode instance, as configured. At most one: it is one `opencode serve`. */
-export interface OpenCodeInstanceConfig {
-  readonly driver: "opencode";
-  readonly id: InstanceId;
-  readonly displayName: string;
-  readonly defaultModel: string | undefined;
+  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /** A Pi instance, as configured. Any number: each session is its own process. */
@@ -187,10 +189,11 @@ export interface PiInstanceConfig {
   readonly defaultModel: string | undefined;
   /** The cap on each session's scope (`2G`); `undefined` for none. */
   readonly memoryMax: string | undefined;
+  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
-export type InstanceConfig =
-  ClaudeCodeInstanceConfig | OpenCodeInstanceConfig | PiInstanceConfig;
+export type InstanceConfig = ClaudeCodeInstanceConfig | PiInstanceConfig;
 
 /**
  * The models of a Claude Code instance with its own config folder that name no
@@ -246,9 +249,15 @@ const liveFolderCheck: FolderCheck = (path) => {
   }
 };
 
+/**
+ * Said after an instance file's `opencode` entry is refused (goal port W1, C1 review nit):
+ * OpenCode was removed from bit, so the operator is told what to configure instead.
+ */
+export const OPENCODE_REMOVED =
+  ". OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable";
+
 const DRIVER_NAMES: ReadonlyMap<string, string> = new Map([
   [CLAUDE_CODE_DRIVER, "Claude Code"],
-  [OPENCODE_DRIVER, "OpenCode"],
   [PI_DRIVER, "Pi"],
 ]);
 
@@ -275,7 +284,6 @@ const schemaSentence = (prefix: string, error: unknown): string => {
 
 const decodeFile = Schema.decodeUnknownSync(InstancesFile);
 const decodeClaudeCode = Schema.decodeUnknownSync(ClaudeCodeEntry);
-const decodeOpenCode = Schema.decodeUnknownSync(OpenCodeEntry);
 const decodePi = Schema.decodeUnknownSync(PiEntry);
 const STRICT = { onExcessProperty: "error" } as const;
 
@@ -368,25 +376,7 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         maxRetries: entry.maxRetries,
-      });
-    } else if (driver === OPENCODE_DRIVER) {
-      let entry: typeof OpenCodeEntry.Type;
-      try {
-        entry = decodeOpenCode(raw, STRICT);
-      } catch (error) {
-        return invalid(schemaSentence(at, error));
-      }
-      if (instances.some((each) => each.driver === "opencode")) {
-        return invalid(
-          `${at}.driver: only one opencode instance can be configured, since it is one 'opencode serve' this server owns`,
-        );
-      }
-      instances.push({
-        driver: "opencode",
-        id: entry.id,
-        displayName:
-          entry.displayName ?? defaultDisplayName(entry.id, entry.driver),
-        defaultModel: entry.defaultModel,
+        modelLabels: entry.modelLabels,
       });
     } else if (driver === PI_DRIVER) {
       let entry: typeof PiEntry.Type;
@@ -435,6 +425,7 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         memoryMax: entry.memoryMax,
+        modelLabels: entry.modelLabels,
       });
     } else {
       return invalid(
@@ -442,7 +433,9 @@ export const decodeInstanceConfig = (
           typeof driver === "string"
             ? `'${driver}' is not a driver this build has`
             : "missing"
-        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})`,
+        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})${
+          driver === "opencode" ? OPENCODE_REMOVED : ""
+        }`,
       );
     }
   }
@@ -500,4 +493,45 @@ export const readInstanceConfig = (
     };
   }
   return decodeInstanceConfig(text, path, folder);
+};
+
+/**
+ * An instance's catalogue with its `modelLabels` applied (goal port D1): each model the map
+ * names gets that label, over any name the driver reported for it — the instance file is the
+ * operator's word, and Pi names every model it lists (goal port G1, D1 review L1). A
+ * `models` entry's own `label` is not overridden: {@link modelLabelsOf} leaves those ids out
+ * of the map. Never adds or drops a model.
+ */
+export const withModelLabels = <
+  M extends { readonly id: string; readonly label?: string | undefined },
+>(
+  models: readonly M[],
+  labels: Readonly<Record<string, string>> | undefined,
+): readonly M[] =>
+  labels === undefined
+    ? models
+    : models.map((model) => {
+        const label = labels[model.id];
+        return label === undefined ? model : { ...model, label };
+      });
+
+/**
+ * The `modelLabels` an instance applies over its catalogue: the file's map without the ids
+ * its own `models` list labels, since a `models` entry's `label` wins (goal port G1).
+ */
+export const modelLabelsOf = (config: {
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
+  readonly models?:
+    | readonly { readonly id: string; readonly label?: string | undefined }[]
+    | undefined;
+}): Readonly<Record<string, string>> | undefined => {
+  if (config.modelLabels === undefined) return undefined;
+  const own = new Set(
+    (config.models ?? [])
+      .filter((model) => model.label !== undefined)
+      .map((model) => model.id),
+  );
+  return Object.fromEntries(
+    Object.entries(config.modelLabels).filter(([id]) => !own.has(id)),
+  );
 };

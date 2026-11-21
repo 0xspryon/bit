@@ -43,13 +43,12 @@ import {
 } from "./ownedProcesses";
 
 /** The approved scratch root for harness probes. */
-const SCRATCH_ROOT = "/tmp/opencode/bit-harness";
+const SCRATCH_ROOT = "/tmp/bit-harness-probes";
 mkdirSync(SCRATCH_ROOT, { recursive: true });
 
 /**
  * `reap-*` folders a run killed from outside left behind, older than a day, are removed
- * before this run makes its own (A7-S review 3: as the probes' are in
- * `openCodeServer.test.ts`). A day, so a run still going in another process keeps its own;
+ * before this run makes its own (A7-S review 3). A day, so a run still going in another process keeps its own;
  * a folder that will not go is left for the next run.
  */
 const STALE_SCRATCH_AGE = 24 * 60 * 60 * 1000;
@@ -69,8 +68,7 @@ for (const name of readdirSync(SCRATCH_ROOT)) {
  * A detached watcher that removes `root` once the process `runner` is gone — or is another
  * process under the same number, told by its start time — polling every 0.2 s, then exits.
  * What a run killed from outside (`timeout`, an OOM kill) cannot do for itself: it runs no
- * teardown (A7-S review 3: twelve `reap-*` folders were left). The probes remove their own
- * folders the same way (`openCodeServer.test.ts`'s `PID_PRELUDE`).
+ * teardown (A7-S review 3: twelve `reap-*` folders were left).
  */
 const JANITOR = `
 import { readFileSync, rmSync } from "node:fs";
@@ -176,7 +174,7 @@ const waitUntil = async (
 
 /**
  * A detached `sh` loop that leads its own process group, standing in for an orphaned
- * `opencode serve`.
+ * Pi process.
  *
  * `detached` is the point: the thing being reaped is a group leader, so the reap has to
  * reach a group rather than a pid. `ignoresTerm` produces the escalation case, and
@@ -339,7 +337,7 @@ describe("recordOwnedProcess", () => {
     const probe = await sleeper();
     const path = recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
     expect(path).toBe(join(directory, `${String(probe.pid)}.json`));
     expect(existsSync(path as string)).toBe(true);
@@ -352,7 +350,7 @@ describe("recordOwnedProcess", () => {
     expect(
       recordOwnedProcess(directory, {
         pid: await recycledPid(),
-        command: "opencode serve --port=1",
+        command: "pi --mode rpc --session-id=1",
       }),
     ).toBeUndefined();
   });
@@ -374,7 +372,7 @@ describe("reapOwnedProcesses", () => {
     const probe = await sleeper();
     const path = recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
 
     const outcomes = await reap(directory);
@@ -392,7 +390,7 @@ describe("reapOwnedProcesses", () => {
     const probe = await sleeper({ ignoresTerm: true });
     recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
 
     const outcomes = await reap(directory);
@@ -411,7 +409,7 @@ describe("reapOwnedProcesses", () => {
     expect(leadsOwnGroup(probe.pid)).toBe(true);
     recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
     own(child);
 
@@ -432,7 +430,7 @@ describe("reapOwnedProcesses", () => {
       JSON.stringify({
         pid: stranger.pid,
         identity: "starttime:1",
-        command: "opencode serve --port=1",
+        command: "pi --mode rpc --session-id=1",
         recordedAt: new Date().toISOString(),
       }),
     );
@@ -456,7 +454,7 @@ describe("reapOwnedProcesses", () => {
       JSON.stringify({
         pid,
         identity: "starttime:1",
-        command: "opencode serve --port=1",
+        command: "pi --mode rpc --session-id=1",
         recordedAt: new Date().toISOString(),
       }),
     );
@@ -473,7 +471,7 @@ describe("reapOwnedProcesses", () => {
     const probe = await sleeper();
     recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
 
     const outcomes = await reap(directory);
@@ -499,11 +497,11 @@ describe("reapOwnedProcesses", () => {
     const theirProbe = await sleeper();
     recordOwnedProcess(mine, {
       pid: myProbe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
     const theirRecord = recordOwnedProcess(theirs, {
       pid: theirProbe.pid,
-      command: "opencode serve --port=2",
+      command: "pi --mode rpc --session-id=2",
     });
 
     const outcomes = await reap(mine);
@@ -521,7 +519,7 @@ describe("reapOwnedProcesses", () => {
     const probe = await sleeper();
     recordOwnedProcess(directory, {
       pid: probe.pid,
-      command: "opencode serve --port=1",
+      command: "pi --mode rpc --session-id=1",
     });
 
     await reap(directory);
@@ -536,9 +534,9 @@ describe("renderReapOutcome", () => {
         record: "/fleet/harness/owned-processes/42.json",
         pid: 42,
         state: "terminated",
-        detail: "opencode serve --port=1 was terminated",
+        detail: "pi --mode rpc --session-id=1 was terminated",
       }),
-    ).toBe("pid 42: terminated — opencode serve --port=1 was terminated");
+    ).toBe("pid 42: terminated — pi --mode rpc --session-id=1 was terminated");
     expect(
       renderReapOutcome({
         record: "/fleet/harness/owned-processes/bad.json",

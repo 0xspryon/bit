@@ -1,0 +1,165 @@
+/** The planner channels' words and the note an Edit first takes (goal-loop slice 4b). */
+import { describe, expect, test } from "bun:test";
+
+import type {
+  PendingQuestion,
+  PlanRoundView,
+  PlannerNoteView,
+} from "@bit/contracts";
+
+import {
+  agoText,
+  carriedLine,
+  noteState,
+  noteNumberOf,
+  noteToEdit,
+  notesCarried,
+} from "../src/lib/plannerChannels";
+
+const asked = (question: string, header: string | null = null) =>
+  ({
+    questionId: "q",
+    harnessSessionId: "s",
+    fields: [
+      {
+        key: "k",
+        header,
+        question,
+        kind: "one",
+        options: [],
+        custom: true,
+        required: false,
+      },
+    ],
+    askedAt: null,
+    answerability: "live",
+    attemptId: null,
+    roundId: null,
+    goalId: "g",
+    importId: null,
+  }) satisfies PendingQuestion;
+
+describe("Edit first", () => {
+  test("takes the note quoted in curly or straight quotes", () => {
+    expect(
+      noteToEdit(asked("Send this note to the planner? “Try X.”"), {
+        k: ["Edit first"],
+      }),
+    ).toBe("Try X.");
+    expect(
+      noteToEdit(asked('Send this note to the planner? "Try Y."'), {
+        k: [" edit first "],
+      }),
+    ).toBe("Try Y.");
+  });
+
+  test("takes nothing for another answer, another question or no quote", () => {
+    const question = asked("Send this note to the planner? “Try X.”");
+    expect(noteToEdit(question, { k: ["Send note"] })).toBeUndefined();
+    expect(
+      noteToEdit(asked("Record this answer? “A.”"), { k: ["Edit first"] }),
+    ).toBeUndefined();
+    expect(
+      noteToEdit(asked("Send this note to the planner?"), {
+        k: ["Edit first"],
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("a round's notes", () => {
+  const notes = [
+    { noteId: "a", number: 2, state: "adopted" as const, resolvedHere: true },
+    { noteId: "b", number: 3, state: "waiting" as const, resolvedHere: false },
+    { noteId: "c", number: 4, state: "declined" as const, resolvedHere: false },
+  ];
+
+  test("only a settled round carries the notes it did not resolve", () => {
+    expect(notesCarried(notes, false)).toEqual([]);
+    expect(notesCarried(notes, true).map((note) => note.number)).toEqual([
+      3, 4,
+    ]);
+  });
+
+  test("its line counts and says where a waiting note is", () => {
+    expect(carriedLine([notes[1]!])).toBe(
+      "Note #3 was not resolved in this round and went on to the next round, where it waits to be resolved.",
+    );
+    expect(carriedLine([notes[1]!, notes[2]!])).toBe(
+      "Notes #3, #4 were not resolved in this round and went on to the next round.",
+    );
+  });
+
+  test("a card's number is read off its headline", () => {
+    expect(noteNumberOf("Note #12 · waiting for the next round")).toBe(12);
+    expect(noteNumberOf("Steer queued")).toBeUndefined();
+  });
+});
+
+describe("a note's state in words (fix 1, M1)", () => {
+  const note = (over: Partial<PlannerNoteView> = {}): PlannerNoteView => ({
+    noteId: "pn_1",
+    goalId: "g",
+    number: 1,
+    text: "t",
+    intentIds: [],
+    harnessSessionId: null,
+    chatTitle: null,
+    sentAt: 0,
+    state: "waiting",
+    resolution: null,
+    rounds: [],
+    ...over,
+  });
+
+  test("waiting promises Plan next only on a running goal", () => {
+    expect(noteState(note(), "running", []).detail).toBe(
+      "Start one with Plan next.",
+    );
+    expect(noteState(note(), "paused", []).detail).not.toContain("Plan next");
+    expect(noteState(note(), undefined, []).detail).toBe("");
+  });
+
+  test("an ended goal's waiting note was never resolved", () => {
+    for (const status of [
+      "ended",
+      "completed_met",
+      "completed_not_met",
+    ] as const)
+      expect(noteState(note(), status, []).pill).toBe("Never resolved");
+  });
+
+  test("a running round that took it is resolving it; a settled one is not", () => {
+    const taken = note({ rounds: [{ roundId: "r", roundNumber: 4 }] });
+    const round = (status: "running" | "settled") =>
+      ({ roundId: "r", number: 4, status }) as PlanRoundView;
+    expect(noteState(taken, "running", [round("running")]).pill).toBe(
+      "Being resolved in round 4",
+    );
+    expect(noteState(taken, "running", [round("settled")]).pill).toBe(
+      "Waiting for the next round",
+    );
+  });
+
+  test("a note sent while a round runs waits for the round after it, not for Plan next (4b L2)", () => {
+    const running = {
+      roundId: "r5",
+      number: 5,
+      status: "running",
+    } as PlanRoundView;
+    const state = noteState(note(), "running", [running]);
+    expect(state.pill).toBe("Waiting for the next round");
+    expect(state.detail).toBe(
+      "Round 5 is running and did not take it; it waits for the round after round 5.",
+    );
+    expect(state.detail).not.toContain("Plan next");
+  });
+
+  test("relative times, and the date past a day", () => {
+    const exact = () => "08.11.2026, 10:12";
+    expect(agoText(0, 30_000, exact)).toBe("just now");
+    expect(agoText(0, 6 * 60_000, exact)).toBe("6 min ago");
+    expect(agoText(0, 2 * 3_600_000, exact)).toBe("2 h ago");
+    expect(agoText(0, 30 * 3_600_000, exact)).toBe("08.11.2026, 10:12");
+  });
+});

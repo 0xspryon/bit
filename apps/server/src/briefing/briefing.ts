@@ -17,9 +17,7 @@
  *
  * That is a property worth having for two independent reasons. A reader diffing two
  * briefings sees only what was added, and a harness whose provider does prefix caching
- * can reuse everything it has already sent — which for OpenCode means rounds that share
- * a session lineage, since the lineage is what its cache key is derived from
- * (`SessionAffinity.get` → `promptCacheKey`).
+ * can reuse everything it has already sent.
  *
  * Two honest limits. The property holds only while the truncation window has room: once
  * more than `limit` observations exist, the oldest included one drops out and the stable
@@ -402,6 +400,28 @@ const renderSummary = (observation: SummaryObservation): readonly string[] => [
 ];
 
 /**
+ * The assets an observation linked (goal port G1), one line per relation: `tested` first,
+ * each asset by id and identity. Nothing for an observation without links — every one
+ * recorded before them — so its block reads as it always did. Recorded with the observation
+ * and never changed, so the line keeps a briefing's prefix stable.
+ */
+const observationAssetLines = (observation: Observation): readonly string[] => {
+  const links = observation.assets ?? [];
+  const line = (relation: "tested" | "used", label: string) => {
+    const named = links.filter((link) => link.relation === relation);
+    return named.length === 0
+      ? []
+      : [
+          `- ${label}: ${named.map((link) => `${link.identity} [${link.assetId}]`).join("; ")}`,
+        ];
+  };
+  return [
+    ...line("tested", "assets tested"),
+    ...line("used", "assets used (needed, not tested)"),
+  ];
+};
+
+/**
  * One observation's block, minus its heading line.
  *
  * Exported because the goal briefing renders the same observation the same way
@@ -420,6 +440,7 @@ export const observationBody = (
 ): readonly string[] => [
   `- outcome: ${observation.outcome} — relative to the tested claim only`,
   `- tested claim: ${observation.testedClaim}`,
+  ...observationAssetLines(observation),
   ...(observation._tag === "caseBased"
     ? renderCaseBased(observation)
     : renderSummary(observation)),
@@ -529,7 +550,28 @@ const STATUS_HEADINGS: ReadonlyArray<
  */
 export const renderOpenQuestions = (
   questions: readonly OpenQuestion[],
+  options: {
+    /**
+     * Fold each `addressedWithEvidence` question to one line naming the observations that
+     * addressed it (goal-loop slice 6c §6, goal port D1): the goal briefing does, so the
+     * planner reads the questions still open in full and the answered ones at a glance. The
+     * observations themselves are still named in the goal briefing — in full under Records
+     * or condensed to their line, one `read_observation` away (goal port G2).
+     */
+    readonly foldAddressedWithEvidence?: boolean;
+    /**
+     * The goal briefing's wording for an observation not printed in full (goal port G2):
+     * it is named and condensed, one `read_observation` away, not omitted.
+     */
+    readonly condensed?: boolean;
+  } = {},
 ): readonly string[] => {
+  const notIncluded = (observationId: string, raised: boolean): string =>
+    options.condensed === true
+      ? ` \u2014 condensed: read_observation(${observationId}) returns its record`
+      : raised
+        ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
+        : " \u2014 omitted from this briefing";
   if (questions.length === 0) {
     return [`## Open questions carried forward`, ``, `- none recorded`];
   }
@@ -555,31 +597,96 @@ export const renderOpenQuestions = (
     const group = questions.filter((question) => question.status === status);
     if (group.length === 0) continue;
     lines.push(``, `### ${heading} (${group.length})`, `${note}`);
+    if (
+      status === "addressedWithEvidence" &&
+      options.foldAddressedWithEvidence === true
+    ) {
+      lines.push(``);
+      for (const question of group)
+        lines.push(
+          `- [${question.address}] addressed with evidence by ${question.addressedBy
+            .map(
+              (addresser) =>
+                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
+            )
+            .join(", ")}`,
+        );
+      continue;
+    }
     for (const question of group) {
       const raised = question.raisedBy;
       lines.push(
         ``,
         `- [${question.address}] ${question.dimension}`,
         `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})` +
-          `${raised.includedInBriefing ? "" : " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"}`,
+          `${raised.includedInBriefing ? "" : notIncluded(raised.observationId, true)}`,
       );
       for (const addresser of question.addressedBy) {
         lines.push(
           `  addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})` +
-            `${addresser.includedInBriefing ? "" : " \u2014 omitted from this briefing"}`,
+            `${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
         );
       }
       // Printed under both `scheduled` and `uninvestigated`, because the same fact means
       // different things in the two places: work is out, or work was out and came back
       // with nothing. A declaration that is neither is not a state this derives.
       for (const schedule of question.scheduledBy) {
-        lines.push(
-          `  ${schedule.attemptsOpen ? "work is out" : "was taken on"} under intent ${schedule.intentId}` +
-            ` (${String(schedule.attemptsTotal)} attempt${schedule.attemptsTotal === 1 ? "" : "s"}` +
-            `${schedule.attemptsOpen ? ", not settled" : ", all settled with no answer recorded"}): ${schedule.question}`,
-        );
+        lines.push(`  ${scheduleLine(schedule)}`);
       }
     }
+  }
+  return lines;
+};
+
+/** One intent that declared it addresses a question, as Open questions words it. */
+const scheduleLine = (
+  schedule: OpenQuestion["scheduledBy"][number],
+  answered = false,
+): string =>
+  `${schedule.attemptsOpen ? "work is out" : "was taken on"} under intent ${schedule.intentId}` +
+  ` (${String(schedule.attemptsTotal)} attempt${schedule.attemptsTotal === 1 ? "" : "s"}` +
+  `${schedule.attemptsOpen ? ", not settled" : answered ? ", settled" : ", all settled with no answer recorded"}): ${schedule.question}`;
+
+/**
+ * The untested dimensions one observation raised, each with its address and where it stands
+ * now — its Open questions heading, who addressed it and which intents took it on — for
+ * `read_observation` (goal port G2 fix 2, G2 review 2 L3).
+ *
+ * {@link observationBody} leaves them out on purpose: they are forward work, and a
+ * briefing lists them once, under Open questions. But a condensed observation is read on
+ * its own, and a record that stops at its limitations reads as one that raised nothing — a
+ * goal agent told the operator exactly that. So the read appends them, and says "none" only
+ * when there are none.
+ */
+export const raisedDimensionLines = (
+  observationId: string,
+  questions: readonly OpenQuestion[],
+): readonly string[] => {
+  const raised = questions.filter(
+    (question) => question.raisedBy.observationId === observationId,
+  );
+  if (raised.length === 0) return [`- untested dimensions it raised: none`];
+  const headings = new Map(
+    STATUS_HEADINGS.map(([status, heading]) => [status, heading] as const),
+  );
+  const lines = [
+    `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+  ];
+  for (const question of raised) {
+    lines.push(
+      `  - [${question.address}] ${question.dimension} — ${headings.get(question.status) ?? question.status}`,
+    );
+    for (const addresser of question.addressedBy)
+      lines.push(
+        `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})`,
+      );
+    // An addressed question has its answer above; "no answer recorded" would contradict it
+    // (G2 review 3 L1).
+    const answered =
+      question.status === "addressedWithEvidence" ||
+      question.status === "addressedInconclusive";
+    for (const schedule of question.scheduledBy)
+      lines.push(`    ${scheduleLine(schedule, answered)}`);
   }
   return lines;
 };

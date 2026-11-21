@@ -166,6 +166,21 @@ export const sqliteLayer = (
 > => pragmaLayer(filename).pipe(Layer.provideMerge(clientLayer(filename)));
 
 /**
+ * A read-only client for one existing database file, owned by the surrounding scope: no
+ * pragmas, no WAL switch, never creates the file. For looking at a file this process must
+ * not write to — the fleet's check of a data folder another build wrote (`fleet.ts`).
+ */
+export const readOnlySqliteLayer = (
+  filename: string,
+): Layer.Layer<SqlClient.SqlClient, DatabaseError> =>
+  Layer.effectContext(
+    SqliteClient.make({ filename, readonly: true }).pipe(
+      Effect.map((client) => Context.make(SqlClient.SqlClient, client)),
+      Effect.mapError(asDatabaseError("open")),
+    ),
+  ).pipe(Layer.provide(Layer.effect(Reactivity.Reactivity, Reactivity.make)));
+
+/**
  * The driver's client as a layer whose failure is a {@link DatabaseError}.
  *
  * This is `SqliteClient.layer` with two changes: the driver's own layer leaves `SqlError`

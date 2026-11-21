@@ -4,16 +4,15 @@
  * The SDK, deliberately, and not the `claude` CLI as a subprocess: this is a Bun
  * TypeScript server, the SDK gives a caller-supplied `sessionId`, `getSessionMessages` and
  * an MCP registration channel as supported surface, and spawning and parsing a CLI would
- * be re-implementing what the SDK already owns — including the process cleanup
- * `harness/openCodeServer.ts` needed 300 lines for.
+ * be re-implementing what the SDK already owns — including the process cleanup.
  *
- * It is the second implementation of a seam the first one defined, so this file is mostly
- * a record of where the two harnesses genuinely disagree. Five disagreements, each of
- * which forced something.
+ * It was the second implementation of a seam the first one defined (that first harness is
+ * gone), so this file is mostly a record of where Claude Code departs from what the seam
+ * first assumed. Five departures, each of which forced something.
  *
  * ## 1. There is no session, then a prompt. There is one `query()` call.
  *
- * OpenCode's API is six independent HTTP routes. The SDK's is one function that creates
+ * The seam has create and prompt apart. The SDK's is one function that creates
  * the session, sends the prompt, streams the narration and reports the outcome. The
  * supervisor needs those apart, because a credential is minted between create and prompt
  * and the narration subscription is opened before the prompt.
@@ -25,8 +24,8 @@
  * happens.
  *
  * The consequence worth stating: a session that is created and never prompted costs
- * nothing and leaves nothing behind, where OpenCode's leaves a real session on a real
- * server. Both are honest answers to "the run broke before it started".
+ * nothing and leaves nothing behind — an honest answer to "the run broke before it
+ * started".
  *
  * ## 2. The MCP credential must not go in the `mcpServers` option
  *
@@ -37,7 +36,7 @@
  * ("credentials off argv") forbids. The option is therefore never used.
  *
  * `Query.setMcpServers()` is a `mcp_set_servers` **control request** over the already-open
- * stream, so the credential travels in a message body, like OpenCode's registration does.
+ * stream, so the credential travels in a message body.
  * That is why {@link launch} holds the prompt back behind a gate: the query starts with no
  * servers, the registration is pushed over the control channel, and only then is the
  * prompt released. A prompt that reached the model before the registration would be a
@@ -45,15 +44,13 @@
  *
  * ## 3. The session id is a UUID, not `ses_…`
  *
- * The SDK documents `sessionId` as "must be a valid UUID". OpenCode's is its own
- * `ses_`-prefixed descending id. Neither is ours, which is why minting one is on the
- * interface ({@link AgentHarness.newSessionId}) rather than a shared helper.
+ * The SDK documents `sessionId` as "must be a valid UUID". It is not ours to choose a
+ * format for, which is why minting one is on the interface ({@link AgentHarness.newSessionId}) rather than a shared helper.
  *
  * ## 4. Nothing to ask about a session, so we remember
  *
- * OpenCode has a server with a session store, so `session.get` and `session.wait` are real
- * questions with live answers. Claude Code has a transcript on disk and a subprocess that
- * exits. So `sessionStatus` answers from {@link SessionRecord} while this process holds
+ * A harness with a server and a session store answers "how is this session" live. Claude
+ * Code has a transcript on disk and a subprocess that exits. So `sessionStatus` answers from {@link SessionRecord} while this process holds
  * the session, and falls back to `getSessionInfo` — the on-disk transcript — for a session
  * it does not. The fallback is what makes the two harnesses give recovery the *same three
  * answers*: an id the store knows but we do not is "exists, nothing definite"; an id
@@ -62,8 +59,8 @@
  *
  * ## 5. The narration stream has no startup race, and the interface still promises one
  *
- * OpenCode's `event.subscribe()` is live-only: an event published between prompting and
- * the subscription being established is gone. This implementation buffers into a sliding
+ * A live-only event stream loses an event published between prompting and the
+ * subscription being established. This implementation buffers into a sliding
  * queue created with the session, so narration published before anybody subscribes is
  * still delivered. That is strictly better and it is *not* promised by the interface, on
  * purpose — a consumer that relied on it would break on the next harness. The supervisor
@@ -71,14 +68,20 @@
  *
  * ## What is pinned, and why
  *
- * - `permissionMode: "dontAsk"` — denies anything not pre-approved, without a prompt. There
- *   is no operator at a prompt, so `default` would stall on the first tool call that needs
- *   one. What pre-approves a call is **the operator's own settings** (their allow and deny
- *   rules, as if they had launched the CLI themselves) plus {@link preapprovedTools}: bit's
- *   own MCP servers, which every role needs to do its job, and `WebFetch` for a role that
- *   reads pages (`fetchesPages`, the importer). Nothing else is bit's to allow.
- *   `bypassPermissions` was weighed and not taken: it would allow every tool for every
- *   role whatever the operator's settings say.
+ * - The permission mode, per role, from `@bit/prompts`' `ROLE_PERMISSIONS` and nowhere
+ *   else ({@link permissionOptions}). Never `default`: there is no operator at a prompt, so
+ *   it would stall on the first tool call that needs one.
+ *
+ *   **`full`** (workers, the goal agent, the planner's main agent; goal-loop slice 6b, the
+ *   operator's decision of 2026-11-07 for labs and CTFs, limits to come once they have
+ *   watched the agents): `bypassPermissions`. Every tool runs without asking; the
+ *   operator's deny rules and hooks still refuse what they refuse (measured, see there).
+ *
+ *   **`preapproved`** (challengers, the importer): `dontAsk`, which denies anything not
+ *   pre-approved, without a prompt. What pre-approves a call is **the operator's own
+ *   settings** (their allow and deny rules, as if they had launched the CLI themselves) plus
+ *   {@link preapprovedTools}: bit's own MCP servers, which every role needs to do its job,
+ *   and `WebFetch` for a role that reads pages (`fetchesPages`, the importer).
  *
  *   Measured 2026-11-06 under the operator's real settings (`src/spike/permissionProbe.ts`,
  *   haiku-4-5, CLI 2.1.310): with `dontAsk` alone, Read, Glob and a read-only Bash `echo`
@@ -89,9 +92,9 @@
  *
  *   V2(chat): until 2026-11-06 an `allow` from bit's `PreToolUse` policy gate pre-approved
  *   every call it permitted, which with the permissive policy was every call. The gate was
- *   removed at the operator's request, to be redone. Without it a **worker** can no longer
- *   write files or run commands that are not read-only unless the operator's settings
- *   allow them.
+ *   removed at the operator's request, to be redone; from then until slice 6b a worker
+ *   could not write files or run commands that were not read-only. A redone gate would sit
+ *   in front of `full` sessions as a `PreToolUse` hook, which bypass still runs.
  * - `settingSources: ["user", "project", "local"]` — stated rather than defaulted, because
  *   those settings are what decide every tool call bit does not pre-approve, and a future
  *   default of `[]` would silently change what every session may do.
@@ -119,6 +122,7 @@ import {
   type SubagentStop,
   type SubagentToolLine,
 } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   getSessionInfo as sdkGetSessionInfo,
   getSessionMessages as sdkGetSessionMessages,
@@ -206,6 +210,11 @@ import {
 } from "./ownedProcesses";
 import { workerHistorySdk } from "./claudeHistory";
 import {
+  defaultClaudeConfigDir,
+  transcriptDirectory,
+  type TranscriptDirectory,
+} from "./claudeTranscriptFile";
+import {
   CLAUDE_CODE_DRIVER,
   defaultInstanceIdForDriver,
   type HarnessInstance,
@@ -260,7 +269,7 @@ export const CLAUDE_CODE_EFFORT_OPTION = "effort";
  */
 const CLAUDE_CODE_EFFORT: ModelOptionDescriptor = {
   id: CLAUDE_CODE_EFFORT_OPTION,
-  label: "Reasoning",
+  label: "Thinking",
   type: "select",
   options: [
     // Absence is how the SDK is told "your default", so this choice is dropped at the
@@ -334,8 +343,8 @@ export const CLAUDE_CODE_MODELS: readonly HarnessModelView[] = [
  * The provider every Claude Code model runs on.
  *
  * One constant rather than a split, which is the whole of difference (3) in the file
- * header reduced to a line: OpenCode routes models through named providers of its own and
- * Claude Code has exactly one, so `modelProvenance` is a different function per harness
+ * header reduced to a line: Pi routes models through named providers of its own and a
+ * Claude Code instance has exactly one, so `modelProvenance` is a different function per harness
  * and not a shared parser.
  */
 const CLAUDE_CODE_PROVIDER = "anthropic";
@@ -515,6 +524,13 @@ export interface ClaudeCodeSdk {
     sessionId: string,
     options: HistoryReadOptions,
   ) => Promise<readonly string[]>;
+  /**
+   * The directory a session ran in, from its transcript file, for one the SDK reports no
+   * info for (`claudeTranscriptFile.ts`). Absent (a test's own SDK): never asked.
+   */
+  readonly sessionDirectory?: (
+    sessionId: string,
+  ) => Promise<TranscriptDirectory>;
 }
 
 /** The real SDK. The default, and the only thing the server passes. */
@@ -532,6 +548,8 @@ export const liveClaudeCodeSdk: ClaudeCodeSdk = {
     ),
   listSubagents: (sessionId, { dir }) =>
     sdkListSubagents(sessionId, dir === undefined ? {} : { dir }),
+  sessionDirectory: (sessionId) =>
+    Promise.resolve(transcriptDirectory(defaultClaudeConfigDir(), sessionId)),
 };
 
 /** The main thread's block being streamed. See {@link SessionRecord.streamed}. */
@@ -678,9 +696,9 @@ interface SessionRecord {
    *
    * Typed with `Cause.Done` in its error channel so the pump can *end* it when the session
    * stops: `Stream.fromQueue` then completes, and a subscriber learns the session is over
-   * without having to be interrupted. OpenCode's stream has no such signal — it stays open
-   * until the consuming fiber is cancelled — so the supervisor is written for the weaker
-   * case and simply finishes earlier here.
+   * without having to be interrupted. A stream with no such signal stays open until the
+   * consuming fiber is cancelled, so the supervisor is written for that weaker case and
+   * simply finishes earlier here.
    */
   readonly narration: Queue.Queue<HarnessNarration, Cause.Done>;
   /**
@@ -696,6 +714,10 @@ interface SessionRecord {
   readonly operatorQuestions: boolean;
   /** From `createSession`'s `fetchesPages`: whether `WebFetch` is pre-approved. */
   readonly fetchesPages: boolean;
+  /** From `createSession`'s `permissions` (its role's entry); absent there is `preapproved`. */
+  readonly permissions: RolePermissions;
+  /** From `createSession`'s `systemPrompt`: appended to Claude Code's own (slice F). */
+  readonly systemPrompt: string | undefined;
   /**
    * Whether this record stands for a session the CLI already has, to be **resumed**.
    *
@@ -1380,22 +1402,21 @@ const resultText = (value: unknown): string => {
  * **`toolResult.tool` is `undefined` here, and it is not an oversight.** A `tool_result`
  * block names the call it answers (`tool_use_id`) and not the tool, and the id is enough
  * for a reader to pair it with the `toolCall` entry that *does* carry the name. Keeping a
- * map from id to name across the stream, as the OpenCode client must, would buy nothing:
- * there the arguments and the name arrive on different events, and here they arrive
- * together.
+ * map from id to name across the stream would buy nothing: the arguments and the name
+ * arrive together.
  *
  * `type` is the SDK's own message type, verbatim and unmapped, for the reason the
- * interface gives: the vocabulary belongs to the harness. It is coarser than OpenCode's —
- * `assistant`, `user`, `result`, `system` against twenty-odd `session.*` names — and that
- * is a real difference the seam absorbs by not promising a vocabulary at all. Every entry
+ * interface gives: the vocabulary belongs to the harness. It is coarse — `assistant`,
+ * `user`, `result`, `system` — and another harness's is not, a real difference the seam
+ * absorbs by not promising a vocabulary at all. Every entry
  * derived from one message carries that one `type`.
  *
  * `sequence` is `undefined` because there is no cursor to carry: the SDK's stream is not
  * resumable from a position, which is exactly why that field is optional on the interface.
  *
  * `at` is receipt time. The SDK messages carry no timestamp of their own, so this is when
- * *we* saw it — stated rather than implied, because a consumer comparing it against
- * OpenCode's `created` is comparing two different clocks.
+ * *we* saw it — stated rather than implied, because a consumer comparing it against a
+ * harness's own stored time is comparing two different clocks.
  *
  * The `outcome` is carried on the **last** entry of the list, and only `result` messages
  * have one, so the question of which of several entries states it does not arise.
@@ -1526,7 +1547,7 @@ const usageOfResult = (
     callId: lastCallId,
     promptTokens: promptTokensOf(record),
     // Thinking is already inside this figure — `output_tokens_details.thinking_tokens` is
-    // a breakdown of it, not an addition to it, which is the opposite of OpenCode's shape.
+    // a breakdown of it, not an addition to it.
     outputTokens: count(record["output_tokens"]),
     contextLimit,
     // The call {@link lastCallId} names: the turn's last, whose model was remembered with it.
@@ -2402,8 +2423,8 @@ const narrate = (
   /**
    * The session's own usage state: its window, and the last call seen on this stream.
    *
-   * Passed in and mutated here for the reason `openCodeNarration` takes a name map: the
-   * two facts a usage entry needs are not on the frame that needs them. It is one object
+   * Passed in and mutated here because the two facts a usage entry needs are not on the
+   * frame that needs them. It is one object
    * per session, so one session's call ids can never be read for another's.
    */
   session: Pick<
@@ -2906,7 +2927,13 @@ const outcomeOf = (
 ): TerminalOutcome | undefined => {
   if (message.type !== "result") return undefined;
   if (interrupted || cut) return "interrupted";
-  return message.subtype === "success" ? "succeeded" : "failed";
+  // `is_error` too (goal-loop slice 4a, measured live): for a model the account cannot use
+  // the CLI answers `subtype: "success"` with `is_error: true` and an assistant message
+  // naming the problem, so the subtype alone recorded a refused model as a success.
+  return message.subtype === "success" &&
+    (message as { readonly is_error?: unknown }).is_error !== true
+    ? "succeeded"
+    : "failed";
 };
 
 /**
@@ -3394,7 +3421,7 @@ const imageBlocks = (
  *
  * V2(chat): non-image files reach Claude Code as a path only; the agent reads them with its
  * own tools if it decides to. Proper V2: inline text/plain and PDF as document blocks where
- * the SDK accepts them, matching OpenCode.
+ * the SDK accepts them.
  */
 const userContent = (
   words: string,
@@ -3943,8 +3970,7 @@ export const claudeCodeHarness = (
        * that a custom one does not: reading stderr. It is drained here, because an unread
        * pipe fills and stalls the CLI, and logged as before.
        *
-       * Known limit of detaching, as for `opencode serve` (`openCodeServer.ts`): the CLI no
-       * longer gets the terminal's `SIGINT` with the server, so it is stopped by this layer's
+       * Known limit of detaching, as for Pi (`piClient.ts`): the CLI no longer gets the terminal's `SIGINT` with the server, so it is stopped by this layer's
        * finalizer, and if the server is killed outright it sees its stdin close, and its
        * MCP calls into bit fail with the server gone. (It used to find its policy gate
        * unreachable as well, which refused every tool call; the gate was removed on
@@ -4478,8 +4504,8 @@ export const claudeCodeHarness = (
                    * a chosen point, which is a rewind and is nobody's intent here.
                    *
                    * V2(chat): rewinding a conversation to an earlier message is not offered.
-                   * Both harnesses could: `resumeSessionAt` here (same session id, a new
-                   * branch in the transcript) and OpenCode's `session.revert.stage`/`commit`.
+                   * Claude Code could: `resumeSessionAt` (same session id, a new branch in
+                   * the transcript).
                    * What neither undoes is what the agent wrote into bit through MCP after
                    * that message, so a rewind would leave the agent believing it had not
                    * written entries the Scope tab still shows. Proper V2: tie each MCP write
@@ -4508,31 +4534,42 @@ export const claudeCodeHarness = (
                   // The operator's settings decide what bit does not pre-approve; stated
                   // rather than defaulted so a future default cannot change that.
                   settingSources: ["user", "project", "local"],
-                  // No prompt, and the operator's settings plus `preapprovedTools` are
-                  // what allow a call; see the header.
-                  permissionMode: "dontAsk",
-                  allowedTools: preapprovedTools(record),
+                  // No prompt either way. `preapproved`: the operator's settings plus
+                  // `preapprovedTools` are what allow a call; `full`: every call runs
+                  // unless the operator's deny rules or hooks refuse it. See the header
+                  // and `permissionOptions`.
+                  ...permissionOptions(record),
+                  // The persona, bit's role protocol and the task pointer (slice F), after
+                  // Claude Code's own prompt. Passed on a resume too: the CLI keeps what it
+                  // recorded for the conversation, and the same text is what it recorded.
+                  ...(record.systemPrompt === undefined
+                    ? {}
+                    : {
+                        systemPrompt: {
+                          type: "preset" as const,
+                          preset: "claude_code" as const,
+                          append: record.systemPrompt,
+                        },
+                      }),
                   /*
                    * The operator's answers to `AskUserQuestion`, for a conversation only (A7-Q).
                    * See `answerHook` for what was measured and why the permission mode
                    * does not move.
                    *
-                   * Only for a session opened with `operatorQuestions` — today the importer's.
+                   * Only for a session opened with `operatorQuestions` — today the importer's
+                   * and the goal conversation's (goal-loop slice 4b: the goal chat draws the
+                   * dock and answers through `answerGoalQuestion`).
                    *
-                   * V2(chat): the goal conversation, a worker attempt and a planner round are
-                   * not offered the tool — nothing draws their questions yet, so one would
-                   * park the agent until the hook's day-long timeout. When the goal, planner
-                   * and worker chats are built on the shell (whose dock already takes any
-                   * session's question), open them with `operatorQuestions`, give them a route
-                   * to answer through, and their questions count in Needs you already (the
-                   * narration bus's `waiting`).
+                   * V2(chat): a worker attempt and a planner round are not offered the tool —
+                   * nothing draws their questions yet, so one would park the agent until the
+                   * hook's day-long timeout. When the planner and worker chats are built on
+                   * the shell (whose dock already takes any session's question), open them
+                   * with `operatorQuestions`, give them a route to answer through, and their
+                   * questions count in Needs you already (the narration bus's `waiting`).
                    */
-                  ...(record.multiTurn && record.operatorQuestions
+                  ...(asksOperator(record)
                     ? {
                         canUseTool: refuseEveryPrompt,
-                        // See `QUESTION_SESSION_DISALLOWED_TOOLS`: registering
-                        // `canUseTool` also offers plan mode, which cannot work here.
-                        disallowedTools: [...QUESTION_SESSION_DISALLOWED_TOOLS],
                         hooks: { PreToolUse: [answerHook(record)] },
                       }
                     : {}),
@@ -4669,6 +4706,8 @@ export const claudeCodeHarness = (
           multiTurn: input.multiTurn === true,
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
+          permissions: input.permissions ?? "preapproved",
+          systemPrompt: input.systemPrompt,
           resumed: input.resume !== undefined,
           idle,
           ended: yield* Deferred.make<void>(),
@@ -5123,9 +5162,7 @@ export const claudeCodeHarness = (
            *
            * **`record.outcome` is the *last completed* turn's**, set by the pump on every
            * `result`, so a steered session in its second turn holds the first turn's
-           * answer while the second one runs. Suppressed here for that reason — the same
-           * defect `Execution.Started` leaves on the OpenCode driver, reached from this
-           * side by a mutable field rather than a column nobody clears. Nothing read this
+           * answer while the second one runs. Suppressed here for that reason. Nothing read this
            * across turns before worker attempts could be steered, which is why it had not
            * bitten.
            *
@@ -5191,12 +5228,7 @@ export const claudeCodeHarness = (
          *
          * A read that *throws* is still a failure — `unreachable`. "We could not look" is
          * not "it is not running".
-         *
-         * OpenCode reaches the same `abandoned` answer by a different route: its sessions
-         * are rows in one SQLite file (`$XDG_DATA_HOME/opencode/opencode.db`), so a fresh
-         * server finds an old session by primary key and reports it idle out of
-         * `GET /api/session/active`. The two drivers now agree on what a restart looks
-         * like, which they did not before.
+
          */
         const info = yield* Effect.tryPromise({
           try: (signal) => sdk.sessionInfo(sessionId, { signal }),
@@ -5234,11 +5266,20 @@ export const claudeCodeHarness = (
        * - **No info at all** — the id is unknown to the session store. The CLI sweeps
        *   transcripts on `cleanupPeriodDays`, so for anything old enough this is the normal
        *   answer and there is nothing to wait for.
-       * - **Info with no `firstPrompt`** — a metadata-only transcript, which is S2.5's
-       *   nastiest case: a session killed before its first prompt was saved can be neither
-       *   resumed (there is no chain to load) nor created again (the id is taken). The field
-       *   is documented as "First meaningful user prompt in the session", so its absence is
-       *   exactly that state, and the caller's only way on is a fresh session.
+       * - **Info with no `firstPrompt`, and no user entry in the transcript** — a
+       *   metadata-only transcript, which is S2.5's nastiest case: a session killed before
+       *   its first prompt was saved can be neither resumed (there is no chain to load) nor
+       *   created again (the id is taken), and the caller's only way on is a fresh session.
+       *
+       *   **`firstPrompt` alone does not say this any more** (goal-loop slice 3, measured
+       *   live). The SDK fills it from the first user message that does not look like a
+       *   command or system message, and "looks like" is a test on the text: anything
+       *   matching `^\s*<[a-z][\w-]*[\s>]` is skipped (`sdk.mjs` 0.3.310, `DAe`). Every
+       *   message bit sends begins with its `<bit_message kind="…">` tag (`@bit/prompts`),
+       *   so a session whose user entries are all bit's — every importer and goal
+       *   conversation after its opening — reports no `firstPrompt` at all, and was read as
+       *   unresumable after a restart. So an absent `firstPrompt` is checked against the
+       *   transcript itself: a user entry there is a chain to load.
        * - **Info with a `firstPrompt`** — resumable, in `cwd`. The directory is reported
        *   rather than assumed because the caller has to gate it: see
        *   {@link SessionContinuation.directory}.
@@ -5259,12 +5300,66 @@ export const claudeCodeHarness = (
                 ),
             });
             if (info === undefined) {
+              /*
+               * No info is not always no transcript (goal port P2, measured live): the SDK
+               * reports nothing for a session with no title and no prompt it would show,
+               * and bit's tagged prompts are not shown (`claudeTranscriptFile.ts`). A
+               * transcript that is there, names the directory it ran in and holds a user
+               * entry is a conversation to carry on.
+               */
+              const found: TranscriptDirectory =
+                sdk.sessionDirectory === undefined
+                  ? { _tag: "absent" }
+                  : yield* Effect.tryPromise({
+                      try: () =>
+                        sdk.sessionDirectory?.(sessionId) ??
+                        Promise.resolve({ _tag: "absent" } as const),
+                      catch: (cause) =>
+                        transport(
+                          "session.get",
+                          `could not read session ${sessionId}'s transcript file: ${String(cause)}`,
+                        ),
+                    });
+              // A transcript the server cannot read cannot be carried on, and reading it
+              // again would fail the same way: an answer, not a transport failure.
+              if (found._tag === "unreadable") {
+                return { _tag: "unresumable", detail: found.sentence };
+              }
+              const directory =
+                found._tag === "found" ? found.directory : undefined;
+              const stored =
+                directory !== undefined &&
+                (yield* Effect.tryPromise({
+                  try: () => sdk.sessionMessages(sessionId, {}),
+                  catch: (cause) =>
+                    transport(
+                      "message.list",
+                      `could not read session ${sessionId}'s transcript: ${String(cause)}`,
+                    ),
+                })).some((entry) => entry.type === "user");
+              if (stored) {
+                return {
+                  _tag: "resumable",
+                  directory,
+                  detail: `Claude Code still holds session ${sessionId}'s transcript on disk, so the conversation can be carried on`,
+                };
+              }
               return {
                 _tag: "unresumable",
                 detail: `the Claude Code session store holds no transcript for session ${sessionId}; the CLI deletes them on its own retention schedule, so this is the ordinary answer for a conversation left for a while`,
               };
             }
-            if (info.firstPrompt === undefined) {
+            const hasUserEntry =
+              info.firstPrompt !== undefined ||
+              (yield* Effect.tryPromise({
+                try: () => sdk.sessionMessages(sessionId, {}),
+                catch: (cause) =>
+                  transport(
+                    "message.list",
+                    `could not read session ${sessionId}'s transcript: ${String(cause)}`,
+                  ),
+              })).some((entry) => entry.type === "user");
+            if (!hasUserEntry) {
               return {
                 _tag: "unresumable",
                 detail: `session ${sessionId} has a transcript with no first prompt in it, which is what a session killed before its opening message was saved leaves behind: there is no conversation to load, and the id cannot be created again either`,
@@ -5296,9 +5391,9 @@ export const claudeCodeHarness = (
        * (`firstPrompt`); the CLI's `last-prompt` entry is cut at about 160. On this machine's
        * real importer transcripts it reads "You are reading the published scope of a bug
        * bounty program so that an operator can review it before any testing begins. The
-       * engagement is called Acme Corp.  Th" — the delimiter `operatorTextOf` splits at is
-       * two kilobytes further on and has been cut off, and its new lines would no longer
-       * match if it had not. A `last-prompt` that *is* an operator's follow-up arrives the
+       * engagement is called Acme Corp.  Th" — and today's prompts open with bit's tag, whose
+       * closing tag (where `splitBitMessage` in `@bit/prompts` finds the operator's words) is
+       * kilobytes further on and has been cut off. A `last-prompt` that *is* an operator's follow-up arrives the
        * same way, with nothing on it to tell it from framing. So the chain past
        * `customTitle` is unusable as a name, and a session without one is `untitled`.
        *
@@ -5320,8 +5415,8 @@ export const claudeCodeHarness = (
       // harness gave it, and the D5 row's date is what tells such sessions apart: the
       // operator decided (U8, 2026-11-05) to keep the harnesses' names for V1. V2 should
       // author the title in bit, from the operator's first message rather than the framing,
-      // so names are distinct and read the same on both harnesses (`scopeImporter.ts`'s
-      // session `title:` note has OpenCode's half), and stop reading this one for the list.
+      // so names are distinct and read the same on every harness, and stop reading this one
+      // for the list.
       const sessionTitle: AgentHarness["Service"]["sessionTitle"] = Effect.fn(
         "claudeCodeHarness.sessionTitle",
       )(function* (sessionId) {
@@ -5973,6 +6068,33 @@ export const claudeCodeHarness = (
         yield* endRecord(record);
       });
 
+      /** {@link AgentHarness.forceEnd}: the CLI and its group, `SIGKILL` at once (slice F). */
+      const forceEnd: NonNullable<AgentHarness["Service"]["forceEnd"]> = (
+        session,
+      ) =>
+        Effect.gen(function* () {
+          const record = handedOut.get(session);
+          const cli = record?.cli;
+          if (record === undefined || cli === undefined) return "none" as const;
+          const { child } = cli;
+          const outcome = yield* stopOwnedChild(
+            {
+              pid: child.pid,
+              tree: cli.tree,
+              exited: () =>
+                child.exitCode !== null || child.signalCode !== null,
+              kill: (signal) => {
+                child.kill(signal);
+              },
+            },
+            { ...cliStopBounds, terminateGrace: 0 },
+          );
+          if (outcome === "survived") return "survived" as const;
+          if (record.cli === cli) record.cli = undefined;
+          forgetIfFinished(record);
+          return "gone" as const;
+        });
+
       const heldQuestion = (
         sessionId: string,
         questionId: string,
@@ -6056,6 +6178,7 @@ export const claudeCodeHarness = (
         answerQuestion,
         dismissQuestion,
         endSession,
+        forceEnd,
         sessionEvents,
       });
     }),
@@ -6133,6 +6256,80 @@ export const preapprovedTools = (record: {
 ];
 
 /**
+ * Whether a session is offered `AskUserQuestion`, answered by the operator in bit's dock
+ * (A7-Q): a conversation opened with `operatorQuestions` — today the importer's and the goal
+ * agent's.
+ */
+const asksOperator = (record: {
+  readonly multiTurn: boolean;
+  readonly operatorQuestions: boolean;
+}): boolean => record.multiTurn && record.operatorQuestions;
+
+/**
+ * The permission options of a session's `query()`, from its role's entry in
+ * `@bit/prompts`' `ROLE_PERMISSIONS` (goal-loop slice 6b) — the only place they are set.
+ *
+ * - **`preapproved`** (challengers, the importer): `dontAsk` with {@link preapprovedTools}.
+ *   A call the operator's settings and bit's own tools do not allow is refused without a
+ *   prompt.
+ * - **`full`** (workers, the goal agent, the planner's main agent): `bypassPermissions`, which
+ *   the SDK refuses without `allowDangerouslySkipPermissions`. No `allowedTools`: everything
+ *   is allowed already.
+ *
+ * Plan mode is kept out of both a `full` session and a question session
+ * ({@link QUESTION_SESSION_DISALLOWED_TOOLS}). A plain `preapproved` session is not offered
+ * it, and is left exactly as the operator would run the CLI.
+ *
+ * **What `full` leaves in force**, measured on the CLI of SDK 0.3.310 with haiku-4-5 and the
+ * operator's real settings (`src/spike/bypassProbe.ts`, 2026-11-09):
+ *
+ * - the operator's settings **deny rules** still refuse a call ("Permission to use Bash with
+ *   command … has been denied"), and a denied tool is not offered at all;
+ * - the operator's settings **`PreToolUse` hooks** still run (their input says
+ *   `permission_mode: "bypassPermissions"`), and one that refuses a call still refuses it;
+ * - Claude Code's own Bash check still blocks a **standalone long `sleep`** ("Blocked:
+ *   standalone sleep 30. To wait for a condition, use Monitor…"), as under `dontAsk`: it is
+ *   the CLI's, not a permission rule;
+ * - **plan mode is not offered** at all, with or without `disallowedTools`; it is disallowed
+ *   anyway, so an operator's setting can never offer it.
+ *
+ * And for a `full` question session (the goal agent): **`canUseTool` is never called** (the
+ * SDK says so with `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED`), but registering it is still what
+ * makes the CLI offer `AskUserQuestion` (plain bypass: not offered; with it: offered, and
+ * nothing else added). {@link answerHook} still fires under bypass and its `allow` with
+ * `answers` still answers the question, so the dock works as it does under `dontAsk`.
+ */
+export const permissionOptions = (record: {
+  readonly permissions: RolePermissions;
+  readonly multiTurn: boolean;
+  readonly operatorQuestions: boolean;
+  readonly mcpServers: Record<string, unknown>;
+  readonly fetchesPages: boolean;
+}): Pick<
+  Options,
+  | "permissionMode"
+  | "allowDangerouslySkipPermissions"
+  | "allowedTools"
+  | "disallowedTools"
+> => {
+  const planOff =
+    record.permissions === "full" || asksOperator(record)
+      ? { disallowedTools: [...QUESTION_SESSION_DISALLOWED_TOOLS] }
+      : {};
+  return record.permissions === "full"
+    ? {
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        ...planOff,
+      }
+    : {
+        permissionMode: "dontAsk",
+        allowedTools: preapprovedTools(record),
+        ...planOff,
+      };
+};
+
+/**
  * The tools a question session is not offered, though registering {@link refuseEveryPrompt}
  * makes the CLI offer them: plan mode's way in and out.
  *
@@ -6151,6 +6348,11 @@ export const preapprovedTools = (record: {
  * `operatorQuestions` registers no `canUseTool`, is offered neither tool already, and is
  * left exactly as it was. A question session is offered what that session is, plus
  * `AskUserQuestion`.
+ *
+ * A `full` session (slice 6b) has both disallowed too, question or not. Under
+ * `bypassPermissions` neither is offered anyway (measured, {@link permissionOptions}); said
+ * here so that no setting of the operator's can move a session that has no one to approve a
+ * plan into plan mode.
  */
 const QUESTION_SESSION_DISALLOWED_TOOLS = [
   "EnterPlanMode",
@@ -6159,6 +6361,9 @@ const QUESTION_SESSION_DISALLOWED_TOOLS = [
 
 /**
  * The permission prompt a conversation registers, and why it answers no to everything.
+ *
+ * Under a `full` session's `bypassPermissions` it is never asked at all (measured; see
+ * {@link permissionOptions}), and is registered there for the same one reason.
  *
  * **Registered only so the CLI offers `AskUserQuestion` at all.** Measured on CLI 2.1.310
  * (SDK 0.3.310, `claude-haiku-4-5`, `src/spike/askUserQuestionProbe.ts`): a query with no

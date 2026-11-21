@@ -4,9 +4,11 @@
    *
    * **It is not a chat box, and the difference is the whole design.** Submitting does not
    * add a message to a conversation; it starts an *attempt* — a durable row with its own
-   * identity, its own credential and its own place in the target's event log. So there is
-   * one of them at a time per target, the control flips to Stop while it runs, and nothing
-   * here pretends to show what the agent is doing.
+   * identity, its own credential and its own place in the target's event log. With nothing
+   * aimed at, the box shows the target's run while one goes, with Stop; an intent aimed at
+   * gets the run form even then, since a target may run several at once — its "Run at most
+   * (whole target)" decides, and the server's refusal names what runs (goal port W1).
+   * Nothing here pretends to show what the agent is doing.
    *
    * **There is nothing to type, and that is the change.** A run claims an intent that
    * already exists, and the prompt the worker receives is that intent's question. So the
@@ -77,7 +79,7 @@
   import Button from "./Button.svelte";
   import HarnessPicker from "./HarnessPicker.svelte";
   import { IconArrowUp, IconPlus } from "../icons";
-  import { notRunnableBecause, suggestionText } from "../goalFormat";
+  import { notRunnableBecause, pillWords, suggestionText } from "../goalFormat";
   import type { App } from "../app.svelte";
   import { modelNameIn } from "../modelNames";
 
@@ -134,6 +136,7 @@
   let harnessReady = $derived(app.pickedInstance?.ready === true);
   /** The intent being aimed at, with the status the server last gave it. */
   let intent = $derived(app.runIntent);
+
   /**
    * Why this intent cannot be run right now, or `null`.
    *
@@ -156,7 +159,6 @@
   let canSubmit = $derived(
     ready &&
       harnessReady &&
-      running === undefined &&
       !app.starting &&
       intent !== undefined &&
       blocked === null,
@@ -188,7 +190,7 @@
 
 {#if running !== undefined || intent !== undefined || app.runFallback !== null || app.runDetail !== ""}
   <section class="compose" aria-label="Run an intent">
-    {#if running !== undefined}
+    {#if running !== undefined && intent === undefined}
       <div class="status" role="status">
         <span class="pulse" aria-hidden="true"></span>
         <span class="status-text">
@@ -233,6 +235,17 @@
         <div class="prompt">
           <span class="prompt-label">Run this intent</span>
           <blockquote class="question">{intent.question}</blockquote>
+          {#if intent.chain[0] !== undefined && app.pickedInstanceId === "" && app.pickedModel === ""}
+            <!-- What runs when nothing is picked below (goal-loop slice 5a): the chain's
+                 first worker, not the picker's display default. -->
+            <p class="note">
+              Runs its chain from worker 1 —
+              <strong>{pillWords(intent.chain[0].pill, app.harnesses)}</strong
+              >{intent.chain.length > 1
+                ? `, then ${String(intent.chain.length - 1)} more, one after another`
+                : ""} — unless you pick a harness or model below.
+            </p>
+          {/if}
           {#if suggested !== null}
             <p class="note">
               This intent suggests <strong>{suggested}</strong>. Unless you pick
@@ -301,7 +314,7 @@
       {/if}
     {/if}
 
-    {#if harnessNote !== "" && running === undefined && intent !== undefined}
+    {#if harnessNote !== "" && intent !== undefined}
       <!--
         Not `role="alert"`: this is a standing condition of the server rather than a response
         to something the operator just did, and announcing it on every repaint would be

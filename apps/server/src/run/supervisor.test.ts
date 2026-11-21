@@ -22,7 +22,7 @@
  *
  * The supervisor's job is everything *around* the agent: what is forked where, what the
  * attempt row says afterwards, which credential still resolves, what reaches the
- * narration bus. A real `opencode` would make each of those assertions wait on a model
+ * narration bus. A real harness would make each of those assertions wait on a model
  * and a provider login, and — worse — would make "the stream died" and "the harness cannot
  * answer" states a test could not produce on demand. So the client is a fake whose every
  * answer a test chooses, and the real harness is exercised separately against a live
@@ -32,10 +32,29 @@
  * narration bus and the supervisor itself. The attempt rows these tests read are rows in
  * files on disk, which is why this suite is part of `test:persistence`.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import { seedTestAgents, testWorker } from "../agent/testAgents";
 import type { ModelOptionSelection } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
+import {
+  WORKER_BRIEF,
+  ROLE_TOOLS,
+  TASK_POINTER,
+  TASK_PROTOCOL,
+  WORKER_DATA_RULE,
+  untagged,
+  taskReadyMessage,
+  workerBriefText,
+} from "@bit/prompts";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,8 +76,8 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { newClaudeCodeSessionId } from "../harness/claudeCodeClient";
+import { newPiSessionId } from "../harness/piClient";
 import { HarnessTransportError } from "../harness/errors";
-import { newOpenCodeSessionId } from "../harness/openCodeClient";
 import {
   DriverKind,
   defaultInstanceIdForDriver,
@@ -151,6 +170,12 @@ interface Recorder {
   readonly created: string[];
   /** What each `createSession` was handed of the model, after the supervisor resolved it. */
   readonly sessionOptions: (readonly ModelOptionSelection[] | undefined)[];
+  /** The `permissions` each `createSession` was handed (slice 6b). */
+  readonly sessionPermissions: (string | undefined)[];
+  /** The `systemPrompt` each `createSession` was handed (goal port slice F). */
+  readonly systemPrompts: (string | undefined)[];
+  /** The directory each `createSession` was handed: its cwd (goal port W1). */
+  readonly directories: (string | undefined)[];
 }
 
 const transport = (operation: string, detail: string) =>
@@ -227,6 +252,9 @@ const fakeClient = (
           const id = input.sessionId ?? "ses_chosen_by_harness";
           recorder.created.push(id);
           recorder.sessionOptions.push(input.options);
+          recorder.sessionPermissions.push(input.permissions);
+          recorder.systemPrompts.push(input.systemPrompt);
+          recorder.directories.push(input.directory);
           return { id };
         }),
       prompt: (sessionId, text) =>
@@ -292,7 +320,18 @@ const emptyRecorder = (): Recorder => ({
   interrupts: [],
   created: [],
   sessionOptions: [],
+  sessionPermissions: [],
+  systemPrompts: [],
+  directories: [],
 });
+
+/** What a worker reads through bit_read_task: its task's briefing (goal port slice F). */
+const briefingOf = (attemptId: string) =>
+  Effect.flatMap(SessionTasks, (tasks) =>
+    Effect.map(tasks.read(`attempt:${attemptId}`), (read) =>
+      String(read.task["briefing"] ?? ""),
+    ),
+  );
 
 /**
  * A fleet with the given targets registered and swept, and a supervisor over it.
@@ -323,7 +362,10 @@ const world = (
     stores,
     McpCredentials.layer,
     RunNarrations.layer,
+    // The task registry (goal port slice F): what a worker reads through bit_read_task.
+    SessionTasks.layer,
     supervisor.pipe(
+      Layer.provide(SessionTasks.layer),
       // One instance in most of this file: the resolver in front of the seam is a wrapper
       // here rather than a choice, which is the point — nothing in the supervisor changed
       // shape when the choice arrived. The two-instance cases are in their own block.
@@ -340,6 +382,7 @@ const world = (
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -360,6 +403,7 @@ const world = (
         });
       }
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   /**
@@ -429,9 +473,9 @@ const readAfterShutdown = (root: string, targetId: string) => {
 /**
  * One run's input, with a scratch workspace of its own.
  *
- * The workspace is real and per-target because a run claims its folder, and two tests
- * sharing one would refuse each other. (Until 2026-11-06 starting a run also installed
- * the policy gate into it.) `afterEach` removes the whole temp root.
+ * The workspace is real and per-target because each attempt makes its own folder inside it
+ * (goal port W1). (Until 2026-11-06 starting a run also installed the policy gate into
+ * it.) `afterEach` removes the whole temp root.
  */
 const draft = (
   root: string,
@@ -456,8 +500,7 @@ const draft = (
         yield* store.openGoal(host, {
           operationId: `op_${goalId}`,
           goalId,
-          name: "",
-          description: `Work out what ${targetId} does under load.`,
+          title: `Work out what ${targetId} does under load.`,
         });
         yield* store.addIntent(host, {
           operationId: `op_${intentId}`,
@@ -548,8 +591,8 @@ describe("what one ending settles to", () => {
   });
 
   test("a narrated terminal event is used when the session state has none", () => {
-    // Not a fallback for completeness: `opencode` 2.1.2's `session.get` carries no
-    // `outcome` on a session that has not finished, so this is the common path.
+    // Not a fallback for completeness: a harness's session state carries no `outcome` on a
+    // session that has not finished, so this is the common path.
     for (const end of ends) {
       expect(
         settlementFor({ end, narrated: "failed", harness: undefined }),
@@ -706,9 +749,10 @@ describe("starting a run", () => {
     // leaves a row pointing at a session recovery can ask about.
     expect(observed.session).toBe(observed.started.harnessSessionId);
     expect(recorder.created).toEqual([observed.started.harnessSessionId]);
-    // Prompted, which is what makes this a run rather than an open session.
+    // Prompted, which is what makes this a run rather than an open session: with the
+    // trigger pointing at its task (goal port slice F), bit's text in its tag.
     expect(observed.prompts).toEqual([
-      `${observed.started.harnessSessionId}:probe it`,
+      `${observed.started.harnessSessionId}:${taskReadyMessage("worker-attempt")}`,
     ]);
     // One credential, delivered in the registration body and nowhere else.
     expect(observed.liveCredentials).toBe(1);
@@ -802,8 +846,8 @@ describe("starting a run", () => {
   });
 
   test("takes the registration back when the credential is revoked", async () => {
-    // DECISIONS.md §24.2, caveat 3: nothing used to call OpenCode's `mcp.remove`, so a
-    // revoked credential left an entry still reported `connected`. The registration is
+    // DECISIONS.md §24.2, caveat 3: nothing used to remove a registration, so a revoked
+    // credential left an entry still reported `connected`. The registration is
     // now scope-owned beside the credential, so settling a run takes both away.
     const recorder = emptyRecorder();
     const { scriptFor, release } = scripts({
@@ -890,6 +934,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -908,6 +953,7 @@ describe("starting a run", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -937,7 +983,7 @@ describe("starting a run", () => {
   });
 
   test("rebinds and says so when the harness ignores the id it was handed", async () => {
-    // Defence against a future harness, not against this one: `opencode` 2.1.2 honours a
+    // Defence against a future harness, not against these: Claude Code and Pi honour a
     // supplied id, and the pre-assignment that closes the orphan-session window depends on
     // that. If a later build stops honouring it, the row must name the session that
     // actually exists rather than the one we asked for.
@@ -974,6 +1020,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -992,6 +1039,7 @@ describe("starting a run", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -1354,6 +1402,7 @@ describe("carrying an interrupted attempt on", () => {
             }),
           ),
           prompts: [...recorder.prompts],
+          briefing: yield* briefingOf(continued.attemptId),
         };
       }).pipe(Effect.orDie),
     );
@@ -1385,14 +1434,12 @@ describe("carrying an interrupted attempt on", () => {
       observed.continued.attemptId,
     );
 
-    // The one thing that crosses: the summary, above the question and not instead of it.
-    const prompt =
-      observed.prompts.find((entry) =>
-        entry.startsWith(`${observed.continued.harnessSessionId}:`),
-      ) ?? "";
+    // The one thing that crosses: the summary, above the question and not instead of it —
+    // in the task the new worker reads (goal port slice F).
+    const prompt = observed.briefing;
     expect(prompt).toContain("CARRYING ON FROM AN INTERRUPTED ATTEMPT");
     expect(prompt).toContain("It got as far as reading the login page.");
-    // Last, as every assembler in this codebase puts the task's own words last.
+    // Last, as every message bit sends puts the task's own words last.
     expect(prompt.endsWith("probe it")).toBe(true);
 
     // And the log says a replacement was opened rather than a run started from nothing.
@@ -1668,6 +1715,7 @@ describe("when the harness stops being readable", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                   importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
                 }),
@@ -1686,6 +1734,7 @@ describe("when the harness stops being readable", () => {
           scopeNote: "",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
 
@@ -2171,8 +2220,7 @@ const fakeHarnessShape = (
  * requirement is one service, so a branch on driver would have had nothing to branch on.
  *
  * Each run is asserted end to end: the session id is minted by each harness in its own
- * format, so the row shows which one ran (`ses_…` for OpenCode, a UUID for Claude Code),
- * the run settles and the attempt row names the instance it ran on, and **nothing is
+ * format (a UUID on both today), the run settles and the attempt row names the instance it ran on, and **nothing is
  * written into the workspace**. Until 2026-11-06 each harness's real policy gate was
  * installed there and invoked against a real policy route; the gate was removed at the
  * operator's request, so the absence is what is asserted now.
@@ -2231,6 +2279,7 @@ describe("one supervisor, two harnesses", () => {
           scopeNote: "the local fixture only",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready };
@@ -2238,9 +2287,10 @@ describe("one supervisor, two harnesses", () => {
 
   const harnesses = [
     {
-      driver: "opencode",
-      newSessionId: newOpenCodeSessionId,
-      sessionShape: /^ses_/,
+      driver: "pi",
+      newSessionId: newPiSessionId,
+      sessionShape:
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     },
     {
       driver: "claude-code",
@@ -2282,9 +2332,16 @@ describe("one supervisor, two harnesses", () => {
         // And the attempt is pinned to the instance that ran it.
         expect(started.instanceId).toBe(STUB_INSTANCE.instanceId);
 
-        // Nothing of bit's in the operator's folder: no policy plugin, no hook, no
-        // settings file. The harness runs on the operator's own configuration.
-        expect(readdirSync(input.workspace)).toEqual([]);
+        // Nothing of bit's in the operator's folder but the attempt's own folder, empty: no
+        // policy plugin, no hook, no settings file. The harness runs on the operator's own
+        // configuration, with that folder as its cwd (goal port W1).
+        expect(readdirSync(input.workspace)).toEqual(["attempts"]);
+        const folder = join(input.workspace, "attempts", started.attemptId);
+        expect(readdirSync(join(input.workspace, "attempts"))).toEqual([
+          started.attemptId,
+        ]);
+        expect(readdirSync(folder)).toEqual([]);
+        expect(recorder.directories).toEqual([folder]);
 
         // Settlement, from the harness's own answer.
         await runtime.runPromise(release(started.harnessSessionId));
@@ -2308,12 +2365,237 @@ describe("one supervisor, two harnesses", () => {
     });
   }
 
-  test("a second concurrent run in the same folder is refused, not queued", async () => {
-    // Nothing else enforces one run at a time: slice A detached runs so they outlive the
-    // request, and neither the route nor `start` had a guard. Two workers in one folder can
-    // misattribute each other's writes — OpenCode registers its MCP endpoint per folder, so
-    // each worker would see the other's. Provenance is the thing
-    // this system exists to get right, so this refuses.
+  /*
+   * A custom worker (goal-loop slice 5b), at the harness boundary: archived after it became
+   * the goal's default worker, it still runs there; what it is sent is its own text; and
+   * its credential admits exactly the worker role's tools, whatever that text claims.
+   */
+  test("a worker whose file is no longer loaded is refused by name, never run as another (goal port slice F)", async () => {
+    const targetId = "target-removed-worker";
+    const recorder = emptyRecorder();
+    const { scriptFor, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = world([targetId], scriptFor, recorder);
+    await ready;
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "can a coupon apply twice?").pipe(Effect.orDie),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.gen(function* () {
+              yield* seedTestAgents(store, targetId, [
+                testWorker("worker-race", "RACE"),
+              ]);
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    definitionId: "worker-race",
+                  },
+                },
+                settings.version,
+              );
+              // Its file is removed and the operator presses Refresh.
+              yield* seedTestAgents(store, targetId);
+            }),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const refused = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          Effect.flip(supervisor.start(input)),
+        ),
+      );
+      expect(refused.reason).toBe("definition_unavailable");
+      expect(refused.detail).toContain("No agent 'worker-race'");
+      // Nothing was opened for it.
+      expect(recorder.created).toEqual([]);
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
+  });
+
+  test("a custom worker from the agent files runs with its persona as its system prompt, is sent only the task trigger, and gets exactly the worker's tools", async () => {
+    const targetId = "target-custom-worker";
+    const recorder = emptyRecorder();
+    const { scriptFor, release, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = listenerWorld(
+      targetId,
+      scriptFor,
+      recorder,
+      { newSessionId: newClaudeCodeSessionId },
+    );
+    await ready;
+    const ownText =
+      "RACE WORKER: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.";
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "can a coupon apply twice?").pipe(Effect.orDie),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.gen(function* () {
+              yield* seedTestAgents(store, targetId, [
+                testWorker("worker-race", ownText),
+              ]);
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    definitionId: "worker-race",
+                  },
+                },
+                settings.version,
+              );
+            }),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const started = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(input),
+        ).pipe(Effect.orDie),
+      );
+
+      // Its own persona heads its system prompt, then bit's task protocol and the pointer
+      // (goal port slice F); its first message is only the trigger, and the brief — with
+      // the data rule and the question — is its task, read through bit_read_task.
+      const system = recorder.systemPrompts[0] ?? "";
+      expect(system.startsWith(ownText)).toBe(true);
+      expect(system).not.toContain("You are a worker of bit");
+      expect(system).toContain(TASK_PROTOCOL);
+      expect(system.endsWith(TASK_POINTER)).toBe(true);
+      const prompt = untagged(
+        (recorder.prompts[0] ?? "").slice(
+          `${started.harnessSessionId}:`.length,
+        ),
+      );
+      expect(prompt).toContain("bit_read_task");
+      expect(prompt).not.toContain(ownText);
+      expect(prompt).not.toContain(WORKER_DATA_RULE);
+
+      // Its grant: the worker endpoint's tools, exactly, from the role list.
+      const registration = recorder.registrations[0];
+      expect(registration?.name).toBe(`bit-${started.attemptId}`);
+      const listed = await fetch(registration?.url ?? "", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/list",
+          authorization: registration?.bearer ?? "",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      });
+      expect(listed.status).toBe(200);
+      const body = (await listed.json()) as {
+        result?: { tools?: { name: string }[] };
+      };
+      expect(
+        (body.result?.tools ?? []).map((tool) => tool.name).sort(),
+      ).toEqual([...ROLE_TOOLS.worker].sort());
+
+      await runtime.runPromise(release(started.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, started.attemptId),
+        ),
+      );
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
+    expect(readAfterShutdown(root, targetId).attempts[0]?.status).toBe(
+      "succeeded",
+    );
+  });
+
+  test("a target without a folder of its own runs its attempt in the server's workspace root: no attempts/ folder is made and none is recorded (goal port D1, W1 review T1)", async () => {
+    // Only a legacy registry row can have no workspace now (a target draft requires one).
+    // Two such targets may run in the root at once: authority is per session (a Claude Code
+    // session's own MCP server and bearer, a Pi process's own extension), not per folder.
+    const targetId = "target-rootless";
+    const recorder = emptyRecorder();
+    const { scriptFor, release, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = listenerWorld(
+      targetId,
+      scriptFor,
+      recorder,
+      { newSessionId: newClaudeCodeSessionId },
+    );
+    await ready;
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "probe the limiter").pipe(Effect.orDie),
+      );
+      const started = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start({ ...input, targetFolder: false }),
+        ).pipe(Effect.orDie),
+      );
+      // The session runs in the root itself.
+      expect(recorder.directories).toEqual([input.workspace]);
+      expect(existsSync(join(input.workspace, "attempts"))).toBe(false);
+      const row = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.loadAttempt(started.attemptId, targetId),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      expect(row?.folder).toBeNull();
+      await runtime.runPromise(release(started.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, started.attemptId),
+        ),
+      );
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
+  });
+
+  test("a second concurrent run past the target's Run at most is refused by name, not queued; under it each runs in its own folder (goal port W1)", async () => {
+    // Until W1 one run at a time could use a target's folder (OpenCode's per-folder MCP
+    // registration). Now each attempt has a folder of its own and the target's "Run at most
+    // (whole target)" — 1 until saved — is what refuses a second one.
     const targetId = "target-busy";
     const recorder = emptyRecorder();
     const { scriptFor, release, held } = scripts({
@@ -2326,7 +2608,7 @@ describe("one supervisor, two harnesses", () => {
       scriptFor,
       recorder,
       {
-        newSessionId: newOpenCodeSessionId,
+        newSessionId: newClaudeCodeSessionId,
       },
     );
     await ready;
@@ -2340,7 +2622,7 @@ describe("one supervisor, two harnesses", () => {
         ).pipe(Effect.orDie),
       );
 
-      // A different intent in the same folder: the first intent is claimed, and a second
+      // A different intent of the same target: the first intent is claimed, and a second
       // run of *it* would be refused for that reason, which is not what this test is about.
       const other = await runtime.runPromise(
         draft(root, targetId, "probe something else").pipe(Effect.orDie),
@@ -2354,15 +2636,21 @@ describe("one supervisor, two harnesses", () => {
       );
       expect(second._tag).toBe("Failure");
       if (second._tag === "Failure") {
-        expect(second.failure.reason).toBe("workspace_busy");
-        // Names the run holding it and the folder, so an operator reads why rather than
+        expect(second.failure.reason).toBe("target_at_capacity");
+        // Names the running attempt and the cap, so an operator reads why rather than
         // guessing.
         expect(second.failure.detail).toContain(first.attemptId);
-        expect(second.failure.detail).toContain(input.workspace);
+        expect(second.failure.detail).toContain(input.intentId);
+        expect(second.failure.detail).toContain(
+          "runs at most 1 attempt at once across its goals",
+        );
       }
-      // Nothing of the second run exists: no session created, nothing prompted.
+      // Nothing of the second run exists: no session created, nothing prompted, no folder.
       expect(recorder.created).toHaveLength(1);
       expect(recorder.prompts).toHaveLength(1);
+      expect(readdirSync(join(input.workspace, "attempts"))).toEqual([
+        first.attemptId,
+      ]);
       // And the refused run gave its intent back: a start that refuses after the claim was
       // taken must not leave the intent `claimed` by an attempt that never existed.
       const refusedIntent = await runtime.runPromise(
@@ -2375,9 +2663,54 @@ describe("one supervisor, two harnesses", () => {
       expect(refusedIntent?.status).toBe("open");
       expect(refusedIntent?.claimedByAttemptId).toBeNull();
 
-      // Keyed on what is *running*, so settling the first frees the folder. It settles
+      // Raised to two, the same start runs beside the first, in a folder of its own.
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.saveTargetRunLimit(targetId, 2),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const beside = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(other),
+        ).pipe(Effect.orDie),
+      );
+      expect(recorder.directories).toEqual([
+        join(input.workspace, "attempts", first.attemptId),
+        join(input.workspace, "attempts", beside.attemptId),
+      ]);
+      const rowsNow = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.all([
+              store.loadAttempt(first.attemptId, targetId),
+              store.loadAttempt(beside.attemptId, targetId),
+            ]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      expect(rowsNow.map((row) => row?.folder)).toEqual([
+        join(input.workspace, "attempts", first.attemptId),
+        join(input.workspace, "attempts", beside.attemptId),
+      ]);
+      await runtime.runPromise(release(beside.harnessSessionId));
+      await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          settled(supervisor, beside.attemptId),
+        ),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            store.saveTargetRunLimit(targetId, 1),
+          ),
+        ).pipe(Effect.orDie),
+      );
+
+      // Keyed on what is *running*, so settling the first frees its place. It settles
       // `succeeded` having recorded nothing, which returns its intent to `open` rather than
-      // answering it, so the third run can take the same intent again.
+      // answering it, so the next run can take the same intent again.
       await runtime.runPromise(release(first.harnessSessionId));
       await runtime.runPromise(
         Effect.flatMap(RunSupervisor, (supervisor) =>
@@ -2400,15 +2733,15 @@ describe("one supervisor, two harnesses", () => {
       await runtime.dispose();
     }
 
-    // Two attempt rows, not three: the refused start wrote nothing at all.
+    // Three attempt rows, not four: the refused start wrote nothing at all.
     const rows = readAfterShutdown(root, targetId);
-    expect(rows.attempts).toHaveLength(2);
+    expect(rows.attempts).toHaveLength(3);
   });
 
-  test("a different folder is not blocked by a run in another one", async () => {
-    // The claim is on the directory, not on the process: one engagement being worked on
-    // must not stop another. This is the case a guard keyed on "any run at all" would get
-    // wrong.
+  test("another target is not blocked by a run in this one", async () => {
+    // "Run at most (whole target)" is per target, not per process: one engagement being
+    // worked on must not stop another. This is the case a guard keyed on "any run at all"
+    // would get wrong.
     const recorder = emptyRecorder();
     const { scriptFor, release, held } = scripts({
       narration: [],
@@ -2419,7 +2752,7 @@ describe("one supervisor, two harnesses", () => {
       "target-one",
       scriptFor,
       recorder,
-      { newSessionId: newOpenCodeSessionId },
+      { newSessionId: newClaudeCodeSessionId },
     );
     await ready;
     try {
@@ -2431,7 +2764,11 @@ describe("one supervisor, two harnesses", () => {
             name: "target-two",
             scopeNote: "the local fixture only",
           })
-          .pipe(Effect.andThen(registry.migrateFleet()), Effect.orDie),
+          .pipe(
+            Effect.andThen(registry.migrateFleet()),
+            Effect.andThen(seedEveryTargetsTestAgents),
+            Effect.orDie,
+          ),
       );
       const started = [];
       for (const targetId of ["target-one", "target-two"]) {
@@ -2565,6 +2902,7 @@ describe("two configured instances", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -2585,6 +2923,7 @@ describe("two configured instances", () => {
           });
         }
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready };
@@ -2775,8 +3114,80 @@ describe("two configured instances", () => {
       expect(refused.failure.reason).toBe("harness_not_ready");
       expect(refused.failure.detail).toContain("'alpha'");
       expect(refused.failure.detail).toContain("'beta'");
+      // No attempt started, so nothing is pinned: the sentence about pinning is left out
+      // (goal port P6, P5 review F6/Q1).
+      expect(refused.failure.detail).not.toContain("is pinned to the instance");
     }
     expect(recorder.created).toEqual([]);
+    await runtime.runPromise(releaseAll(held));
+    await runtime.dispose();
+  });
+
+  test("a Resume of an attempt whose worker names an instance this server does not configure says the attempt is pinned (goal port P6, Q1)", async () => {
+    const recorder = emptyRecorder();
+    const routed: Routed = { prompted: [] };
+    const { scriptFor, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: undefined,
+    });
+    const { root, runtime, ready } = twoInstanceWorld(
+      scriptFor,
+      recorder,
+      routed,
+    );
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        const input = yield* draft(root, "alpha-target", "probe it");
+        const first = yield* supervisor.start({
+          ...input,
+          instanceId: "alpha",
+        });
+        yield* supervisor.stop(first.attemptId);
+        // The goal's default worker now names an instance this server does not configure.
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, "alpha-target", (store) =>
+            Effect.gen(function* () {
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    pill: { harness: "nonesuch", model: null, thinking: null },
+                  },
+                },
+                settings.version,
+              );
+            }),
+          ),
+        );
+        return yield* Effect.result(
+          supervisor.resume({
+            targetId: "alpha-target",
+            intentId: input.intentId,
+            fromAttemptId: first.attemptId,
+            workerIndex: 0,
+            workspace: input.workspace,
+            title: input.title,
+          }),
+        );
+      }).pipe(Effect.orDie),
+    );
+    expect(refused._tag).toBe("Failure");
+    if (refused._tag === "Failure") {
+      expect(refused.failure.reason).toBe("harness_not_ready");
+      expect(refused.failure.detail).toContain("'nonesuch'");
+      expect(refused.failure.detail).toContain(
+        "An attempt is pinned to the instance it started on",
+      );
+    }
     await runtime.runPromise(releaseAll(held));
     await runtime.dispose();
   });
@@ -2845,8 +3256,13 @@ describe("two configured instances", () => {
     await runtime.dispose();
   });
 
-  test("a suggestion naming a dead instance falls back to the default and says so", async () => {
-    const { runtime, ready, routed, input, release } = suggested(
+  /*
+   * Goal port P6: an intent's suggestion is what its goal-default worker runs on — the more
+   * specific choice — and so it is resolved by name like any pill (D3/D4): a suggested
+   * instance that is down refuses the run, naming it, where main used to fall back.
+   */
+  test("a suggestion naming a dead instance is refused naming it, and never moved to the default (goal port P6, D3/D4)", async () => {
+    const { runtime, ready, routed, recorder, input } = suggested(
       { instanceId: "beta", model: "beta/other" },
       "beta would not start: no such binary",
     );
@@ -2856,24 +3272,70 @@ describe("two configured instances", () => {
       Effect.gen(function* () {
         const supervisor = yield* RunSupervisor;
         const draftInput = yield* input("probe it");
-        const run = yield* supervisor.start(draftInput);
-        yield* release(run.harnessSessionId);
-        return { run, intent: yield* intentOf(draftInput.intentId) };
+        const refused = yield* Effect.result(supervisor.start(draftInput));
+        return { refused, intent: yield* intentOf(draftInput.intentId) };
       }).pipe(Effect.orDie),
     );
 
-    // It ran, on the default, and the response carries what was wanted and why not.
-    expect(observed.run.instanceId).toBe("alpha");
-    expect(observed.run.instanceFallback).toMatchObject({ requested: "beta" });
-    expect(observed.run.instanceFallback?.reason).toContain("no such binary");
-    // The suggested *model* belonged to the instance that fell away, so it is not carried
-    // across: `beta/other` is not a name alpha knows.
-    expect(routed.prompted).toEqual([
-      { instanceId: "alpha", model: "alpha/default" },
-    ]);
-    // And the suggestion is still on the intent, untouched: advice that failed once is not
-    // erased, and nothing was pinned to it.
+    expect(observed.refused._tag).toBe("Failure");
+    if (observed.refused._tag === "Failure") {
+      expect(observed.refused.failure.reason).toBe("harness_not_ready");
+      expect(observed.refused.failure.detail).toContain("no such binary");
+    }
+    expect(routed.prompted).toEqual([]);
+    expect(recorder.created).toEqual([]);
+    // The suggestion stays on the intent, which stays open.
     expect(observed.intent?.suggestion.instanceId).toBe("beta");
+    expect(observed.intent?.status).toBe("open");
+    await runtime.dispose();
+  });
+
+  test("an intent's own suggestion wins over its goal's default worker naming another instance (goal port P6)", async () => {
+    const { runtime, ready, routed, input, release } = suggested({
+      instanceId: "beta",
+      model: "beta/other",
+    });
+    await ready;
+
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        const draftInput = yield* input("probe it");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, "alpha-target", (store) =>
+            Effect.gen(function* () {
+              const intent = yield* store.intent(draftInput.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    pill: {
+                      harness: "alpha",
+                      model: "alpha/default",
+                      thinking: null,
+                    },
+                  },
+                },
+                settings.version,
+              );
+            }),
+          ),
+        );
+        const run = yield* supervisor.start(draftInput);
+        yield* release(run.harnessSessionId);
+        return run;
+      }).pipe(Effect.orDie),
+    );
+
+    expect(started.instanceId).toBe("beta");
+    expect(started.instanceFallback).toBeNull();
+    expect(routed.prompted).toEqual([
+      { instanceId: "beta", model: "beta/other" },
+    ]);
     await runtime.dispose();
   });
 
@@ -2985,6 +3447,7 @@ describe("settlement keeps no transcript", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
               }),
@@ -3003,6 +3466,7 @@ describe("settlement keeps no transcript", () => {
           scopeNote: "the local fixture only",
         });
         yield* registry.migrateFleet();
+        yield* seedEveryTargetsTestAgents;
       }).pipe(Effect.orDie),
     );
     return { root, runtime, ready, release };
@@ -3086,6 +3550,25 @@ describe("the model options a run is dispatched with", () => {
     expect(await dispatched([{ id: "effort", value: "low" }])).toEqual([
       { id: "effort", value: "low" },
     ]);
+  });
+
+  test("a worker's session runs with full permissions (slice 6b)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({
+      narration: [],
+      stream: "open",
+      status: undefined,
+    });
+    const { root, runtime, ready } = world(["alpha"], scriptFor, recorder);
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* RunSupervisor;
+        yield* supervisor.start(yield* draft(root, "alpha", "probe it"));
+      }).pipe(Effect.orDie),
+    );
+    await runtime.dispose();
+    expect(recorder.sessionPermissions).toEqual(["full"]);
   });
 
   test("nothing chosen is absent rather than empty", async () => {
@@ -3324,6 +3807,7 @@ describe("running an existing intent", () => {
           after: yield* countsOf("alpha"),
           run,
           intent: yield* intentIn("alpha", input.intentId),
+          briefing: yield* briefingOf(run.attemptId),
         };
       }).pipe(Effect.orDie),
     );
@@ -3335,9 +3819,27 @@ describe("running an existing intent", () => {
     expect(observed.after.attempts).toBe(observed.before.attempts + 1);
     // The run is against the intent it was given, and its prompt is that intent's question.
     expect(observed.run.intentId).toBe(observed.input.intentId);
+    // Its first message is the trigger; the brief is its task (goal port slice F).
     expect([...recorder.prompts]).toEqual([
-      `${observed.run.harnessSessionId}:does login rate-limit?`,
+      `${observed.run.harnessSessionId}:${taskReadyMessage("worker-attempt")}`,
     ]);
+    // With where it works (goal port W1): its own folder inside the target's.
+    expect(observed.briefing).toBe(
+      workerBriefText(WORKER_BRIEF, {
+        question: "does login rate-limit?",
+        folders: {
+          own: join(
+            observed.input.workspace,
+            "attempts",
+            observed.run.attemptId,
+          ),
+          shared: observed.input.workspace,
+        },
+      }),
+    );
+    expect(observed.briefing).toContain(
+      `- Your own folder, your working directory: ${join(observed.input.workspace, "attempts", observed.run.attemptId)}`,
+    );
     // Held by the attempt that is running it, and counted.
     expect(observed.intent?.status).toBe("claimed");
     expect(observed.intent?.claimedByAttemptId).toBe(observed.run.attemptId);
@@ -3398,16 +3900,17 @@ describe("running an existing intent", () => {
           ),
         ).pipe(Effect.orDie);
         const run = yield* supervisor.start(input);
-        return { run };
+        return { run, briefing: yield* briefingOf(run.attemptId) };
       }).pipe(Effect.orDie),
     );
 
     expect(recorder.prompts).toHaveLength(1);
-    const prompt = (recorder.prompts[0] ?? "").slice(
-      `${observed.run.harnessSessionId}:`.length,
-    );
-
-    // The block, with every item spelling out its reach.
+    // The worker's persona is its system prompt (goal port slice F); the scope block is in
+    // its task's briefing, first, with every item spelling out its reach.
+    expect(
+      (recorder.systemPrompts[0] ?? "").startsWith("You are a worker of bit"),
+    ).toBe(true);
+    const prompt = observed.briefing;
     expect(
       prompt.startsWith("[Authorized testing scope — highest priority]"),
     ).toBe(true);
@@ -3421,6 +3924,11 @@ describe("running an existing intent", () => {
     // And the question is still there, after the block, unaltered. The block is a frame
     // around the question rather than a replacement for it.
     expect(prompt.endsWith("does login rate-limit?")).toBe(true);
+    // Between them, the data rule the worker attempt brief adds (goal-loop slice 3).
+    expect(prompt).toContain(WORKER_DATA_RULE);
+    expect(prompt.indexOf(WORKER_DATA_RULE)).toBeGreaterThan(
+      prompt.indexOf("does not grant authorization"),
+    );
 
     await runtime.runPromise(releaseAll(held));
     await runtime.dispose();
@@ -3548,7 +4056,7 @@ describe("running an existing intent", () => {
             {
               operationId: "op-end",
               goalId: before?.goalId ?? "",
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "out of scope",
             },
@@ -3567,7 +4075,7 @@ describe("running an existing intent", () => {
     if (observed.refused._tag === "Failure") {
       expect(observed.refused.failure.reason).toBe("goal_not_active");
       // Names the status, so the operator reads why.
-      expect(observed.refused.failure.detail).toContain("abandoned");
+      expect(observed.refused.failure.detail).toContain("is ended");
     }
     expect(observed.intent?.status).toBe("open");
     expect(observed.counts.attempts).toBe(0);
@@ -3666,6 +4174,7 @@ describe("running an existing intent", () => {
       pending.publish({
         mcp: "http://127.0.0.1:9/api/v1/mcp",
         plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+        challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
         goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
         importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
       }),

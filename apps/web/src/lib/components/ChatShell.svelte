@@ -432,7 +432,7 @@
   <!--
     Under the finished reply, as D4 draws it: a copy of the turn's words, then the agent,
     the model or models that answered and how long the turn took (`turnFooterText`). Not
-    while the turn is in flight, as OpenCode's is not — the cursor is what is under a reply
+    while the turn is in flight — the cursor is what is under a reply
     still being written, and a caption that appeared mid-stream would then move down with
     every row that landed above it.
   -->

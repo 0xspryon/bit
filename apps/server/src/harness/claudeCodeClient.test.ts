@@ -39,6 +39,7 @@ import type {
   SDKSessionInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { LiveItem } from "@bit/contracts";
+import { ENV_NAMES } from "@bit/env";
 import { Duration, Effect, Fiber, Layer, Redacted, Stream } from "effect";
 
 import { HarnessSessionStatus } from "../recovery/harnessStatus";
@@ -63,9 +64,11 @@ import { turnStopped } from "./turnStop";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
 import { projectNarration, projectReplay } from "../run/liveTranscript";
 import {
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-} from "../import/importerPrompt";
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  importerOpeningMessage,
+  importerResumeMessage,
+} from "@bit/prompts";
 import { SETTLEMENT_ASK_TIMEOUT } from "../run/settlement";
 import {
   claudeCodeCategories,
@@ -349,8 +352,8 @@ describe("identity", () => {
 
   test("no model in the picker claims a context window", async () => {
     /*
-     * The other half of `HarnessModelView.contextLimit`: OpenCode fills it from its
-     * catalogue, and this driver has no catalogue to fill it from. `ModelInfo` carries no
+     * The other half of `HarnessModelView.contextLimit`: Pi fills it from its catalogue,
+     * and this driver has no catalogue to fill it from. `ModelInfo` carries no
      * context-window field, so the only figure available is a *session's*
      * `getContextUsage().maxTokens` — this account's answer for the model as that session
      * resolved it. Writing it into the model list would turn one observation into a
@@ -367,7 +370,7 @@ describe("identity", () => {
   });
 
   test("a minted session id is a UUID, because the SDK requires one", () => {
-    // Not `ses_…`: OpenCode's format would be rejected outright, which is the whole reason
+    // Another harness's format would be rejected outright, which is the whole reason
     // minting is on the harness interface rather than in a shared helper.
     expect(newClaudeCodeSessionId()).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
@@ -494,6 +497,89 @@ describe("starting a session", () => {
     expect(await launch(true)).toEqual(["mcp__bit-imp_1", "WebFetch"]);
     // Anyone else: the MCP server alone. Write, Bash and the rest are the operator's.
     expect(await launch(false)).toEqual(["mcp__bit-imp_1"]);
+  });
+
+  test("a full-permission session runs under bypassPermissions, with plan mode kept out and nothing pre-approved by name (slice 6b)", async () => {
+    const launch = (
+      permissions: "full" | "preapproved" | undefined,
+      operatorQuestions = false,
+    ) => {
+      const sessionId = newClaudeCodeSessionId();
+      return withHarness({}, (harness, seen) =>
+        Effect.gen(function* () {
+          yield* harness.createSession({
+            title: "bit worker: t",
+            model: "claude-sonnet-5",
+            directory: "/tmp/ws",
+            sessionId,
+            multiTurn: true,
+            ...(permissions === undefined ? {} : { permissions }),
+            ...(operatorQuestions ? { operatorQuestions: true } : {}),
+          });
+          yield* harness.registerMcpServer(sessionId, "bit-att_1", {
+            url: "http://127.0.0.1:9/api/v1/mcp",
+            headers: { authorization: Redacted.make("Bearer x") },
+            directory: "/tmp/ws",
+          });
+          yield* harness.prompt(sessionId, "go");
+          const options = seen[0]?.options;
+          return {
+            mode: options?.permissionMode,
+            dangerous: options?.allowDangerouslySkipPermissions,
+            allowed: options?.allowedTools,
+            disallowed: options?.disallowedTools,
+            asks: options?.canUseTool !== undefined,
+            hooks: (options?.hooks?.PreToolUse ?? []).map(
+              (matcher) => matcher.matcher,
+            ),
+            settings: options?.settingSources,
+          };
+        }),
+      );
+    };
+    // A worker, or the planner's main agent: every tool, with the SDK's explicit consent.
+    expect(await launch("full")).toEqual({
+      mode: "bypassPermissions",
+      dangerous: true,
+      allowed: undefined,
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: false,
+      hooks: [],
+      // The operator's settings still load: their deny rules and hooks still refuse.
+      settings: ["user", "project", "local"],
+    });
+    // The goal agent: the same, and the dock's question setup beside it.
+    expect(await launch("full", true)).toEqual({
+      mode: "bypassPermissions",
+      dangerous: true,
+      allowed: undefined,
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: true,
+      hooks: ["AskUserQuestion"],
+      settings: ["user", "project", "local"],
+    });
+    // A challenger, and a session that says nothing: unchanged.
+    for (const permissions of ["preapproved", undefined] as const) {
+      expect(await launch(permissions)).toEqual({
+        mode: "dontAsk",
+        dangerous: undefined,
+        allowed: ["mcp__bit-att_1"],
+        disallowed: undefined,
+        asks: false,
+        hooks: [],
+        settings: ["user", "project", "local"],
+      });
+    }
+    // The importer: unchanged too.
+    expect(await launch("preapproved", true)).toEqual({
+      mode: "dontAsk",
+      dangerous: undefined,
+      allowed: ["mcp__bit-att_1"],
+      disallowed: ["EnterPlanMode", "ExitPlanMode"],
+      asks: true,
+      hooks: ["AskUserQuestion"],
+      settings: ["user", "project", "local"],
+    });
   });
 
   test("a conversation asks for partial messages, and a single-turn session does not", async () => {
@@ -793,8 +879,8 @@ describe("the MCP credential", () => {
     );
     expect(Object.keys(seen[0]?.registered[0] ?? {})).toEqual(["bit-a"]);
     // The second session was launched with no registration at all, rather than inheriting
-    // the first's. This is the guarantee OpenCode's directory-scoped registration cannot
-    // make; see `AgentHarness.registerMcpServer`.
+    // the first's. This is the guarantee a directory-scoped registration could not make;
+    // see `AgentHarness.registerMcpServer`.
     expect(seen[1]?.registered).toEqual([]);
   });
 });
@@ -890,8 +976,8 @@ describe("outcomes", () => {
     expect(outcome.status.cost).toBe(0.25);
     const entries = [...outcome.narrated];
     // The SDK's own message types, verbatim and unmapped: the vocabulary belongs to the
-    // harness, and it is coarser than OpenCode's. That is a difference the seam absorbs by
-    // not promising a vocabulary at all.
+    // harness, and it is coarse. That is a difference the seam absorbs by not promising a
+    // vocabulary at all.
     expect(entries.map((entry) => entry.type)).toEqual(["assistant", "result"]);
     // Only the terminal entry states an outcome. Never inferred.
     expect(entries.map((entry) => entry.outcome)).toEqual([
@@ -1494,6 +1580,17 @@ describe("outcomes", () => {
     expect(outcome.status.outcome).toBe("failed");
   });
 
+  test("a 'success' result flagged is_error settles failed: a model the account cannot use (slice 4a)", async () => {
+    const flagged = {
+      ...(result("x", "success") as unknown as Record<string, unknown>),
+      is_error: true,
+      result:
+        "There's an issue with the selected model (claude-nonexistent-9). It may not exist or you may not have access to it.",
+    } as unknown as SDKMessage;
+    const outcome = await run([flagged]);
+    expect(outcome.status.outcome).toBe("failed");
+  });
+
   test("an interrupt we caused settles interrupted, not failed", async () => {
     // The SDK reports an interrupted turn as `error_during_execution`, which on the wire is
     // indistinguishable from a genuine failure. We know which it was, so recording `failed`
@@ -2049,7 +2146,7 @@ describe("a session this process does not hold", () => {
   });
 
   test("an id nobody has is reported with the taxonomy's not-found tag", async () => {
-    // Reusing the generated OpenCode client's own tag deliberately, so
+    // Reusing the seam's own not-found tag deliberately, so
     // `recovery/harnessStatus.ts` maps this to `missing` with no branch on driver.
     const failure = await withHarness({ stored: [] }, (harness) =>
       Effect.result(
@@ -4007,9 +4104,8 @@ describe("a second accepted message, and what settlement means after one", () =>
    * not happened yet. A supervisor settling on it would have closed the round and revoked
    * the credential while the directive's own turn was mid-flight.
    *
-   * The counterpart defect on the other driver is OpenCode's `Execution.Started`, which
-   * sets `time_busy` and never clears `idle_outcome`. Both are answered the same way: the
-   * outcome is only reported while no turn is in flight.
+   * It is answered the way every driver answers it: the outcome is only reported while no
+   * turn is in flight.
    */
   test("mid-second-turn, the status reports a live turn and not the first turn's outcome", async () => {
     const answer = await withTurnDriven((harness, driver) =>
@@ -4151,9 +4247,9 @@ describe("a second accepted message, and what settlement means after one", () =>
      * the only safe answer: a message pushed into a closing generator would be reported as
      * delivered and read by nobody.
      *
-     * On OpenCode the same call cannot be refused at all (§24.1: prompting an idle session
-     * starts a new execution), which is why `PlanSupervisor.steer` holds a claim rather
-     * than relying on this.
+     * A harness that cannot refuse the same call (§24.1: prompting an idle session starts a
+     * new execution) is why `PlanSupervisor.steer` holds a claim rather than relying on
+     * this.
      */
     const failure = await withTurnDriven((harness, driver) =>
       Effect.gen(function* () {
@@ -4214,10 +4310,8 @@ describe("a second accepted message, and what settlement means after one", () =>
 
   test("a multi-turn session survives going idle and takes another message", async () => {
     /*
-     * The goal conversation's whole requirement, and the one thing that genuinely differs
-     * between the two drivers: an OpenCode session lives in the harness's own server and
-     * outlives every turn, while a Claude Code session **is** an open `query()` this
-     * process holds. Closed when it idles — which is right for a round — the operator's
+     * The goal conversation's whole requirement: a Claude Code session **is** an open
+     * `query()` this process holds. Closed when it idles — which is right for a round — the operator's
      * second message would have nothing to arrive at.
      */
     const answer = await withTurnDriven((harness, driver) =>
@@ -4260,6 +4354,64 @@ describe("a second accepted message, and what settlement means after one", () =>
   });
 });
 
+/* ── Whether a session can be carried on ─────────────────────────────────────── */
+
+describe("whether Claude Code can carry a session on", () => {
+  const STORED = "11111111-0000-4000-8000-0000000000c1";
+  const user = (text: string): SessionMessage =>
+    ({
+      type: "user",
+      uuid: "u1",
+      session_id: STORED,
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    }) as SessionMessage;
+
+  test("a transcript whose only user entries are bit's tagged messages is resumable", async () => {
+    // The SDK skips a first prompt that starts `<tag …>`, so `firstPrompt` is absent for
+    // every conversation bit opened since its messages were tagged (measured live).
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        // No `firstPrompt`: what the SDK reports for such a transcript.
+        info: () => ({ cwd: "/tmp/ws" }),
+        transcript: [
+          user(
+            '<bit_message kind="importer.opening">\nrules\n</bit_message>\n\nhello',
+          ),
+        ],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer).toMatchObject({ _tag: "resumable", directory: "/tmp/ws" });
+  });
+
+  test("a metadata-only transcript, with no user entry at all, is not", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({}),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("unresumable");
+  });
+
+  test("a first prompt the SDK did read needs no transcript read", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        info: () => ({ firstPrompt: "hello", cwd: "/tmp/ws" }),
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer._tag).toBe("resumable");
+  });
+});
+
 /* ── What a session is called ────────────────────────────────────────────────── */
 
 describe("what Claude Code calls a session", () => {
@@ -4285,7 +4437,7 @@ describe("what Claude Code calls a session", () => {
   };
 
   /** A real opener: the importer's whole framing, with an operator's sentence below it. */
-  const OPENER = assembleImporterPrompt({
+  const OPENER = importerOpeningMessage(IMPORTER_OPENING, {
     targetName: "Acme Corp",
     links: [],
     message: "Load the staging hosts from the policy page",
@@ -4315,7 +4467,9 @@ describe("what Claude Code calls a session", () => {
     const reported = asTheSdkReportsIt(OPENER);
     // The premise, checked rather than assumed: the SDK's version has lost the operator's
     // words entirely, so there is nothing below a delimiter to trim back to.
-    expect(reported).toStartWith("You are reading the published scope");
+    expect(reported).toStartWith(
+      '<bit_message kind="importer.opening"> You are reading',
+    );
     expect(reported).not.toContain("Load the staging hosts");
     const answer = await titleOf(() => ({
       summary: reported,
@@ -4326,9 +4480,7 @@ describe("what Claude Code calls a session", () => {
 
   test("a summary that is a reconnected session's framing is untitled too", async () => {
     const resumed = asTheSdkReportsIt(
-      assembleImporterResumePrompt({
-        message: "carry on with the second page",
-      }),
+      importerResumeMessage(IMPORTER_RESUME, "carry on with the second page"),
     );
     const answer = await titleOf(() => ({
       summary: resumed,
@@ -5578,7 +5730,10 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
   const TOOL = `sh -c 'while kill -0 ${String(process.pid)} 2>/dev/null; do sleep 0.2; done'`;
 
   /** Opens a conversation on a CLI running `script`, ends it, and says what was left. */
-  const endedWhileRunning = async (script: (pidFile: string) => string) => {
+  const endedWhileRunning = async (
+    script: (pidFile: string) => string,
+    how: "endSession" | "forceEnd" = "endSession",
+  ) => {
     const scratch = await mkdtemp(join(tmpdir(), "bit-cli-stop-"));
     const pidFile = join(scratch, "tool.pid");
     const { sdk, seen } = spawningSdk(script(pidFile));
@@ -5611,7 +5766,12 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
                 tool: processIdentity(tool) !== undefined,
               };
               const started = Date.now();
-              yield* harness.endSession(ref);
+              const forced =
+                how === "forceEnd"
+                  ? yield* harness.forceEnd?.(ref) ??
+                      Effect.succeed("absent" as const)
+                  : undefined;
+              if (how === "endSession") yield* harness.endSession(ref);
               const took = Date.now() - started;
               // Read at the instant `endSession` returned: that is the contract.
               const after = {
@@ -5620,7 +5780,7 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
               };
               // Ending twice is ending once.
               yield* harness.endSession(ref);
-              return { before, after, took, closes: seen.closes };
+              return { before, after, took, closes: seen.closes, forced };
             }),
           ).pipe(
             Effect.provide(
@@ -5654,6 +5814,19 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
     expect(outcome.closes).toBe(1);
     // Inside the SIGTERM grace, and far inside the SDK's own 2 s.
     expect(outcome.took).toBeLessThan(1_000);
+  }, 10_000);
+
+  test("forceEnd kills a CLI that ignores SIGTERM, tool and all, at once, without asking it anything (goal port slice F, P8 review F2)", async () => {
+    const outcome = await endedWhileRunning(
+      (pidFile) =>
+        `trap '' TERM; setsid ${TOOL} & echo $! > '${pidFile}'; wait`,
+      "forceEnd",
+    );
+    expect(outcome.forced).toBe("gone");
+    expect(outcome.before).toEqual({ leader: true, tool: true });
+    expect(outcome.after).toEqual({ leader: false, tool: false });
+    // No SIGTERM grace: straight to SIGKILL (the grace here is 300 ms).
+    expect(outcome.took).toBeLessThan(250);
   }, 10_000);
 
   test("a CLI that ignores SIGTERM is killed, tool and all, within the bounds", async () => {
@@ -5764,24 +5937,25 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
     /*
      * The environment the SDK hands the spawner is the server's own plus its additions; the
      * CLI, its shells and the operator's MCP servers it starts used to inherit `HUNT_ROOT`,
-     * `WORKSPACE_ROOT`, `PORT` and `HARNESS` from it. The CLI here prints what it got.
+     * `WORKSPACE_ROOT`, `PORT` and `HARNESS` from it. Every name in `@bit/env`'s catalogue
+     * is planted here, so a variable added to the catalogue is checked with no edit to this
+     * test. The CLI prints what it got.
      */
+    const planted = Object.fromEntries(
+      ENV_NAMES.map((name) => [name, `bit-setting-${name}`]),
+    );
     const failure = await failingCli(
-      `echo "seen:[$HUNT_ROOT][$WORKSPACE_ROOT][$PORT][$HARNESS][$BIT_PASSWORD][$UPLOAD_MAX_BYTES]" >&2; echo "kept:[$HOME][$ANTHROPIC_API_KEY][$CLAUDE_CODE_ENTRYPOINT]" >&2; sleep 0.1; exit 3`,
+      `echo "seen:[${ENV_NAMES.map((name) => `$${name}`).join("][")}]" >&2; echo "kept:[$HOME][$ANTHROPIC_API_KEY][$CLAUDE_CODE_ENTRYPOINT]" >&2; sleep 0.1; exit 3`,
       {
         PATH: process.env["PATH"],
-        HUNT_ROOT: "/fleet",
-        WORKSPACE_ROOT: "/work",
-        PORT: "3000",
-        HARNESS: "claude-code",
-        BIT_PASSWORD: "browser-password",
-        UPLOAD_MAX_BYTES: "1",
+        ...planted,
         HOME: "/home/operator",
         ANTHROPIC_API_KEY: "operator-key",
         CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
       },
     );
-    expect(failure.message).toContain("seen:[][][][][][]");
+    expect(failure.message).toContain(`seen:${"[]".repeat(ENV_NAMES.length)}`);
+    expect(failure.message).not.toContain("bit-setting-");
     expect(failure.message).toContain(
       "kept:[/home/operator][operator-key][sdk-ts]",
     );
@@ -6399,7 +6573,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       // read the note as one.
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,
@@ -6515,7 +6689,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       ]);
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,
@@ -6634,7 +6808,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       ]);
       for (const subject of [
         { _tag: "import", importId: "imp_1" },
-        { _tag: "goal", goalId: "goal_1" },
+        { _tag: "goal", goalId: "goal_1", goalSessionId: "goal_1" },
       ] as const) {
         const replayed = projectReplay({
           entries,
@@ -10360,4 +10534,59 @@ describe("a CLI that dies mid-turn is said in the thread, live and replayed (sli
       },
     ]);
   }, 10_000);
+});
+
+describe("the system prompt bit appends (goal port slice F)", () => {
+  test("a session's text goes after Claude Code's own preset, on a new session and on a resume", async () => {
+    const SESSION = "77777777-0000-4000-8000-0000000000f1";
+    const appended = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          sessionId: SESSION,
+          multiTurn: true,
+          systemPrompt: "PERSONA-F and the protocol",
+        });
+        yield* harness.prompt(SESSION, "go");
+        const first = launched[0]?.options.systemPrompt;
+        const plain = yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          sessionId: "77777777-0000-4000-8000-0000000000f2",
+          multiTurn: true,
+        });
+        yield* harness.prompt(plain.id, "go");
+        return { first, none: launched[1]?.options.systemPrompt };
+      }),
+    );
+    expect(appended.first).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: "PERSONA-F and the protocol",
+    });
+    // Nothing given, nothing set: Claude Code's own prompt alone.
+    expect(appended.none).toBeUndefined();
+    const resumed = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          resume: SESSION,
+          multiTurn: true,
+          systemPrompt: "PERSONA-F and the protocol",
+        });
+        yield* harness.prompt(SESSION, "again");
+        return {
+          system: launched[0]?.options.systemPrompt,
+          resume: launched[0]?.options.resume,
+        };
+      }),
+    );
+    expect(resumed.resume).toBe(SESSION);
+    expect(resumed.system).toEqual(appended.first);
+  });
 });

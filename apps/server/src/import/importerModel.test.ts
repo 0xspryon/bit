@@ -28,14 +28,14 @@ import {
 import {
   CLAUDE_CODE_DRIVER,
   InstanceId,
-  OPENCODE_DRIVER,
+  PI_DRIVER,
   type HarnessInstance,
 } from "../harness/identity";
 import type { HarnessListing } from "../harness/resolver";
 
 const instance = (input: {
   readonly id: string;
-  readonly driver: typeof OPENCODE_DRIVER;
+  readonly driver: typeof PI_DRIVER;
   readonly displayName: string;
   readonly defaultModel: string;
   readonly models: readonly string[];
@@ -63,15 +63,15 @@ const listing = (
   isDefault: options?.isDefault ?? false,
 });
 
-/** An OpenCode catalogue that has the preferred model. */
-const openCodeWithGlm = listing(
+/** A Pi catalogue that has the preferred model (Pi lists OpenCode Zen's models). */
+const piWithGlm = listing(
   instance({
-    id: "opencode",
-    driver: OPENCODE_DRIVER,
-    displayName: "OpenCode",
-    defaultModel: "openai/gpt-5.6-sol",
+    id: "pi",
+    driver: PI_DRIVER,
+    displayName: "Pi",
+    defaultModel: "openai/gpt-5.6-luna",
     models: [
-      "openai/gpt-5.6-sol",
+      "openai/gpt-5.6-luna",
       PREFERRED_IMPORTER_MODEL,
       "anthropic/claude-sonnet-5",
     ],
@@ -80,13 +80,13 @@ const openCodeWithGlm = listing(
 );
 
 /** The same harness after the provider retired that model. */
-const openCodeWithoutGlm = listing(
+const piWithoutGlm = listing(
   instance({
-    id: "opencode",
-    driver: OPENCODE_DRIVER,
-    displayName: "OpenCode",
-    defaultModel: "openai/gpt-5.6-sol",
-    models: ["openai/gpt-5.6-sol", "openai/gpt-5-mini"],
+    id: "pi",
+    driver: PI_DRIVER,
+    displayName: "Pi",
+    defaultModel: "openai/gpt-5.6-luna",
+    models: ["openai/gpt-5.6-luna", "openai/gpt-5-mini"],
   }),
   { isDefault: true },
 );
@@ -94,7 +94,7 @@ const openCodeWithoutGlm = listing(
 const claudeCode = listing(
   instance({
     id: "claude-code",
-    driver: CLAUDE_CODE_DRIVER as unknown as typeof OPENCODE_DRIVER,
+    driver: CLAUDE_CODE_DRIVER as unknown as typeof PI_DRIVER,
     displayName: "Claude Code",
     defaultModel: "claude-sonnet-5",
     models: [
@@ -108,28 +108,28 @@ const claudeCode = listing(
 
 describe("the default resolves from the catalogue", () => {
   test("the preferred model is used when a harness reports it", () => {
-    const choice = chooseImporterModel([openCodeWithGlm, claudeCode]);
+    const choice = chooseImporterModel([piWithGlm, claudeCode]);
     expect(choice).toMatchObject({
-      instanceId: "opencode",
+      instanceId: "pi",
       model: PREFERRED_IMPORTER_MODEL,
       origin: "preferred",
     });
   });
 
   test("it is found wherever it is, not on a particular harness", () => {
-    // The rule is "whichever ready harness offers it", not "OpenCode". A build where the
+    // The rule is "whichever ready harness offers it", not "Pi". A build where the
     // preferred model is reachable through a differently named instance still gets it.
     const elsewhere = listing(
       instance({
-        id: "opencode-2",
-        driver: OPENCODE_DRIVER,
-        displayName: "OpenCode (second)",
-        defaultModel: "openai/gpt-5.6-sol",
+        id: "pi-2",
+        driver: PI_DRIVER,
+        displayName: "Pi (second)",
+        defaultModel: "openai/gpt-5.6-luna",
         models: [PREFERRED_IMPORTER_MODEL],
       }),
     );
     expect(chooseImporterModel([claudeCode, elsewhere])).toMatchObject({
-      instanceId: "opencode-2",
+      instanceId: "pi-2",
       model: PREFERRED_IMPORTER_MODEL,
       origin: "preferred",
     });
@@ -144,15 +144,15 @@ describe("the default resolves from the catalogue", () => {
     // `model !== PREFERRED` passed whichever harness and whichever model the fallback
     // chose, which is exactly what went wrong: it was taking a heuristic's answer over the
     // first ready harness's catalogue, and nothing here could tell.
-    const choice = chooseImporterModel([openCodeWithoutGlm, claudeCode]);
+    const choice = chooseImporterModel([piWithoutGlm, claudeCode]);
     expect(choice).toEqual({
-      instanceId: "opencode",
-      // OpenCode's own default, not Claude Code's anything and not the `gpt-5-mini` a
+      instanceId: "pi",
+      // Pi's own default, not Claude Code's anything and not the `gpt-5-mini` a
       // name-ranking rule would have preferred. The harness answers "which model" for
       // itself, which is what every run already does.
-      model: "openai/gpt-5.6-sol",
+      model: "openai/gpt-5.6-luna",
       origin: "fallback",
-      detail: `no configured harness offers ${PREFERRED_IMPORTER_MODEL}, so this uses OpenCode's own default model, openai/gpt-5.6-sol`,
+      detail: `no configured harness offers ${PREFERRED_IMPORTER_MODEL}, so this uses Pi's own default model, openai/gpt-5.6-luna`,
     });
   });
 });
@@ -175,12 +175,10 @@ describe("the fallback is the harness's own default model", () => {
   test("it is the first ready harness, in configuration order", () => {
     // Which is also what `resolve(undefined)` would have picked, so the importer lands on
     // the same harness as everything else rather than on a surprising one.
-    expect(chooseImporterModel([claudeCode, openCodeWithoutGlm])).toMatchObject(
-      {
-        instanceId: "claude-code",
-        model: "claude-sonnet-5",
-      },
-    );
+    expect(chooseImporterModel([claudeCode, piWithoutGlm])).toMatchObject({
+      instanceId: "claude-code",
+      model: "claude-sonnet-5",
+    });
   });
 
   test("it works on a catalogue where every name in the repo today is gone", () => {
@@ -189,7 +187,7 @@ describe("the fallback is the harness's own default model", () => {
     const future = listing(
       instance({
         id: "future",
-        driver: OPENCODE_DRIVER,
+        driver: PI_DRIVER,
         displayName: "Future",
         defaultModel: "acme/colossus-9",
         models: ["acme/colossus-9", "acme/colossus-9-nano", "acme/midsize-3"],
@@ -206,9 +204,9 @@ describe("the fallback is the harness's own default model", () => {
     expect(
       chooseImporterModel([
         listing(claudeCode.instance, { ready: false }),
-        openCodeWithoutGlm,
+        piWithoutGlm,
       ]),
-    ).toMatchObject({ instanceId: "opencode", model: "openai/gpt-5.6-sol" });
+    ).toMatchObject({ instanceId: "pi", model: "openai/gpt-5.6-luna" });
   });
 });
 
@@ -223,18 +221,17 @@ describe("what it refuses to answer", () => {
     // session turns a legible "no harness is ready" into an import that fails a step later
     // for a reason reading like the model's fault.
     expect(
-      chooseImporterModel([
-        listing(openCodeWithGlm.instance, { ready: false }),
-      ]),
+      chooseImporterModel([listing(piWithGlm.instance, { ready: false })]),
     ).toBeUndefined();
   });
 });
 
 describe("the operator's pick", () => {
   test("no pick is the rule's answer", () => {
-    expect(resolveImporterModel({ listings: [openCodeWithGlm] })).toMatchObject(
-      { model: PREFERRED_IMPORTER_MODEL, origin: "preferred" },
-    );
+    expect(resolveImporterModel({ listings: [piWithGlm] })).toMatchObject({
+      model: PREFERRED_IMPORTER_MODEL,
+      origin: "preferred",
+    });
   });
 
   test("an explicit model is taken as sent, not validated against the list", () => {
@@ -243,11 +240,11 @@ describe("the operator's pick", () => {
     // pre-empt. A browser holding a stale catalogue is the expected case.
     expect(
       resolveImporterModel({
-        listings: [openCodeWithGlm],
-        choice: { instanceId: "opencode", model: "openai/something-new" },
+        listings: [piWithGlm],
+        choice: { instanceId: "pi", model: "openai/something-new" },
       }),
     ).toMatchObject({
-      instanceId: "opencode",
+      instanceId: "pi",
       model: "openai/something-new",
     });
   });
@@ -257,7 +254,7 @@ describe("the operator's pick", () => {
     // a name this instance has never heard of.
     expect(
       resolveImporterModel({
-        listings: [openCodeWithGlm, claudeCode],
+        listings: [piWithGlm, claudeCode],
         choice: { instanceId: "claude-code" },
       }),
     ).toMatchObject({
@@ -272,7 +269,7 @@ describe("the operator's pick", () => {
     // the import named a harness the operator never chose. `HarnessResolver.resolve`
     // refuses this by name, with its own sentence, which is where a bad pick belongs.
     const choice = resolveImporterModel({
-      listings: [openCodeWithGlm],
+      listings: [piWithGlm],
       choice: { instanceId: "not-configured" },
     });
     expect(choice?.instanceId).toBe("not-configured");
@@ -285,7 +282,7 @@ describe("the operator's pick", () => {
     // `app.svelte.ts` already uses for the harness picker.
     expect(
       resolveImporterModel({
-        listings: [openCodeWithGlm],
+        listings: [piWithGlm],
         choice: { instanceId: "", model: "" },
       }),
     ).toMatchObject({ model: PREFERRED_IMPORTER_MODEL });

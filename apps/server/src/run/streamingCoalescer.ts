@@ -55,9 +55,7 @@
  * The ended memory is bounded, so after {@link ENDED_BLOCKS_KEPT} later blocks end an id is
  * forgotten, and a delta for it would open a new block. That delta cannot arrive. A
  * session's entries come from one ordered stream, handled one at a time, and both drivers
- * emit every piece of a block before its finished block: OpenCode's publisher flushes a
- * block's batched delta before it publishes `session.text.ended` / `reasoning.ended`, and
- * its deltas are ephemeral, so a resumed stream does not replay them; Claude Code's
+ * emit every piece of a block before its finished block: Claude Code's
  * `content_block_delta`s precede the `assistant` message that carries the block. So a delta
  * after its block's end is a redelivery of something recent, or a delta of a block dropped
  * at the cap or ended by its turn — both within the last few ends, and 64 is far above

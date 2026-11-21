@@ -154,7 +154,7 @@ const seed = (store: Store) =>
     question: "What answers on the authorized ranges?",
     attemptId: "attempt-1",
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,

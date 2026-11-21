@@ -39,6 +39,7 @@ import { CONTINUATION_SESSIONS_ASKED } from "./continuationDispatcher";
 import {
   dispatchContinuations,
   enqueueContinuations,
+  type ContinuationDecided,
   type ContinuationDispatched,
   type ContinuationRouting,
 } from "./continuationDispatcher";
@@ -83,7 +84,7 @@ const seedAttempt = (
     question: "Probe the per-client limiter on POST /login.",
     attemptId,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "pi",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -160,12 +161,17 @@ const boot = <A>(input: {
   readonly answers: Readonly<Record<string, HarnessObservedStatus>>;
   readonly routing: (store: ObservationStore["Service"]) => ContinuationRouting;
   readonly policy?: ContinuationPolicy | undefined;
+  /** Told each session the harness is asked about, for a test that it was not asked. */
+  readonly onAsk?: ((sessionId: string) => void) | undefined;
+  /** Run as each session is asked about, before the harness answers: a write meanwhile. */
+  readonly whenAsked?: ((sessionId: string) => Effect.Effect<void>) | undefined;
   readonly before?: (
     store: ObservationStore["Service"],
   ) => Effect.Effect<unknown, never, ObservationStore>;
   readonly after: (input: {
     readonly store: ObservationStore["Service"];
     readonly swept: readonly Reconciliation[];
+    readonly decided: readonly ContinuationDecided[];
     readonly dispatched: readonly ContinuationDispatched[];
   }) => Effect.Effect<A, never, ObservationStore>;
 }): Promise<A> =>
@@ -175,18 +181,46 @@ const boot = <A>(input: {
         const store = yield* ObservationStore;
         if (input.before !== undefined) yield* input.before(store);
         const swept = yield* reconcileUnsettledAttempts();
-        yield* enqueueContinuations({ targetId: TARGET, attempts: swept });
+        const { decided } = yield* enqueueContinuations({
+          targetId: TARGET,
+          attempts: swept,
+        });
         const dispatched = yield* dispatchContinuations({
           targetId: TARGET,
           policy: input.policy ?? ON,
           routing: input.routing(store),
         });
-        return yield* input.after({ store, swept, dispatched });
+        return yield* input.after({ store, swept, decided, dispatched });
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             ObservationStore.layer(input.path),
-            HarnessSessionStatus.fromAnswers(input.answers),
+            input.onAsk === undefined && input.whenAsked === undefined
+              ? HarnessSessionStatus.fromAnswers(input.answers)
+              : Layer.effect(
+                  HarnessSessionStatus,
+                  Effect.map(
+                    Effect.provide(
+                      Effect.gen(function* () {
+                        return yield* HarnessSessionStatus;
+                      }),
+                      HarnessSessionStatus.fromAnswers(input.answers),
+                    ),
+                    (scripted) =>
+                      HarnessSessionStatus.of({
+                        end: scripted.end,
+                        of: (sessionId, instanceId) => {
+                          if (sessionId !== null) input.onAsk?.(sessionId);
+                          return Effect.andThen(
+                            sessionId === null || input.whenAsked === undefined
+                              ? Effect.void
+                              : input.whenAsked(sessionId),
+                            scripted.of(sessionId, instanceId),
+                          );
+                        },
+                      }),
+                  ),
+                ),
             McpCredentials.layer,
           ),
         ),
@@ -328,6 +362,53 @@ describe("what a restart owes a continuation", () => {
     }
   });
 
+  /**
+   * Slice 5a fix 1, L4: an attempt of a worker chain is the chain's to carry on
+   * (`RunSupervisor.resumeChains`), so no continuation is queued for it — and no outbox row
+   * fails later for want of an open intent.
+   */
+  test("nothing is queued for an attempt of a worker chain, and nothing fails in the outbox", async () => {
+    const path = newDatabasePath();
+    const rows = await boot({
+      path,
+      answers: { [SESSION]: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        store
+          .seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Determine whether authentication rate limits can be bypassed.",
+            intentId: INTENT,
+            question: "Probe the per-client limiter on POST /login.",
+            attemptId: "ats_chain",
+            workerId: "worker-1",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: SESSION,
+            chain: {
+              run: 1,
+              index: 0,
+              worker: JSON.stringify({
+                definitionId: "worker",
+                pill: { harness: null, model: null, thinking: null },
+                from: "default",
+                stage: null,
+              }),
+              resumedFrom: null,
+            },
+          })
+          .pipe(Effect.orDie),
+      after: ({ store }) =>
+        store
+          .continuationRequests({ includeCancelled: true })
+          .pipe(Effect.orDie),
+    });
+    expect(rows).toEqual([]);
+  });
+
   /** The harness says a turn is in flight: the row is correct and nothing was lost. */
   test("nothing is queued for an attempt the sweep left running", async () => {
     const path = newDatabasePath();
@@ -381,7 +462,7 @@ describe("what a restart owes a continuation", () => {
             intentId: INTENT,
             attemptId: "ats_2",
             workerId: "worker-2",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -405,16 +486,26 @@ describe("what a restart owes a continuation", () => {
 /* ── The two conversations ───────────────────────────────────────────────────── */
 
 describe("the conversations a restart interrupted", () => {
+  /** A turn marked in flight on a session, as a stop that cut it off leaves it (`0010`). */
+  const inFlight = (store: ObservationStore["Service"], sessionId = SESSION) =>
+    store
+      .openConversationTurn({ harnessSessionId: sessionId, targetId: TARGET })
+      .pipe(Effect.orDie);
+
   const withImportSession = (
     store: ObservationStore["Service"],
-    options?: { readonly ended?: "operator" | "shutdown" | undefined },
+    options?: {
+      readonly ended?: "operator" | "shutdown" | undefined;
+      readonly idle?: boolean | undefined;
+    },
   ) =>
     Effect.gen(function* () {
+      if (options?.idle !== true) yield* inFlight(store);
       yield* store.recordImportSession({
         importId: "imp_1",
         targetId: TARGET,
         harnessSessionId: SESSION,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         model: "zai/glm",
         agentId: "importer",
       });
@@ -489,18 +580,20 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
+          yield* inFlight(store);
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
     // The attempt has no session (`unbound`), so the goal conversation is the only thing
     // owed a turn.
     expect(outcome.map((entry) => entry.subject)).toEqual([
-      { kind: "goal", goalId: GOAL },
+      { kind: "goal", goalId: GOAL, goalSessionId: GOAL },
     ]);
   });
 
@@ -515,9 +608,10 @@ describe("the conversations a restart interrupted", () => {
           yield* seedAttempt(store, "ats_1", null);
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: SESSION,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
           yield* store.endGoal(
@@ -525,7 +619,7 @@ describe("the conversations a restart interrupted", () => {
             {
               operationId: "op-end-1",
               goalId: GOAL,
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "not worth it",
             },
@@ -534,6 +628,312 @@ describe("the conversations a restart interrupted", () => {
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });
     expect(outcome).toEqual([]);
+  });
+
+  /*
+   * Goal port P4 fix 1, M2: a conversation records no outcome, so the harness answers
+   * `abandoned` for an idle one too. Only a session whose turn mark survived the stop is
+   * owed the note; an idle goal chat once told "your last turn was cut off" opened a planner
+   * round by itself.
+   */
+  test("an idle goal conversation and an idle importer conversation are not continued, and the harness is not asked about them (M2)", async () => {
+    const path = newDatabasePath();
+    const asked: string[] = [];
+    const outcome = await boot({
+      path,
+      answers: { [SESSION]: "abandoned", ses_goal_idle: "abandoned" },
+      onAsk: (sessionId) => asked.push(sessionId),
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* seedAttempt(store, "ats_1", null);
+          yield* store.recordGoalSession({
+            goalId: GOAL,
+            goalSessionId: GOAL,
+            targetId: TARGET,
+            harnessSessionId: "ses_goal_idle",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* withImportSession(store, { idle: true });
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched, decided }) =>
+        Effect.gen(function* () {
+          const rows = yield* store
+            .continuationRequests({ includeCancelled: true })
+            .pipe(Effect.orDie);
+          return { dispatched, decided, queued: rows.length };
+        }),
+    });
+    expect(outcome.dispatched).toEqual([]);
+    expect(outcome.queued).toBe(0);
+    expect(asked).not.toContain(SESSION);
+    expect(asked).not.toContain("ses_goal_idle");
+    const sentences = outcome.decided
+      .filter((entry) => entry.subject.kind !== "attempt")
+      .map((entry) => entry.detail);
+    expect(sentences).toHaveLength(2);
+    for (const sentence of sentences)
+      expect(sentence).toContain("no turn was in flight");
+  });
+
+  test("of two goal chats only the one with a turn in flight is continued, and its mark is consumed once queued (M2)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: { ses_busy: "abandoned", ses_idle: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          for (const goalId of ["goal_busy", "goal_idle"]) {
+            yield* store.openGoal(host, {
+              operationId: `op_${goalId}`,
+              goalId,
+              title: `Objective ${goalId}.`,
+            });
+          }
+          yield* store.recordGoalSession({
+            goalId: "goal_busy",
+            goalSessionId: "goal_busy",
+            targetId: TARGET,
+            harnessSessionId: "ses_busy",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_idle",
+            goalSessionId: "goal_idle",
+            targetId: TARGET,
+            harnessSessionId: "ses_idle",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_busy");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_busy", goalSessionId: "goal_busy" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+  });
+
+  /*
+   * Goal port P7 (slice 6a on main): a goal has several goal-agent sessions, each with its
+   * own turn mark. Only the one cut off mid-turn is continued, into that session; an idle
+   * one stays dormant, and an ended one is never reopened, its mark taken away.
+   */
+  test("of one goal's several goal-agent sessions only the one with a turn in flight is continued, into that session (goal port P7)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: {
+        ses_a: "abandoned",
+        ses_b: "abandoned",
+        ses_c: "abandoned",
+      },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* store.openGoal(host, {
+            operationId: "op_goal_many",
+            goalId: "goal_many",
+            title: "Objective goal_many.",
+          });
+          for (const [goalSessionId, harnessSessionId] of [
+            ["goal_many", "ses_a"],
+            ["gas_busy", "ses_b"],
+            ["gas_ended", "ses_c"],
+          ] as const) {
+            yield* store.recordGoalSession({
+              goalId: "goal_many",
+              goalSessionId,
+              targetId: TARGET,
+              harnessSessionId,
+              harnessInstanceId: "pi",
+              model: "anthropic/claude-sonnet-5",
+            });
+          }
+          yield* inFlight(store, "ses_b");
+          // Ended mid-turn: its mark outlived the end, and is still not continued.
+          yield* inFlight(store, "ses_c");
+          yield* store.endGoalSession("gas_ended", "operator");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_many", goalSessionId: "gas_busy" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+  });
+
+  test("a turn mark on a session the harness could not be asked about is kept for the next boot (M2)", async () => {
+    const path = newDatabasePath();
+    const outcome = await boot({
+      path,
+      answers: { [SESSION]: "unreachable" },
+      routing: recordingRouting().make,
+      before: (store) => withImportSession(store),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched).toEqual([]);
+    expect(outcome.marks).toEqual([SESSION]);
+  });
+
+  /*
+   * Goal port P5 (P4 review 2, L4): a mark on a session no conversation accounts for — here
+   * a goal's earlier session, which a fresh one replaced before the stop — would never be
+   * asked about, so the restart clears it deliberately. The marks it did decide on behave
+   * as before: the replacing session's is consumed once queued.
+   */
+  test("a turn mark on a session the restart does not ask about is cleared, and nothing is continued for it (L4)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    const outcome = await boot({
+      path,
+      answers: { ses_old: "abandoned", ses_new: "abandoned" },
+      routing: recordingRouting().make,
+      before: (store) =>
+        Effect.gen(function* () {
+          yield* store.openGoal(host, {
+            operationId: "op_goal_swap",
+            goalId: "goal_swap",
+            title: "Objective goal_swap.",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_swap",
+            goalSessionId: "goal_swap",
+            targetId: TARGET,
+            harnessSessionId: "ses_old",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_old");
+          // A fresh session replaced the first one; the first's mark was never settled.
+          yield* store.recordGoalSession({
+            goalId: "goal_swap",
+            goalSessionId: "goal_swap",
+            targetId: TARGET,
+            harnessSessionId: "ses_new",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_new");
+          // One that no conversation records at all.
+          yield* inFlight(store, "ses_orphan");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          const marks = [
+            ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+          ];
+          // A message marked after the pass read the marks is that turn's: the sweep's
+          // conditional clear leaves it.
+          yield* inFlight(store, "ses_late");
+          yield* store
+            .settleConversationTurn("ses_late", {
+              openedAtOrBefore:
+                (yield* Effect.clockWith((clock) => clock.currentTimeMillis)) -
+                60_000,
+            })
+            .pipe(Effect.orDie);
+          return {
+            dispatched,
+            marks,
+            late: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_swap", goalSessionId: "goal_swap" },
+    ]);
+    expect(outcome.marks).toEqual([]);
+    expect(outcome.late).toEqual(["ses_late"]);
+  });
+
+  /*
+   * Goal port P6 (P5 review F4): the bound held by the dispatcher itself. A message marks an
+   * unasked session while the pass is still asking the harness about another — after the
+   * pass read the marks, before its sweep — and the sweep leaves that mark: it is the new
+   * turn's.
+   */
+  test("a mark written on an unasked session while the restart asks about another is left by the sweep (L4 bound)", async () => {
+    const path = newDatabasePath();
+    const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+    let held: ObservationStore["Service"] | undefined;
+    const outcome = await boot({
+      path,
+      answers: { ses_new: "abandoned" },
+      routing: recordingRouting().make,
+      whenAsked: (sessionId) =>
+        sessionId === "ses_new" && held !== undefined
+          ? Effect.andThen(
+              // Past the millisecond the pass read the marks in.
+              Effect.sleep("5 millis"),
+              inFlight(held, "ses_orphan"),
+            ).pipe(Effect.asVoid)
+          : Effect.void,
+      before: (store) =>
+        Effect.gen(function* () {
+          held = store;
+          yield* store.openGoal(host, {
+            operationId: "op_goal_bound",
+            goalId: "goal_bound",
+            title: "Objective goal_bound.",
+          });
+          yield* store.recordGoalSession({
+            goalId: "goal_bound",
+            goalSessionId: "goal_bound",
+            targetId: TARGET,
+            harnessSessionId: "ses_new",
+            harnessInstanceId: "pi",
+            model: "anthropic/claude-sonnet-5",
+          });
+          yield* inFlight(store, "ses_new");
+          yield* inFlight(store, "ses_orphan");
+        }).pipe(Effect.orDie),
+      after: ({ store, dispatched }) =>
+        Effect.gen(function* () {
+          return {
+            dispatched,
+            marks: [
+              ...(yield* store.openConversationTurns().pipe(Effect.orDie)),
+            ],
+          };
+        }),
+    });
+    expect(outcome.dispatched.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: "goal_bound", goalSessionId: "goal_bound" },
+    ]);
+    expect(outcome.marks).toEqual(["ses_orphan"]);
   });
 
   /**
@@ -572,16 +972,17 @@ describe("the conversations a restart interrupted", () => {
             yield* store.openGoal(host, {
               operationId: `op_${goalId}`,
               goalId,
-              name: "",
-              description: `Objective ${String(at)}.`,
+              title: `Objective ${String(at)}.`,
             });
             yield* store.recordGoalSession({
               goalId,
+              goalSessionId: goalId,
               targetId: TARGET,
               harnessSessionId: `ses_goal_${String(at)}`,
-              harnessInstanceId: "opencode",
+              harnessInstanceId: "pi",
               model: "anthropic/claude-sonnet-5",
             });
+            yield* inFlight(store, `ses_goal_${String(at)}`);
           }
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
@@ -597,6 +998,54 @@ describe("the conversations a restart interrupted", () => {
     expect(double.delivered.map((entry) => entry.subject)).not.toContain(
       "goal_000",
     );
+  });
+
+  /**
+   * The bound counts sessions, so which come first decides what it can pass over (goal port
+   * P8, P7 review L2): those with a turn in flight are asked about first, and a session cut
+   * off mid-turn is continued even when more idle ones than the bound are newer.
+   */
+  test("a goal-agent session cut off mid-turn is continued even behind more idle sessions than the bound", async () => {
+    const path = newDatabasePath();
+    const total = CONTINUATION_SESSIONS_ASKED + 3;
+    const double = recordingRouting();
+    const oldest = "goal_000";
+    const outcome = await boot({
+      path,
+      answers: { ses_goal_0: "abandoned" },
+      routing: double.make,
+      before: (store) =>
+        Effect.gen(function* () {
+          const host = {
+            callerScope: operatorScope(TARGET),
+            targetId: TARGET,
+          };
+          for (let at = 0; at < total; at += 1) {
+            const goalId = `goal_${String(at).padStart(3, "0")}`;
+            yield* store.openGoal(host, {
+              operationId: `op_${goalId}`,
+              goalId,
+              title: `Objective ${String(at)}.`,
+            });
+            yield* store.recordGoalSession({
+              goalId,
+              goalSessionId: goalId,
+              targetId: TARGET,
+              harnessSessionId: `ses_goal_${String(at)}`,
+              harnessInstanceId: "claude-code",
+              model: "claude-haiku-4-5",
+            });
+          }
+          // Only the oldest, which the newest-first bound alone would leave out, was mid-turn.
+          yield* inFlight(store, "ses_goal_0");
+        }).pipe(Effect.orDie),
+      after: ({ dispatched }) => Effect.succeed(dispatched),
+    });
+
+    expect(outcome.map((entry) => entry.subject)).toEqual([
+      { kind: "goal", goalId: oldest, goalSessionId: oldest },
+    ]);
+    expect(double.delivered.map((entry) => entry.subject)).toEqual([oldest]);
   });
 });
 
@@ -786,11 +1235,18 @@ describe("what a continued worker is handed", () => {
           yield* seedAttempt(store, "ats_1");
           yield* store.recordGoalSession({
             goalId: GOAL,
+            goalSessionId: GOAL,
             targetId: TARGET,
             harnessSessionId: "ses_goal",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "pi",
             model: "anthropic/claude-sonnet-5",
           });
+          yield* store
+            .openConversationTurn({
+              harnessSessionId: "ses_goal",
+              targetId: TARGET,
+            })
+            .pipe(Effect.orDie);
         }).pipe(Effect.orDie),
       after: ({ dispatched }) => Effect.succeed(dispatched),
     });

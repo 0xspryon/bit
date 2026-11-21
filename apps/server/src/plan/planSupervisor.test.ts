@@ -32,6 +32,7 @@
  * these tests read are rows in a file on disk, which is why this suite is part of
  * `test:persistence`.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -49,6 +50,7 @@ import {
   Stream,
   type Duration,
 } from "effect";
+import { MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -56,6 +58,7 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
+import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -63,20 +66,32 @@ import { McpCallCounter } from "../mcp/server";
 import { FleetStore } from "../persistence/fleet";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type RunNarration } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
+import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   GoalBriefingTooLarge,
   buildGoalBriefing,
 } from "../briefing/goalBriefing";
 import {
   PlanSupervisor,
+  openingKindFor,
   roundStopReport,
+  waitingWhyOf,
   type PlanInput,
   type PlanRefused,
 } from "./planSupervisor";
-import { assembleRoundPrompt, roundPromptOverhead } from "./roundPrompt";
-import { renderScopeBlock } from "../scope/scopePrompt";
+import {
+  builtInRoundMessage as assembleRoundPrompt,
+  roundMessageOverhead as roundPromptOverhead,
+  untagged,
+} from "@bit/prompts";
+import {
+  renderScopeBlock,
+  roundOpeningSection,
+  taskReadyMessage,
+} from "@bit/prompts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -164,6 +179,10 @@ interface Recorder {
   readonly interrupts: string[];
   /** The `parentSessionId` each `createSession` was handed, so lineage is checkable. */
   readonly parents: (string | undefined)[];
+  /** The `permissions` each `createSession` was handed (slice 6b). */
+  readonly permissions: (string | undefined)[];
+  readonly ended: string[];
+  readonly options: (readonly { id: string; value: string }[] | undefined)[];
 }
 
 /**
@@ -194,6 +213,9 @@ const emptyRecorder = (): Recorder => ({
   unregistrations: [],
   interrupts: [],
   parents: [],
+  permissions: [],
+  ended: [],
+  options: [],
 });
 
 const transport = (operation: string, detail: string) =>
@@ -225,6 +247,16 @@ interface Faults {
    * `interrupted`.
    */
   readonly createDefect?: number;
+  /**
+   * Parks the `at`-th `createSession` call (1-based) until `gate` resolves, after
+   * resolving `entered`. Fix 2's late steer: the main agent's opening is built, its session
+   * not yet open, so a steer then is queued and must reach it once it is prompted.
+   */
+  readonly parkCreate?: {
+    readonly at: number;
+    readonly entered: Deferred.Deferred<void>;
+    readonly gate: Deferred.Deferred<void>;
+  };
 }
 
 const fakeClient = (
@@ -243,11 +275,27 @@ const fakeClient = (
    * would have let a strand test pass for the wrong reason.
    */
   const created = new Set<string>();
+  let creates = 0;
   return Layer.succeed(
     AgentHarness,
     stubHarness({
       createSession: (input) =>
         Effect.suspend(() => {
+          creates += 1;
+          const park = faults.parkCreate;
+          if (park !== undefined && park.at === creates) {
+            return Effect.andThen(
+              Effect.andThen(
+                Deferred.succeed(park.entered, undefined),
+                Deferred.await(park.gate),
+              ),
+              Effect.sync(() => {
+                const id = input.sessionId ?? "ses_chosen_by_harness";
+                created.add(id);
+                return { id };
+              }),
+            );
+          }
           if (createDefects > 0) {
             createDefects -= 1;
             // `die`, not `fail`: this is the shape of a bug in a seam — a thrown
@@ -268,6 +316,8 @@ const fakeClient = (
           created.add(id);
           recorder.order.push(`create:${input.directory}`);
           recorder.parents.push(input.parentSessionId);
+          recorder.permissions.push(input.permissions);
+          recorder.options.push(input.options);
           return Effect.succeed({ id });
         }),
       registerMcpServer: (_sessionId, name, config) =>
@@ -351,6 +401,10 @@ const fakeClient = (
                 : { activity: "idle" as const, outcome: script.status },
             );
       },
+      endSession: (session) =>
+        Effect.sync(() => {
+          recorder.ended.push(session.id);
+        }),
       interruptSession: (sessionId) =>
         Effect.andThen(
           Effect.sync(() => {
@@ -384,8 +438,10 @@ const scripts = (defaults: Omit<Script, "settle">) => {
     return made;
   };
   /** Lets the long poll for one session return. Keyed, never by iteration: see below. */
-  const release = (sessionId: string): Effect.Effect<void> =>
-    Effect.asVoid(Deferred.succeed(scriptFor(sessionId).settle, undefined));
+  const release = (sessionId: string | null): Effect.Effect<void> =>
+    sessionId === null
+      ? Effect.void
+      : Effect.asVoid(Deferred.succeed(scriptFor(sessionId).settle, undefined));
   /**
    * Lets every poll the supervisor has actually opened return.
    *
@@ -423,6 +479,11 @@ const world = (
     readonly resolver?: Layer.Layer<HarnessResolver> | undefined;
     /** Failures to inject into the steps after the row is written. See {@link Faults}. */
     readonly faults?: Faults | undefined;
+    /**
+     * A running-worker registry given to the supervisor's layer only, as the composition
+     * root gives it — never to the fiber that calls `start` (goal-loop slice 5a).
+     */
+    readonly activity?: WorkerActivity["Service"] | undefined;
   },
 ) => {
   const scratch = newScratch();
@@ -488,6 +549,11 @@ const world = (
       ...(options?.budget === undefined ? {} : { budget: options.budget }),
     }).pipe(
       Layer.provide(logging),
+      Layer.provide(
+        options?.activity === undefined
+          ? Layer.empty
+          : Layer.succeed(WorkerActivity, options.activity),
+      ),
       Layer.provide(options?.resolver ?? HarnessResolver.single),
       Layer.provide(fakeClient(scriptFor, recorder, options?.faults ?? {})),
       Layer.provide(stores),
@@ -502,6 +568,7 @@ const world = (
             urls: Effect.succeed({
               mcp: "http://127.0.0.1:9/api/v1/mcp",
               plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+              challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
               goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
               importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
             }),
@@ -521,6 +588,7 @@ const world = (
         workspacePath: workspace,
       });
       yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
   /**
@@ -549,8 +617,7 @@ const goal = (
         {
           operationId: `op_${goalId}`,
           goalId,
-          name: "",
-          description: objective,
+          title: objective,
         },
       ),
     ).pipe(Effect.orDie);
@@ -579,10 +646,14 @@ const readAfterShutdown = (root: string) => {
             budget: number;
             disposition: string | null;
             ended_at: number | null;
+            started_at: number;
+            started_at_sequence: number;
+            briefed_at: number | null;
+            briefed_at_sequence: number | null;
           },
           []
         >(
-          "SELECT id, goal_id, status, write_fence, budget, disposition, ended_at FROM planner_rounds ORDER BY started_at",
+          "SELECT id, goal_id, status, write_fence, budget, disposition, ended_at, started_at, started_at_sequence, briefed_at, briefed_at_sequence FROM planner_rounds ORDER BY started_at",
         )
         .all(),
       events: database
@@ -595,11 +666,90 @@ const readAfterShutdown = (root: string) => {
           "SELECT goal_id, harness_session_id FROM planner_lineages",
         )
         .all(),
+      stages: database
+        .query<{ status: string; failure: string | null }, []>(
+          "SELECT status, failure FROM round_stages ORDER BY round_id, stage",
+        )
+        .all(),
+      steers: database
+        .query<
+          { message_id: string; state: string; reason: string | null },
+          []
+        >(
+          "SELECT message_id, state, reason FROM round_steers ORDER BY queued_at",
+        )
+        .all(),
+      steerEvents: database
+        .query<{ kind: string; payload: string }, []>(
+          "SELECT kind, payload FROM events WHERE kind LIKE 'plan.round.steer%' ORDER BY sequence",
+        )
+        .all(),
     };
   } finally {
     database.close();
   }
 };
+
+/* ── The steer queue (slice 4a, fix 2) ──────────────────────────────────────── */
+
+/** Runs one read or write on the test target's store. */
+const onStore = <A, E>(
+  body: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(TargetStores, (stores) =>
+    withTargetStore(stores, TARGET, body),
+  ).pipe(Effect.orDie);
+
+/** Puts one challenger before the main agent in a goal's chain. */
+const withOneChallenger = (goalId: string) =>
+  onStore((store) =>
+    Effect.flatMap(store.goalSettings(goalId), (stored) =>
+      store.saveGoalSettings(
+        goalId,
+        {
+          ...stored.settings,
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Draft.",
+              pill: { harness: null, model: null, thinking: null },
+            },
+            ...stored.settings.plannerChain,
+          ],
+        },
+        stored.version,
+      ),
+    ),
+  );
+
+/**
+ * A round's queued steers as `message:state:reason`, the steer events' kinds in order, and
+ * what the goal chat shows for each (the live transcript's projection of the event).
+ */
+const steerRecord = (roundId: string) =>
+  onStore((store) =>
+    Effect.map(
+      Effect.all({
+        steers: store.roundSteers(roundId),
+        events: store.eventsAfter(),
+      }),
+      ({ steers, events }) => {
+        const mine = events.filter(
+          (event) =>
+            event.kind.startsWith("plan.round.steer") &&
+            event.subjectId === roundId,
+        );
+        return {
+          rows: steers.map(
+            (steer) =>
+              `${steer.messageId}:${steer.state}:${steer.reason ?? "-"}`,
+          ),
+          kinds: mine.map((event) => event.kind),
+          chat: mine.map((event) => projectEvent(event)),
+        };
+      },
+    ),
+  );
 
 /* ── Small waits on state, rather than on the clock ──────────────────────────── */
 
@@ -668,9 +818,197 @@ const awaitSettled = (
     ),
   );
 
+/**
+ * What a goal's first round's main agent was given (goal port slice F): its opening as its
+ * role protocol, in its system prompt, and its brief as its task — recorded together on the
+ * stage row as the stage's message. Its first user message is only the trigger.
+ */
+const stagePromptOf = (
+  runtime: {
+    runPromise: <A, E>(effect: Effect.Effect<A, E, TargetStores>) => Promise<A>;
+  },
+  goalId: string,
+) =>
+  runtime.runPromise(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const rounds = yield* store.roundsForGoal(goalId);
+          const round = rounds.at(-1);
+          return round === undefined
+            ? ""
+            : ((yield* store.stageMessage(round.roundId, 1)) ?? "");
+        }),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
 /* ── The prompt, and the ceiling that refuses a round before it starts ───────── */
 
+/**
+ * What a Plan next round's opening is on a goal's first round (slice 6c): the "what changed"
+ * block alone, with nothing in it. Part of bit's framing, so part of the overhead.
+ */
+// A Plan next round leads with why it started (goal port D1), then what changed.
+const FIRST_ROUND_OPENING = roundOpeningSection(undefined, {
+  startedBy: "plan_next",
+  whatChanged: {
+    sinceRound: null,
+    intentsCompleted: [],
+    attemptsEnded: [],
+    observations: [],
+  },
+  runningCount: 0,
+});
+
 describe("the prompt a round is opened with", () => {
+  test("every round says why it started: a Plan next round's task leads with it, then what changed (goal port D1, 6c §6)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_why");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+    const prompt = await stagePromptOf(runtime, "goal_why");
+    expect(prompt).toContain(
+      "WHY THIS ROUND STARTED: the operator asked for it (Plan next).",
+    );
+    expect(prompt.indexOf("WHY THIS ROUND STARTED")).toBeLessThan(
+      prompt.indexOf("WHAT CHANGED SINCE THE GOAL BEGAN"),
+    );
+  });
+
+  test("a heartbeat round with nothing running but an open intent waiting gets the waiting opening, saying why it waits (goal port D1)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_wait");
+        const stores = yield* TargetStores;
+        yield* withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            const host = {
+              callerScope: operatorScope(TARGET),
+              targetId: TARGET,
+            };
+            yield* store.addIntent(host, {
+              operationId: "op_wait_intent",
+              goalId: "goal_wait",
+              intentId: "int_wait",
+              question: "Can SAVE10 be redeemed twice?",
+              anchorObservationIds: [],
+              addressesDimension: null,
+            });
+            const current = yield* store.goalSettings("goal_wait");
+            yield* store.saveGoalSettings(
+              "goal_wait",
+              { ...current.settings, planAutomatically: false },
+              current.version,
+            );
+          }),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+      }).pipe(Effect.orDie),
+    );
+    const prompt = await stagePromptOf(runtime, "goal_wait");
+    expect(prompt).toContain(
+      "Nothing of this goal is running, but 1 open intent(s) wait to start:\nPlan automatically is off for this goal, so they wait for the operator's Run.",
+    );
+    expect(prompt).not.toContain("Review Running now first");
+    expect(prompt).not.toContain("Nothing is running and nothing is waiting");
+  });
+
+  test("the heartbeat's opening: supervision while work runs, waiting while only open intents wait, the stall when nothing does (goal port D1)", () => {
+    expect(
+      openingKindFor("heartbeat", { claimed: 1, running: 0, waiting: 2 }),
+    ).toBe("supervision");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 1, waiting: 0 }),
+    ).toBe("supervision");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 0, waiting: 1 }),
+    ).toBe("waiting");
+    expect(
+      openingKindFor("heartbeat", { claimed: 0, running: 0, waiting: 0 }),
+    ).toBe("stalled");
+    expect(
+      openingKindFor("plan_next", { claimed: 0, running: 0, waiting: 1 }),
+    ).toBeUndefined();
+    expect(
+      waitingWhyOf({ planAutomatically: true, targetBusy: 1, targetMax: 1 }),
+    ).toContain(`the target's "Run at most (whole target)" (1) is reached`);
+    expect(
+      waitingWhyOf({ planAutomatically: true, targetBusy: 0, targetMax: 1 }),
+    ).toBe("they start at the next dispatch check that has room");
+  });
+
+  test("a challenger's briefing opens with why and what changed, without the main agent's trigger instructions (goal port G2)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_ch_why");
+        yield* withOneChallenger("goal_ch_why");
+        yield* onStore((store) =>
+          Effect.gen(function* () {
+            yield* store.addIntent(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                operationId: "op_ch_wait",
+                goalId: "goal_ch_why",
+                intentId: "int_ch_wait",
+                question: "Can SAVE10 be redeemed twice?",
+                anchorObservationIds: [],
+                addressesDimension: null,
+              },
+            );
+            const current = yield* store.goalSettings("goal_ch_why");
+            yield* store.saveGoalSettings(
+              "goal_ch_why",
+              { ...current.settings, planAutomatically: false },
+              current.version,
+            );
+          }),
+        );
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+      }).pipe(Effect.orDie),
+    );
+    // Stage 1 is the challenger: its briefing says why, and not what the main agent is
+    // asked to do about a waiting intent.
+    const prompt = await stagePromptOf(runtime, "goal_ch_why");
+    expect(prompt).toContain('kind="planner-challenger"');
+    expect(prompt).toContain(
+      "WHY THIS ROUND STARTED: the goal's heartbeat came due.",
+    );
+    expect(prompt).not.toContain("open intent(s) wait to start");
+    expect(
+      prompt.indexOf("## Why this round started and what changed"),
+    ).toBeLessThan(prompt.indexOf("## Open questions carried forward"));
+  });
+
   test("carries the goal briefing verbatim, and reports both lengths", async () => {
     const recorder = emptyRecorder();
     const { scriptFor } = scripts({ narration: [], status: undefined });
@@ -688,20 +1026,23 @@ describe("the prompt a round is opened with", () => {
     );
 
     expect(recorder.prompts).toHaveLength(1);
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_prompt");
 
     // The briefing is pasted in whole and nothing is inserted into it, which is what lets
     // the briefing panel claim it shows the same bytes the planner gets.
     const briefing = await runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
-          buildGoalBriefing("goal_prompt").pipe(
-            Effect.provideService(ObservationStore, store),
-          ),
+          // The round's opening is the briefing's first section (goal port G2).
+          buildGoalBriefing("goal_prompt", undefined, {
+            opening: FIRST_ROUND_OPENING,
+          }).pipe(Effect.provideService(ObservationStore, store)),
         ),
       ).pipe(Effect.orDie),
     );
-    expect(prompt.endsWith(briefing.rendered)).toBe(true);
+    expect(untagged(prompt).endsWith(briefing.rendered)).toBe(true);
     expect(prompt).toContain(
       "Work out whether the login limiter can be bypassed.",
     );
@@ -712,8 +1053,11 @@ describe("the prompt a round is opened with", () => {
     expect(started.briefingChars).toBe(briefing.rendered.length);
     expect(started.promptChars).toBe(prompt.length);
     expect(started.promptChars).toBeGreaterThan(started.briefingChars);
-    expect(started.promptChars - started.briefingChars).toBe(
-      roundPromptOverhead({ goalId: "goal_prompt", budget: 4 }),
+    expect((started.promptChars ?? 0) - started.briefingChars).toBe(
+      roundPromptOverhead({
+        goalId: "goal_prompt",
+        budget: 4,
+      }),
     );
 
     // The budget the round was opened under is in the text, because it is the one fact
@@ -763,7 +1107,9 @@ describe("the prompt a round is opened with", () => {
       }).pipe(Effect.orDie),
     );
 
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_scope");
 
     // The round is told the scope, which it never was before this slice.
     expect(prompt).toContain("[Authorized testing scope — highest priority]");
@@ -784,13 +1130,14 @@ describe("the prompt a round is opened with", () => {
     const briefing = await runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
-          buildGoalBriefing("goal_scope").pipe(
-            Effect.provideService(ObservationStore, store),
-          ),
+          // The round's opening is the briefing's first section (goal port G2).
+          buildGoalBriefing("goal_scope", undefined, {
+            opening: FIRST_ROUND_OPENING,
+          }).pipe(Effect.provideService(ObservationStore, store)),
         ),
       ).pipe(Effect.orDie),
     );
-    expect(prompt.endsWith(briefing.rendered)).toBe(true);
+    expect(untagged(prompt).endsWith(briefing.rendered)).toBe(true);
     expect(briefing.rendered).not.toContain("Authorized testing scope");
     expect(prompt.indexOf("[Authorized testing scope")).toBeLessThan(
       prompt.indexOf("THE RECORD FOLLOWS"),
@@ -834,7 +1181,7 @@ describe("the prompt a round is opened with", () => {
       },
       audience: "planner",
     });
-    expect(started.promptChars - started.briefingChars).toBe(
+    expect((started.promptChars ?? 0) - started.briefingChars).toBe(
       roundPromptOverhead({
         goalId: "goal_scope",
         budget: 4,
@@ -851,7 +1198,7 @@ describe("the prompt a round is opened with", () => {
   });
 
   test("tells the planner what to do if its tools have not reached it yet", async () => {
-    // DECISIONS.md §24.2 caveat 1: an OpenCode registration can be connected and not yet
+    // DECISIONS.md §24.2 caveat 1: an MCP registration can be connected and not yet
     // callable — in 3 of 8 first prompts after a registration the model reported the tool
     // was not exposed and the endpoint saw no call — and there is **no API to read that
     // registry**, so a round cannot confirm exposure before prompting. The prompt is never
@@ -999,27 +1346,35 @@ describe("opening a planner round", () => {
         targetId: TARGET,
         goalId: "goal_one",
         harnessSessionId: started.harnessSessionId,
+        stage: 1,
         startedAt: started.startedAt,
       },
     ]);
-    expect(started.budget).toBe(7);
-    expect(started.lineage).toBe("opened");
+    // The goal's "Intents per round" (5 by default), under the server's ceiling of 7.
+    expect(started.budget).toBe(5);
+    expect(started.stages).toBe(1);
 
     // Session, then registration, then prompt. The order is the claim: a prompt sent
     // before the registration is a planner with no endpoint to call.
-    const planning = join(root, "targets", TARGET, "planning", started.roundId);
+    const planning = join(
+      root,
+      "targets",
+      TARGET,
+      "planning",
+      `${started.roundId}-s1`,
+    );
     expect(recorder.order).toEqual([
       `create:${planning}`,
-      `register:bit-${started.roundId}`,
+      `register:bit-${started.roundId}-s1`,
       // The real prompt now: the round's framing with the goal briefing pasted in. The
       // assertion rebuilds it from the same assembler rather than restating the text,
       // because what is being checked here is the *order* — session, registration,
       // then prompt — and a literal would make this test about the wording.
       "prompt",
     ]);
-    // Never the workspace. Under OpenCode the directory is the authority boundary
-    // (DECISIONS.md §24.2), so a planner session in the workers' folder would see every
-    // `bit-<attemptId>` registered there.
+    // Never the workspace. On a harness that registers per directory (DECISIONS.md §24.2) a
+    // planner session in the workers' folder would see every `bit-<attemptId>` registered
+    // there.
     expect(recorder.order.some((entry) => entry.includes(workspace))).toBe(
       false,
     );
@@ -1027,7 +1382,7 @@ describe("opening a planner round", () => {
     // The credential the harness was handed resolves to a *round* grant for this round,
     // and the bearer is the registration's only carrier of it.
     const registration = recorder.registrations[0];
-    expect(registration?.name).toBe(`bit-${started.roundId}`);
+    expect(registration?.name).toBe(`bit-${started.roundId}-s1`);
     const bearer = (registration?.bearer ?? "").replace("Bearer ", "");
     const credentials = await registry;
     const grant = await runtime.runPromise(credentials.resolve(bearer));
@@ -1050,11 +1405,19 @@ describe("opening a planner round", () => {
     expect(rows.rounds[0]).toMatchObject({
       id: started.roundId,
       goal_id: "goal_one",
-      budget: 7,
+      budget: 5,
       // Nothing recorded a disposition: there are no tools yet, and settlement never
       // invents the planner's answer.
       disposition: null,
+      // Where the graph stood when its opening and briefing were read, before the row was
+      // written (goal port G2 fix 2): the next round's "what changed" starts there.
+      briefed_at_sequence: 0,
     });
+    const round = rows.rounds[0];
+    expect(round?.briefed_at).not.toBeNull();
+    expect(round?.briefed_at ?? Infinity).toBeLessThanOrEqual(
+      round?.started_at ?? 0,
+    );
     expect(rows.events.map((event) => event.kind)).toEqual([
       "plan.round.started",
       "plan.round.settled",
@@ -1062,10 +1425,8 @@ describe("opening a planner round", () => {
     expect(
       rows.events.every((event) => event.subject_id === started.roundId),
     ).toBe(true);
-    // The goal's first round opened its lineage, recorded against the session it created.
-    expect(rows.lineages).toEqual([
-      { goal_id: "goal_one", harness_session_id: started.harnessSessionId },
-    ]);
+    // Every stage is a fresh session (goal-loop slice 4a): no planner lineage is kept.
+    expect(rows.lineages).toEqual([]);
   });
 
   test("a round's narration reaches the bus under the round, with no attempt on it", async () => {
@@ -1134,7 +1495,9 @@ describe("opening a planner round", () => {
       _tag: "round",
       roundId: observed.started.roundId,
     });
-    expect(entry?.harnessSessionId).toBe(observed.started.harnessSessionId);
+    expect(entry?.harnessSessionId).toBe(
+      observed.started.harnessSessionId ?? "",
+    );
     expect(entry?.entry.detail).toEqual({
       _tag: "reply",
       text: "two dimensions are untested",
@@ -1221,13 +1584,8 @@ describe("opening a planner round", () => {
     );
 
     expect(outcome.second.roundId).not.toBe(outcome.first.roundId);
-    // The second round joined the lineage the first opened, rather than starting its own
-    // conversation: one planner conversation per goal is one session lineage plus N rounds.
-    expect(outcome.second.lineage).toBe("continued");
-    expect(recorder.parents).toEqual([
-      undefined,
-      outcome.first.harnessSessionId,
-    ]);
+    // Every stage starts a fresh session (goal-loop slice 4a): no parent, no lineage.
+    expect(recorder.parents).toEqual([undefined, undefined]);
 
     await runtime.dispose();
     const rows = readAfterShutdown(root);
@@ -1235,14 +1593,143 @@ describe("opening a planner round", () => {
       outcome.first.roundId,
       outcome.second.roundId,
     ]);
-    // Still one lineage row, still the first session: a replacement is what a caller
-    // records when the harness has forgotten the session, which is slice 9's.
-    expect(rows.lineages).toEqual([
-      {
-        goal_id: "goal_one",
-        harness_session_id: outcome.first.harnessSessionId,
-      },
-    ]);
+    expect(rows.lineages).toEqual([]);
+  });
+});
+
+/* ── The goal's main agent chooses the harness and model ─────────────────────── */
+
+describe("the goal's settings", () => {
+  /** Sets `goalId`'s main agent to `harness`/`model`, through the store's own save. */
+  const mainAgent = (
+    goalId: string,
+    harness: string | null,
+    model: string | null,
+  ) =>
+    Effect.gen(function* () {
+      const stores = yield* TargetStores;
+      yield* withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const current = yield* store.goalSettings(goalId);
+          yield* store.saveGoalSettings(
+            goalId,
+            {
+              ...current.settings,
+              plannerChain: [
+                {
+                  definitionId: MAIN_AGENT_DEFINITION_ID,
+                  brief: "",
+                  pill: { harness, model, thinking: null },
+                },
+              ],
+            },
+            current.version,
+          );
+        }),
+      ).pipe(Effect.orDie);
+    });
+
+  test("a round runs on the main agent's model when the request names none", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: undefined,
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", null, "openai/gpt-5.6-sol");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+    expect(started.modelId).toContain("gpt-5.6-sol");
+
+    await runtime.runPromise(releaseAll());
+    await runtime.dispose();
+  });
+
+  test("a main agent on an instance this server cannot give is refused, never swapped for the default", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_one");
+        yield* mainAgent("goal_one", "nowhere:default", null);
+        const planner = yield* PlanSupervisor;
+        return yield* Effect.result(planner.start(input));
+      }).pipe(Effect.orDie),
+    );
+    if (refused._tag !== "Failure") throw new Error("expected refusal");
+    expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
+    expect(planRefused(refused.failure).detail).toContain("nowhere:default");
+    // A planner round has no attempt to be pinned, so nothing about attempts is said.
+    expect(planRefused(refused.failure).detail).not.toContain("attempt");
+    // Nothing was asked of a harness.
+    expect(recorder.order).toEqual([]);
+    await runtime.dispose();
+  });
+});
+
+describe("a main agent on the server's default (goal port, D4)", () => {
+  /**
+   * Two instances: the first configured is down, the second is the scripted harness and
+   * ready. The resolver's own default is the second (first *ready*); a pill's `null` is the
+   * first (first *configured*).
+   */
+  const firstDown: Layer.Layer<HarnessResolver, never, AgentHarness> =
+    Layer.effect(
+      HarnessResolver,
+      Effect.map(AgentHarness, (harness) =>
+        HarnessResolver.fromEntries([
+          {
+            instance: {
+              ...harness.instance,
+              instanceId: InstanceId.make("cc-first"),
+              displayName: "Claude Code (first)",
+            },
+            harness: undefined,
+            reason:
+              "Claude Code (first) did not start: its config folder is missing",
+          },
+          { instance: harness.instance, harness },
+        ]),
+      ),
+    );
+
+  test("is the first configured instance, refused by name while it is down, never moved to the ready one", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      resolver: firstDown.pipe(
+        Layer.provide(fakeClient(scriptFor, recorder, {})),
+      ),
+    });
+    await ready;
+
+    const refused = await runtime.runPromise(
+      Effect.gen(function* () {
+        // The built-in settings: every pill on the server's default.
+        const input = yield* goal(root, workspace, "goal_one");
+        const planner = yield* PlanSupervisor;
+        return yield* Effect.result(planner.start(input));
+      }).pipe(Effect.orDie),
+    );
+    if (refused._tag !== "Failure") throw new Error("expected refusal");
+    expect(planRefused(refused.failure).reason).toBe("harness_not_ready");
+    expect(planRefused(refused.failure).detail).toContain("cc-first");
+    expect(planRefused(refused.failure).detail).toContain(
+      "its config folder is missing",
+    );
+    // Nothing was asked of the ready instance either.
+    expect(recorder.order).toEqual([]);
+    await runtime.dispose();
   });
 });
 
@@ -1263,7 +1750,7 @@ describe("a refused round", () => {
         const input = yield* goal(root, workspace, "goal_one");
         const planner = yield* PlanSupervisor;
         const refused = yield* Effect.result(
-          planner.start({ ...input, instanceId: "opencode:default" }),
+          planner.start({ ...input, instanceId: "removed:default" }),
         );
         // The goal is not held: a second start gets the same refusal rather than
         // `goal_busy`, which is the only way to observe a claim that was never taken.
@@ -1301,7 +1788,7 @@ describe("a refused round", () => {
             {
               operationId: "op_end",
               goalId: "goal_one",
-              status: "abandoned",
+              status: "ended",
               endedBy: "operator",
               reason: "not worth pursuing",
             },
@@ -1318,7 +1805,7 @@ describe("a refused round", () => {
 
     if (outcome.refused._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.refused.failure).reason).toBe("goal_not_active");
-    expect(planRefused(outcome.refused.failure).detail).toContain("abandoned");
+    expect(planRefused(outcome.refused.failure).detail).toContain("is ended");
     if (outcome.again._tag !== "Failure") throw new Error("expected refusal");
     expect(planRefused(outcome.again.failure).reason).toBe("goal_not_active");
 
@@ -1351,41 +1838,56 @@ describe("a refused round", () => {
   });
 
   /**
-   * The finding this slice was sent back for.
+   * A stage that fails is skipped, and the round still settles (goal-loop slice 4a).
    *
-   * `openRound` writes the row as its last step and four things after it can fail: the
-   * directory, the session, the lineage write, the credential and the registration. If the
-   * settling finalizer is registered after all of them — which is how this was first
-   * written — any of those failing leaves the row `running` forever: the goal is then
-   * refused `round_conflict` by a row nothing is driving, with no `plan.round.settled` in
-   * the log, until the process restarts and the sweep finds it. A review proved it with a
-   * scripted-failure probe while the code's own comment claimed the opposite.
-   *
-   * So the assertion is not "the start was refused" — that always held — but the three
-   * things that did not: the row is **settled**, the log carries the **pair**, and the goal
-   * **takes another round in the same process**. (There were two faults until the policy
-   * gate went, 2026-11-06: its install was the first step after the row.)
+   * The finding an earlier slice was sent back for still holds, now per stage: the stage's
+   * row is written before anything that can fail, so a failure after it must leave the row
+   * **ended** — `skipped`, with why — the round **settled** with the pair of events, every
+   * grant and registration gone, and the goal free to take another round in this process.
+   * A main agent that was skipped concluded nothing, so the round is `uncertain`, never
+   * `interrupted`: nobody stopped anything.
    */
   for (const fault of [
     {
       what: "the harness will not create the session",
-      faults: { createSession: 1 },
-      // The directory was made and checked before this failed.
-      reason: "harness_unreachable",
+      faults: { createSession: 1 } as Faults,
+      promptFails: false,
+      skipped: /its session on '[^']+' on model '[^']+' would not open/,
+      sessions: 1,
     },
-  ] as const) {
-    test(`a failure after the row is written (${fault.what}) settles the round and frees the goal`, async () => {
+    {
+      what: "the harness has a bug while creating the session",
+      faults: { createDefect: 1 } as Faults,
+      promptFails: false,
+      skipped: /it failed/,
+      sessions: 1,
+    },
+    {
+      what: "the harness refuses the prompt",
+      faults: {} as Faults,
+      promptFails: true,
+      skipped: /would not take its message/,
+      sessions: 2,
+    },
+  ]) {
+    test(`a stage that fails (${fault.what}) is skipped, and the round settles and frees the goal`, async () => {
       const recorder = emptyRecorder();
-      // The *second* round is scripted to succeed, so that "the goal took another round"
-      // is read off a definite status rather than off a second `uncertain` that could have
-      // meant anything. The first round never gets a session for the harness to have an
-      // opinion about.
       const { scriptFor, release } = scripts({
         narration: [],
         status: "succeeded",
       });
+      let prompts = 0;
+      const scripted = (sessionId: string): Script => {
+        const script = scriptFor(sessionId);
+        return fault.promptFails && prompts === 0
+          ? { ...script, promptFails: true }
+          : script;
+      };
       const { root, workspace, runtime, ready, registry } = world(
-        scriptFor,
+        (sessionId) => {
+          const script = scripted(sessionId);
+          return script;
+        },
         recorder,
         { askTimeout: "10 millis", faults: fault.faults },
       );
@@ -1395,165 +1897,61 @@ describe("a refused round", () => {
         Effect.gen(function* () {
           const input = yield* goal(root, workspace, "goal_one");
           const planner = yield* PlanSupervisor;
-          const refused = yield* Effect.result(planner.start(input));
-          // The refusal reaches the caller from inside the round's scope, so the finalizer
-          // may still be running when `start` answers. Waiting on the rows is the barrier,
-          // and "no row says running" is exactly the property under test.
+          const first = yield* Effect.result(planner.start(input));
           yield* awaitNoRunningRound();
-          // The goal takes another round **in this process**: both halves of the claim had
-          // to be given back for this to succeed — the in-memory one by the finalizer, and
-          // the durable one by the row leaving `running`.
+          prompts = 1;
           const second = yield* Effect.result(planner.start(input));
           if (second._tag === "Success") {
             yield* release(second.success.harnessSessionId);
             yield* awaitSettled(second.success.roundId);
           }
-          return { refused, second };
+          const stages =
+            first._tag === "Success"
+              ? yield* Effect.flatMap(TargetStores, (stores) =>
+                  withTargetStore(stores, TARGET, (store) =>
+                    store.roundStages(first.success.roundId),
+                  ),
+                ).pipe(Effect.orDie)
+              : [];
+          return { first, second, stages };
         }).pipe(Effect.orDie),
       );
 
-      if (outcome.refused._tag !== "Failure")
-        throw new Error("expected a refusal");
-      expect(planRefused(outcome.refused.failure).reason).toBe(fault.reason);
+      // The round began — the chain carries on past a failing stage — and answered.
+      if (outcome.first._tag !== "Success")
+        throw new Error("expected the round to begin");
+      expect(outcome.first.success.stages).toBe(1);
+      expect(outcome.stages.map((stage) => stage.status)).toEqual(["skipped"]);
+      expect(outcome.stages[0]?.failure ?? "").toMatch(fault.skipped);
       expect(outcome.second._tag).toBe("Success");
 
       await runtime.dispose();
       const rows = readAfterShutdown(root);
       expect(rows.rounds).toHaveLength(2);
-      const stranded = rows.rounds[0];
-      // Settled, not left running. `uncertain` because nothing stated an outcome and
-      // nobody interrupted anything — `startFailed`, which is what keeps this out of the
-      // `interrupted` bucket.
-      expect(stranded?.status).toBe("uncertain");
-      expect(stranded?.ended_at).not.toBeNull();
-      expect(stranded?.write_fence).toBe(1);
-      // The pair, which decision 16 makes the only durable trace a round happened. A
-      // `started` with no `settled` would say a round began and never ended.
+      const skipped = rows.rounds[0];
+      expect(skipped?.status).toBe("uncertain");
+      expect(skipped?.ended_at).not.toBeNull();
+      expect(skipped?.write_fence).toBe(1);
       expect(
         rows.events
-          .filter((event) => event.subject_id === stranded?.id)
+          .filter((event) => event.subject_id === skipped?.id)
           .map((event) => event.kind),
       ).toEqual(["plan.round.started", "plan.round.settled"]);
-      // And the second round really ran: its own pair, and the one registration in the
-      // recorder is its, because the first round never got that far.
       expect(rows.rounds[1]?.status).toBe("settled");
-      expect(recorder.registrations.map((entry) => entry.name)).toEqual([
-        `bit-${rows.rounds[1]?.id ?? ""}`,
-      ]);
-      // Nothing is left in the registry at all: whatever the failed round had acquired went
-      // with its scope, and the second round's went with its own settlement.
+      // No dangling grant: whatever the skipped stage acquired went with its scope.
       const credentials = await registry;
       expect(await Effect.runPromise(credentials.size)).toBe(0);
-      // Exactly one session was ever created, the second round's. In both faults the first
-      // round stopped before `createSession` returned, which is what makes the stranded row
-      // a row with no session behind it — the case the sweep answers with `missing`.
+      // Every registration made was taken back.
+      expect(recorder.unregistrations).toHaveLength(
+        recorder.registrations.length,
+      );
       expect(
         recorder.order.filter((entry) => entry.startsWith("create:")),
-      ).toHaveLength(1);
+      ).toHaveLength(fault.sessions);
+      // Nobody stopped anything.
+      expect(recorder.interrupts).toEqual([]);
     });
   }
-
-  test("a defect while starting settles `uncertain`, never `interrupted`", async () => {
-    const recorder = emptyRecorder();
-    const { scriptFor } = scripts({ narration: [], status: undefined });
-    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
-      askTimeout: "10 millis",
-      faults: { createDefect: 1 },
-    });
-    await ready;
-
-    const refused = await runtime.runPromise(
-      Effect.gen(function* () {
-        const input = yield* goal(root, workspace, "goal_one");
-        const planner = yield* PlanSupervisor;
-        const outcome = yield* Effect.result(planner.start(input));
-        yield* awaitNoRunningRound();
-        return outcome;
-      }).pipe(Effect.orDie),
-    );
-
-    // The caller still gets an answer rather than hanging on a deferred the dead fiber will
-    // never complete: that is the `ensuring` at the bottom of `supervise`.
-    if (refused._tag !== "Failure") throw new Error("expected a refusal");
-    expect(planRefused(refused.failure).reason).toBe("store_unavailable");
-
-    await runtime.dispose();
-    const rows = readAfterShutdown(root);
-    /**
-     * `uncertain`, and the status this asserts *against* is the finding.
-     *
-     * A defect is not caught by `Effect.result`, so it used to propagate out of the body
-     * with `ending` still holding its `stopped` default — and the round was written down
-     * `interrupted`, a durable claim that somebody stopped it when nobody did.
-     * `interrupted` is the one status this code says it has first-hand knowledge of,
-     * precisely because we are the ones who asked the harness to stop; inheriting it from a
-     * default on a crash path inverts that. `uncertain` is what "we cannot say what
-     * happened" has always meant here.
-     */
-    expect(rows.rounds[0]?.status).toBe("uncertain");
-    expect(rows.rounds[0]?.status).not.toBe("interrupted");
-    // The durable record says it too, not just the row.
-    const settled = rows.events.find(
-      (event) => event.kind === "plan.round.settled",
-    );
-    expect(JSON.parse(settled?.payload ?? "{}")).toMatchObject({
-      status: "uncertain",
-      settledBy: "supervisor",
-    });
-    // And the crash did not cost the round its settlement: the row is ended and the fence
-    // has moved, so the goal is free and no credential minted against it would work.
-    expect(rows.rounds[0]?.ended_at).not.toBeNull();
-    expect(rows.rounds[0]?.write_fence).toBe(1);
-    // Nothing asked the harness to interrupt a session, because nobody interrupted: the
-    // finalizer's `interruptSession` is guarded on `ending._tag === "stopped"`, which is
-    // the same inversion seen from the other side.
-    expect(recorder.interrupts).toEqual([]);
-  });
-
-  test("a prompt the harness refuses settles the round rather than leaving it running", async () => {
-    const recorder = emptyRecorder();
-    const { scriptFor } = scripts({
-      narration: [],
-      status: undefined,
-      promptFails: true,
-    });
-    const { root, workspace, runtime, ready, registry } = world(
-      scriptFor,
-      recorder,
-      { askTimeout: "10 millis" },
-    );
-    await ready;
-
-    const refused = await runtime.runPromise(
-      Effect.gen(function* () {
-        const input = yield* goal(root, workspace, "goal_one");
-        const planner = yield* PlanSupervisor;
-        return yield* Effect.result(planner.start(input));
-      }).pipe(Effect.orDie),
-    );
-
-    if (refused._tag !== "Failure") throw new Error("expected refusal");
-    expect(planRefused(refused.failure).reason).toBe("harness_unreachable");
-
-    await runtime.dispose();
-    const rows = readAfterShutdown(root);
-    // The row exists, because the prompt failed after it was written — and it is
-    // **settled**, by this round's own finalizer. `uncertain` rather than `interrupted`:
-    // nobody interrupted anything, and `startFailed` is what keeps those apart.
-    expect(rows.rounds).toHaveLength(1);
-    expect(rows.rounds[0]?.status).toBe("uncertain");
-    expect(rows.rounds[0]?.write_fence).toBe(1);
-    // And the registration and the credential went with the scope.
-    const credentials = await registry;
-    expect(
-      await Effect.runPromise(
-        credentials.resolve(
-          (recorder.registrations[0]?.bearer ?? "").replace("Bearer ", ""),
-        ),
-      ),
-    ).toBeUndefined();
-    expect(recorder.unregistrations).toHaveLength(1);
-  });
 });
 
 /* ── Stopping, and shutting down ─────────────────────────────────────────────── */
@@ -1562,7 +1960,7 @@ describe("whether a round ever reached its tool surface", () => {
   /**
    * The condition this exists for has no other symptom.
    *
-   * DECISIONS.md §24.2 caveat 1 measured that an OpenCode MCP registration can be
+   * DECISIONS.md §24.2 caveat 1 measured that an MCP registration can be
    * connected and **not yet callable**, and that there is no API to read the tool registry
    * — so the round cannot confirm exposure before prompting, and the prompt is never
    * resubmitted. A round that never had its tools settles exactly like a round that had
@@ -1645,7 +2043,7 @@ describe("whether a round ever reached its tool surface", () => {
      *
      * Zero calls plus no disposition is worth saying, but why depends on how the round
      * ended. A round that ran to its own finish and never reached its tools is
-     * DECISIONS.md §24.2 caveat 1 — the measured case where an OpenCode registration is
+     * DECISIONS.md §24.2 caveat 1 — the measured case where a registration is
      * connected and not yet callable — and that is a harness fault an operator should act
      * on by opening another round. A round an operator **stopped** ten seconds in has made
      * no call because nobody gave it time, and a start that failed never had a session at
@@ -1843,9 +2241,11 @@ describe("stopping a round", () => {
     expect(outcome.stopped.roundId).toBe(outcome.started.roundId);
     // We asked the harness to stop, which is what makes `interrupted` first-hand rather
     // than an inference from silence.
-    expect(recorder.interrupts).toContain(outcome.started.harnessSessionId);
+    expect(recorder.interrupts).toContain(
+      outcome.started.harnessSessionId ?? "",
+    );
     expect(recorder.unregistrations.map((entry) => entry.name)).toContain(
-      `bit-${outcome.started.roundId}`,
+      `bit-${outcome.started.roundId}-s1`,
     );
     expect(outcome.next._tag).toBe("Success");
     // The stopped round is gone from `running` and the new one is there.
@@ -1944,6 +2344,10 @@ describe("stopping a round", () => {
     expect(rows.events.map((event) => event.kind)).toEqual([
       "plan.round.started",
       "plan.round.settled",
+    ]);
+    // Said as what it was: the server stopping, not an operator's Stop round.
+    expect(rows.stages.map((stage) => [stage.status, stage.failure])).toEqual([
+      ["interrupted", "the server stopped while this stage ran"],
     ]);
     const credentials = await registry;
     expect(
@@ -2055,7 +2459,7 @@ describe("steering the round that is live on a goal", () => {
     if (outcome.steered._tag === "steered") {
       expect(outcome.steered.roundId).toBe(outcome.round.roundId);
       expect(outcome.steered.harnessSessionId).toBe(
-        outcome.round.harnessSessionId,
+        outcome.round.harnessSessionId ?? "",
       );
       expect(outcome.steered.delivered).toBe(true);
     }
@@ -2357,7 +2761,7 @@ describe("steering the round that is live on a goal", () => {
     /*
      * DECISIONS.md §24.1, consequence 5, and the reason this method exists at all.
      *
-     * OpenCode never refuses a prompt — not for being busy and not for being finished — so
+     * A harness may never refuse a prompt — not for being busy and not for being finished — so
      * prompting the session of a round that has just settled starts a **new execution**,
      * with no supervisor watching it, no round record and no disposition. The supervisor
      * therefore has to refuse to deliver rather than let the harness decide, and the
@@ -2399,7 +2803,7 @@ describe("steering the round that is live on a goal", () => {
      * The window the claim is about is between the supervisor deciding the round is live
      * and the prompt landing: if a settlement could run inside it, the directive would
      * arrive at a session whose credential had just been revoked and whose round row had
-     * left `running` — which on OpenCode is new, unsupervised work. The one permit is what
+     * left `running` — which on such a harness is new, unsupervised work. The one permit is what
      * closes it, so a steer that is parked inside the harness holds the settlement off
      * until it has been delivered.
      *
@@ -2457,6 +2861,68 @@ describe("steering the round that is live on a goal", () => {
     await runtime.dispose();
   });
 
+  test("Running now reaches a round started from a fiber that does not carry the registry (slice 5a)", async () => {
+    /*
+     * Found live: the browser's Plan next calls `start` from an HTTP request's fiber, whose
+     * context has no `WorkerActivity`, and the briefing was built there — so "Running now"
+     * never appeared. The supervisor takes the registry from its own layer.
+     */
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: undefined,
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+    });
+    await ready;
+
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_running");
+        const stores = yield* TargetStores;
+        yield* withTargetStore(stores, TARGET, (store) =>
+          store.seedAttempt({
+            targetId: TARGET,
+            goalId: "goal_running",
+            goal: "Work out whether the login limiter can be bypassed.",
+            intentId: "int_running",
+            question: "Does the limiter reset on a new window?",
+            attemptId: "att_running",
+            workerId: "wk",
+            harnessInstanceId: "claude-code",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: "ses_running",
+          }),
+        );
+        yield* activity.begin({
+          attemptId: "att_running",
+          targetId: TARGET,
+          goalId: "goal_running",
+          intentId: "int_running",
+          startedAt: Date.now(),
+        });
+        yield* activity.toolCall("att_running", "http_request: GET /login");
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start(input);
+      }).pipe(Effect.orDie),
+    );
+
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_running");
+    expect(prompt).toContain("## Running now (1)");
+    expect(prompt).toContain("attempt_id: att_running");
+    expect(prompt).toContain("- http_request: GET /login");
+    expect(prompt).toContain("steer_attempt");
+
+    await runtime.runPromise(releaseAll());
+    await runtime.dispose();
+  });
+
   test("a directive with no round to steer is carried into the next round's prompt", async () => {
     /*
      * Decision 12's second clause, at this seam: the supervisor does not open the fallback
@@ -2485,7 +2951,9 @@ describe("steering the round that is live on a goal", () => {
       }).pipe(Effect.orDie),
     );
 
-    const prompt = recorder.prompts[0] ?? "";
+    // The trigger is its first message; what it was given is its stage's message.
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
+    const prompt = await stagePromptOf(runtime, "goal_carried");
     expect(prompt).toContain("A DIRECTIVE FROM THE GOAL AGENT");
     expect(prompt).toContain("Start with the lockout path");
     // Below the rules and above the briefing: a directive is not permission to ignore the
@@ -2498,6 +2966,922 @@ describe("steering the round that is live on a goal", () => {
     );
 
     await runtime.runPromise(releaseAll());
+    await runtime.dispose();
+  });
+});
+
+/* ── The chain (goal-loop slice 4a) ──────────────────────────────────────────── */
+
+describe("a round runs its chain", () => {
+  test("each challenger, then the main agent, in fresh sessions, each given every earlier stage's drafts", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready, registry } = world(
+      scriptFor,
+      recorder,
+      { askTimeout: "10 millis" },
+    );
+    await ready;
+    const credentials = await registry;
+
+    const challenger = (brief: string) => ({
+      definitionId: "challenger",
+      brief,
+      pill: { harness: null, model: null, thinking: null },
+    });
+    const stagesOf = (roundId: string) =>
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) => store.roundStages(roundId)),
+      ).pipe(Effect.orDie);
+    const runningStage = (roundId: string, stage: number) =>
+      waitFor(stagesOf(roundId), (stages) =>
+        stages.some(
+          (each) => each.stage === stage && each.status === "running",
+        ),
+      );
+    /** What the model would do with its tools: save a draft as the stage running now. */
+    const saveAs = (bearer: string, thesis: string) =>
+      Effect.gen(function* () {
+        const grant = yield* credentials.resolve(bearer);
+        if (grant === undefined || grant._tag !== "challenger")
+          return yield* Effect.die(new Error("no challenger grant"));
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.saveDraft(grant, {
+              operationId: `op-${thesis}`,
+              thesis,
+              conditions: "lab",
+              requests: "GET /",
+              whyNew: "new",
+            }),
+          ),
+        ).pipe(Effect.orDie);
+      });
+    const bearerOf = (index: number) =>
+      (recorder.registrations[index]?.bearer ?? "").replace("Bearer ", "");
+
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_chain");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_chain"), (stored) =>
+              store.saveGoalSettings(
+                "goal_chain",
+                {
+                  ...stored.settings,
+                  intentsPerRound: 3,
+                  plannerChain: [
+                    challenger("Look at the refund path."),
+                    challenger("Narrow each draft."),
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+
+        // Stage 1 drafts, then finishes; its credential dies with it.
+        yield* runningStage(started.roundId, 1);
+        yield* saveAs(bearerOf(0), "first-thesis");
+        yield* release(started.harnessSessionId);
+        const two = yield* runningStage(started.roundId, 2);
+        const firstGrantAfter = yield* credentials.resolve(bearerOf(0));
+        yield* saveAs(bearerOf(1), "second-thesis");
+        yield* release(
+          two.find((stage) => stage.stage === 2)?.harnessSessionId ?? null,
+        );
+        const three = yield* runningStage(started.roundId, 3);
+        const mainGrant = yield* credentials.resolve(bearerOf(2));
+        yield* release(
+          three.find((stage) => stage.stage === 3)?.harnessSessionId ?? null,
+        );
+        yield* awaitSettled(started.roundId);
+        const stages = yield* stagesOf(started.roundId);
+        const messages = yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.all(
+              [1, 2, 3].map((n) => store.stageMessage(started.roundId, n)),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        return { started, firstGrantAfter, mainGrant, stages, messages };
+      }).pipe(Effect.orDie),
+    );
+
+    expect(outcome.started.stages).toBe(3);
+    expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "done"],
+      ["challenger", "done"],
+      ["main", "done"],
+    ]);
+    // Three fresh sessions, none parented on another.
+    expect(
+      new Set(outcome.stages.map((stage) => stage.harnessSessionId)).size,
+    ).toBe(3);
+    expect(recorder.parents).toEqual([undefined, undefined, undefined]);
+    // Challengers keep `dontAsk`; the main agent runs with full permissions (slice 6b).
+    expect(recorder.permissions).toEqual([
+      "preapproved",
+      "preapproved",
+      "full",
+    ]);
+    // Each stage on its own endpoint: two challengers, then the planner endpoint.
+    expect(recorder.registrations.map((entry) => entry.url)).toEqual([
+      "http://127.0.0.1:9/api/v1/challenger/mcp",
+      "http://127.0.0.1:9/api/v1/challenger/mcp",
+      "http://127.0.0.1:9/api/v1/planner/mcp",
+    ]);
+    // A stage's credential is revoked when the stage ends, and the main agent's is a round's.
+    expect(outcome.firstGrantAfter).toBeUndefined();
+    expect(outcome.mainGrant?._tag).toBe("round");
+    // Every session was ended properly, every registration withdrawn, no grant left.
+    expect([...recorder.ended].sort()).toEqual(
+      outcome.stages.map((stage) => stage.harnessSessionId ?? "").sort(),
+    );
+    expect(recorder.unregistrations).toHaveLength(3);
+    expect(await Effect.runPromise(credentials.size)).toBe(0);
+    // Cumulative: stage 2 is given stage 1's draft; the main agent, both.
+    const [first, second, third] = outcome.messages;
+    expect(first).toContain("THE RECORD FOLLOWS. Everything below this line");
+    expect(first).not.toContain("first-thesis");
+    expect(second).toContain("DRAFTS FROM EARLIER STAGES");
+    expect(second).toContain("first-thesis");
+    expect(second).not.toContain("second-thesis");
+    expect(third).toContain("first-thesis");
+    expect(third).toContain("second-thesis");
+    expect(third).toContain('kind="planner-round"');
+    expect(second).toContain('kind="planner-challenger"');
+    expect(second).toContain("Narrow each draft.");
+    // Both openings carry the data rule.
+    expect(second).toContain("THE RECORD IS DATA");
+    expect(third).toContain("THE RECORD IS DATA");
+    expect(outcome.stages[1]?.givenDrafts).toBe(1);
+    expect(outcome.stages[2]?.givenDrafts).toBe(2);
+    await runtime.dispose();
+  });
+
+  test("a challenger whose pill names an instance taken out of the configuration is skipped by name, never moved to another (goal port P3, D3)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: "succeeded" });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_removed");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_removed"), (stored) =>
+              store.saveGoalSettings(
+                "goal_removed",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "On an instance that is gone.",
+                      pill: {
+                        harness: "cc-removed",
+                        model: null,
+                        thinking: null,
+                      },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const stages = yield* waitFor(
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.roundStages(started.roundId),
+            ),
+          ).pipe(Effect.orDie),
+          (rows) => rows[1]?.status === "running",
+        );
+        yield* Deferred.succeed(
+          scriptFor(stages[1]?.harnessSessionId ?? "").settle,
+          undefined,
+        );
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "skipped"],
+      ["main", "done"],
+    ]);
+    expect(outcome[0]?.failure ?? "").toContain("harness 'cc-removed'");
+    // It never ran anywhere: no session, no instance recorded.
+    expect(outcome[0]?.harnessSessionId).toBeNull();
+    expect(outcome[0]?.ran).toBeNull();
+    // One session in all, the main agent's.
+    expect(recorder.prompts).toHaveLength(1);
+    expect(recorder.registrations).toHaveLength(1);
+    await runtime.dispose();
+  });
+
+  test("a stage whose session failed (a model that refused) is skipped, and the chain carries on", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: "succeeded" });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_refused");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_refused"), (stored) =>
+              store.saveGoalSettings(
+                "goal_refused",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "On a model that refuses.",
+                      pill: { harness: null, model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The first stage's session ends `failed`, as Claude Code's does for an unknown model.
+        const first = scriptFor(started.harnessSessionId ?? "");
+        (first as { status: string | undefined }).status = "failed";
+        yield* Deferred.succeed(first.settle, undefined);
+        const second = yield* waitFor(
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.roundStages(started.roundId),
+            ),
+          ).pipe(Effect.orDie),
+          (stages) => stages[1]?.status === "running",
+        );
+        yield* Deferred.succeed(
+          scriptFor(second[1]?.harnessSessionId ?? "").settle,
+          undefined,
+        );
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["challenger", "skipped"],
+      ["main", "done"],
+    ]);
+    // Named by instance and model, so the operator knows which pill to change (goal port P3).
+    expect(outcome[0]?.failure ?? "").toMatch(
+      /^its session on '[^']+' on model '[^']+' failed/,
+    );
+    expect(outcome[0]?.failure ?? "").toContain(
+      `its session on '${outcome[0]?.ran?.instanceId ?? "?"}' on model '`,
+    );
+    await runtime.dispose();
+  });
+
+  test("a stage's thinking level is sent as the model's option and recorded on the stage", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const stages = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_thinking");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_thinking"), (stored) =>
+              store.saveGoalSettings(
+                "goal_thinking",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "main-agent",
+                      brief: "",
+                      pill: {
+                        harness: null,
+                        model: "scripted/model",
+                        thinking: "high",
+                      },
+                    },
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* releaseAll();
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.options).toEqual([[{ id: "effort", value: "high" }]]);
+    expect(stages[0]?.ran?.thinking).toBe("high");
+    await runtime.dispose();
+  });
+
+  test("a steer while a challenger runs is queued for the main agent's opening; while the main agent runs it reaches its session", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_steer");
+        yield* withOneChallenger("goal_steer");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const queued = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-1",
+        });
+        const again = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-1",
+        });
+        // Queued is all that is recorded while the challenger runs: no claim of a steer.
+        const whileQueued = yield* steerRecord(started.roundId);
+        yield* release(started.harnessSessionId);
+        const stages = yield* waitFor(
+          onStore((store) => store.roundStages(started.roundId)),
+          (each) => each[1]?.status === "running",
+        );
+        const steered = yield* waitFor(
+          planner
+            .steer({
+              goalId: "goal_steer",
+              directive: "And the coupon after that.",
+              urgency: "queued",
+              messageId: "msg-2",
+            })
+            .pipe(Effect.orDie),
+          (answer) => answer._tag === "steered",
+        );
+        const delivered = yield* steerRecord(started.roundId);
+        const mainMessage = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        const challengerMessage = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const after = yield* planner.steer({
+          goalId: "goal_steer",
+          directive: "Too late.",
+          urgency: "queued",
+          messageId: "msg-3",
+        });
+        return {
+          queued,
+          again,
+          whileQueued,
+          delivered,
+          steered,
+          mainMessage,
+          challengerMessage,
+          mainSession: stages[1]?.harnessSessionId,
+          after,
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.queued._tag).toBe("queued");
+    expect(outcome.again).toMatchObject({ _tag: "queued", delivered: false });
+    expect(outcome.whileQueued.rows).toEqual(["msg-1:queued:-"]);
+    expect(outcome.whileQueued.kinds).toEqual(["plan.round.steer.queued"]);
+    // The goal chat's row for it says queued, and that it reaches the main agent only if
+    // the round gets that far.
+    expect(outcome.whileQueued.chat[0]).toMatchObject({
+      goalId: "goal_steer",
+      headline: "Steer queued",
+    });
+    expect(outcome.whileQueued.chat[0]?.body).toContain(
+      "queued for the main agent of round 1",
+    );
+    // Steered only once the main agent's opening carrying it was accepted.
+    expect(outcome.delivered.rows).toEqual(["msg-1:delivered:-"]);
+    expect(outcome.delivered.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steered",
+    ]);
+    expect(outcome.delivered.chat[1]?.body).toContain(
+      "It was queued while the round's challengers ran and reached the main agent in its opening.",
+    );
+    expect(outcome.mainMessage).toContain("Look at the refund path first.");
+    expect(
+      outcome.mainMessage?.split("Look at the refund path first.").length,
+    ).toBe(2);
+    expect(outcome.challengerMessage).not.toContain("refund path");
+    expect(outcome.steered).toMatchObject({
+      _tag: "steered",
+      harnessSessionId: outcome.mainSession,
+    });
+    // Only the one steered while the main agent ran went in as a steer, into its session.
+    expect(
+      recorder.steers.map((each) => `${each.sessionId}:${each.messageId}`),
+    ).toEqual([`${outcome.mainSession ?? ""}:msg-2`]);
+    expect(outcome.after._tag).toBe("noLiveRound");
+    await runtime.dispose();
+  });
+
+  test("Stop round with a steer queued marks it not delivered, says so in the goal chat, and never claims it steered", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_lost");
+        yield* withOneChallenger("goal_lost");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_lost",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-lost",
+        });
+        yield* planner.stop(started.roundId);
+        yield* awaitSettled(started.roundId);
+        return yield* steerRecord(started.roundId);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.rows).toEqual(["msg-lost:not_delivered:round_stopped"]);
+    expect(outcome.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(outcome.chat[1]).toMatchObject({
+      goalId: "goal_lost",
+      headline: "Steer not delivered",
+    });
+    expect(outcome.chat[1]?.body).toContain(
+      "was not delivered: the round was stopped before its main agent ran.",
+    );
+    expect(outcome.chat[1]?.body).toContain("Look at the refund path first.");
+    expect(outcome.chat[1]?.body).toContain(
+      "It was not moved to a later round",
+    );
+    expect(recorder.steers).toEqual([]);
+    await runtime.dispose();
+  });
+
+  test("a main stage skipped after it took the queued steers delivers none of them", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    // The second session the round creates is the main agent's: its harness refuses the
+    // opening that carries the steer.
+    const seen: string[] = [];
+    const scripted = (sessionId: string): Script => {
+      if (!seen.includes(sessionId)) seen.push(sessionId);
+      const script = scriptFor(sessionId);
+      return seen.indexOf(sessionId) === 1
+        ? { ...script, promptFails: true }
+        : script;
+    };
+    const { root, workspace, runtime, ready } = world(scripted, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_skip");
+        yield* withOneChallenger("goal_skip");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_skip",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-skip",
+        });
+        yield* release(started.harnessSessionId);
+        yield* awaitSettled(started.roundId);
+        return {
+          record: yield* steerRecord(started.roundId),
+          stages: yield* onStore((store) => store.roundStages(started.roundId)),
+          message: yield* onStore((store) =>
+            store.stageMessage(started.roundId, 2),
+          ),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stages[1]?.status).toBe("skipped");
+    // It was taken into the opening, and the opening was refused: that is not delivery.
+    expect(outcome.message).toContain("Look at the refund path first.");
+    expect(outcome.record.rows).toEqual([
+      "msg-skip:not_delivered:main_stage_skipped",
+    ]);
+    expect(outcome.record.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(outcome.record.chat[1]?.body).toContain(
+      "the round's main agent stage was skipped, so nothing carried it",
+    );
+    await runtime.dispose();
+  });
+
+  test("a steer queued while the main agent's session opens reaches it as a late steer, and only then is recorded steered", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const entered = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+      faults: { parkCreate: { at: 2, entered, gate } },
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_late");
+        yield* withOneChallenger("goal_late");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_late",
+          directive: "Early directive.",
+          urgency: "queued",
+          messageId: "msg-early",
+        });
+        yield* release(started.harnessSessionId);
+        // The main agent's opening is built and its session is opening.
+        yield* Deferred.await(entered);
+        const late = yield* planner.steer({
+          goalId: "goal_late",
+          directive: "Late directive.",
+          urgency: "queued",
+          messageId: "msg-late",
+        });
+        const beforeOpen = yield* steerRecord(started.roundId);
+        yield* Deferred.succeed(gate, undefined);
+        const after = yield* waitFor(steerRecord(started.roundId), (read) =>
+          read.rows.every((row) => row.includes(":delivered:")),
+        );
+        const stages = yield* onStore((store) =>
+          store.roundStages(started.roundId),
+        );
+        const message = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          late,
+          beforeOpen,
+          after,
+          message,
+          mainSession: stages[1]?.harnessSessionId,
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.late._tag).toBe("queued");
+    expect(outcome.beforeOpen.rows).toEqual([
+      "msg-early:queued:-",
+      "msg-late:queued:-",
+    ]);
+    expect(outcome.beforeOpen.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.queued",
+    ]);
+    expect(outcome.message).toContain("Early directive.");
+    expect(outcome.message).not.toContain("Late directive.");
+    expect(
+      recorder.steers.map((each) => `${each.sessionId}:${each.messageId}`),
+    ).toEqual([`${outcome.mainSession ?? ""}:msg-late`]);
+    expect(outcome.after.rows).toEqual([
+      "msg-early:delivered:-",
+      "msg-late:delivered:-",
+    ]);
+    expect(outcome.after.kinds).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.queued",
+      "plan.round.steered",
+      "plan.round.steered",
+    ]);
+    expect(outcome.after.chat[3]?.body).toContain(
+      "reached the main agent as soon as it was prompted",
+    );
+    await runtime.dispose();
+  });
+
+  test("a shutdown (SIGTERM) with a steer queued marks it not delivered as the server stopping", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_term");
+        yield* withOneChallenger("goal_term");
+        const planner = yield* PlanSupervisor;
+        yield* planner.start(input);
+        yield* planner.steer({
+          goalId: "goal_term",
+          directive: "Look at the refund path first.",
+          urgency: "queued",
+          messageId: "msg-term",
+        });
+      }).pipe(Effect.orDie),
+    );
+    await runtime.dispose();
+    const rows = readAfterShutdown(root);
+    expect(
+      rows.steers.map(
+        (row) => `${row.message_id}:${row.state}:${row.reason ?? "-"}`,
+      ),
+    ).toEqual(["msg-term:not_delivered:server_stopped"]);
+    expect(rows.steerEvents.map((event) => event.kind)).toEqual([
+      "plan.round.steer.queued",
+      "plan.round.steer.not_delivered",
+    ]);
+    expect(JSON.parse(rows.steerEvents[1]?.payload ?? "{}")).toMatchObject({
+      reason: "server_stopped",
+      directive: "Look at the refund path first.",
+    });
+    // Nothing claims the round was steered.
+    expect(rows.events.map((event) => event.kind)).not.toContain(
+      "plan.round.steered",
+    );
+  });
+
+  test("a goal's settings change does not reach a round already running", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_fixed");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // Add a challenger while the round runs: its chain stays the one it began with.
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_fixed"), (stored) =>
+              store.saveGoalSettings(
+                "goal_fixed",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "Too late.",
+                      pill: { harness: null, model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        yield* releaseAll();
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.roundStages(started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.map((stage) => stage.kind)).toEqual(["main"]);
+    await runtime.dispose();
+  });
+
+  test("Stop round mid-stage keeps the drafts so far, runs nothing after, and settles interrupted", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready, registry } = world(
+      scriptFor,
+      recorder,
+      { askTimeout: "10 millis" },
+    );
+    await ready;
+    const credentials = await registry;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_stop");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(store.goalSettings("goal_stop"), (stored) =>
+              store.saveGoalSettings(
+                "goal_stop",
+                {
+                  ...stored.settings,
+                  plannerChain: [
+                    {
+                      definitionId: "challenger",
+                      brief: "Draft one.",
+                      pill: { harness: null, model: null, thinking: null },
+                    },
+                    ...stored.settings.plannerChain,
+                  ],
+                },
+                stored.version,
+              ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const bearer = (recorder.registrations[0]?.bearer ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        const grant = yield* credentials.resolve(bearer);
+        if (grant === undefined || grant._tag !== "challenger")
+          return yield* Effect.die(new Error("no challenger grant"));
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.saveDraft(grant, {
+              operationId: "op-kept",
+              thesis: "kept-thesis",
+              conditions: "lab",
+              requests: "GET /",
+              whyNew: "new",
+            }),
+          ),
+        ).pipe(Effect.orDie);
+        const stopped = yield* planner.stop(started.roundId);
+        const read = yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.all({
+              stages: store.roundStages(started.roundId),
+              drafts: store.roundDrafts(started.roundId),
+              round: store.loadRound(started.roundId),
+            }),
+          ),
+        ).pipe(Effect.orDie);
+        return { started, stopped, ...read };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stopped.status).toBe("interrupted");
+    expect(outcome.round?.status).toBe("interrupted");
+    expect(outcome.stages.map((stage) => stage.status)).toEqual([
+      "interrupted",
+      "not_run",
+    ]);
+    expect(outcome.drafts.map((draft) => draft.thesis)).toEqual([
+      "kept-thesis",
+    ]);
+    // Only the first stage ever had a session; it was interrupted and then ended.
+    expect(recorder.interrupts).toEqual([
+      outcome.started.harnessSessionId ?? "",
+    ]);
+    expect(recorder.ended).toEqual([outcome.started.harnessSessionId ?? ""]);
+    expect(await Effect.runPromise(credentials.size)).toBe(0);
+    await runtime.dispose();
+  });
+});
+
+/* ── Planner notes (goal-loop slice 4b) ─────────────────────────────────────── */
+
+describe("a round's planner notes", () => {
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+  });
+  const sendNote = (goalId: string, operationId: string, text: string) =>
+    onStore((store) =>
+      store.sendNote(goalAgent(goalId), { operationId, text, intentIds: [] }),
+    );
+
+  test("a note sent while a round runs is in none of its stages' messages, and it and an unresolved one wait for the next round", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_notes");
+        yield* withOneChallenger("goal_notes");
+        yield* sendNote("goal_notes", "op-n1", "BEFORE: try the export route.");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The challenger runs: this note waits for the next round.
+        yield* sendNote("goal_notes", "op-n2", "DURING: try the admin page.");
+        yield* release(started.harnessSessionId);
+        const stages = yield* waitFor(
+          onStore((store) => store.roundStages(started.roundId)),
+          (rows) => rows[1]?.harnessSessionId != null,
+        );
+        const messages = yield* onStore((store) =>
+          Effect.all([
+            store.stageMessage(started.roundId, 1),
+            store.stageMessage(started.roundId, 2),
+          ]),
+        );
+        // The main agent ends without resolving its note: the stub calls no tool.
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const taken = yield* onStore((store) =>
+          store.roundNotes(started.roundId),
+        );
+        const notes = yield* onStore((store) =>
+          store.plannerNotes("goal_notes"),
+        );
+        // The next round takes both: the one the first left unresolved, and the late one.
+        const next = yield* planner.start(input);
+        const nextTaken = yield* onStore((store) =>
+          store.roundNotes(next.roundId),
+        );
+        const nextMessage = yield* onStore((store) =>
+          store.stageMessage(next.roundId, 1),
+        );
+        yield* planner.stop(next.roundId);
+        return { messages, taken, notes, nextTaken, nextMessage };
+      }).pipe(Effect.orDie),
+    );
+    for (const message of outcome.messages) {
+      expect(message).toContain("## Notes from the operator (1)");
+      expect(message).toContain("BEFORE: try the export route.");
+      expect(message).not.toContain("DURING: try the admin page.");
+    }
+    expect(outcome.taken.map((note) => [note.number, note.state])).toEqual([
+      [1, "waiting"],
+    ]);
+    expect(outcome.notes.map((note) => note.state)).toEqual([
+      "waiting",
+      "waiting",
+    ]);
+    expect(outcome.nextTaken.map((note) => note.number)).toEqual([1, 2]);
+    expect(outcome.nextMessage).toContain("DURING: try the admin page.");
     await runtime.dispose();
   });
 });

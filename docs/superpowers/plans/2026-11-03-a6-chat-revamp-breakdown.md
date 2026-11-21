@@ -1,5 +1,9 @@
 # A6 chat revamp — task breakdown for delegates
 
+> **2026-11-21 (goal port C1): historical as to harnesses.** bit no longer drives OpenCode;
+> its harnesses are Claude Code instances (`HARNESS_INSTANCES`) and Pi. What this document
+> says about OpenCode records the design and measurements of the time, not current behaviour.
+
 The design is `docs/superpowers/design/A6-auto-load.dc.html` (screens D1–D8; the caption
 under each screen is the designer's intent). This file is temporary: every compromise that
 outlives it is recorded **in code** as a comment starting `V2(chat):` at the site that

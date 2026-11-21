@@ -36,14 +36,18 @@
     describeScopeEntry,
     describeScopeState,
     HOST_LABEL_REACH,
+    type AssetObservationView,
     type AssetView,
     type ScopeEntryView,
     type ScopeKind,
     type ScopeState,
   } from "@bit/contracts";
   import { flushSync } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
 
   import type { App } from "../app.svelte";
+  import { applyPlace, pathOf, type Place } from "../place";
+  import { routedInApp } from "../placeLink";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
   import ConfirmAction from "../components/ConfirmAction.svelte";
@@ -62,6 +66,44 @@
   } from "../icons";
 
   let { app }: { app: App } = $props();
+
+  /**
+   * An asset's observations (goal port G1): the newest {@link OBSERVATIONS_SHOWN} on its row,
+   * the rest one press away. Which rows show all is this screen's state, not the URL's.
+   */
+  const OBSERVATIONS_SHOWN = 3;
+  const allObservations = new SvelteSet<string>();
+  /**
+   * The observation itself, in its intent's details on its goal's Intents tab (goal port
+   * G2, G1 review N3): the intent opens and the observation is scrolled to.
+   */
+  const observationPlace = (ref: AssetObservationView): Place => ({
+    kind: "goal",
+    targetId: app.viewTargetId,
+    goalId: ref.goalId,
+    tab: "intents",
+    intent: ref.intentId,
+    observation: ref.observationId,
+  });
+  const followObservation = (ref: AssetObservationView, event: MouseEvent) => {
+    if (!routedInApp(event)) return;
+    event.preventDefault();
+    void applyPlace(app, observationPlace(ref));
+  };
+  /**
+   * "tested by 2 · used by 1": how many observations link it, from the server's counts —
+   * the list below carries the newest five of each relation (goal port G2, G1 review L5).
+   */
+  const observedCounts = (asset: AssetView): string => {
+    const tested = asset.testedCount;
+    const used = asset.usedCount;
+    return [
+      tested === 0 ? "" : `tested by ${String(tested)}`,
+      used === 0 ? "" : `used by ${String(used)}`,
+    ]
+      .filter((part) => part !== "")
+      .join(" · ");
+  };
 
   /**
    * The entry field, so the empty state's buttons can reach it. `undefined` while the Add
@@ -522,6 +564,60 @@
                              alone, not the host it sits under. -->
                         <span class="reach">{ASSET_LABEL_REACH}</span>
                       </span>
+                    {/if}
+                    {#if asset.observations.length > 0}
+                      {@const all = allObservations.has(asset.assetId)}
+                      {@const shown = all
+                        ? asset.observations
+                        : asset.observations.slice(0, OBSERVATIONS_SHOWN)}
+                      <!-- The observations linked to it (goal port G1), newest first: how
+                           each relates, how it came out, and a link to it under its intent. -->
+                      <div class="observed">
+                        <span class="observed-head"
+                          >Observations: {observedCounts(asset)}</span
+                        >
+                        <ul class="observed-list">
+                          {#each shown as ref (`${ref.observationId}:${ref.relation}`)}
+                            <li class="observed-row">
+                              <span class={["rel", ref.relation]}
+                                >{ref.relation}</span
+                              >
+                              <span class={["outcome", ref.outcome]}
+                                >{ref.outcome}</span
+                              >
+                              <a
+                                class="obs mono"
+                                href={pathOf(observationPlace(ref))}
+                                onclick={(event) =>
+                                  followObservation(ref, event)}
+                                >{ref.observationId}</a
+                              >
+                              <span class="claim" title={ref.testedClaim}
+                                >{ref.testedClaim}</span
+                              >
+                            </li>
+                          {/each}
+                        </ul>
+                        {#if all && asset.testedCount + asset.usedCount > asset.observations.length}
+                          <p class="observed-more">
+                            {`${String(asset.testedCount + asset.usedCount - asset.observations.length)} older not listed: the newest five of each relation are.`}
+                          </p>
+                        {/if}
+                        {#if asset.observations.length > OBSERVATIONS_SHOWN}
+                          <Button
+                            size="sm"
+                            variant="quiet"
+                            onclick={() => {
+                              if (all) allObservations.delete(asset.assetId);
+                              else allObservations.add(asset.assetId);
+                            }}
+                          >
+                            {all
+                              ? "Show fewer"
+                              : `Show all ${String(asset.observations.length)}`}
+                          </Button>
+                        {/if}
+                      </div>
                     {/if}
                   </li>
                 {/each}
@@ -1160,6 +1256,54 @@
   }
   .row:hover {
     background: var(--overlay-hover);
+  }
+  /* An asset's observations (goal port G1): a full-width line of its own under the row. */
+  .observed {
+    display: flex;
+    flex: 1 0 100%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+    font-size: 12px;
+  }
+  .observed-head,
+  .observed-more {
+    color: var(--text-muted);
+  }
+  .observed-more {
+    margin: 0;
+  }
+  .observed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .observed-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .observed-row .rel,
+  .observed-row .outcome {
+    flex: none;
+    color: var(--text-muted);
+  }
+  .observed-row .obs {
+    flex: none;
+  }
+  .observed-row .claim {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-base);
   }
   /*
     The identity gets a floor, and the floor is what makes the row wrap.

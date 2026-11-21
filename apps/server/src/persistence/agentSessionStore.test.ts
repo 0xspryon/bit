@@ -53,7 +53,7 @@ const seed = (tag: string, over: Partial<SeedInput> = {}): SeedInput => ({
   question: `Question ${tag}?`,
   attemptId: `attempt-${tag}`,
   workerId: "worker-1",
-  harnessInstanceId: "opencode",
+  harnessInstanceId: "pi",
   providerId: "openai",
   modelId: "gpt-5.6-sol",
   modelOptions: null,
@@ -72,6 +72,7 @@ describe("the goal sessions of a target", () => {
         );
         yield* store.recordGoalSession({
           goalId: "goal-a",
+          goalSessionId: "goal-a",
           targetId: "target-1",
           harnessSessionId: "gses-a",
           harnessInstanceId: "claude-code",
@@ -79,6 +80,7 @@ describe("the goal sessions of a target", () => {
         });
         yield* store.recordGoalSession({
           goalId: "goal-elsewhere",
+          goalSessionId: "goal-elsewhere",
           targetId: "target-2",
           harnessSessionId: "gses-elsewhere",
           harnessInstanceId: null,
@@ -103,6 +105,7 @@ describe("the goal sessions of a target", () => {
       Effect.gen(function* () {
         yield* store.seedAttempt(seed("a"));
         const base = {
+          goalSessionId: "goal-a",
           goalId: "goal-a",
           targetId: "target-1",
           harnessInstanceId: "claude-code",
@@ -135,6 +138,7 @@ describe("the goal sessions of a target", () => {
         yield* store.seedAttempt(seed("a"));
         yield* store.recordGoalSession({
           goalId: "goal-a",
+          goalSessionId: "goal-a",
           targetId: "target-1",
           harnessSessionId: "gses-1",
           harnessInstanceId: "claude-code",
@@ -147,7 +151,7 @@ describe("the goal sessions of a target", () => {
         });
         const opened = yield* store.goalSession("goal-a");
         const switched = yield* store.recordGoalSessionModel({
-          goalId: "goal-a",
+          goalSessionId: "goal-a",
           harnessSessionId: "gses-1",
           model: "anthropic/claude-opus-5-5",
           modelOptions: [{ id: "effort", value: "high" }],
@@ -155,13 +159,13 @@ describe("the goal sessions of a target", () => {
         const afterSwitch = yield* store.goalSession("goal-a");
         // Decided against a session the row no longer names: nothing is written.
         const stale = yield* store.recordGoalSessionModel({
-          goalId: "goal-a",
+          goalSessionId: "goal-a",
           harnessSessionId: "gses-0",
           model: "anthropic/claude-haiku-4-5",
           modelOptions: undefined,
         });
         const cleared = yield* store.recordGoalSessionModel({
-          goalId: "goal-a",
+          goalSessionId: "goal-a",
           harnessSessionId: "gses-1",
           model: "anthropic/claude-haiku-4-5",
           modelOptions: undefined,
@@ -170,6 +174,7 @@ describe("the goal sessions of a target", () => {
         // A later open on the same goal replaces the options with its own, none included.
         yield* store.recordGoalSession({
           goalId: "goal-a",
+          goalSessionId: "goal-a",
           targetId: "target-1",
           harnessSessionId: "gses-2",
           harnessInstanceId: "claude-code",
@@ -178,6 +183,7 @@ describe("the goal sessions of a target", () => {
         });
         yield* store.recordGoalSession({
           goalId: "goal-a",
+          goalSessionId: "goal-a",
           targetId: "target-1",
           harnessSessionId: "gses-3",
           harnessInstanceId: "claude-code",
@@ -245,7 +251,7 @@ describe("the worker sessions of a target", () => {
       attemptId: "attempt-a",
       question: "Question a?",
       harnessSessionId: "ses-a",
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "pi",
       model: "openai/gpt-5.6-sol",
       status: "running",
       endedAt: null,
@@ -294,7 +300,7 @@ describe("the planner sessions of a target (A7 U8b)", () => {
           goalId: "goal-a",
           roundId: "round-a1",
           budget: 3,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.5",
           harnessSessionId: "pses-a",
@@ -316,7 +322,7 @@ describe("the planner sessions of a target (A7 U8b)", () => {
           goalId: "goal-elsewhere",
           roundId: "round-c1",
           budget: 3,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.5",
           harnessSessionId: "pses-c",
@@ -350,7 +356,7 @@ describe("the planner sessions of a target (A7 U8b)", () => {
           goalId: "goal-a",
           roundId: "round-a1",
           budget: 3,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "pi",
           providerId: null,
           modelId: null,
           harnessSessionId: "pses-a",

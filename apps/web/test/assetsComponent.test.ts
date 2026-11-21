@@ -701,6 +701,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
               lastDiscoveredAt: null,
               imports: 1,
               firstSourceUrl: "https://hackerone.com/acme/policy",
+              observations: [],
             }),
           ],
         });
@@ -726,6 +727,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
               firstAttemptId: "att_01HQZX9",
               imports: 1,
               firstSourceUrl: "https://hackerone.com/acme/policy",
+              observations: [],
             }),
           ],
         });
@@ -756,6 +758,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
               lastDiscoveredAt: null,
               imports: 1,
               firstSourceUrl: "https://hackerone.com/acme/policy",
+              observations: [],
               scope: {
                 state: "in",
                 by: {
@@ -794,6 +797,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
               lastDiscoveredAt: null,
               imports: 0,
               firstSourceUrl: null,
+              observations: [],
             }),
           ],
         });
@@ -802,5 +806,69 @@ describe("an imported asset reads as provenance, not as an absence", () => {
     // the asset — so it is said rather than dressed up as something ordinary.
     expect(html).toContain("no recorded provenance");
     expect(html).toContain("no sightings");
+  });
+});
+
+describe("an asset's observations (goal port G1)", () => {
+  const ref = (
+    n: number,
+    relation: "tested" | "used",
+    outcome: "positive" | "negative" | "inconclusive" = "negative",
+  ) => ({
+    observationId: `obs_00000${String(n)}_att_1`,
+    relation,
+    outcome,
+    testedClaim: `Claim number ${String(n)} about the coupon endpoint.`,
+    intentId: "int_coupon",
+    goalId: "goal_shop",
+  });
+
+  test("each row lists its newest observations with relation, outcome, a link to the intent they sit under, and how many more there are", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({
+              assetId: "a_coupon",
+              observations: [
+                ref(5, "tested", "positive"),
+                ref(4, "used"),
+                ref(3, "tested"),
+                ref(2, "tested"),
+              ],
+            }),
+            assetView({ assetId: "a_plain", observations: [] }),
+          ],
+        });
+    });
+    expect(html).toContain("Observations: tested by 3 · used by 1");
+    expect(html).toContain("obs_000005_att_1");
+    expect(html).toContain("Claim number 5 about the coupon endpoint.");
+    // The link lands on the observation in its intent's details (goal port G2, G1 review N3).
+    expect(html).toContain(
+      `href="/t/${TARGET}/goals/goal_shop/intents?intent=int_coupon&amp;observation=obs_000005_att_1"`,
+    );
+    // The newest three, then a press for the rest.
+    expect(html).not.toContain("obs_000002_att_1");
+    expect(html).toContain("Show all 4");
+    // One "Observations" line: the asset no observation linked has none.
+    expect(html.split("Observations:").length - 1).toBe(1);
+  });
+
+  test("the counts are the server's, over every linked observation, not the bounded list's (goal port G2, G1 review L5)", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({
+              assetId: "a_login",
+              observations: [ref(9, "used"), ref(8, "used")],
+              testedCount: 1,
+              usedCount: 40,
+            }),
+          ],
+        });
+    });
+    expect(html).toContain("Observations: tested by 1 · used by 40");
   });
 });

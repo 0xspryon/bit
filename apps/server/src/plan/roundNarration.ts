@@ -11,8 +11,8 @@
  * for it.
  *
  * So the retention policy here is somebody else's. Claude Code deletes its local
- * transcripts after `cleanupPeriodDays` — 30 by default — and an OpenCode session lives
- * inside a server process that restarts. For an older round, *gone* is the normal answer.
+ * transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session files
+ * until they are deleted. For an older round, *gone* is the normal answer.
  * That is the cost decision 14 accepted in exchange for not writing one row per token into
  * the same SQLite file a worker is recording observations into, and the reason the planner
  * view's structure comes from records (`plan.round.started` / `.settled`) while only its
@@ -50,7 +50,7 @@ import type { RoundNarration } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
-import { isRoundPromptText } from "./roundPrompt";
+import { bitMessagePieces, operatorWordsOf } from "@bit/prompts";
 import type { StoredRound } from "../persistence/store";
 import { projectReplay } from "../run/liveTranscript";
 
@@ -68,21 +68,6 @@ export const ROUND_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 
 /** How many messages one round's replay answers with before it says it stopped. */
 export const ROUND_NARRATION_READ_LIMIT = 1_000;
-
-/**
- * How many of a goal's rounds are replayed, newest first.
- *
- * **A budget on harness calls, not on rows.** Each round replayed is one request into the
- * harness, and a goal with a long planning history would otherwise turn opening its chat
- * into fifty of them. The rounds themselves are not budgeted: their rows come from
- * `goalRounds` and cost one statement for all of them, so a round past this limit still
- * has its separator, its status and its disposition — only its prose was not asked for,
- * and `GoalNarrationView.skipped` says how many.
- *
- * Eight: more than any goal has needed in practice, and small enough that the slowest
- * plausible case is eight concurrent asks rather than a page that does not load.
- */
-export const GOAL_NARRATION_ROUND_LIMIT = 8;
 
 /** Builds one of the three empty answers. */
 const empty = (
@@ -121,12 +106,43 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    */
   readonly resolver: HarnessResolver["Service"];
   readonly round: StoredRound;
+  /**
+   * Set when this is one stage of a planner chain (goal-loop slice 4a): the stage's own
+   * session is narrated, and a stage without one says why in its own words — waiting,
+   * skipped, not reached, stopped (fix 1, L1) — rather than in a round's.
+   */
+  readonly stage?:
+    | {
+        readonly label: string;
+        readonly status:
+          | "waiting"
+          | "running"
+          | "done"
+          | "skipped"
+          | "interrupted"
+          | "not_run";
+        readonly failure: string | null;
+      }
+    | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
 }) {
   const round = input.round;
   const limit = input.limit ?? ROUND_NARRATION_READ_LIMIT;
   const running = round.status === "running";
+
+  if (
+    input.stage !== undefined &&
+    (round.harnessSessionId === null || round.harnessSessionId === "")
+  ) {
+    const stage = input.stage;
+    const waiting = stage.status === "waiting" || stage.status === "running";
+    return empty(
+      round,
+      waiting ? "pending" : "none",
+      stageWithoutSession(stage.label, stage.status, stage.failure),
+    );
+  }
 
   if (round.harnessSessionId === null || round.harnessSessionId === "") {
     return empty(
@@ -214,19 +230,20 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * thing on the screen and the one message that is never the planner speaking; the same
    * bytes are already on the page in the briefing panel.
    *
-   * **It is found by its own first line, not by position and not by kind.** Claude Code
-   * replays it first; OpenCode's `message.list` answers in whatever order it answers in,
-   * and a round replayed from it read `idle`, `assistant`, `user(the prompt)` — the prompt
-   * **last**. So position is out, and the rule was "the first non-blank `user` entry
+   * **It is found by its tag, not by position and not by kind.** Claude Code
+   * replays it first, but a harness's list may answer in whatever order it answers in — one
+   * once replayed a round as `idle`, `assistant`, `user(the prompt)`, the prompt **last**. So
+   * position is out, and the rule was "the first non-blank `user` entry
    * wherever it sits", which was right for exactly as long as a round had one user message.
    *
    * It no longer does. A **steer** is a second non-blank `user` entry in the same session
-   * (DECISIONS.md §24.1), and on OpenCode's ordering it can sort *before* the prompt — in
+   * (DECISIONS.md §24.1), and on such an ordering it can sort *before* the prompt — in
    * which case that rule dropped the directive and replayed the whole briefing into the
    * chat, which is both halves of the failure at once. So the prompt is recognised by what
-   * it is: {@link isRoundPromptText}, the preamble's own first sentence plus this round's
-   * goal id. A steer carries `STEER_PROMPT_MARKER` instead and is kept, wherever it sits
-   * and however many there are.
+   * it is: bit's own `planner-round` message, by its `<bit_message>` tag (goal-loop slice 3)
+   * — not by its first sentence, which the operator may now edit. A steer is bit's too, in a
+   * `planner-steer` tag, and is kept, wherever it sits and however many there are, shown
+   * without its tag.
    *
    * *What remains* is projected into the live stream's own items (A6 F10) — replies,
    * thinking, tool calls with their results, and each steer as a `turn.other` labelled
@@ -234,21 +251,37 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
    * is counted in `omittedBlank`.
    */
   const promptAt = fetched.success.findIndex(
-    // A `user` entry carrying **our prompt's own opening sentence**. The type is still
-    // checked, because an assistant turn quoting the preamble back is not the prompt; and
-    // Claude Code's `tool_result` blocks are `user` entries that the reduction leaves
-    // empty, which this cannot match either. Nothing here guesses: an entry that is not
-    // our prompt is kept, including every steer.
+    // A `user` entry carrying **bit's round tag**. The type is still checked, because an
+    // assistant turn quoting the prompt back is not the prompt; and Claude Code's
+    // `tool_result` blocks are `user` entries that the reduction leaves empty, which this
+    // cannot match either. Nothing here guesses: an entry that is not our prompt is kept,
+    // including every steer.
     (entry) =>
-      entry.type === "user" && isRoundPromptText(entry.text, round.goalId),
+      entry.type === "user" &&
+      (operatorWordsOf(entry.text)?.kinds.some(
+        (kind) => kind === "planner-round" || kind === "planner-challenger",
+      ) ??
+        false),
   );
-  const withoutPrompt =
+  const withoutPrompt = (
     promptAt < 0
       ? fetched.success
       : [
           ...fetched.success.slice(0, promptAt),
           ...fetched.success.slice(promptAt + 1),
-        ];
+        ]
+  ).map((entry) => {
+    // A steer reads as it did before the tag: its words, without the envelope — every
+    // steer in an entry Claude Code merged from several.
+    const pieces = entry.type === "user" ? bitMessagePieces(entry.text) : [];
+    if (!pieces.some((piece) => piece.kind === "bit")) return entry;
+    return {
+      ...entry,
+      text: pieces
+        .map((piece) => (piece.kind === "bit" ? piece.framing : piece.text))
+        .join("\n"),
+    };
+  });
   const promptOmitted = promptAt >= 0;
   const { items, blank } = projectReplay({
     entries: withoutPrompt,
@@ -308,3 +341,26 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     promptOmitted,
   } satisfies RoundNarration;
 });
+
+/** Why a stage has no transcript, in that stage's own words (slice 4a fix 1, L1). */
+const stageWithoutSession = (
+  label: string,
+  status:
+    "waiting" | "running" | "done" | "skipped" | "interrupted" | "not_run",
+  failure: string | null,
+): string => {
+  switch (status) {
+    case "waiting":
+      return `${label} is waiting for the stages before it: its session opens when they end, and what it says will appear here.`;
+    case "running":
+      return `${label} is starting: its harness session does not exist yet, so there is nothing to ask for.`;
+    case "skipped":
+      return `${label} never opened a harness session${failure === null ? "" : ` (${failure})`}, so the chain skipped it and it has no transcript.`;
+    case "not_run":
+      return `${label} never ran: the round ended before its turn, so it has no transcript.`;
+    case "interrupted":
+      return `${label} was stopped before its harness session opened, so it has no transcript.`;
+    case "done":
+      return `${label} has no harness session recorded, so there is no transcript to ask for. Its drafts are rows and are unaffected.`;
+  }
+};

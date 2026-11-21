@@ -37,6 +37,7 @@ import {
 } from "@bit/contracts";
 
 import { App, fromSummary } from "../src/lib/app.svelte";
+import { pathOf, placeOf } from "../src/lib/place";
 import { FakeCountdown } from "./fakeCountdown";
 import {
   AT,
@@ -45,7 +46,6 @@ import {
   folderListing,
   goalBriefingView,
   goalConversationView,
-  goalNarrationView,
   goalTurnAccepted,
   goalView,
   harnessInstance,
@@ -54,12 +54,10 @@ import {
   liveCursor,
   liveItem,
   liveOpened,
-  livePlannerCall,
   ok,
   planRoundStarted,
   planRoundView,
   refused,
-  roundNarration,
   runStarted,
   runningAttempt,
   runningRound,
@@ -70,11 +68,6 @@ import {
   unreachable,
   replayItem,
 } from "./fakeServer";
-
-/** A chat group's rows that the server's replay brought (A6 F10): `replay:` ids. */
-const replayedRows = (
-  group: { readonly rows: readonly { readonly key: string }[] } | undefined,
-) => (group?.rows ?? []).filter((row) => row.key.startsWith("replay:"));
 
 /** A chat group's rows from this tab's own feed, everything the replay did not bring. */
 const liveRows = <Row extends { readonly key: string }>(
@@ -688,7 +681,10 @@ describe("runs", () => {
    * that emptied optimistically would make the operator find their intent again every time.
    */
   test.each([
-    ["workspace_busy", "another run is already working in /work/acme-corp"],
+    [
+      "target_at_capacity",
+      "target 'acme-corp' runs at most 1 attempt at once across its goals, and 1 is running: attempt att_1 (intent int_1, goal goal_1)",
+    ],
     ["harness_not_ready", "Claude Code is configured but not authenticated"],
   ] as const)("a %s refusal surfaces its text", async (reason, detail) => {
     const [app, fake] = await onTarget();
@@ -759,6 +755,35 @@ describe("runs", () => {
 
     expect(app.runDetail).toBe("that attempt is not running");
     expect(app.activeRun).toBeUndefined();
+  });
+
+  test("a stop the goal agent's approved request got to first says when, in the operator's own time zone (slice 6b)", async () => {
+    const [app, fake] = await onTarget();
+    fake.onStartRun = () => ok(runStarted({ attemptId: "attempt-8" }));
+    fake.onRuns = () => ok([runningAttempt({ attemptId: "attempt-8" })]);
+    const approvedAt = Date.UTC(2026, 10, 9, 21, 5);
+    fake.onStopRun = () =>
+      refused(
+        new RunRefused({
+          reason: "unknown_attempt",
+          detail:
+            "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+          alreadyStoppedAtGoalAgentRequest: approvedAt,
+        }),
+      );
+
+    app.runIntentId = "intent-1";
+    await app.startRun();
+    await app.stopRun();
+
+    const local = new Date(approvedAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    expect(app.runDetail).toBe(
+      `Already stopped at the goal agent's request (your approval at ${local}). Your own stop and its reason were not recorded.`,
+    );
+    expect(app.runDetail).not.toContain("UTC");
   });
 });
 
@@ -937,6 +962,8 @@ describe("intents", () => {
             testedClaim: "The limiter resets per window.",
             outcome: "positive",
             untestedDimensions: [{ address: "obs_1#u0", text: "rollover" }],
+            attemptId: "att-1",
+            assets: [],
           },
         ],
       });
@@ -948,64 +975,187 @@ describe("intents", () => {
     ]);
   });
 
-  test("abandoning asks first: nothing is sent until it is confirmed, and the reason goes with it", async () => {
+  test("a failed channels read keeps the section, drops the states, says what failed and tries again (4b L3)", async () => {
+    const { app, fake, clock } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    fake.onGoals = (_baseUrl, targetId) =>
+      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1");
+    await settle();
+    fake.onPlannerChannels = (_b, _t, goalId) =>
+      ok({
+        goalId,
+        questions: [],
+        notes: [
+          {
+            noteId: "pn_1",
+            goalId,
+            number: 1,
+            text: "Try two sessions.",
+            intentIds: [],
+            harnessSessionId: null,
+            chatTitle: null,
+            sentAt: 1,
+            state: "waiting",
+            resolution: null,
+            rounds: [],
+          },
+        ],
+      });
+    await app.loadPlannerChannels("goal_1");
+    expect(app.plannerChannels?.notes).toHaveLength(1);
+    // A 500: the server answered, so it is not "no server answered".
+    fake.onPlannerChannels = () =>
+      unreachable(
+        "ResponseError: StatusCode: non 2xx status code (500 GET http://x)",
+      );
+    await app.loadPlannerChannels("goal_1");
+    expect(app.plannerChannels?.notes).toHaveLength(1);
+    expect(app.plannerChannelsStale).toBe(true);
+    expect(app.plannerChannelsDetail).toContain(
+      "The server could not read this goal's planner questions and notes",
+    );
+    expect(app.plannerChannelsDetail).not.toContain("No server answered");
+    // And it is read again on its own.
+    fake.onPlannerChannels = (_b, _t, goalId) =>
+      ok({ goalId, questions: [], notes: [] });
+    const before = fake.countOf("plannerChannels");
+    const retry = clock.live.find((armed) => armed.ms === 5_000);
+    expect(retry).toBeDefined();
+    retry?.fire();
+    await settle();
+    expect(fake.countOf("plannerChannels")).toBeGreaterThan(before);
+    expect(app.plannerChannelsStale).toBe(false);
+  });
+
+  test("a pause made elsewhere re-reads the open goal (4b L4)", async () => {
+    const [, fake] = await onGoal([{ intentId: "intent-a" }]);
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    const before = fake.countOf("goal");
+    fake.watch.send(
+      liveItem({
+        id: "record:e9",
+        sequence: 9,
+        kind: "record.other",
+        headline: "Goal paused",
+      }),
+    );
+    await settle();
+    expect(fake.countOf("goal")).toBe(before + 1);
+  });
+
+  test("Reject… asks first: nothing is sent until it is confirmed, and the reason goes with it", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    expect(app.intentAbandonOpenId).toBe("intent-a");
-    // Opening the confirmation is not the act.
-    expect(fake.countOf("abandonIntent")).toBe(0);
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    expect(app.intentDialog?.kind).toBe("reject");
+    // Opening the dialog is not the act.
+    expect(fake.countOf("rejectIntent")).toBe(0);
 
-    app.intentAbandonReason = "  Out of scope.  ";
-    await app.abandonIntent("intent-a");
+    app.intentDialogText = "  Out of scope.  ";
+    await app.submitIntentDialog();
 
-    const sent = fake.calls.find((call) => call.method === "abandonIntent");
+    const sent = fake.calls.find((call) => call.method === "rejectIntent");
     expect(sent?.args[2]).toBe("intent-a");
     expect(sent?.args[3]).toEqual({ reason: "Out of scope." });
-    expect(app.intents.map((intent) => intent.status)).toEqual(["abandoned"]);
+    expect(app.intents.map((intent) => intent.status)).toEqual(["rejected"]);
     // Closed and cleared, so the next one does not inherit this one's reason.
-    expect(app.intentAbandonOpenId).toBe("");
-    expect(app.intentAbandonReason).toBe("");
+    expect(app.intentDialog).toBeNull();
+    expect(app.intentDialogText).toBe("");
   });
 
-  test("cancelling the confirmation sends nothing and forgets the reason", async () => {
+  test("closing the dialog sends nothing and forgets the reason", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    app.intentAbandonReason = "changed my mind";
-    app.cancelIntentAbandon();
-    expect(app.intentAbandonOpenId).toBe("");
-    expect(app.intentAbandonReason).toBe("");
-    expect(fake.countOf("abandonIntent")).toBe(0);
-    // And opening another starts with an empty reason.
-    app.openIntentAbandon("intent-a");
-    expect(app.intentAbandonReason).toBe("");
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "changed my mind";
+    app.closeIntentDialog();
+    expect(app.intentDialog).toBeNull();
+    expect(app.intentDialogText).toBe("");
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    expect(app.intentDialogText).toBe("");
   });
 
-  test("an abandon with no reason typed sends an empty one, which is none given", async () => {
+  test("Reject… with no reason sends nothing and says a reason is needed", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    app.openIntentAbandon("intent-a");
-    await app.abandonIntent("intent-a");
-    expect(
-      fake.calls.find((call) => call.method === "abandonIntent")?.args[3],
-    ).toEqual({ reason: "" });
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "   ";
+    await app.submitIntentDialog();
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    expect(app.intentDialogDetail).toContain("Say why");
+    expect(app.intentDialog?.kind).toBe("reject");
   });
 
-  test("a refused abandon is shown against that intent, closes the confirmation, and re-reads the list", async () => {
+  test("a refused reject stays in the dialog with the server's words, and re-reads the list", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
-    fake.onAbandonIntent = () =>
+    fake.onRejectIntent = () =>
       refused(
         new IntentRefused({
-          reason: "not_abandonable",
+          reason: "not_rejectable",
           detail: "intent intent-a is claimed: attempt att-9 is running it",
         }),
       );
-    app.openIntentAbandon("intent-a");
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = "No.";
     const before = fake.countOf("intents");
-    await app.abandonIntent("intent-a");
-    expect(app.intentAbandonDetailId).toBe("intent-a");
-    expect(app.intentAbandonDetail).toContain("att-9");
-    expect(app.intentAbandonOpenId).toBe("");
+    await app.submitIntentDialog();
+    expect(app.intentDialogDetail).toContain("att-9");
+    expect(app.intentDialog?.kind).toBe("reject");
     // The likeliest cause is another tab having started it, so the row is re-read.
     expect(fake.countOf("intents")).toBe(before + 1);
+  });
+
+  test("Suggest a worker… sends the pill and the why, and the row shows the longer chain", async () => {
+    const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
+    app.openIntentDialog({ kind: "suggest", intentId: "intent-a" });
+    app.intentDialogPill = {
+      harness: "pi",
+      model: "zai/glm-5",
+      thinking: "high",
+    };
+    app.intentDialogText = "A third model.";
+    await app.submitIntentDialog();
+    const sent = fake.calls.find((call) => call.method === "suggestWorker");
+    expect(sent?.args[3]).toEqual({
+      definitionId: "worker",
+      pill: { harness: "pi", model: "zai/glm-5", thinking: "high" },
+      why: "A third model.",
+    });
+    expect(app.intents[0]?.chain.map((worker) => worker.from)).toEqual([
+      "default",
+      "operator",
+    ]);
+  });
+
+  test("Stop worker… sends its reason with the stop; Resume sends the chosen worker", async () => {
+    const [app, fake] = await onGoal([
+      {
+        intentId: "intent-a",
+        status: "claimed",
+        claimedByAttemptId: "att-1",
+      },
+    ]);
+    app.openIntentDialog({
+      kind: "stop",
+      intentId: "intent-a",
+      attemptId: "att-1",
+    });
+    app.intentDialogText = "Strayed.";
+    await app.submitIntentDialog();
+    const stop = fake.calls.find((call) => call.method === "stopRun");
+    expect(stop?.args.slice(1)).toEqual(["acme-corp", "att-1", "Strayed."]);
+
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "intent-a",
+      attemptId: "att-1",
+    });
+    app.intentDialogWorker = 0;
+    await app.submitIntentDialog();
+    const resume = fake.calls.find((call) => call.method === "resumeIntent");
+    expect(resume?.args[3]).toEqual({ fromAttemptId: "att-1", workerIndex: 0 });
   });
 
   test("a run starts from the intent aimed at, which is then cleared and re-read as claimed", async () => {
@@ -1057,7 +1207,7 @@ describe("intents", () => {
       ok(
         runStarted({
           attemptId: "attempt-7",
-          instanceId: "opencode",
+          instanceId: "pi",
           instanceFallback: {
             requested: "claude-code",
             reason: "claude-code is configured but would not start",
@@ -1069,7 +1219,7 @@ describe("intents", () => {
     expect(app.runFallback).toEqual({
       requested: "claude-code",
       reason: "claude-code is configured but would not start",
-      ranOn: "opencode",
+      ranOn: "pi",
     });
     // And a run that needed no fallback says nothing.
     app.chooseRun("intent-a");
@@ -1148,7 +1298,7 @@ describe("goals", () => {
 
   test("opening a target lands on Goals and reads that target's goals", async () => {
     const [app, fake] = await onTarget([
-      { goalId: "goal_a", name: "Auth" },
+      { goalId: "goal_a", title: "Auth" },
       { goalId: "goal_b" },
     ]);
     expect(app.navItem).toBe("goals");
@@ -1224,18 +1374,16 @@ describe("goals", () => {
     expect(app.goals.map((goal) => goal.goalId)).toEqual(["goal_of_beta"]);
   });
 
-  test("creating a goal sends the objective trimmed and no id, and the row appears at once", async () => {
+  test("creating a goal sends the title trimmed and no id, and the row appears at once", async () => {
     const [app, fake] = await onTarget([{ goalId: "goal_old" }]);
     app.openGoalDialog();
-    app.goalName = "  Auth bypass ";
-    app.goalObjective = "  Can the limiter be bypassed?  ";
+    app.goalTitle = "  Can the limiter be bypassed?  ";
     fake.onCreateGoal = (_baseUrl, targetId, draft) =>
       ok(
         goalView({
           goalId: "goal_new",
           targetId,
-          ...draft,
-          name: "Auth bypass",
+          title: draft.title,
         }),
       );
 
@@ -1243,9 +1391,10 @@ describe("goals", () => {
 
     const sent = fake.calls.find((call) => call.method === "createGoal");
     expect(sent?.args[1]).toBe("acme-corp");
+    // The split button's main action: the copy comes from the target's goal defaults.
     expect(sent?.args[2]).toEqual({
-      name: "Auth bypass",
-      description: "Can the limiter be bypassed?",
+      title: "Can the limiter be bypassed?",
+      settingsFrom: "defaults",
     });
     expect(app.goalDialogOpen).toBe(false);
     expect(app.goals.map((goal) => goal.goalId)).toEqual([
@@ -1255,20 +1404,20 @@ describe("goals", () => {
     expect(app.goalCount).toBe(2);
   });
 
-  test("an empty objective asks the server nothing and keeps the dialog open", async () => {
+  test("an empty title asks the server nothing and keeps the dialog open", async () => {
     const [app, fake] = await onTarget();
     app.openGoalDialog();
-    app.goalObjective = "   ";
+    app.goalTitle = "   ";
     await app.createGoal();
     expect(fake.countOf("createGoal")).toBe(0);
     expect(app.goalDialogOpen).toBe(true);
-    expect(app.goalCreateDetail).toContain("objective");
+    expect(app.goalCreateDetail).toContain("title");
   });
 
   test("a refused create keeps what was typed and says why", async () => {
     const [app, fake] = await onTarget();
     app.openGoalDialog();
-    app.goalObjective = "Something";
+    app.goalTitle = "Something";
     fake.onCreateGoal = () =>
       refused(
         new TargetUnavailable({
@@ -1279,7 +1428,7 @@ describe("goals", () => {
       );
     await app.createGoal();
     expect(app.goalDialogOpen).toBe(true);
-    expect(app.goalObjective).toBe("Something");
+    expect(app.goalTitle).toBe("Something");
     expect(app.goalCreateDetail).toBe("the schema did not migrate");
     expect(app.goalCreating).toBe(false);
   });
@@ -1289,17 +1438,17 @@ describe("goals", () => {
     app.openGoal("goal_a");
     await settle();
     app.openGoalEnd();
-    app.goalEndStatus = "abandoned";
+    app.goalEndStatus = "ended";
     app.goalEndReason = "  out of scope ";
     await app.endGoal();
 
     const sent = fake.calls.find((call) => call.method === "endGoal");
     expect(sent?.args.slice(1, 3)).toEqual(["acme-corp", "goal_a"]);
     expect(sent?.args[3]).toEqual({
-      status: "abandoned",
+      status: "ended",
       reason: "out of scope",
     });
-    expect(app.openGoalView?.status).toBe("abandoned");
+    expect(app.openGoalView?.status).toBe("ended");
     expect(app.openGoalView?.endedBy).toBe("operator");
     expect(app.goalEndOpen).toBe(false);
     expect(app.goalEnding).toBe(false);
@@ -1324,7 +1473,7 @@ describe("goals", () => {
         goalView({
           targetId,
           goalId,
-          status: "met",
+          status: "completed_met",
           endedAt: AT + 5,
           endedBy: "operator",
           endReason: "done in the other tab",
@@ -1336,7 +1485,7 @@ describe("goals", () => {
       "goal goal_a is already met, ended by operator",
     );
     expect(app.goalEndOpen).toBe(false);
-    expect(app.openGoalView?.status).toBe("met");
+    expect(app.openGoalView?.status).toBe("completed_met");
     expect(app.openGoalView?.endReason).toBe("done in the other tab");
   });
 
@@ -1377,7 +1526,7 @@ describe("goals", () => {
     expect(app.counts?.events).toBe(0);
 
     app.openGoalDialog();
-    app.goalObjective = "A new objective";
+    app.goalTitle = "A new objective";
     // The server has recorded `goal.added` by the time it answers the create.
     events = 1;
     await app.createGoal();
@@ -1452,8 +1601,7 @@ describe("the goal briefing", () => {
     expect(app.goalBriefing?.rendered).toContain("# Planner briefing");
     expect(app.goalBriefing?.sizeChars).toBe(app.goalBriefing?.rendered.length);
     expect(app.goalBriefing?.maxChars).toBe(320_000);
-    expect(app.goalBriefing?.omittedObservationIds).toEqual([]);
-    expect(app.goalBriefing?.truncated).toBe(false);
+    expect(app.goalBriefing?.condensedObservationIds).toEqual([]);
     expect(
       fake.calls.find((call) => call.method === "goalBriefing")?.args,
     ).toEqual([expect.any(String), "acme-corp", "goal_1"]);
@@ -1781,200 +1929,9 @@ describe("planning a goal", () => {
     // out of the supervisor's map — a panel that refreshed only the rows would keep saying
     // a round was in flight after it had finished.
     expect(fake.countOf("rounds")).toBe(before + 1);
-    // And the prose, which is a third read with a third source: a round this tab did not
-    // watch has no live narration, so the harness's copy is the only thing that will ever
-    // show what it said.
-    expect(fake.calls.map((call) => call.method)).toContain("goalNarration");
   });
 
   /* ── The planner chat ─────────────────────────────────────────────────────── */
-
-  test("opening a goal replays its narration from the harness", async () => {
-    const [app] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({ rounds: [planRoundView({ targetId, goalId })] });
-      fake.onGoalNarration = (_baseUrl, targetId, goalId) =>
-        ok(
-          goalNarrationView({
-            targetId,
-            goalId,
-            rounds: [roundNarration({ roundId: "rnd_1" })],
-          }),
-        );
-    });
-
-    expect(app.goalNarrationState).toBe("ready");
-    expect(app.goalNarrationGoalId).toBe("goal_1");
-    const shown = app.goalChat.groups[0];
-    expect(shown?.key).toBe("rnd_1");
-    expect(shown?.prose._tag).toBe("replayed");
-    expect(replayedRows(shown).length).toBe(2);
-
-    app.closeGoal();
-    expect(app.goalNarration).toBeUndefined();
-    expect(app.goalNarrationGoalId).toBe("");
-    expect(app.goalNarrationState).toBe("idle");
-  });
-
-  test("a refresh mid-round keeps the round and its disposition, and degrades the prose", async () => {
-    // What a reload *is* from the app's side: the rows come back from the server and the
-    // activity channel has nothing to replay, so the chat is the separator plus whatever
-    // the harness still holds. Here it holds nothing, and the structure is untouched.
-    const [app] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: "rnd_1",
-              status: "settled",
-              disposition: "waiting",
-              dispositionRationale: "Two runs are still out.",
-            }),
-          ],
-        });
-      fake.onGoalNarration = (_baseUrl, targetId, goalId) =>
-        ok(
-          goalNarrationView({
-            targetId,
-            goalId,
-            rounds: [
-              roundNarration({
-                roundId: "rnd_1",
-                source: "forgotten",
-                ephemeral: false,
-                note: "OpenCode no longer holds session ses_1.",
-                items: [],
-              }),
-            ],
-          }),
-        );
-    });
-
-    const shown = app.goalChat.groups[0];
-    // The structure is rows and survives: status and disposition are both still here.
-    expect(shown?.subject.round.status).toBe("settled");
-    expect(shown?.subject.round.disposition).toBe("waiting");
-    // The prose is the harness's and did not: it says so, and it is not an error.
-    expect(shown?.prose._tag).toBe("forgotten");
-    expect(app.goalNarrationDetail).toBe("");
-  });
-
-  test("a round the harness has forgotten is not reported as a failed read", async () => {
-    const [app] = await onGoal((fake) => {
-      fake.onGoalNarration = () => unreachable("Unable to connect");
-    });
-
-    // The one case that *is* a failed read, kept apart from every empty answer above.
-    expect(app.goalNarrationState).toBe("failed");
-    expect(app.goalNarrationDetail).toBe("No server answered at this address.");
-  });
-
-  test("an added intent appears once in the chat, under the record's own id", async () => {
-    const [app, fake] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: "rnd_1",
-              status: "running",
-              disposition: null,
-              dispositionRationale: null,
-              endedAt: null,
-            }),
-          ],
-        });
-    });
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
-    /*
-     * The call, as the harness narrates it: immediate and unconfirmed — and **named the way
-     * a driver names it**.
-     *
-     * {@link livePlannerCall} builds both the namespaced wire form and the reduced name from
-     * `@bit/contracts`, the same module `run/liveTranscript.ts` reduces with. This test
-     * previously set `tool: "add_intent"` by hand, which is a tool-name space the server
-     * never produces: the merge rule was keyed on it, matched nothing against a real round,
-     * and this suite could not have noticed.
-     */
-    fake.watch.send(
-      livePlannerCall("add_intent", {
-        roundId: "rnd_1",
-        over: {
-          id: "activity:7",
-          callId: "call-1",
-          input: '{"question":"can the limiter be bypassed?"}',
-        },
-      }),
-    );
-    // And the record it produced, with the store's own id on it.
-    fake.watch.send(
-      liveItem({
-        id: "record:evt-real",
-        sequence: 1,
-        kind: "intent.added",
-        attemptId: null,
-        roundId: "rnd_1",
-        headline: "Intent",
-        body: "intent int_real was added",
-        outcome: null,
-      }),
-    );
-    await settle();
-
-    const rows = app.goalChat.groups[0]?.rows ?? [];
-    expect(rows.length).toBe(1);
-    expect(rows[0]?.write).toBe("recorded");
-    expect(rows[0]?.item.id).toBe("record:evt-real");
-    expect(rows[0]?.proposedBy?.callId).toBe("call-1");
-    // The wire name really was namespaced, so this test is evidence about the shape the
-    // server sends rather than about a shape it was handed.
-    expect(rows[0]?.proposedBy?.tool).toBe("mcp__bit-rnd_1__add_intent");
-    // And the brief's one-line domain summary is on the row, from the call's arguments.
-    expect(rows[0]?.summary).toBe("can the limiter be bypassed?");
-  });
-
-  test("a write the round never recorded stays visibly unresolved once it settles", async () => {
-    // The clause of ruling 4 that was unreachable in the running app: with the rule keyed
-    // on the namespaced name, a refused `add_intent` rendered as an ordinary tool call with
-    // nothing said about it — a chat reporting writes that may have been refused.
-    const [app, fake] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: "rnd_1",
-              status: "settled",
-              disposition: "waiting",
-              dispositionRationale: "Nothing to add.",
-            }),
-          ],
-        });
-    });
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
-    fake.watch.send(
-      livePlannerCall("add_intent", {
-        roundId: "rnd_1",
-        driver: "opencode",
-        over: {
-          id: "activity:9",
-          callId: "call-9",
-          input: '{"question":"is the lockout bypassable?"}',
-        },
-      }),
-    );
-    await settle();
-
-    const row = app.goalChat.groups[0]?.rows[0];
-    expect(row?.write).toBe("unresolved");
-    expect(row?.summary).toBe("is the lockout bypassable?");
-  });
 
   test("stopping a round settles its row and takes it out of what this process drives", async () => {
     const [app, fake] = await onGoal((fake) => {
@@ -2028,110 +1985,6 @@ describe("planning a goal", () => {
     expect(app.roundStopDetail).toContain("running in this process");
     expect(fake.countOf("goalRounds")).toBe(rows + 1);
     expect(fake.countOf("rounds")).toBe(driving + 1);
-  });
-
-  test("a refresh mid-round keeps the replayed prose beside the live tail", async () => {
-    const [app, fake] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: "rnd_1",
-              status: "running",
-              disposition: null,
-              dispositionRationale: null,
-              endedAt: null,
-            }),
-          ],
-        });
-      fake.onGoalNarration = (_baseUrl, targetId, goalId) =>
-        ok(
-          goalNarrationView({
-            targetId,
-            goalId,
-            rounds: [roundNarration({ roundId: "rnd_1" })],
-          }),
-        );
-    });
-    expect(app.goalChat.groups[0]?.prose._tag).toBe("replayed");
-
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    fake.watch.send(
-      liveItem({
-        id: "activity:11",
-        origin: "activity",
-        sequence: null,
-        kind: "turn.reply",
-        attemptId: null,
-        roundId: "rnd_1",
-        headline: "Reply",
-        body: "two dimensions have no work out",
-        outcome: null,
-      }),
-    );
-    await settle();
-
-    // Both halves: what the harness already had, and what has arrived since. Hiding the
-    // first the moment the second landed would make a refresh mid-round lose the round's
-    // own history, which is the opposite of degrading honestly.
-    const shown = app.goalChat.groups[0];
-    expect(shown?.prose._tag).toBe("replayed");
-    expect(replayedRows(shown).length).toBe(2);
-    expect(liveRows(shown).map((row) => row.item.body)).toEqual([
-      "two dimensions have no work out",
-    ]);
-  });
-
-  test("narration already inside the replay is not shown twice beside the live tail", async () => {
-    const [app, fake] = await onGoal((fake) => {
-      fake.onGoalRounds = (_baseUrl, targetId, goalId) =>
-        ok({
-          rounds: [
-            planRoundView({
-              targetId,
-              goalId,
-              roundId: "rnd_1",
-              status: "running",
-              disposition: null,
-              dispositionRationale: null,
-              endedAt: null,
-            }),
-          ],
-        });
-      fake.onGoalNarration = (_baseUrl, targetId, goalId) =>
-        ok(
-          goalNarrationView({
-            targetId,
-            goalId,
-            rounds: [roundNarration({ roundId: "rnd_1" })],
-          }),
-        );
-    });
-
-    // An entry this tab already holds, numbered below the floor the replay was read at.
-    // It is inside the replayed block, so it must not also be a live row.
-    const early = liveItem({
-      id: "activity:3",
-      origin: "activity",
-      sequence: null,
-      kind: "turn.reply",
-      attemptId: null,
-      roundId: "rnd_1",
-      headline: "Reply",
-      body: "already in the replay",
-      outcome: null,
-    });
-    fake.watch.send(early);
-    await settle();
-    // Re-reading the narration takes a fresh floor, which is now above that entry.
-    await app.loadGoalNarration("goal_1");
-
-    expect(app.goalNarrationFloor).toBe(3);
-    const shown = app.goalChat.groups[0];
-    expect(shown?.prose._tag).toBe("replayed");
-    expect(liveRows(shown)).toEqual([]);
   });
 });
 
@@ -3310,6 +3163,49 @@ describe("the live transcript's silence watchdog", () => {
   });
 });
 
+describe("a page put in the back/forward cache (goal port P7)", () => {
+  /*
+   * Chrome keeps a page left by a navigation in its back/forward cache, and its open
+   * `/live` stream kept its connection: after a few navigations the new page's API calls
+   * queued behind six old feeds. Leaving closes the feed; coming back reopens it after
+   * the cursor it had.
+   */
+  test("leaving closes the live feed, and coming back re-watches the same target after its cursor", async () => {
+    const { app, fake } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    const first = fake.watch;
+    first.send(liveOpened({ from: 0, latest: 1 }));
+    first.send(liveItem({ id: "record:e1", sequence: 1, kind: "run.settled" }));
+    first.send(liveCursor({ sequence: 1, caughtUp: true }));
+    const opened = fake.countOf("watchLive");
+
+    app.pageHidden();
+    expect(first.stopped()).toBe(true);
+    expect(app.liveWatching).toBe(false);
+    expect(fake.countOf("watchLive")).toBe(opened);
+
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(opened + 1);
+    expect(fake.watch.targetId).toBe("acme-corp");
+    expect(fake.watch.cursor).toBe(1);
+    expect(app.liveWatching).toBe(true);
+    // Shown again with nothing left: nothing more opens.
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(opened + 1);
+  });
+
+  test("a page left before it watched anything reopens nothing", async () => {
+    const { app, fake } = open();
+    await signIn(app);
+    app.pageHidden();
+    app.pageShown();
+    expect(fake.countOf("watchLive")).toBe(0);
+  });
+});
+
 describe("the goal conversation", () => {
   /** Signs in, opens a target holding one active goal, and opens that goal. */
   const onGoal = async (
@@ -3327,6 +3223,105 @@ describe("the goal conversation", () => {
     await settle();
     return [app, fake];
   };
+
+  /*
+   * Goal port P7: one dock, two kinds of question in one goal-agent session — a critical
+   * action of bit's and the harness's own question tool. Neither covers the other: one
+   * that arrives behind the docked one waits, and comes up once the docked one is gone.
+   */
+  test("a question arriving while another is docked waits its turn, and comes up once the docked one settles (goal port P7)", async () => {
+    const asked = (
+      questionId: string,
+      tag?: "critical",
+    ): import("@bit/contracts").PendingQuestion => ({
+      questionId,
+      harnessSessionId: "ses_goal",
+      fields: [
+        {
+          key: questionId,
+          header: "Q",
+          question: `Question ${questionId}?`,
+          kind: "one",
+          options: [
+            { label: "Yes", description: null },
+            { label: "No", description: null },
+          ],
+          custom: true,
+          required: false,
+        },
+      ],
+      askedAt: 1,
+      answerability: "live",
+      ...(tag === undefined ? {} : { tag }),
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      goalSessionId: "goal_1",
+      importId: null,
+    });
+    const frame = (
+      questionId: string,
+      question: import("@bit/contracts").PendingQuestion | null,
+    ) => ({
+      _tag: "question" as const,
+      questionId,
+      question,
+      settled: question === null ? ("withdrawn" as const) : null,
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      goalSessionId: "goal_1",
+      importId: null,
+      at: Date.now(),
+    });
+    // What the session still waits on, as the server serves it: whatever is left.
+    let waiting: import("@bit/contracts").PendingQuestion | null = null;
+    const [app, fake] = await onGoal((fake) => {
+      fake.onGoalConversation = (_baseUrl, targetId, goalId) =>
+        ok(
+          goalConversationView({
+            targetId,
+            goalId,
+            goalSessionId: "goal_1",
+            question: waiting,
+          }),
+        );
+    });
+
+    // The harness's question docks; a critical action asked behind it does not cover it.
+    app.applyLiveFrame("acme-corp", frame("toolu_1", asked("toolu_1")));
+    app.applyLiveFrame("acme-corp", frame("cra_1", asked("cra_1", "critical")));
+    expect(app.goalQuestion?.questionId).toBe("toolu_1");
+
+    // Answered: the critical action comes up, read from the session.
+    waiting = asked("cra_1", "critical");
+    await app.answerGoalQuestion({ toolu_1: ["Yes"] });
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("cra_1");
+    expect(app.goalQuestion?.tag).toBe("critical");
+
+    // The other way round: a harness question behind the critical one waits, and comes
+    // up when the critical one is withdrawn.
+    app.applyLiveFrame("acme-corp", frame("toolu_2", asked("toolu_2")));
+    expect(app.goalQuestion?.questionId).toBe("cra_1");
+    waiting = asked("toolu_2");
+    app.applyLiveFrame("acme-corp", frame("cra_1", null));
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("toolu_2");
+    // A settled frame for a question not docked leaves the dock alone.
+    const reads = fake.countOf("goalConversation");
+    app.applyLiveFrame("acme-corp", frame("cra_9", null));
+    await settle();
+    expect(app.goalQuestion?.questionId).toBe("toolu_2");
+    expect(fake.countOf("goalConversation")).toBe(reads);
+    // The harness may still list a question a moment after taking its answer: the
+    // question just settled is never docked again.
+    waiting = asked("toolu_2");
+    await app.answerGoalQuestion({ toolu_2: ["No"] });
+    await settle();
+    expect(fake.countOf("goalConversation")).toBe(reads + 1);
+    expect(app.goalQuestion).toBeUndefined();
+  });
 
   test("opening a goal reads its conversation, and a fresh goal has none", async () => {
     const [app, fake] = await onGoal();
@@ -3393,7 +3388,7 @@ describe("the goal conversation", () => {
               replayItem(0, "turn.operator", "ok"),
               replayItem(1, "turn.reply", "done"),
             ],
-            note: "From OpenCode, which may delete it.",
+            note: "From Pi, which may delete it.",
           }),
         );
       fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3447,7 +3442,7 @@ describe("the goal conversation", () => {
           // The answer agrees with what is about to be typed, which is what makes a
           // text-only cancellation fire.
           items: [replayItem(0, "turn.operator", "ok")],
-          note: "From OpenCode, which may delete it.",
+          note: "From Pi, which may delete it.",
         }),
       );
     fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3536,7 +3531,7 @@ describe("the goal conversation", () => {
           // An "ok" from earlier in the history, which is what a text-only cancellation
           // fires on.
           items: [replayItem(0, "turn.operator", "ok")],
-          note: "From OpenCode, which may delete it.",
+          note: "From Pi, which may delete it.",
         }),
       );
     fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>
@@ -3723,45 +3718,6 @@ describe("the goal conversation", () => {
     ).toEqual(["what is happening?", "One round has run so far."]);
   });
 
-  test("a restored narration connection reads the conversation again, and once more when its turn ends (U13 review 5)", async () => {
-    const [app, fake] = await onGoal();
-    const asked = fake.countOf("goalConversation");
-    const frame = (state: "reconnecting" | "restored") => ({
-      _tag: "connection" as const,
-      state,
-      detail: "",
-      attemptId: null,
-      roundId: null,
-      goalId: "goal_1",
-      importId: null,
-      at: Date.now(),
-    });
-    app.applyLiveFrame("acme-corp", frame("reconnecting"));
-    await settle();
-    expect(app.liveConnection["goal:goal_1"]?.state).toBe("reconnecting");
-    expect(fake.countOf("goalConversation")).toBe(asked);
-
-    app.applyLiveFrame("acme-corp", frame("restored"));
-    await settle();
-    expect(fake.countOf("goalConversation")).toBe(asked + 1);
-
-    const turnEnded = {
-      _tag: "turnEnded" as const,
-      attemptId: null,
-      roundId: null,
-      goalId: "goal_1",
-      importId: null,
-      at: Date.now(),
-    };
-    app.applyLiveFrame("acme-corp", turnEnded);
-    await settle();
-    expect(fake.countOf("goalConversation")).toBe(asked + 2);
-    // Once: a later turn's end is an ordinary one.
-    app.applyLiveFrame("acme-corp", turnEnded);
-    await settle();
-    expect(fake.countOf("goalConversation")).toBe(asked + 2);
-  });
-
   test("a provider's retry stands until the session says anything else (harness instances, slice 1)", async () => {
     const [app] = await onGoal();
     const subject = {
@@ -3810,6 +3766,203 @@ describe("the goal conversation", () => {
   });
 });
 
+describe("several goal-agent sessions per goal (slice 6a)", () => {
+  const onGoal = async (
+    arrange: (fake: FakeServer) => void = () => {},
+    session?: string,
+  ): Promise<[App, FakeServer]> => {
+    const { app, fake } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    fake.onGoals = (_baseUrl, targetId) =>
+      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
+    fake.onGoalSessions = (_baseUrl, _targetId, goalId) =>
+      ok({
+        goalId,
+        sessions: [
+          {
+            goalSessionId: "gas_2",
+            goalId,
+            title: null,
+            state: "needs_attention",
+            live: true,
+            harnessSessionId: "ses_2",
+            harnessInstanceId: "pi",
+            model: "m",
+            openedAt: 200,
+            lastActiveAt: 300,
+            endedAt: null,
+            pendingCritical: 1,
+            fullAccess: true,
+          },
+          {
+            goalSessionId: "goal_1",
+            goalId,
+            title: null,
+            state: "idle",
+            live: false,
+            harnessSessionId: "ses_1",
+            harnessInstanceId: "pi",
+            model: "m",
+            openedAt: 100,
+            lastActiveAt: 150,
+            endedAt: null,
+            pendingCritical: 0,
+            fullAccess: false,
+          },
+        ],
+      });
+    arrange(fake);
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "chat", session);
+    await settle();
+    return [app, fake];
+  };
+
+  test("a link's session is the one read, and the place carries it", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    const read = fake.calls.filter(
+      (call) => call.method === "goalConversation",
+    );
+    expect(read.at(-1)?.args[3]).toBe("gas_2");
+    expect(app.goalChatSession).toBe("gas_2");
+    expect(app.goalChatSessionView?.state).toBe("needs_attention");
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/chat?session=gas_2",
+    );
+  });
+
+  test("switching sessions reads the other one and ends nothing", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.goalMessage = "a draft for gas_2";
+    app.openGoalSession("goal_1");
+    await settle();
+    expect(
+      fake.calls.filter((call) => call.method === "goalConversation").at(-1)
+        ?.args[3],
+    ).toBe("goal_1");
+    expect(app.goalChatSession).toBe("goal_1");
+    expect(app.goalTurns).toEqual([]);
+    expect(fake.calls.some((call) => call.method === "endGoalSession")).toBe(
+      false,
+    );
+  });
+
+  test("New session opens a fresh one with its first message, and the chat moves onto it", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.startNewGoalSession();
+    expect(app.goalNewSession).toBe(true);
+    expect(app.goalChatSession).toBeUndefined();
+    expect(app.goalConversationChat.groups).toEqual([]);
+    app.goalMessage = "a fresh look at the export route";
+    await app.sendGoalMessage();
+    await settle();
+    expect(fake.calls.some((call) => call.method === "newGoalSession")).toBe(
+      true,
+    );
+    expect(fake.calls.some((call) => call.method === "sendGoalMessage")).toBe(
+      false,
+    );
+    expect(app.goalNewSession).toBe(false);
+    expect(app.goalSessionId).toBe("gas_new");
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/chat?session=gas_new",
+    );
+  });
+
+  test("a message goes to the session on screen", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    const sent = fake.calls.find((call) => call.method === "sendGoalMessage");
+    expect(sent?.args[6]).toBe("gas_2");
+  });
+
+  test("another session's narration is not drawn in this one", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    fake.watch.send(liveOpened());
+    fake.watch.send(
+      liveActivity({
+        id: "activity:9",
+        goalId: "goal_1",
+        goalSessionId: "goal_1",
+        roundId: null,
+        kind: "turn.reply",
+        body: "From the other session.",
+      }),
+    );
+    fake.watch.send(
+      liveActivity({
+        id: "activity:10",
+        goalId: "goal_1",
+        goalSessionId: "gas_2",
+        roundId: null,
+        kind: "turn.reply",
+        body: "From this session.",
+      }),
+    );
+    await settle();
+    const bodies = app.goalConversationChat.groups.flatMap((group) =>
+      liveRows(group).map((row) => row.item.body),
+    );
+    expect(bodies).toEqual(["From this session."]);
+  });
+
+  test("Answer on a planner question opens the new session the server started", async () => {
+    const [app, fake] = await onGoal((fake) => {
+      fake.onPlannerChannels = (_baseUrl, _targetId, goalId) =>
+        ok({
+          goalId,
+          questions: [
+            {
+              questionId: "pq_1",
+              number: 1,
+              roundId: "rnd_1",
+              roundNumber: 1,
+              stage: 1,
+              question: "Which accounts are in scope?",
+              suggestedAnswers: [],
+              why: "",
+              intentIds: [],
+              state: "open",
+              askedAt: 1,
+              answer: null,
+              earlierAnswers: [],
+            },
+          ],
+          notes: [],
+        } as never);
+    }, "gas_2");
+    await app.answerPlannerQuestion("pq_1");
+    await settle();
+    expect(
+      fake.calls.some((call) => call.method === "answerPlannerQuestion"),
+    ).toBe(true);
+    expect(app.goalSessionId).toBe("gas_answer");
+    expect(app.openGoalTab).toBe("chat");
+    expect(app.goalTurns.map((turn) => turn.from)).toEqual(["bit"]);
+  });
+
+  test("a session the goal does not list is reported, and takes no message (fix 1)", async () => {
+    const [app] = await onGoal(() => {}, "gas_bogus");
+    expect(app.goalSessionMissing).toBe(true);
+    app.openGoalSession("gas_2");
+    await settle();
+    expect(app.goalSessionMissing).toBe(false);
+  });
+
+  test("End session asks the server and reads the list again", async () => {
+    const [app, fake] = await onGoal(() => {}, "gas_2");
+    const listed = fake.countOf("goalSessions");
+    await app.endGoalSession("gas_2");
+    await settle();
+    const ended = fake.calls.find((call) => call.method === "endGoalSession");
+    expect(ended?.args[3]).toBe("gas_2");
+    expect(fake.countOf("goalSessions")).toBeGreaterThan(listed);
+  });
+});
+
 /* ── The context meter ───────────────────────────────────────────────────────── */
 
 /**
@@ -3849,8 +4002,8 @@ describe("the context meter", () => {
     compactionAt: 170_000,
     model: null,
     attemptId: null,
-    roundId: "rnd_1",
-    goalId: null,
+    roundId: null,
+    goalId: "goal_1",
     importId: null,
     at: AT,
     ...over,
@@ -3860,8 +4013,14 @@ describe("the context meter", () => {
     const [app, fake] = await onGoal();
     fake.watch.send(liveOpened({ from: 0, latest: 0 }));
 
-    // The probe's first four calls on one round. The context grows and the figure follows
-    // the last one — it is not the sum of them, which would be 52 085.
+    // A planner round's calls are another session's: the goal agent's pane ignores them.
+    fake.watch.send(
+      usage({ callId: "msg_r1", roundId: "rnd_1", goalId: null }),
+    );
+    await settle();
+    expect(app.goalContextMeter).toBeUndefined();
+
+    // The goal agent's own calls: the figure follows the last one — it is not their sum.
     for (const [callId, promptTokens] of [
       ["msg_1", 11_050],
       ["msg_2", 13_572],
@@ -3871,28 +4030,9 @@ describe("the context meter", () => {
       fake.watch.send(usage({ callId, promptTokens, outputTokens: 45 }));
     }
     await settle();
-    expect(app.plannerContextMeter?.callId).toBe("msg_4");
-    expect(app.plannerContextMeter?.tokens).toBe(13_738);
-    expect(app.plannerContextMeter?.percent).toBe(7);
-
-    // The goal's own agent is a different session, a different model and a different
-    // window, and its pane says so rather than borrowing the round's figure.
-    expect(app.goalContextMeter).toBeUndefined();
-    fake.watch.send(
-      usage({
-        callId: "msg_g1",
-        roundId: null,
-        goalId: "goal_1",
-        promptTokens: 21_388,
-        outputTokens: null,
-        contextLimit: 1_000_000,
-      }),
-    );
-    await settle();
-    expect(app.goalContextMeter?.tokens).toBe(21_388);
-    expect(app.goalContextMeter?.outputStated).toBe(false);
-    // And the planner's is untouched by it.
-    expect(app.plannerContextMeter?.tokens).toBe(13_738);
+    expect(app.goalContextMeter?.callId).toBe("msg_4");
+    expect(app.goalContextMeter?.tokens).toBe(13_738);
+    expect(app.goalContextMeter?.percent).toBe(7);
   });
 
   test("a repeat of one call's id replaces it rather than counting twice", async () => {
@@ -3915,10 +4055,10 @@ describe("the context meter", () => {
     );
     await settle();
 
-    expect(app.plannerContextMeter?.tokens).toBe(21_404);
-    expect(app.plannerContextMeter?.outputStated).toBe(true);
+    expect(app.goalContextMeter?.tokens).toBe(21_404);
+    expect(app.goalContextMeter?.outputStated).toBe(true);
     // Not three calls' worth, which is what a counter would have made of it.
-    expect(app.plannerContextMeter?.tokens).not.toBe(21_388 * 3);
+    expect(app.goalContextMeter?.tokens).not.toBe(21_388 * 3);
   });
 
   test("a usage frame is not a transcript row, and does not dedupe like one", async () => {
@@ -3932,7 +4072,7 @@ describe("the context meter", () => {
     expect(app.liveItems).toEqual([]);
     // And the second frame was applied rather than dropped as a duplicate: these carry no
     // item id, and "already shown" is not a question about a measurement.
-    expect(app.plannerContextMeter?.promptTokens).toBe(13_572);
+    expect(app.goalContextMeter?.promptTokens).toBe(13_572);
   });
 
   test("leaving the target leaves its figures behind", async () => {
@@ -3940,7 +4080,7 @@ describe("the context meter", () => {
     fake.watch.send(liveOpened({ from: 0, latest: 0 }));
     fake.watch.send(usage());
     await settle();
-    expect(app.plannerContextMeter).toBeDefined();
+    expect(app.goalContextMeter).toBeDefined();
 
     // Another target's screen must not carry this one's context figure, for the reason its
     // items do not.
@@ -4136,7 +4276,7 @@ describe("A6 U5: partial blocks on the live feed", () => {
     ]);
   });
 
-  test("on OpenCode a thought and its reply are one call: the reply does not drop the thought", async () => {
+  test("a thought and its reply on one call: the reply does not drop the thought", async () => {
     const { app, fake } = await watching();
     fake.watch.send(
       partial("activity:1", "ses:msg_1:reasoning:0", "Thinking it over"),

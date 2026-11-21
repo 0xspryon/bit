@@ -25,20 +25,27 @@
  * rather than leaving the page waiting for an answer nothing will send.
  */
 
+import type { DefinitionAction } from "./modelPill";
 import {
   droppedModelOptionIds,
   explicitModelOptionSelections,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
+  type RunStopped,
   type AttemptTranscript,
   LIVE_SILENCE_LIMIT_SECONDS,
-  type GoalEndStatus,
+  type GoalOperatorEndStatus,
+  goalIsOpen,
+  type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
-  type GoalNarrationView,
+  type GoalSessionView,
   type GoalObservationView,
   type GoalView,
+  type GoalPlannerChannelsView,
+  type PendingQuestion,
+  type QuestionAnswers,
   type ImporterTurnAccepted,
   type AgentSessionView,
   type AgentSessionsView,
@@ -48,8 +55,13 @@ import {
   type HarnessInstanceView,
   type ImporterModelView,
   type ImporterSessionView,
+  type IntentStatus,
   type IntentView,
-  type LiveConnection,
+  type ModelPill,
+  type AgentDefinitionView,
+  type GoalGlanceView,
+  goalGlance,
+  WORKER_DEFINITION_ID,
   type LiveRetry,
   type LiveFrame,
   type LiveItem,
@@ -78,11 +90,9 @@ import {
 } from "./mock";
 import {
   activityOrder,
-  buildChat,
   buildGoalConversation,
   contextMeter,
   goalUsageScope,
-  roundUsageScope,
   usageScope,
   withBlock,
   withoutPartials,
@@ -90,6 +100,14 @@ import {
   type SentTurn,
 } from "./chat";
 import { server, type ServerClient } from "./client";
+import { GoalSettingsState } from "./goalSettings.svelte";
+import { AgentFolderState } from "./agentFolder.svelte";
+import {
+  DEFAULT_GOAL_TAB,
+  pathOf,
+  type GoalTab,
+  type TargetSettingsPage,
+} from "./place";
 import type { LoadedFile } from "./attachmentFiles";
 import { ComposerFiles, FILES_WITHOUT_WORDS } from "./composerFiles.svelte";
 import { importerTurnAccepted, indexedSession } from "./importerChat";
@@ -100,6 +118,10 @@ import {
 } from "./modelMemory";
 import { modelDescriptorsIn, modelNameIn } from "./modelNames";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
+import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
+import { answerBriefLine } from "@bit/prompts";
+import { resumeWorkerIndex, whenText } from "./goalFormat";
+import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
   type ImporterScenario,
@@ -166,6 +188,9 @@ export const DEFAULT_AGENT_QUERY: AgentSessionsQueryState = {
  * line only has to keep up with a person reading it.
  */
 export const AGENT_SESSIONS_REFRESH_MS = 2_500;
+
+/** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
+export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
 /** The browser's IANA zone, which the server groups ended sessions into days by. */
 const browserTimeZone = (): string => {
@@ -397,6 +422,12 @@ const goalGoneNote = (goalId: string): string =>
  */
 const chatGoneNote = (): string =>
   "That importer session is no longer in the importer's own list, so there is nothing to open it on. The target's agent sessions are listed here.";
+
+/** How long a request to focus a just-started attempt waits for it to be listed. */
+export const ATTEMPT_FOCUS_MS = 10_000;
+
+/** How many planner rounds the Planner tab reads at a time (goal port G2, G1 review L4). */
+export const PLAN_ROUNDS_PAGE = 50;
 
 export class App {
   /**
@@ -668,6 +699,61 @@ export class App {
   goalsDetail = $state("");
   /** The goal being looked at, or `""` for the list. */
   openGoalId = $state("");
+  /** Which tab of the open goal's page is showing (A9): each is its own URL. */
+  openGoalTab = $state<GoalTab>(DEFAULT_GOAL_TAB);
+  /** Which page of Target settings is showing while `navItem` is `settings` (A10). */
+  targetSettingsPage = $state<TargetSettingsPage>("goal-defaults");
+  /**
+   * Target settings › Agents: the agent definitions folder and the set last loaded from it
+   * (goal port slice F), as the server last said.
+   */
+  readonly agentFolder = new AgentFolderState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** One goal's settings and the target's goal defaults, as the server last said. */
+  readonly goalSettings = new GoalSettingsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** Where the New goal dialog's goal copies its settings from: the split button's choice. */
+  goalSettingsFrom = $state<GoalSettingsSource>("defaults");
+  /** A pin or unpin is with the server for this goal id. */
+  /** The goals whose pin or unpin is with the server: per row, so other rows stay usable. */
+  goalPinning = $state<readonly string[]>([]);
+  /** A pause or resume is with the server for this goal id. */
+  goalPausing = $state<readonly string[]>([]);
+  /** The last pause or resume refusal, in the server's words. */
+  goalPauseDetail = $state("");
+  /**
+   * The Goals list's line for a row action that failed (Pause, Resume, Pin): which goal, and
+   * the server's words. Cleared by the next row action that succeeds.
+   */
+  goalRowActionDetail = $state("");
 
   /* ── The Agent sessions list (importer conversation design, S8) ───────────── */
 
@@ -824,8 +910,8 @@ export class App {
 
   /* The New goal dialog */
   goalDialogOpen = $state(false);
-  goalName = $state("");
-  goalObjective = $state("");
+  /** The new goal's title: two or three sentences, which is the goal. */
+  goalTitle = $state("");
   goalCreating = $state(false);
   /** A refusal of the create, in the server's words. Shown inside the dialog. */
   goalCreateDetail = $state("");
@@ -833,7 +919,7 @@ export class App {
   /* Ending the open goal */
   /** Whether the end form is showing. Ending is deliberate, so it is never one click. */
   goalEndOpen = $state(false);
-  goalEndStatus = $state<GoalEndStatus>("met");
+  goalEndStatus = $state<GoalOperatorEndStatus>("completed_met");
   goalEndReason = $state("");
   goalEnding = $state(false);
   /** A refusal of the end, in the server's words. Shown beside the control. */
@@ -854,6 +940,38 @@ export class App {
    * the text the planner gets, and a browser that built any part of it could not make that
    * claim.
    */
+  /**
+   * The open goal's planner questions and notes (goal-loop slice 4b), as the server last
+   * told us: Overview's "Questions from the planner" and "Notes to the planner". Re-read
+   * when a question or note record arrives and when a round settles.
+   */
+  plannerChannels = $state<GoalPlannerChannelsView | undefined>(undefined);
+  /** A sentence about the channels' read, or about Answer or Reopen, by question id. */
+  plannerChannelsDetail = $state("");
+  /**
+   * Whether {@link plannerChannels} is the last good read while a newer one failed (slice 4b
+   * L3): the section stays, the notes' states are not drawn, and the read is tried again.
+   */
+  plannerChannelsStale = $state(false);
+  #plannerChannelsRetry: (() => void) | undefined;
+  plannerQuestionDetail = $state<Readonly<Record<string, string>>>({});
+  /** The questions an Answer or Reopen is with the server for. */
+  plannerQuestionBusy = $state<readonly string[]>([]);
+  /** The question just answered, highlighted until the page is left (H1e). */
+  plannerQuestionAnswered = $state("");
+  /**
+   * A note a link asked Overview to show ("notes: #3" on a round, the chat's note card): its
+   * number, which Overview scrolls to and focuses once, then sets back to 0.
+   */
+  plannerNoteShown = $state(0);
+  /**
+   * The question the goal agent waits on the operator for, in the goal chat's dock (slice
+   * 4b; A7-Q's dock): the replay's answer, moved by live `question` frames since.
+   */
+  goalQuestion = $state<PendingQuestion | undefined>(undefined);
+  goalQuestionBusy = $state(false);
+  goalQuestionRefusal = $state<ErrorNotice | undefined>(undefined);
+
   goalBriefing = $state<GoalBriefingView | undefined>(undefined);
   goalBriefingGoalId = $state("");
   goalBriefingState = $state<GoalsState>("idle");
@@ -881,7 +999,21 @@ export class App {
    * disposition lives — the only place it survives a refresh.
    */
   planRounds = $state<PlanRoundView[]>([]);
+  /**
+   * A round "Plan automatically" could not start since the goal's last round began (goal
+   * port B1): bit's sentence naming the instance. Undefined when there is none.
+   */
+  planLoopRefusal = $state<{ at: number; detail: string } | undefined>(
+    undefined,
+  );
   planRoundsGoalId = $state("");
+  /**
+   * How many of the newest rounds the list reads (goal port G2, G1 review L4): a page of
+   * {@link PLAN_ROUNDS_PAGE}, raised a page at a time by "Show older rounds", back to one
+   * page for another goal. {@link planRoundsTotal} is how many the goal has.
+   */
+  planRoundsLimit = $state(PLAN_ROUNDS_PAGE);
+  planRoundsTotal = $state(0);
   planRoundsState = $state<GoalsState>("idle");
   /** The server's own words when the rounds could not be read. */
   planRoundsDetail = $state("");
@@ -926,53 +1058,12 @@ export class App {
     this.planRoundsGoalId === this.openGoalId ? this.planRounds[0] : undefined,
   );
 
-  /* ── A round's narration ──────────────────────────────────────────────────── */
-  /**
-   * The open goal's planner narration, as the harness last had it.
-   *
-   * **The one read in this application whose answer is somebody else's retention policy.**
-   * A round's prose is never stored (the spec's decision 14), so after a reload this is the
-   * only place it can come from — and the harness may have deleted it, which arrives as a
-   * success saying so rather than as a failure. Each round in it carries its own `source`,
-   * and `chat.ts` turns that into the sentence the chat prints.
-   *
-   * `undefined` means the read has not answered yet, which the chat shows as `loading`
-   * rather than as an absence: "we have not asked" and "there is nothing" are different.
-   */
-  goalNarration = $state<GoalNarrationView | undefined>(undefined);
-  goalNarrationGoalId = $state("");
-  goalNarrationState = $state<GoalsState>("idle");
-  /** The server's own words when the narration could not be read at all. */
-  goalNarrationDetail = $state("");
-
-  /**
-   * The activity publish order at the moment the narration answered.
-   *
-   * **This is the dedupe between the replay and the live tail, and it is the honest version
-   * of the one the spec asks for.** The spec's join is "by the harness's own message
-   * index", and neither side has one to join on: `AgentHarness.messages` is the reduced
-   * `{ type, text, error }` shape, and a `LiveItem` carries the server's publish counter
-   * rather than the harness's cursor — Claude Code has no cursor at all. So what is used
-   * instead is *our* arrival order: narration published at or below this number is already
-   * inside the replayed block, and narration above it is this tab's own tail.
-   *
-   * It is an in-process counter, which is exactly the right scope for the question: both
-   * the replay and the live feed came from this server process, and a restart invalidates
-   * the replay and the floor together.
-   *
-   * The remaining overlap is small and real: an entry the harness had already recorded when
-   * it answered, but which this process published between then and the answer landing, is
-   * in both. The replayed block says it is a replay rather than claiming completeness,
-   * which is why that is tolerable and a silent dedupe by tool name would not be.
-   */
-  goalNarrationFloor = $state<number | undefined>(undefined);
-
   /* ── The goal conversation ────────────────────────────────────────────────── */
   /**
    * The open goal's conversation, as the harness last had it.
    *
-   * {@link goalNarration}'s sibling for the other agent, with one state a round cannot be
-   * in: `absent`, for a goal nobody has said anything to. `undefined` means the read has
+   * The planner's stages are replayed per stage on the Planner tab; this is the goal
+   * agent's, with one state a stage cannot be in: `absent`, for a goal nobody has said anything to. `undefined` means the read has
    * not answered, which the chat shows as `loading` — "we have not asked" and "there is
    * nothing" are different things to tell an operator.
    */
@@ -981,7 +1072,11 @@ export class App {
   goalConversationState = $state<GoalsState>("idle");
   /** The server's own words when the conversation could not be read at all. */
   goalConversationDetail = $state("");
-  /** The replay's join floor, for {@link goalNarrationFloor}'s reason exactly. */
+  /**
+   * The activity publish order when the replay answered: live narration at or below it is
+   * already in the replay, and above it is this tab's own tail. An in-process counter, so a
+   * server restart invalidates the replay and the floor together.
+   */
   goalConversationFloor = $state<number | undefined>(undefined);
   /**
    * How many of {@link goalTurns} had been sent when the replay was asked for.
@@ -1028,6 +1123,14 @@ export class App {
   /** Why a message was refused, in the server's words, beside the composer. */
   goalSendDetail = $state("");
   /**
+   * An answered question's notice (slice 6a fix 4, F1: an approval whose delivery bit could
+   * not confirm), with the session whose answer it was. Shown under the box only while that
+   * session is the one on screen (slice 6b), until that session's next message.
+   */
+  goalAnswerNotice = $state<
+    { readonly session: string | undefined; readonly text: string } | undefined
+  >(undefined);
+  /**
    * What the server said about the session this tab's last message landed in.
    *
    * Only ever non-empty for a turn that **opened** a conversation, which includes the first
@@ -1071,6 +1174,93 @@ export class App {
    */
   readonly goalFiles = new ComposerFiles();
 
+  /* ── Several goal-agent sessions per goal (goal-loop slice 6a, A9 H2b) ───── */
+  /**
+   * The goal-agent session the operator picked, which the URL carries
+   * (`…/chat?session=<id>`). `undefined` while none was picked: the chat then shows the
+   * goal's most recently active session, as the server's read defaults to.
+   */
+  goalSessionId = $state<string | undefined>(undefined);
+  /** New session: the chat is empty and the next message opens a fresh session. */
+  goalNewSession = $state(false);
+  /** The session the server last answered a message or an Answer with: it exists. */
+  goalSessionAccepted = $state("");
+  /** The goal's sessions for the picker, most recently active first. */
+  goalSessions = $state<readonly GoalSessionView[]>([]);
+  goalSessionsGoalId = $state("");
+  /** Why the session list could not be read, in the server's words. */
+  goalSessionsDetail = $state("");
+  /** The session whose End is in flight. */
+  goalSessionEnding = $state("");
+  /** Why an End session was refused. */
+  goalSessionEndDetail = $state("");
+
+  /**
+   * The session the chat shows: the one picked, else the one the last read was of, else the
+   * newest listed — or the goal's own id, which is its first session's (`undefined` in New
+   * session, where there is none yet).
+   */
+  goalChatSession = $derived.by((): string | undefined => {
+    if (this.goalNewSession) return undefined;
+    if (this.goalSessionId !== undefined) return this.goalSessionId;
+    const read =
+      this.goalConversationGoalId === this.openGoalId
+        ? this.goalConversation?.goalSessionId
+        : undefined;
+    if (read !== undefined && read !== null) return read;
+    const newest =
+      this.goalSessionsGoalId === this.openGoalId
+        ? this.goalSessions[0]?.goalSessionId
+        : undefined;
+    if (newest !== undefined) return newest;
+    return this.openGoalId === "" ? undefined : this.openGoalId;
+  });
+
+  /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
+  goalAnswerNoticeShown = $derived(
+    this.goalAnswerNotice !== undefined &&
+      this.goalAnswerNotice.session === this.goalChatSession
+      ? this.goalAnswerNotice.text
+      : "",
+  );
+
+  /**
+   * A session the URL names that this goal does not list (fix 1): a bogus or another goal's
+   * `?session=`. The chat says so and takes no message for it.
+   */
+  goalSessionMissing = $derived(
+    !this.goalNewSession &&
+      this.goalSessionId !== undefined &&
+      this.goalSessionId !== this.goalSessionAccepted &&
+      this.goalSessionsGoalId === this.openGoalId &&
+      this.goalSessionsDetail === "" &&
+      !this.goalSessions.some(
+        (session) => session.goalSessionId === this.goalSessionId,
+      ),
+  );
+
+  /** The open session's own row, when the list has it. */
+  goalChatSessionView = $derived(
+    this.goalSessions.find(
+      (session) => session.goalSessionId === this.goalChatSession,
+    ),
+  );
+
+  /**
+   * Whether a live frame is the open chat's: its goal, and its goal-agent session. A frame
+   * naming no session is the goal's first session's, whose id is the goal's own.
+   */
+  isOpenGoalChat(frame: {
+    readonly goalId: string | null;
+    readonly goalSessionId?: string | null | undefined;
+  }): boolean {
+    return (
+      frame.goalId !== null &&
+      frame.goalId === this.openGoalId &&
+      (frame.goalSessionId ?? frame.goalId) === this.goalChatSession
+    );
+  }
+
   /** True while a round's stop is in flight, so the control spins exactly once. */
   roundStopping = $state("");
   /** Why a stop was refused, in the server's words, beside the control. */
@@ -1110,21 +1300,90 @@ export class App {
   goalObservationsState = $state<GoalsState>("idle");
 
   /**
-   * The intent whose abandon confirmation is open, or `""`.
-   *
-   * Abandoning is one-way (an abandoned intent is not reopened; a different conclusion is a
-   * new intent), so the control opens a confirmation with a place to say why first, the way
-   * ending a goal does, and nothing is sent until it is confirmed. One at a time: opening a
-   * second closes the first.
+   * The Intents tab's open dialog (goal-loop slice 5a, H4c, H4f, H4g), or `null`: Reject…
+   * (a reason is required), Suggest a worker… (a worker for the end of the chain), Stop
+   * worker… (an optional reason) or Resume in another worker… (which chain worker runs it).
+   * One at a time; nothing is sent until it is confirmed.
    */
-  intentAbandonOpenId = $state("");
-  /** Why, in the operator's words, for the open confirmation. Empty means none given. */
-  intentAbandonReason = $state("");
-  /** The intent being abandoned right now, so only its own button spins. */
-  intentAbandoningId = $state("");
-  /** Why an abandon was refused, against the intent it was about. */
-  intentAbandonDetail = $state("");
-  intentAbandonDetailId = $state("");
+  intentDialog = $state<
+    | { readonly kind: "reject"; readonly intentId: string }
+    | { readonly kind: "suggest"; readonly intentId: string }
+    | {
+        readonly kind: "stop";
+        readonly intentId: string;
+        readonly attemptId: string;
+      }
+    | {
+        readonly kind: "resume";
+        readonly intentId: string;
+        readonly attemptId: string;
+      }
+    | null
+  >(null);
+  /** The dialog's text: a reason (Reject…, Stop worker…) or a why (Suggest a worker…). */
+  intentDialogText = $state("");
+  /** Suggest a worker…'s pill, and Resume's chosen chain worker (0-based). */
+  intentDialogPill = $state<ModelPill>({
+    harness: null,
+    model: null,
+    thinking: null,
+  });
+  intentDialogWorker = $state(0);
+  /**
+   * The worker definition Suggest a worker… adds, or Resume in another worker… runs as
+   * (slice 5b). For Resume, `""` is the chosen chain worker's own.
+   */
+  intentDialogDefinition = $state("");
+  /**
+   * This target's agent definitions, for the dialog's worker definition picker: the goal's
+   * settings view's, read again when a dialog opens so a worker made in another tab is there.
+   */
+  intentDialogDefinitions = $state<readonly AgentDefinitionView[]>([]);
+  /** Whether the dialog's request is out, and what it was refused with. */
+  intentDialogBusy = $state(false);
+  intentDialogDetail = $state("");
+  /** Which intent's details are open in the table (H4), or `""`. */
+  intentExpanded = $state("");
+  /**
+   * Overview's At a glance and Recent intent changes for the open goal (goal-loop slice 5b,
+   * A9 H1): the server's read on opening, then `goalGlance` over the Intents tab's own list
+   * each time that list is read again — the live feed's re-reads included — so the two never
+   * disagree. `undefined` until the first answer.
+   */
+  goalGlanceView = $state<GoalGlanceView | undefined>(undefined);
+  /** Each glance source is numbered as it is asked for; an older answer never wins. */
+  #glanceAsked = 0;
+  #glanceShown = 0;
+  /** An intent Overview's Recent intent changes opened on the Intents tab, to show. */
+  intentShown = $state<{
+    readonly intentId: string;
+    /** One observation in its details to scroll to (goal port G2, G1 review N3). */
+    readonly observationId?: string | undefined;
+    readonly at: number;
+  } | null>(null);
+  /**
+   * An attempt that just started from Resume in another worker… or Start run, for its
+   * intent's details to take focus once the attempt is listed (slice 5a fix 1, L5): the
+   * control pressed is gone by then, and focus must not fall to the page. A request older
+   * than {@link ATTEMPT_FOCUS_MS} is dropped, so a list read much later never steals focus.
+   */
+  attemptFocus = $state<{
+    readonly intentId: string;
+    readonly attemptId: string;
+    readonly at: number;
+  } | null>(null);
+  /**
+   * An intent whose worker Stop worker… just stopped (fix 2, L-1): once the list shows it
+   * no longer claimed, focus goes to its Resume in another worker… or to its row's menu,
+   * never the page. Dropped after {@link ATTEMPT_FOCUS_MS} like the request above.
+   */
+  stopFocus = $state<{ readonly intentId: string; readonly at: number } | null>(
+    null,
+  );
+  /** The table's status filter (H4): every status, or one. */
+  intentStatusFilter = $state<IntentStatus | "all">("all");
+  /** The table's search text, matched against the question and the anchor. */
+  intentSearch = $state("");
 
   /** The intent the run box is aimed at, with its current status. */
   runIntent = $derived(
@@ -1528,13 +1787,6 @@ export class App {
   liveUsage = $state<Record<string, LiveUsage>>({});
 
   /**
-   * Where the server's connection to each session's narration stands, keyed by
-   * {@link usageScope}: the last {@link LiveConnection} frame for it (U13 review 5). A chat
-   * shows `connectionNote` of its own session's. Cleared with {@link liveUsage}.
-   */
-  liveConnection = $state<Record<string, LiveConnection>>({});
-
-  /**
    * A provider's refusal each session's harness is retrying, keyed by {@link usageScope}: the
    * last {@link LiveRetry} for it. A chat shows `retryNote` of its own session's as a
    * passing status line. Gone at the session's next words, call or tool, at its turn's end,
@@ -1544,45 +1796,10 @@ export class App {
   liveRetry = $state<Record<string, LiveRetry>>({});
 
   /**
-   * The goal whose conversation was read again on a `restored` while its turn ran, so its
-   * turn's end reads it once more: a replay read mid-turn may lack the block still being
-   * written, as `importerSessions`' `#readMidTurn` records for the importer.
-   */
-  #goalRereadAtTurnEnd: string | undefined = undefined;
-
-  /**
-   * The open goal's chat: its rounds, their replayed prose and their live rows.
-   *
-   * Declared here, among the live transcript's state, rather than up with the planner
-   * rounds it is mostly about: a `$derived` is initialised in field order, so one that read
-   * {@link liveItems} before that field existed would be reading an uninitialised class
-   * field. It is the live feed that decides where it goes.
-   *
-   * Derived rather than stored, so one arriving item moves the chat without anything having
-   * to remember to rebuild it. The rules it applies — grouping by round, folding a tool
-   * result into its call, and collapsing a write into the record it produced — are all in
-   * `chat.ts`, which is a plain module so they can be tested without a browser.
-   */
-  goalChat = $derived(
-    buildChat({
-      rounds: this.planRoundsGoalId === this.openGoalId ? this.planRounds : [],
-      items: this.liveTargetId === this.viewTargetId ? this.liveItems : [],
-      narration:
-        this.goalNarrationGoalId === this.openGoalId
-          ? this.goalNarration
-          : undefined,
-      narrationFloor: this.goalNarrationFloor,
-      inFlight: new Set(this.runningRounds.map((round) => round.roundId)),
-    }),
-  );
-
-  /**
    * The open goal's **conversation**: the agent's narration, the record of what it did, and
    * what this tab has said to it.
    *
-   * Beside {@link goalChat} rather than part of it, because they are two conversations with
-   * two different agents on one page: the planner's is grouped by round and read-only, and
-   * this one is one stretch with a composer. The rules for both are in `chat.ts`.
+   * One stretch with a composer; the rules are in `chat.ts`.
    */
   /**
    * Whether the agent still owes an answer to the last thing this tab said.
@@ -1599,14 +1816,14 @@ export class App {
     if (last === undefined) return false;
     return !this.liveItems.some(
       (item) =>
-        item.goalId === this.openGoalId &&
-        (activityOrder(item) ?? -1) > last.after,
+        this.isOpenGoalChat(item) && (activityOrder(item) ?? -1) > last.after,
     );
   });
 
   goalConversationChat = $derived(
     buildGoalConversation({
       goalId: this.openGoalId,
+      goalSessionId: this.goalChatSession,
       items: this.liveTargetId === this.viewTargetId ? this.liveItems : [],
       conversation:
         this.goalConversationGoalId === this.openGoalId
@@ -1621,35 +1838,19 @@ export class App {
        * own status and not anything the conversation knows. `true` while the row has not
        * loaded: see `chat.ts` on why an unknown reads as `pending` rather than `unresolved`.
        */
-      conversationLive: (this.openGoalView?.status ?? "active") === "active",
+      conversationLive: goalIsOpen(this.openGoalView?.status ?? "running"),
     }),
   );
-
-  /**
-   * The context meter for the planner pane: the round it is about, and that round only.
-   *
-   * **The round in flight if there is one, else the newest** — which is the same subject the
-   * strip under that chat already reports on, so the figure and the sentence beside it are
-   * about one round. A meter over "the newest call on this target" would jump between two
-   * concurrent rounds and between a round and a worker, and a number that changes subject
-   * without saying so is worse than no number.
-   *
-   * `undefined` before the round's first model call, and for a reloaded round whose session
-   * this process is not watching: narration is not replayed (decision 14), so there is
-   * nothing to measure a finished round with and the pane shows no meter rather than the
-   * last one it happened to see.
-   */
-  plannerContextMeter: ContextMeter | undefined = $derived.by(() => {
-    const round = this.openGoalRunningRound ?? this.latestPlanRound;
-    if (round === undefined) return undefined;
-    return contextMeter(this.liveUsage[roundUsageScope(round.roundId)]);
-  });
 
   /** The context meter for the goal conversation: its own agent's session. */
   goalContextMeter: ContextMeter | undefined = $derived.by(() =>
     this.openGoalId === ""
       ? undefined
-      : contextMeter(this.liveUsage[goalUsageScope(this.openGoalId)]),
+      : contextMeter(
+          this.liveUsage[
+            goalUsageScope(this.goalChatSession ?? this.openGoalId)
+          ],
+        ),
   );
 
   /**
@@ -2085,8 +2286,8 @@ export class App {
     this.runIntentId = "";
     this.runFallback = null;
     this.runDetail = "";
-    // The next sign-in may be to another server, whose registry is its own.
-    this.#agentsRead = false;
+    // The next sign-in may be to another server, whose definitions are its own.
+    this.#agentsTargetId = "";
     this.importer.forgetServerAgents();
     this.#clearGoals();
     // The connection carries a bearer that has just been dropped, so it has to go with it:
@@ -2423,9 +2624,9 @@ export class App {
     return path;
   }
 
+  /** The sidenav footer's Settings button: Target settings, on Goal defaults (A10). */
   toSettings() {
-    this.#retireArrivalNote();
-    this.navItem = "settings";
+    this.openTargetSettings();
   }
 
   /**
@@ -2536,13 +2737,21 @@ export class App {
     this.goalsState = "idle";
     this.goalsDetail = "";
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.targetSettingsPage = "goal-defaults";
+    this.agentFolder.clear();
+    this.goalSettings.clear();
+    this.goalSettingsFrom = "defaults";
+    this.goalPinning = [];
+    this.goalPausing = [];
+    this.goalPauseDetail = "";
+    this.goalRowActionDetail = "";
     this.goalDialogOpen = false;
-    this.goalName = "";
-    this.goalObjective = "";
+    this.goalTitle = "";
     this.goalCreating = false;
     this.goalCreateDetail = "";
     this.goalEndOpen = false;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEnding = false;
     this.goalEndDetail = "";
@@ -2569,11 +2778,6 @@ export class App {
     this.planDetail = "";
     this.planRefusalSize = undefined;
     this.planRefusalCeiling = undefined;
-    this.goalNarration = undefined;
-    this.goalNarrationGoalId = "";
-    this.goalNarrationState = "idle";
-    this.goalNarrationDetail = "";
-    this.goalNarrationFloor = undefined;
     this.roundStopping = "";
     this.roundStopDetail = "";
   }
@@ -2590,6 +2794,27 @@ export class App {
    * being installed over the next one's. See that field for the navigation that needs it.
    */
   #clearGoalConversation() {
+    this.#clearGoalChat();
+    // Kept across a switch between the goal's sessions, where it shows under its own one
+    // only (slice 6b); gone with the goal.
+    this.goalAnswerNotice = undefined;
+    this.goalSessionId = undefined;
+    this.goalSessionAccepted = "";
+    this.goalNewSession = false;
+    this.goalSessions = [];
+    this.goalSessionsGoalId = "";
+    this.goalSessionsDetail = "";
+    this.goalSessionEnding = "";
+    this.goalSessionEndDetail = "";
+    this.plannerChannels = undefined;
+    this.plannerChannelsDetail = "";
+    this.plannerQuestionDetail = {};
+    this.plannerQuestionBusy = [];
+    this.plannerQuestionAnswered = "";
+  }
+
+  /** The chat's own half: what one session's transcript and composer hold (slice 6a). */
+  #clearGoalChat() {
     this.#goalConversationVisit += 1;
     this.goalConversation = undefined;
     this.goalConversationGoalId = "";
@@ -2604,6 +2829,9 @@ export class App {
     this.goalAgentRuntime = undefined;
     this.goalTurns = [];
     this.goalFiles.clear();
+    this.goalQuestion = undefined;
+    this.goalQuestionBusy = false;
+    this.goalQuestionRefusal = undefined;
   }
 
   /** Puts every goal-briefing field back where a fresh goal leaves it. */
@@ -2620,6 +2848,8 @@ export class App {
   #clearIntents() {
     this.intents = [];
     this.intentsGoalId = "";
+    this.goalGlanceView = undefined;
+    this.intentShown = null;
     this.intentsState = "idle";
     this.intentsDetail = "";
     this.intentFormOpen = false;
@@ -2630,11 +2860,11 @@ export class App {
     this.intentCreateDetail = "";
     this.goalObservations = [];
     this.goalObservationsState = "idle";
-    this.intentAbandoningId = "";
-    this.intentAbandonOpenId = "";
-    this.intentAbandonReason = "";
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+    this.intentDialog = null;
+    this.intentDialogText = "";
+    this.intentDialogBusy = false;
+    this.intentDialogDetail = "";
+    this.intentExpanded = "";
     // The run box was aimed at one of these intents; with them gone it points at nothing.
     this.runIntentId = "";
   }
@@ -2646,6 +2876,13 @@ export class App {
    * for it first and this is only reached by the refusals that stay on the page.
    */
   #refusalText(error: object, fallback: string): string {
+    // A stop the goal agent's approved request got to first (slice 6a fix 4, L4): the
+    // approval's time, said here in the operator's own time zone (slice 6b).
+    if (
+      "alreadyStoppedAtGoalAgentRequest" in error &&
+      typeof error.alreadyStoppedAtGoalAgentRequest === "number"
+    )
+      return alreadyStoppedSentence(error.alreadyStoppedAtGoalAgentRequest);
     return "detail" in error && typeof error.detail === "string"
       ? error.detail
       : fallback;
@@ -2790,41 +3027,14 @@ export class App {
     if (call._tag === "Unreachable") return;
     this.importerIndex = call.value.sessions;
     this.importerIndexTargetId = id;
-    // An ended import has no narration stream to be cut off: what was said about its
-    // connection is over with it (U13 review 6).
-    for (const view of call.value.sessions) {
-      if (view.endedReason !== null) {
-        this.#forgetConnection(
-          this.importer.binding.connectionKey(view.importId),
-        );
-      }
-    }
     if (this.importerOpen) this.importer.syncIndexed(this.#indexedSessions());
   }
 
-  /**
-   * Drops what the server last said about one period's narration connection (U13 review
-   * 6), by its key: the owner's binding names it (`ConversationBinding.connectionKey`).
-   *
-   * A `lost` or `reconnecting` frame is cleared by a later `restored` on the same stream, and
-   * otherwise stood until a reload: after the session ended, when nothing is retrying, and
-   * after a message resumed it on a new stream that never broke and so never says
-   * `restored`. Both are facts this tab learns from the server — an `endedReason` on the
-   * index row or an `import_ended` replay, and an accepted message that `opened` or
-   * `resumed` the session — and each clears the entry here.
-   */
   /** Drops a session's retry status: something newer has happened on it. */
   #forgetRetry(scope: string | undefined) {
     if (scope === undefined || !(scope in this.liveRetry)) return;
     this.liveRetry = Object.fromEntries(
       Object.entries(this.liveRetry).filter(([key]) => key !== scope),
-    );
-  }
-
-  #forgetConnection(scope: string) {
-    if (!(scope in this.liveConnection)) return;
-    this.liveConnection = Object.fromEntries(
-      Object.entries(this.liveConnection).filter(([key]) => key !== scope),
     );
   }
 
@@ -2863,8 +3073,6 @@ export class App {
         signOut: () => this.signOut("expired"),
         refusalText: (error, fallback) => this.#refusalText(error, fallback),
         moved: () => this.#agentSessionsMoved(targetId),
-        forgetConnection: (importId) =>
-          this.#forgetConnection(this.importer.binding.connectionKey(importId)),
         highWater: () => this.#activityHighWater() ?? 0,
         reread: () => this.loadImporterSessions(targetId),
         wait: (ms) =>
@@ -3160,11 +3368,17 @@ export class App {
    * same goal a moment ago; the read then replaces it, because a run that finished since
    * the list was loaded has changed the numbers under it.
    */
-  openGoal(goalId: string) {
+  openGoal(
+    goalId: string,
+    tab: GoalTab = DEFAULT_GOAL_TAB,
+    /** The goal-agent session a link names (slice 6a), for the Chat tab. */
+    session?: string,
+  ) {
     this.#retireArrivalNote();
     this.openGoalId = goalId;
+    this.openGoalTab = tab;
     this.goalEndOpen = false;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEndDetail = "";
     // The previous goal's intents must not be on screen under this one's heading, and the
@@ -3173,17 +3387,22 @@ export class App {
     this.#clearGoalBriefing();
     this.#clearPlanRounds();
     this.#clearGoalConversation();
+    this.goalSessionId = session;
     void this.refreshGoal(goalId);
+    // The Settings tab's record, and the strip's defaults version with it. Asked for before
+    // the harness-backed replays below: those can hold a connection for seconds, and a
+    // browser allows six per origin, so a read sent after them waits behind them.
+    void this.goalSettings.loadGoal(this.viewTargetId, goalId);
+    void this.goalSettings.loadBriefingCeiling();
+    void this.loadGlance(goalId);
     void this.loadIntents(goalId);
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
-    // The prose, from the harness's own retention. Read on opening a goal because that is
-    // the moment a reloaded tab has no narration of its own: everything on the activity
-    // channel before this page connected is unrecoverable from the stream.
-    void this.loadGoalNarration(goalId);
+    void this.loadPlannerChannels(goalId);
     // And the other agent's half of the page, for the same reason: a reloaded tab has no
     // conversation of its own, and the harness is the only other place it exists.
     void this.loadGoalConversation(goalId);
+    void this.loadGoalSessions(goalId);
     // What the *process* is driving, which the rows cannot answer. Read on opening a goal
     // so a reloaded tab knows at once whether a round is in flight rather than finding out
     // when the button is refused.
@@ -3493,6 +3712,8 @@ export class App {
 
   closeGoal() {
     this.openGoalId = "";
+    this.openGoalTab = DEFAULT_GOAL_TAB;
+    this.goalSettings.clearGoal();
     this.goalEndOpen = false;
     this.goalEndDetail = "";
     this.#clearIntents();
@@ -3525,10 +3746,15 @@ export class App {
       : [goal, ...this.goals];
   }
 
-  openGoalDialog() {
+  openGoalDialog(from: GoalSettingsSource = "defaults") {
+    this.goalSettingsFrom = from;
+    // Read again on every opening: the dialog says which defaults version the goal copies,
+    // and another tab (or Save as defaults) may have saved a newer one since.
+    if (this.viewTargetId !== "") {
+      void this.goalSettings.loadDefaults(this.viewTargetId);
+    }
     this.goalDialogOpen = true;
-    this.goalName = "";
-    this.goalObjective = "";
+    this.goalTitle = "";
     this.goalCreateDetail = "";
   }
 
@@ -3546,19 +3772,19 @@ export class App {
    */
   async createGoal() {
     const targetId = this.viewTargetId;
-    const description = this.goalObjective.trim();
+    const title = this.goalTitle.trim();
     if (targetId === "" || this.goalCreating) return;
-    if (description === "") {
+    if (title === "") {
       this.goalCreateDetail =
-        "A goal needs an objective: say what it is trying to establish.";
+        "A goal needs its title: two or three sentences saying what to establish.";
       return;
     }
     this.goalCreating = true;
     this.goalCreateDetail = "";
     try {
       const call = await this.client.createGoal(this.serverUrl, targetId, {
-        name: this.goalName.trim(),
-        description,
+        title,
+        settingsFrom: this.goalSettingsFrom,
       });
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
@@ -3593,9 +3819,252 @@ export class App {
     }
   }
 
+  /** Shows another tab of the open goal. The URL follows, one history entry per tab. */
+  showGoalTab(tab: GoalTab) {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = tab;
+  }
+
+  /** Reads the open goal's goal-agent sessions for the picker (slice 6a, A9 H2b). */
+  async loadGoalSessions(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const call = await this.client.goalSessions(
+      this.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      this.goalSessions = call.value.sessions;
+      this.goalSessionsGoalId = goalId;
+      this.goalSessionsDetail = "";
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalSessionsDetail =
+      call._tag === "Unreachable"
+        ? "No server answered at this address, so this goal's sessions could not be listed."
+        : this.#refusalText(
+            call.error,
+            "This goal's sessions could not be listed.",
+          );
+  }
+
+  /**
+   * Opens one of the goal's sessions in the Chat tab (H2b). The session left is not ended:
+   * it keeps its harness session and its credential, and a message to it later carries it on.
+   */
+  openGoalSession(goalSessionId: string) {
+    const goalId = this.openGoalId;
+    if (goalId === "") return;
+    if (!this.goalNewSession && this.goalChatSession === goalSessionId) {
+      this.goalSessionId = goalSessionId;
+      return;
+    }
+    this.#clearGoalChat();
+    this.goalNewSession = false;
+    this.goalSessionId = goalSessionId;
+    this.goalSessionEndDetail = "";
+    void this.loadGoalConversation(goalId);
+  }
+
+  /**
+   * New session (H2b): an empty chat whose first message opens a fresh goal-agent session on
+   * the goal's goal-agent pill. The goal's other sessions are not touched.
+   */
+  startNewGoalSession() {
+    if (this.openGoalId === "") return;
+    this.#clearGoalChat();
+    this.goalSessionId = undefined;
+    this.goalNewSession = true;
+    this.goalSessionEndDetail = "";
+    this.goalConversationGoalId = this.openGoalId;
+    this.goalConversationState = "ready";
+  }
+
+  /**
+   * Ends one goal-agent session from the picker (slice 6a): the server revokes its
+   * credential and ends its harness session; critical actions it had waiting are withdrawn.
+   */
+  async endGoalSession(goalSessionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "" || this.goalSessionEnding !== "")
+      return;
+    this.goalSessionEnding = goalSessionId;
+    this.goalSessionEndDetail = "";
+    const call = await this.client.endGoalSession(
+      this.serverUrl,
+      targetId,
+      goalId,
+      goalSessionId,
+    );
+    this.goalSessionEnding = "";
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      void this.loadGoalSessions(goalId);
+      void this.refreshGoal(goalId);
+      if (this.goalChatSession === goalSessionId) {
+        this.goalQuestion = undefined;
+        void this.loadGoalConversation(goalId);
+      }
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalSessionEndDetail =
+      call._tag === "Unreachable"
+        ? "No server answered at this address, so the session was not ended."
+        : this.#refusalText(call.error, "The session was not ended.");
+  }
+
+  /** Shows one planner note on Overview (goal-loop slice 4b): its entry is scrolled to. */
+  showPlannerNote(number: number) {
+    if (this.openGoalId === "") return;
+    this.plannerNoteShown = number;
+    this.openGoalTab = "overview";
+  }
+
+  /**
+   * Opens Target settings on one of its pages (A10): the sidenav footer's Settings button,
+   * the Goals list's Defaults button, a goal Settings tab's "goal defaults" link and an agent
+   * picker's Agent definitions…. Quotas arrives with its feature (goal-loop slice 7).
+   */
+  openTargetSettings(page: TargetSettingsPage = "goal-defaults") {
+    this.toSection("settings");
+    this.targetSettingsPage = page;
+    const targetId = this.viewTargetId;
+    // The briefing ceiling is shown on Goal defaults (T5).
+    void this.goalSettings.loadBriefingCeiling();
+    if (page === "goal-defaults") {
+      void this.goalSettings.loadDefaults(targetId);
+      return;
+    }
+    void this.agentFolder.load(targetId);
+  }
+
+  /**
+   * An agent picker's menu asked for Agent definitions… (goal port slice F): Target
+   * settings › Agents, where the target's agent definitions folder is.
+   */
+  definitionAction(action: DefinitionAction) {
+    if (action.kind === "settings") this.openTargetSettings("agents");
+  }
+
+  /** Target settings' path on the open target, for links that also have an `href`. */
+  targetSettingsHref(page: TargetSettingsPage = "goal-defaults"): string {
+    return pathOf({
+      kind: "targetSettings",
+      targetId: this.viewTargetId,
+      page,
+    });
+  }
+
+  /**
+   * Pauses or resumes a goal from its row or its page. Paused: no new planner rounds and no
+   * new attempts start; Resume clears that. The server's answer replaces the row.
+   */
+  async pauseGoal(goalId: string, paused: boolean) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.goalPausing.includes(goalId)) return;
+    this.goalPausing = [...this.goalPausing, goalId];
+    this.goalPauseDetail = "";
+    const verb = paused ? "pause" : "resume";
+    try {
+      const call = await this.client.pauseGoal(
+        this.serverUrl,
+        targetId,
+        goalId,
+        { paused },
+      );
+      if (this.viewTargetId !== targetId) return;
+      if (call._tag === "Unreachable") {
+        this.goalPauseDetail = "No server answered at this address.";
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
+        return;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.goalPauseDetail = this.#refusalText(
+          call.error,
+          paused
+            ? "That goal could not be paused."
+            : "That goal could not be resumed.",
+        );
+        this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
+        await this.refreshGoal(goalId);
+        return;
+      }
+      this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
+      void this.refreshTarget(targetId);
+    } finally {
+      this.goalPausing = this.goalPausing.filter((each) => each !== goalId);
+    }
+  }
+
+  /**
+   * Pins a goal to the top of the list, or unpins it. The server's answer replaces the row,
+   * so the list re-sorts on the tick it lands; a refusal leaves the row as it was.
+   */
+  async pinGoal(goalId: string, pinned: boolean) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.goalPinning.includes(goalId)) return;
+    this.goalPinning = [...this.goalPinning, goalId];
+    const verb = pinned ? "pin" : "unpin";
+    try {
+      const call = await this.client.pinGoal(this.serverUrl, targetId, goalId, {
+        pinned,
+      });
+      if (this.viewTargetId !== targetId) return;
+      if (call._tag === "Unreachable") {
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          "No server answered at this address.",
+        );
+        return;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.#rowActionFailed(
+          goalId,
+          verb,
+          this.#refusalText(call.error, `That goal could not be ${verb}ned.`),
+        );
+        return;
+      }
+      this.#placeGoal(call.value);
+      this.goalRowActionDetail = "";
+    } finally {
+      this.goalPinning = this.goalPinning.filter((each) => each !== goalId);
+    }
+  }
+
+  /** Says which goal a row action failed on, and why, on the Goals list's status line. */
+  #rowActionFailed(goalId: string, verb: string, why: string) {
+    const title =
+      this.goals.find((goal) => goal.goalId === goalId)?.title ?? goalId;
+    const short = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    this.goalRowActionDetail = `Could not ${verb} “${short}”: ${why}`;
+  }
+
   openGoalEnd() {
     this.goalEndOpen = true;
-    this.goalEndStatus = "met";
+    this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
     this.goalEndDetail = "";
   }
@@ -3673,12 +4142,20 @@ export class App {
     if (targetId === "" || this.openGoalId !== goalId) return;
     if (this.planRoundsGoalId !== goalId) {
       this.planRounds = [];
+      this.planLoopRefusal = undefined;
       this.planRoundsGoalId = goalId;
+      this.planRoundsLimit = PLAN_ROUNDS_PAGE;
+      this.planRoundsTotal = 0;
     }
     this.planRoundsState = "loading";
     this.planRoundsDetail = "";
 
-    const call = await this.client.goalRounds(this.serverUrl, targetId, goalId);
+    const call = await this.client.goalRounds(
+      this.serverUrl,
+      targetId,
+      goalId,
+      this.planRoundsLimit,
+    );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
 
     if (call._tag === "Unreachable") {
@@ -3699,7 +4176,21 @@ export class App {
       return;
     }
     this.planRounds = call.value.rounds.map((round) => ({ ...round }));
+    this.planRoundsTotal = call.value.total ?? call.value.rounds.length;
+    this.planLoopRefusal =
+      call.value.loopRefusal === undefined
+        ? undefined
+        : {
+            at: call.value.loopRefusal.at,
+            detail: call.value.loopRefusal.detail,
+          };
     this.planRoundsState = "ready";
+  }
+
+  /** One more page of older rounds on the Planner tab (goal port G2, G1 review L4). */
+  showOlderRounds() {
+    this.planRoundsLimit += PLAN_ROUNDS_PAGE;
+    void this.loadPlanRounds(this.openGoalId);
   }
 
   /**
@@ -3779,11 +4270,6 @@ export class App {
       this.#placePlanRound(call.value);
       void this.loadRunningRounds();
       void this.loadPlanRounds(goalId);
-      // And the narration, so the new round has something to say about itself at once.
-      // The live stream's own `plan.round.started` triggers this too, which is belt and
-      // braces on purpose: a tab whose stream is still catching up — or reconnecting —
-      // would otherwise leave the round it just opened reading as "still being read".
-      void this.loadGoalNarration(goalId);
     } finally {
       this.planStarting = false;
     }
@@ -3822,6 +4308,19 @@ export class App {
       startedAtSequence: started.startedAtSequence,
       startedAt: started.startedAt,
       endedAt: null,
+      // Its number and stages arrive with the re-read that follows.
+      number: (this.planRounds[0]?.number ?? 0) + 1,
+      stages: [],
+      closed: 0,
+      nothingNew: null,
+      nothingNewStreak: 0,
+      nothingNewInFlight: false,
+      // This view placed it from its own Plan next (slice 6c).
+      startedBy: "plan_next",
+      startedFor: [],
+      notMetAfter: null,
+      steers: [],
+      notes: [],
     };
     this.planRoundsGoalId = started.goalId;
     this.planRounds = [
@@ -3835,6 +4334,7 @@ export class App {
         targetId: started.targetId,
         goalId: started.goalId,
         harnessSessionId: started.harnessSessionId,
+        stage: started.harnessSessionId === null ? null : 1,
         startedAt: started.startedAt,
       },
       ...this.runningRounds.filter(
@@ -3844,67 +4344,9 @@ export class App {
   }
 
   /**
-   * Reads the open goal's planner narration into {@link goalNarration}.
-   *
-   * **A read whose empty answers are the interesting ones.** A round the harness has
-   * deleted, a round that has only just been prompted and a round that genuinely said
-   * nothing all come back as successes with no messages and different `source` values, and
-   * {@link goalNarrationDetail} is reserved for the one case where no server answered at
-   * all. Treating a forgotten round as an error is the mistake this route's shape exists to
-   * make impossible.
-   *
-   * {@link goalNarrationFloor} is taken **before** the request goes out, not after it
-   * returns. The floor's job is to say which narration the replay already contains, and the
-   * answer describes the harness's log as of when the harness read it — which is at or
-   * before the moment the request left here. Reading the counter afterwards would exclude
-   * entries that arrived during the round trip and are *not* in the replay, which is the
-   * one direction this dedupe must not err in: a dropped live entry is invisible, where a
-   * duplicated one is merely untidy and the replayed block is labelled as a replay anyway.
-   */
-  async loadGoalNarration(goalId: string) {
-    const targetId = this.viewTargetId;
-    if (targetId === "" || this.openGoalId !== goalId) return;
-    if (this.goalNarrationGoalId !== goalId) {
-      this.goalNarration = undefined;
-      this.goalNarrationGoalId = goalId;
-    }
-    this.goalNarrationState = "loading";
-    this.goalNarrationDetail = "";
-    const floor = this.#activityHighWater();
-
-    const call = await this.client.goalNarration(
-      this.serverUrl,
-      targetId,
-      goalId,
-    );
-    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
-
-    if (call._tag === "Unreachable") {
-      this.goalNarrationState = "failed";
-      this.goalNarrationDetail = "No server answered at this address.";
-      return;
-    }
-    if (call._tag === "Refused") {
-      if (call.error._tag === "Unauthenticated") {
-        this.signOut("expired");
-        return;
-      }
-      this.goalNarrationState = "failed";
-      this.goalNarrationDetail = this.#refusalText(
-        call.error,
-        "This goal's planner narration could not be read.",
-      );
-      return;
-    }
-    this.goalNarration = call.value;
-    this.goalNarrationFloor = floor;
-    this.goalNarrationState = "ready";
-  }
-
-  /**
    * Reads the open goal's conversation into {@link goalConversation}.
    *
-   * {@link loadGoalNarration}'s shape and its reasoning, including the floor being taken
+   * The floor is taken
    * **before** the request leaves. The difference is what the empty answers mean: a goal
    * nobody has talked to answers `absent`, which is not an absence of prose but an absence
    * of a conversation, and the chat renders it by showing no group rather than an empty one.
@@ -3912,6 +4354,8 @@ export class App {
   async loadGoalConversation(goalId: string) {
     const targetId = this.viewTargetId;
     if (targetId === "" || this.openGoalId !== goalId) return;
+    // New session (slice 6a): nothing to read until its first message opens it.
+    if (this.goalNewSession) return;
     if (this.goalConversationGoalId !== goalId) {
       this.goalConversation = undefined;
       this.goalConversationGoalId = goalId;
@@ -3931,6 +4375,7 @@ export class App {
       this.serverUrl,
       targetId,
       goalId,
+      this.goalSessionId,
     );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     /*
@@ -3966,6 +4411,358 @@ export class App {
     this.goalConversationFloor = floor;
     this.goalConversationThrough = through;
     this.goalConversationState = "ready";
+    // What the agent waits on the operator for, as the server holds it now (slice 4b).
+    this.goalQuestion = call.value.question ?? undefined;
+  }
+
+  /**
+   * Asks the open goal-agent session what still waits on the operator, once the docked
+   * question is gone (goal port P7): the dock holds one question, and another — a critical
+   * action, or the harness's own question — may have arrived behind it. Only the question is
+   * taken from the answer; the transcript on screen is left as it is. Nothing is docked over
+   * a question that arrived meanwhile, and never the question just settled: the harness may
+   * still list it for a moment after it took the answer.
+   */
+  async #rereadGoalQuestion(goalId: string, settledId: string) {
+    const targetId = this.viewTargetId;
+    const session = this.goalChatSession;
+    if (targetId === "" || this.openGoalId !== goalId || this.goalNewSession)
+      return;
+    const call = await this.client.goalConversation(
+      this.serverUrl,
+      targetId,
+      goalId,
+      this.goalSessionId,
+    );
+    if (
+      call._tag !== "Ok" ||
+      this.viewTargetId !== targetId ||
+      this.openGoalId !== goalId ||
+      this.goalChatSession !== session ||
+      this.goalQuestion !== undefined ||
+      call.value.question?.questionId === settledId
+    )
+      return;
+    this.goalQuestion = call.value.question ?? undefined;
+  }
+
+  /** Reads the open goal's planner questions and notes into {@link plannerChannels}. */
+  async loadPlannerChannels(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const call = await this.client.plannerChannels(
+      this.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    /*
+     * A read that failed keeps the section — the questions, their Answer, the notes — and
+     * drops only the states, which may no longer be true (slice 4b L3; fix 1, M1). The
+     * sentence says why, and the read is tried again. An answer from the server that is a
+     * failure (a 500) is not "no server answered".
+     */
+    if (call._tag === "Unreachable" || call._tag === "Refused") {
+      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      if (this.plannerChannels?.goalId !== goalId)
+        this.plannerChannels = undefined;
+      this.plannerChannelsStale = true;
+      this.plannerChannelsDetail =
+        call._tag === "Refused"
+          ? `${this.#refusalText(
+              call.error,
+              "This goal's planner questions and notes could not be read.",
+            )} The notes' states are hidden until they can; trying again.`
+          : /\b[45]\d\d\b|StatusCode|status code/i.test(call.detail)
+            ? "The server could not read this goal's planner questions and notes. The notes' states are hidden until it can; trying again."
+            : "No server answered at this address. The notes' states are hidden until one does; trying again.";
+      this.#plannerChannelsRetry?.();
+      this.#plannerChannelsRetry = this.countdown.after(
+        PLANNER_CHANNELS_RETRY_MS,
+        () => {
+          if (this.openGoalId === goalId && this.plannerChannelsStale)
+            void this.loadPlannerChannels(goalId);
+        },
+      );
+      return;
+    }
+    this.#plannerChannelsRetry?.();
+    this.#plannerChannelsRetry = undefined;
+    this.plannerChannelsStale = false;
+    this.plannerChannelsDetail = "";
+    // A question that was open on the last read and is answered now is the one just
+    // answered: Overview highlights it until the page is left (H1e).
+    const before =
+      this.plannerChannels?.goalId === goalId
+        ? this.plannerChannels
+        : undefined;
+    const answered = call.value.questions.find(
+      (question) =>
+        question.state === "answered" &&
+        before?.questions.find((was) => was.questionId === question.questionId)
+          ?.state === "open",
+    );
+    if (answered !== undefined)
+      this.plannerQuestionAnswered = answered.questionId;
+    this.plannerChannels = call.value;
+  }
+
+  /**
+   * One note of the open goal and its state, as its channels say it now (fix 1, M1): what
+   * Overview and the chat's card both draw. `undefined` when the channels are not read, so
+   * nothing guesses a state.
+   */
+  plannerNote(number: number):
+    | {
+        readonly view: GoalPlannerChannelsView["notes"][number];
+        readonly state: NoteState;
+        readonly intents: readonly string[];
+      }
+    | undefined {
+    const channels = this.plannerChannels;
+    if (channels === undefined || channels.goalId !== this.openGoalId)
+      return undefined;
+    const view = channels.notes.find((note) => note.number === number);
+    if (view === undefined) return undefined;
+    const rounds =
+      this.planRoundsGoalId === this.openGoalId ? this.planRounds : [];
+    return {
+      view,
+      state: noteState(view, this.openGoalView?.status, rounds),
+      intents: (view.resolution?.intentIds ?? []).map(
+        (id) =>
+          this.intents.find((intent) => intent.intentId === id)?.question ?? id,
+      ),
+    };
+  }
+
+  #plannerQuestionSays(questionId: string, detail: string) {
+    this.plannerQuestionDetail = {
+      ...this.plannerQuestionDetail,
+      [questionId]: detail,
+    };
+  }
+
+  /**
+   * Answer on a planner question (H1): the server sends the goal agent the question in the
+   * goal chat, opening one if none is open (V2(slice 6): a new session per Answer). The page
+   * goes to Chat, where the agent works the answer out with the operator and confirms it in
+   * the dock; nothing is answered until the agent records it.
+   */
+  async answerPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    const question = this.plannerChannels?.questions.find(
+      (each) => each.questionId === questionId,
+    );
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const after = this.#activityHighWater() ?? 0;
+    const call = await this.client.answerPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the goal agent was not asked.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The goal agent was not asked."),
+      );
+      void this.loadPlannerChannels(goalId);
+      return;
+    }
+    // Answer opens a NEW goal-agent session (slice 6a): the chat moves onto it.
+    this.#clearGoalChat();
+    this.goalNewSession = false;
+    this.goalSessionId = call.value.goalSessionId;
+    this.goalSessionAccepted = call.value.goalSessionId;
+    void this.loadGoalSessions(goalId);
+    // The click, in this tab's chat, as **bit's** line (fix 1, M2): bit sent the brief, not
+    // the operator. The same words the replay draws for the stored brief.
+    this.goalTurns = [
+      ...this.goalTurns,
+      {
+        index: this.goalTurns.length + 1,
+        text: answerBriefLine(question),
+        at: Date.now(),
+        after,
+        from: "bit",
+      },
+    ];
+    this.goalSessionNote =
+      call.value.conversation === "continued" ? "" : call.value.note;
+    this.goalAgentRuntime = {
+      instanceId: call.value.instanceId,
+      providerId: call.value.providerId,
+      modelId: call.value.modelId,
+    };
+    if (call.value.conversation !== "continued") {
+      void this.loadGoalConversation(goalId);
+    }
+    this.showGoalTab("chat");
+  }
+
+  /** Reopen on an answered planner question (H1e): open again, its answer kept. */
+  async reopenPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const call = await this.client.reopenPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the question was not reopened.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The question was not reopened."),
+      );
+      return;
+    }
+    this.plannerChannels = call.value;
+    void this.refreshGoal(goalId);
+    void this.loadGoalBriefing(goalId);
+  }
+
+  /**
+   * Sends the operator's answers to the goal agent's question (slice 4b's dock). **Edit
+   * first** on "Send this note to the planner?" also puts the quoted note in the composer,
+   * so the operator can reword it (A9 H2e).
+   */
+  async answerGoalQuestion(answers: QuestionAnswers) {
+    await this.#settleGoalQuestion("answer", answers);
+  }
+
+  /** Dismisses the goal agent's question: it is told the operator declined. */
+  async dismissGoalQuestion() {
+    await this.#settleGoalQuestion("dismiss", undefined);
+  }
+
+  dismissGoalQuestionRefusal() {
+    this.goalQuestionRefusal = undefined;
+  }
+
+  async #settleGoalQuestion(
+    how: "answer" | "dismiss",
+    answers: QuestionAnswers | undefined,
+  ) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    const question = this.goalQuestion;
+    if (
+      targetId === "" ||
+      goalId === "" ||
+      question === undefined ||
+      this.goalQuestionBusy
+    )
+      return;
+    this.goalQuestionBusy = true;
+    // The session the answer goes to: its notice belongs under that session alone.
+    const session = this.goalChatSession;
+    const call =
+      how === "answer"
+        ? await this.client.answerGoalQuestion(
+            this.serverUrl,
+            targetId,
+            goalId,
+            question.questionId,
+            answers ?? {},
+            this.goalChatSession,
+          )
+        : await this.client.dismissGoalQuestion(
+            this.serverUrl,
+            targetId,
+            goalId,
+            question.questionId,
+            this.goalChatSession,
+          );
+    this.goalQuestionBusy = false;
+    this.#agentSessionsMoved(targetId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Ok") {
+      if (this.goalQuestion?.questionId === question.questionId) {
+        this.goalQuestion = undefined;
+        // Another question may wait behind this one (goal port P7).
+        void this.#rereadGoalQuestion(goalId, question.questionId);
+      }
+      // An outcome the operator must see (slice 6a fix 4, F1): an approval whose delivery
+      // bit could not confirm. The dock is gone, so the line under the box says it, until
+      // that session's next message, and only under that session (slice 6b).
+      if (call.value.notice !== undefined)
+        this.goalAnswerNotice = { session, text: call.value.notice };
+      // A critical action answered (slice 6a): Needs your attention and the picker's dot
+      // move with it.
+      if (question.tag === "critical") {
+        void this.loadGoalSessions(goalId);
+        void this.refreshGoal(goalId);
+      }
+      const edit =
+        how === "answer" ? noteToEdit(question, answers ?? {}) : undefined;
+      if (edit !== undefined && this.goalMessage.trim() === "")
+        this.goalMessage = edit;
+      return;
+    }
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    this.goalQuestionRefusal = {
+      title: how === "answer" ? "Answers not sent" : "Question not dismissed",
+      sentence:
+        call._tag === "Refused"
+          ? this.#refusalText(call.error, "The goal agent's harness refused.")
+          : "No server answered at this address, so whether it was passed on is not known. Your answers are kept; try again once the server is back.",
+    };
+    // No longer waiting: read the conversation again, which says what it holds now.
+    if (
+      call._tag === "Refused" &&
+      call.error._tag === "QuestionRefused" &&
+      call.error.reason === "settled"
+    ) {
+      this.goalQuestion = undefined;
+      void this.loadGoalConversation(goalId);
+    }
   }
 
   /**
@@ -4021,6 +4818,8 @@ export class App {
     const sending = this.goalFiles.items;
     this.goalSending = true;
     this.goalSendDetail = "";
+    if (this.goalAnswerNotice?.session === this.goalChatSession)
+      this.goalAnswerNotice = undefined;
     // Taken before the message goes, so the turn sorts before whatever the agent says in
     // answer to it. See `SentTurn.after`.
     const after = this.#activityHighWater() ?? 0;
@@ -4029,14 +4828,28 @@ export class App {
     // the operator did not type here.
     const visit = this.#goalConversationVisit;
 
-    const call = await this.client.sendGoalMessage(
-      this.serverUrl,
-      targetId,
-      goalId,
-      text,
-      undefined,
-      sending.map((item) => item.file),
-    );
+    // New session (slice 6a) opens a fresh one; otherwise the session on screen.
+    const fresh = this.goalNewSession;
+    const call = fresh
+      ? await this.client.newGoalSession(
+          this.serverUrl,
+          targetId,
+          goalId,
+          text,
+          sending.map((item) => item.file),
+        )
+      : await this.client.sendGoalMessage(
+          this.serverUrl,
+          targetId,
+          goalId,
+          text,
+          undefined,
+          sending.map((item) => item.file),
+          this.goalSessionId ??
+            (this.goalConversation?.goalSessionId === null
+              ? undefined
+              : this.goalConversation?.goalSessionId),
+        );
     this.#agentSessionsMoved(targetId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     if (visit !== this.#goalConversationVisit) return;
@@ -4078,6 +4891,11 @@ export class App {
     ];
     this.goalMessage = "";
     this.goalFiles.drop(sending.map((item) => item.id));
+    // The session it landed in is the one on screen, and the URL's (slice 6a).
+    if (fresh) this.goalNewSession = false;
+    this.goalSessionId = call.value.goalSessionId;
+    this.goalSessionAccepted = call.value.goalSessionId;
+    void this.loadGoalSessions(goalId);
     // Not on a `continued` turn, which changes nothing the operator can see. On an
     // `opened` *or* a `resumed` one it does: both mean this process was not holding the
     // session when the message arrived, and the note is the sentence saying which happened.
@@ -4111,7 +4929,7 @@ export class App {
    *
    * Read across every live item rather than only this round's, because the counter is one
    * per process: an entry numbered below the high-water mark cannot be one that arrives
-   * later, whichever round or attempt it belongs to. See {@link goalNarrationFloor}.
+   * later, whichever round or attempt it belongs to. See {@link goalConversationFloor}.
    */
   #activityHighWater(): number | undefined {
     let highest: number | undefined;
@@ -4205,6 +5023,7 @@ export class App {
     }
     this.intentsState = "loading";
     this.intentsDetail = "";
+    const asked = ++this.#glanceAsked;
 
     const call = await this.client.intents(this.serverUrl, targetId, goalId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
@@ -4228,6 +5047,55 @@ export class App {
     }
     this.intents = call.value.intents.map((intent) => ({ ...intent }));
     this.intentsState = "ready";
+    // At a glance follows the list it summarises (slice 5b): the same derivation over it.
+    this.#showGlance(asked, goalGlance(goalId, this.intents));
+  }
+
+  /**
+   * Reads Overview's At a glance from the server (goal-loop slice 5b). A failed read leaves
+   * what is shown: the Intents list's next read fills it as well.
+   */
+  async loadGlance(goalId: string) {
+    const targetId = this.viewTargetId;
+    if (targetId === "" || this.openGoalId !== goalId) return;
+    const asked = ++this.#glanceAsked;
+    const call = await this.client.goalGlance(this.serverUrl, targetId, goalId);
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+      this.signOut("expired");
+      return;
+    }
+    if (call._tag !== "Ok") return;
+    this.#showGlance(asked, call.value);
+  }
+
+  /** Shows a glance unless one asked for later is already shown. */
+  #showGlance(asked: number, view: GoalGlanceView) {
+    if (asked < this.#glanceShown) return;
+    this.#glanceShown = asked;
+    this.goalGlanceView = view;
+  }
+
+  /**
+   * Opens one intent on the Intents tab (Recent intent changes, slice 5b): every status
+   * shown, its details open, and its row scrolled to and focused once it is drawn.
+   */
+  /**
+   * Overview's All intents (slice 5b fix 1, L6): the Intents tab, focus on its first row —
+   * or its heading when it has none — never the page.
+   */
+  showAllIntents() {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = "intents";
+    this.intentShown = { intentId: "", at: Date.now() };
+  }
+
+  showIntent(intentId: string, observationId?: string) {
+    if (this.openGoalId === "") return;
+    this.openGoalTab = "intents";
+    this.intentStatusFilter = "all";
+    this.intentExpanded = intentId;
+    this.intentShown = { intentId, observationId, at: Date.now() };
   }
 
   /**
@@ -4406,47 +5274,234 @@ export class App {
     }
   }
 
-  /** Opens the confirmation for one intent, with the reason empty. */
-  openIntentAbandon(intentId: string) {
-    if (this.intentAbandoningId !== "") return;
-    this.intentAbandonOpenId = intentId;
-    this.intentAbandonReason = "";
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+  /**
+   * Opens one of the Intents tab's dialogs (goal-loop slice 5a). Suggest a worker… starts
+   * from the chain's last worker's pill; Resume in another worker… from the chain's next
+   * worker after the attempt it resumes, or that same worker when it was the last.
+   */
+  openIntentDialog(dialog: NonNullable<App["intentDialog"]>) {
+    if (this.intentDialogBusy) return;
+    this.intentDialog = dialog;
+    this.intentDialogText = "";
+    this.intentDialogDetail = "";
+    // Suggest a worker… starts from the chain's last worker, the likeliest starting point
+    // for "another model"; the pill is the operator's to change.
+    const last = this.intents
+      .find((entry) => entry.intentId === dialog.intentId)
+      ?.chain.at(-1)?.pill;
+    this.intentDialogPill =
+      dialog.kind === "suggest" && last !== undefined
+        ? { ...last }
+        : { harness: null, model: null, thinking: null };
+    // The definitions as the goal's settings last read them, then read again (slice 5b).
+    this.intentDialogDefinitions = this.goalSettings.goal?.definitions ?? [];
+    const lastDefinition = this.intents
+      .find((entry) => entry.intentId === dialog.intentId)
+      ?.chain.at(-1)?.definitionId;
+    // Suggest starts from the last worker's definition while it is still offered (an
+    // archived one is never added); Resume from the chosen chain worker's own.
+    this.intentDialogDefinition =
+      dialog.kind === "suggest"
+        ? lastDefinition !== undefined &&
+          this.intentDialogDefinitions.some(
+            (entry) => entry.id === lastDefinition && entry.role === "worker",
+          )
+          ? lastDefinition
+          : WORKER_DEFINITION_ID
+        : "";
+    if (dialog.kind === "suggest" || dialog.kind === "resume")
+      void this.#refreshDialogDefinitions(dialog.intentId);
+    if (dialog.kind === "resume") {
+      const intent = this.intents.find(
+        (entry) => entry.intentId === dialog.intentId,
+      );
+      const from = intent?.attemptList.find(
+        (attempt) => attempt.attemptId === dialog.attemptId,
+      );
+      this.intentDialogWorker =
+        intent === undefined ? 0 : resumeWorkerIndex(intent, from);
+    }
   }
 
-  cancelIntentAbandon() {
-    if (this.intentAbandoningId !== "") return;
-    this.intentAbandonOpenId = "";
-    this.intentAbandonReason = "";
+  /** Reads the target's definitions again for an open dialog's worker picker (slice 5b). */
+  async #refreshDialogDefinitions(intentId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    const call = await this.client.goalSettings(
+      this.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (call._tag !== "Ok") return;
+    if (this.intentDialog?.intentId !== intentId) return;
+    this.intentDialogDefinitions = call.value.definitions;
+  }
+
+  closeIntentDialog() {
+    if (this.intentDialogBusy) return;
+    this.intentDialog = null;
+    this.intentDialogText = "";
+    this.intentDialogDetail = "";
   }
 
   /**
-   * Abandons one open intent, with the reason typed into its confirmation.
-   *
-   * The refusal for a claimed intent names the attempt running it, and is shown against
-   * that intent's row. The list is re-read after a refusal either way: the likeliest cause
-   * is another tab having started it, and the row should then say so.
+   * Sends the open dialog's request. A refusal keeps the dialog open with the server's
+   * sentence; success closes it and puts the answer in the list (or re-reads the list for a
+   * stop or a resume, whose answer is a run).
    */
-  async abandonIntent(intentId: string) {
+  async submitIntentDialog() {
+    const dialog = this.intentDialog;
     const targetId = this.viewTargetId;
     const goalId = this.openGoalId;
-    if (targetId === "" || goalId === "" || this.intentAbandoningId !== "")
+    if (dialog === null || targetId === "" || goalId === "") return;
+    if (this.intentDialogBusy) return;
+    const text = this.intentDialogText.trim();
+    if (dialog.kind === "reject" && text === "") {
+      this.intentDialogDetail =
+        "Say why it must not be tested: the reason stays on the intent.";
       return;
-    this.intentAbandoningId = intentId;
-    this.intentAbandonDetail = "";
-    this.intentAbandonDetailId = "";
+    }
+    this.intentDialogBusy = true;
+    this.intentDialogDetail = "";
     try {
-      const call = await this.client.abandonIntent(
-        this.serverUrl,
-        targetId,
-        intentId,
-        { reason: this.intentAbandonReason.trim() },
-      );
+      const call =
+        dialog.kind === "reject"
+          ? await this.client.rejectIntent(
+              this.serverUrl,
+              targetId,
+              dialog.intentId,
+              { reason: text },
+            )
+          : dialog.kind === "suggest"
+            ? await this.client.suggestWorker(
+                this.serverUrl,
+                targetId,
+                dialog.intentId,
+                {
+                  definitionId:
+                    this.intentDialogDefinition === ""
+                      ? WORKER_DEFINITION_ID
+                      : this.intentDialogDefinition,
+                  pill: { ...this.intentDialogPill },
+                  ...(text === "" ? {} : { why: text }),
+                },
+              )
+            : dialog.kind === "stop"
+              ? await this.client.stopRun(
+                  this.serverUrl,
+                  targetId,
+                  dialog.attemptId,
+                  text,
+                )
+              : await this.client.resumeIntent(
+                  this.serverUrl,
+                  targetId,
+                  dialog.intentId,
+                  {
+                    fromAttemptId: dialog.attemptId,
+                    workerIndex: this.intentDialogWorker,
+                    // Another definition than the chain worker's own (slice 5b).
+                    ...(this.intentDialogDefinition === "" ||
+                    this.intentDialogDefinition ===
+                      this.intents
+                        .find((entry) => entry.intentId === dialog.intentId)
+                        ?.chain.at(this.intentDialogWorker)?.definitionId
+                      ? {}
+                      : { definitionId: this.intentDialogDefinition }),
+                  },
+                );
       if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
       if (call._tag === "Unreachable") {
-        this.intentAbandonDetail = "No server answered at this address.";
-        this.intentAbandonDetailId = intentId;
+        this.intentDialogDetail = "No server answered at this address.";
+        return;
+      }
+      if (call._tag === "Refused") {
+        const error = call.error as { readonly _tag: string };
+        if (error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return;
+        }
+        this.intentDialogDetail = this.#refusalText(
+          call.error as object,
+          dialog.kind === "reject"
+            ? "That intent could not be rejected."
+            : dialog.kind === "suggest"
+              ? "That worker could not be added."
+              : dialog.kind === "stop"
+                ? "That worker could not be stopped."
+                : "That intent could not be resumed.",
+        );
+        void this.loadIntents(goalId);
+        return;
+      }
+      if (dialog.kind === "reject" || dialog.kind === "suggest") {
+        const view = call.value as IntentView;
+        this.intents = this.intents.map((intent) =>
+          intent.intentId === dialog.intentId ? { ...view } : intent,
+        );
+        if (dialog.kind === "reject" && this.runIntentId === dialog.intentId)
+          this.runIntentId = "";
+      } else {
+        if (dialog.kind === "stop") {
+          this.stopFocus = { intentId: dialog.intentId, at: Date.now() };
+          // The goal agent's approved stop got there first (slice 6a fix 4, L4): said
+          // against the intent's row, since the dialog closes.
+          const first = (call.value as RunStopped)
+            .alreadyStoppedAtGoalAgentRequest;
+          if (first !== undefined) {
+            this.intentMoveDetail = alreadyStoppedSentence(first);
+            this.intentMoveDetailId = dialog.intentId;
+          }
+        }
+        if (dialog.kind === "resume") {
+          const started = call.value as { readonly attemptId: string };
+          this.intentExpanded = dialog.intentId;
+          this.attemptFocus = {
+            intentId: dialog.intentId,
+            attemptId: started.attemptId,
+            at: Date.now(),
+          };
+        }
+        void this.loadRuns();
+        void this.loadIntents(goalId);
+      }
+      this.#agentSessionsMoved(targetId);
+      void this.refreshGoal(goalId);
+      void this.refreshTarget(targetId);
+      this.intentDialog = null;
+      this.intentDialogText = "";
+    } finally {
+      this.intentDialogBusy = false;
+    }
+  }
+
+  /** Which intent an approve or reopen is out for, and what the last one was refused with. */
+  intentMovingId = $state("");
+  intentMoveDetail = $state("");
+  intentMoveDetailId = $state("");
+
+  /**
+   * Approves a proposed intent, or reopens one the planner closed (goal-loop slice 4a):
+   * either way it becomes open and may run. A refusal is shown against its row, and the
+   * list is re-read.
+   */
+  async moveIntent(intentId: string, move: "approve" | "reopen") {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "" || this.intentMovingId !== "") return;
+    this.intentMovingId = intentId;
+    this.intentMoveDetail = "";
+    this.intentMoveDetailId = "";
+    try {
+      const call =
+        move === "approve"
+          ? await this.client.approveIntent(this.serverUrl, targetId, intentId)
+          : await this.client.reopenIntent(this.serverUrl, targetId, intentId);
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+      if (call._tag === "Unreachable") {
+        this.intentMoveDetail = "No server answered at this address.";
+        this.intentMoveDetailId = intentId;
         return;
       }
       if (call._tag === "Refused") {
@@ -4454,25 +5509,22 @@ export class App {
           this.signOut("expired");
           return;
         }
-        this.intentAbandonDetail = this.#refusalText(
+        this.intentMoveDetail = this.#refusalText(
           call.error,
-          "That intent could not be abandoned.",
+          move === "approve"
+            ? "That intent could not be approved."
+            : "That intent could not be reopened.",
         );
-        this.intentAbandonDetailId = intentId;
-        // Closed: the row is re-read below and may no longer be abandonable at all.
-        this.intentAbandonOpenId = "";
+        this.intentMoveDetailId = intentId;
         await this.loadIntents(goalId);
         return;
       }
       this.intents = this.intents.map((intent) =>
         intent.intentId === intentId ? { ...call.value } : intent,
       );
-      if (this.runIntentId === intentId) this.runIntentId = "";
-      this.intentAbandonOpenId = "";
-      this.intentAbandonReason = "";
       void this.refreshTarget(targetId);
     } finally {
-      this.intentAbandoningId = "";
+      this.intentMovingId = "";
     }
   }
 
@@ -4623,7 +5675,7 @@ export class App {
     void this.loadHarnesses();
     void this.loadImporterModel();
     void this.loadImporterSessions(targetId);
-    if (!this.#agentsRead) void this.loadAgents();
+    if (this.#agentsTargetId !== targetId) void this.loadAgents(targetId);
 
     const running =
       this.scopeImportId !== "" &&
@@ -4765,24 +5817,32 @@ export class App {
 
   /* ── The agent registry ──────────────────────────────────────────────────── */
 
-  /** Whether {@link loadAgents} has had the registry: it is read once per page load. */
-  #agentsRead = false;
+  /**
+   * The target {@link loadAgents} last had the agents of, or `""`. Definitions belong to a
+   * target (goal-loop slice 3), so the list is read again whenever the importer opens on
+   * another target.
+   */
+  #agentsTargetId = "";
 
   /**
-   * Reads the agents a conversation can run as (`GET /agents`), for the composer's agent
-   * chip (D7). Once per page load: the registry is the server's code, and it changes only
-   * when the server does. A failure is silent and tried again on the next visit; until then
-   * the chip names no agent and offers no list, and a first message goes as the server's
-   * default.
+   * Reads the agents a conversation on this target can run as (`GET /targets/:id/agents`),
+   * for the composer's agent chip (D7): this target's definitions for the role the importer
+   * admits. A failure is silent and tried again on the next visit; until then the chip names
+   * no agent and offers no list, and a first message goes as the server's default.
    */
-  async loadAgents() {
-    const call = await this.client.agents(this.serverUrl);
+  async loadAgents(targetId: string) {
+    if (this.#agentsTargetId !== targetId) {
+      this.#agentsTargetId = "";
+      this.importer.forgetServerAgents();
+    }
+    const call = await this.client.agents(this.serverUrl, targetId);
     if (call._tag === "Refused") {
       if (call.error._tag === "Unauthenticated") this.signOut("expired");
       return;
     }
     if (call._tag === "Unreachable") return;
-    this.#agentsRead = true;
+    if (this.viewTargetId !== targetId) return;
+    this.#agentsTargetId = targetId;
     this.importer.setServerAgents(call.value);
   }
 
@@ -5385,6 +6445,14 @@ export class App {
         return;
       }
       this.runIntentId = "";
+      // The Start run button is gone with the run box's intent: the new attempt in its
+      // intent's details takes focus once listed (fix 1, L5).
+      this.intentExpanded = call.value.intentId;
+      this.attemptFocus = {
+        intentId: call.value.intentId,
+        attemptId: call.value.attemptId,
+        at: Date.now(),
+      };
       this.runFallback =
         call.value.instanceFallback === null
           ? null
@@ -5453,16 +6521,19 @@ export class App {
           this.signOut("expired");
           return;
         }
-        this.runDetail =
-          "detail" in error && typeof error.detail === "string"
-            ? error.detail
-            : "That run could not be stopped.";
+        this.runDetail = this.#refusalText(
+          error,
+          "That run could not be stopped.",
+        );
         // Refreshed anyway: the most likely refusal is `unknown_attempt`, which means
         // this tab was holding a run the server has already finished, and the honest
         // response is to stop showing it.
         await this.loadRuns();
         return;
       }
+      // The goal agent's approved stop got there first (slice 6a fix 4, L4).
+      const first = call.value.alreadyStoppedAtGoalAgentRequest;
+      if (first !== undefined) this.runDetail = alreadyStoppedSentence(first);
       await this.loadRuns();
       await this.refreshTarget(running.targetId);
     } finally {
@@ -5508,7 +6579,7 @@ export class App {
    * Picks a harness instance, and resets the model with it.
    *
    * The model is cleared rather than carried across, because a model name is meaningful
-   * only inside one instance: `gpt-5.6-sol` is OpenCode's and `claude-sonnet-5` is Claude
+   * only inside one instance: `openai/gpt-5.6-luna` is Pi's and `claude-sonnet-5` is Claude
    * Code's, and carrying one over would hand the new harness a name it will refuse.
    * `""` means that instance's own default.
    */
@@ -5609,7 +6680,6 @@ export class App {
       this.liveItems = [];
       this.liveCursor = 0;
       this.liveUsage = {};
-      this.liveConnection = {};
       this.liveRetry = {};
       this.liveRecoveries = [];
       this.#shown = new Set();
@@ -5722,7 +6792,6 @@ export class App {
     this.liveTargetId = "";
     this.liveItems = [];
     this.liveUsage = {};
-    this.liveConnection = {};
     this.liveRetry = {};
     this.liveCursor = 0;
     this.liveCaughtUp = false;
@@ -5741,6 +6810,40 @@ export class App {
    * transcript the operator may still be reading, and the stop itself is not news:
    * {@link liveDetail} stays empty because nothing went wrong.
    */
+  /**
+   * The page was left for another (goal port P7): its live feed is closed now, not when the
+   * document is thrown away.
+   *
+   * **A left page is not always thrown away.** Chrome keeps it in its back/forward cache
+   * (`pagehide` with `persisted`, measured on the dev stack at every Overview ↔ Intents
+   * navigation), and a cached page's open `/live` stream kept its connection. HTTP/1.1
+   * allows six per host, so after a few navigations the new page's own API calls queued
+   * behind the old pages' feeds for 10–25 s. Closed here, a page put away holds none; one
+   * brought back by Back is re-watched by {@link pageShown}.
+   */
+  pageHidden() {
+    if (
+      this.liveTargetId !== "" &&
+      (this.liveWatching || this.liveReconnecting)
+    )
+      this.#watchOnShow = this.liveTargetId;
+    this.stopLive();
+  }
+
+  /**
+   * The page is shown again: a page brought back from the back/forward cache re-watches the
+   * target it was watching when it was left, resuming after its cursor.
+   */
+  pageShown() {
+    const targetId = this.#watchOnShow;
+    this.#watchOnShow = undefined;
+    if (targetId !== undefined && targetId === this.liveTargetId)
+      this.watchLive(targetId);
+  }
+
+  /** The target {@link pageHidden} stopped watching, for {@link pageShown}. */
+  #watchOnShow: string | undefined = undefined;
+
   stopLive() {
     ++this.#liveGeneration;
     this.#stopLive?.();
@@ -5866,50 +6969,18 @@ export class App {
       // A session's turn ended: its row has gone from running to idle, which no item says
       // when the turn's last entry renders nothing (`LiveTurnEnded`, A7 U8b review).
       this.#agentSessionsStale(targetId);
-      if (frame.goalId !== null && frame.goalId === this.#goalRereadAtTurnEnd) {
-        this.#goalRereadAtTurnEnd = undefined;
-        if (frame.goalId === this.openGoalId) {
-          void this.loadGoalConversation(frame.goalId);
-        }
-      }
+      // The picker's states (slice 6a): a session went idle.
+      if (frame.goalId !== null && frame.goalId === this.openGoalId)
+        void this.loadGoalSessions(frame.goalId);
       return;
     }
     if (frame._tag === "connection") {
-      /*
-       * The server's connection to one session's narration broke or came back (U13 review
-       * 5). Kept per session for the chat's note; and on `restored` the session's replay is
-       * read again, because what was said while it was down is not sent again and the
-       * replay holds it. The importer's sessions do that themselves (`noteConnection`).
-       */
-      const scope = usageScope(frame);
-      if (scope === undefined) return;
-      if (frame.state === "closed") {
-        // The server let the session go (A7-Q, chat shell review 2): nothing is retrying, so
-        // a notice about its connection is over, and the list's liveness has moved.
-        if (scope in this.liveConnection) {
-          this.liveConnection = Object.fromEntries(
-            Object.entries(this.liveConnection).filter(
-              ([key]) => key !== scope,
-            ),
-          );
-        }
-        this.importer.noteConnection(frame);
-        this.#agentSessionsMoved(targetId);
-        return;
-      }
-      this.liveConnection = { ...this.liveConnection, [scope]: frame };
+      // The server let the session go (A7-Q, chat shell review 2): the list's liveness has
+      // moved, and the importer's sessions read again (`noteConnection`). `closed` is the
+      // only state since goal port D1: the others were OpenCode's narration connection.
+      if (usageScope(frame) === undefined) return;
       this.importer.noteConnection(frame);
-      // A lost harness no longer counts a question in Needs you (A7-Q review 1: the
-      // server's waiting set lets it go), so the rail's count is read again now.
-      if (frame.state === "lost") this.#agentSessionsMoved(targetId);
-      if (
-        frame.state === "restored" &&
-        frame.goalId !== null &&
-        frame.goalId === this.openGoalId
-      ) {
-        this.#goalRereadAtTurnEnd = frame.goalId;
-        void this.loadGoalConversation(frame.goalId);
-      }
+      this.#agentSessionsMoved(targetId);
       return;
     }
     if (frame._tag === "question") {
@@ -5917,6 +6988,33 @@ export class App {
       // gives the box back, and Needs you and the rail's count move now, not at the next
       // quiet moment.
       this.importer.noteQuestion(frame);
+      // The goal chat's dock (slice 4b): a question its agent asked, or one it stopped
+      // waiting on.
+      //
+      // One dock, and two kinds of question can wait in one goal-agent session at once
+      // (goal port P7): a critical action of bit's, and a question the agent's own tool
+      // asked (Claude Code's AskUserQuestion, Pi's ask_user_question). A question that
+      // arrives while another is docked waits its turn rather than covering it; when the
+      // docked one is answered or withdrawn, the session is asked what still waits — the
+      // server serves a critical action first, then the harness's question.
+      if (frame.goalId !== null && this.isOpenGoalChat(frame)) {
+        if (frame.question !== null) {
+          if (
+            this.goalQuestion === undefined ||
+            this.goalQuestion.questionId === frame.question.questionId
+          )
+            this.goalQuestion = frame.question;
+        } else if (this.goalQuestion?.questionId === frame.questionId) {
+          this.goalQuestion = undefined;
+          void this.#rereadGoalQuestion(frame.goalId, frame.questionId);
+        }
+      }
+      // A session's dock moved (a critical action asked or answered, slice 6a): the
+      // picker's dot and the goal's Needs your attention follow.
+      if (frame.goalId !== null && frame.goalId === this.openGoalId) {
+        void this.loadGoalSessions(frame.goalId);
+        void this.refreshGoal(frame.goalId);
+      }
       this.#agentSessionsMoved(targetId);
       return;
     }
@@ -5974,8 +7072,10 @@ export class App {
     // And words from a session this tab thinks idle start its turn watch (A6 U6).
     this.importer.noteActivity(frame);
     this.#refreshIntentsFor(targetId, frame);
+    this.#refreshGoalStatusFor(targetId, frame);
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
+    this.#refreshPlannerChannelsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -5999,7 +7099,9 @@ export class App {
       frame.kind !== "run.started" &&
       frame.kind !== "run.settled" &&
       frame.kind !== "intent.added" &&
-      frame.kind !== "intent.abandoned"
+      frame.kind !== "intent.abandoned" &&
+      frame.kind !== "intent.rejected" &&
+      frame.kind !== "intent.chain"
     ) {
       return;
     }
@@ -6008,6 +7110,24 @@ export class App {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
     }
+  }
+
+  /**
+   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a pause, a resume
+   * or an end made over the API or in another tab reaches an open chat's note card and
+   * Overview, which read the goal's status, without a reload.
+   */
+  #refreshGoalStatusFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.openGoalId === "") return;
+    const moved =
+      frame.kind === "goal.ended" ||
+      (frame.kind === "record.other" &&
+        (frame.headline === "Goal paused" ||
+          frame.headline === "Goal resumed"));
+    if (!moved) return;
+    void this.refreshGoal(this.openGoalId);
+    void this.loadPlannerChannels(this.openGoalId);
   }
 
   /**
@@ -6053,16 +7173,37 @@ export class App {
     }
     void this.loadPlanRounds(this.openGoalId);
     void this.loadRunningRounds();
-    /*
-     * And the prose, which is a different read with a different source.
-     *
-     * On a **start** because a round newer than the last replay has no entry in it, and
-     * the chat would have nothing to say about it until the first narration arrived. On a
-     * **settle** because a round this tab did not watch — opened in another tab, or
-     * started before this page connected — has no live narration of its own, and the
-     * harness's copy is the only thing that will ever show what it said.
-     */
-    void this.loadGoalNarration(this.openGoalId);
+  }
+
+  /**
+   * Re-reads the open goal's planner questions and notes when one of their records arrives
+   * (goal-loop slice 4b), or a round settles — a round's notes move from "this round" to
+   * "the next" then. The goal itself is re-read too: an open question is in its count and
+   * Needs attention, and the briefing lists both.
+   */
+  #refreshPlannerChannelsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.openGoalId === "") return;
+    const channel =
+      frame.kind === "plan.question.asked" ||
+      frame.kind === "plan.question.answered" ||
+      frame.kind === "plan.question.reopened" ||
+      frame.kind === "plan.note.sent" ||
+      frame.kind === "plan.note.resolved";
+    // A round takes its notes when it starts, and leaves the unresolved ones when it ends.
+    if (
+      !channel &&
+      frame.kind !== "plan.round.started" &&
+      frame.kind !== "plan.round.settled"
+    )
+      return;
+    void this.loadPlannerChannels(this.openGoalId);
+    if (channel) {
+      void this.refreshGoal(this.openGoalId);
+      void this.loadGoalBriefing(this.openGoalId);
+      if (frame.kind === "plan.note.resolved")
+        void this.loadPlanRounds(this.openGoalId);
+    }
   }
 
   #refreshGoalBriefingFor(targetId: string, frame: LiveItem) {
@@ -6383,6 +7524,23 @@ export const scenarios: Scenario[] = [
           claimedByAttemptId: null,
           suggestion: { instanceId: null, model: null, modelOptions: null },
           attempts: 0,
+          promotion: null,
+          workers: [],
+          closure: null,
+          rejection: null,
+          chain: [
+            {
+              definitionId: WORKER_DEFINITION_ID,
+              pill: { harness: null, model: null, thinking: null },
+              from: "default",
+              stage: null,
+            },
+          ],
+          chainNext: null,
+          attemptList: [],
+          history: [],
+          completedAt: null,
+          statusChangedAt: 1_700_000_000_000,
         },
       ];
       a.intentsGoalId = "goal_preview_open";
@@ -6629,3 +7787,10 @@ export const scenarios: Scenario[] = [
     },
   })),
 ];
+
+/**
+ * What the operator's own Stop says when the goal agent's stop request, which they approved,
+ * stopped the worker first (slice 6a fix 4, L4): their stop and its reason were not recorded.
+ */
+const alreadyStoppedSentence = (approvedAt: number): string =>
+  `Already stopped at the goal agent's request (your approval at ${whenText(approvedAt)}). Your own stop and its reason were not recorded.`;

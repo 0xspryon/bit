@@ -99,7 +99,7 @@ const strip = (): Element | null =>
 const harness = (
   instanceId: string,
   displayName: string,
-  driver: string = "opencode",
+  driver: string = "pi",
 ) => ({
   instanceId,
   driver,
@@ -146,10 +146,7 @@ const openScope = async (
   // The harnesses the sessions above ran on are ones this server runs: a session from one it
   // does not is its own describe, below.
   fake.onHarnesses = () =>
-    ok([
-      harness("claude-code", "Claude Code"),
-      harness("opencode", "OpenCode"),
-    ]);
+    ok([harness("claude-code", "Claude Code"), harness("pi", "Pi")]);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -532,7 +529,7 @@ const continueOn = async (
         targetId,
         importId,
         harnessSessionId: listed?.sessionId ?? "ses_unknown",
-        harnessInstanceId: listed?.harnessInstanceId ?? "opencode",
+        harnessInstanceId: listed?.harnessInstanceId ?? "pi",
         model: listed?.model ?? "m",
       }),
     );
@@ -2256,7 +2253,7 @@ describe("the Stop pill (A6 F5)", () => {
   });
 
   test("a Stop that leaves a message held keeps saying so after the conversation is idle", async () => {
-    // OpenCode holds the follow-up for the next message: that stays true after the turn.
+    // Pi holds the follow-up for the next message: that stays true after the turn.
     const { app, fake } = await working();
     const said =
       "Stopped the turn. The message you sent while it ran has not been answered.";
@@ -2545,73 +2542,6 @@ describe("A6 U6: Stop when the server says something runs, and Send now", () => 
     );
   });
 
-  test("on OpenCode, Send now says it is read once the message in flight ends, not that it cuts in (A6 U6 review)", async () => {
-    // GLM finished a 77 s reply in full before it read a Send now: no step inside a message.
-    const sessions = SESSIONS.map((each) =>
-      each.importId === "imp_newest"
-        ? { ...each, harnessInstanceId: "opencode" }
-        : each,
-    );
-    const { app, fake } = await continueOn(sessions, [
-      harness("opencode", "OpenCode", "opencode"),
-    ]);
-    fake.watch.send(liveOpened({ from: 0, latest: 0 }));
-    await settle();
-    typeInto(composer(), "Read the policy");
-    await settle();
-    composer().focus();
-    press("Enter");
-    await settle();
-    activity(fake, { turn: "running", background: false });
-    await firePolls(app);
-    expect(app.importer.current?.working).toBe(true);
-
-    fake.onSendImporterMessage = (_baseUrl, targetId, importId) =>
-      ok(
-        importerTurnAccepted({
-          targetId,
-          importId,
-          harnessSessionId: "ses_newest",
-          harnessInstanceId: "opencode",
-          model: "anthropic/claude-newest",
-          messageId: "msg_now",
-        }),
-      );
-    typeInto(composer(), "Skip the blog");
-    await settle();
-    const now = sendNowButton();
-    if (now === null) throw new Error("no Send now while a turn runs");
-    expect(now.title).toBe(sendNowButtonTitle("message_end"));
-    click(now);
-    await settle();
-    const page = document.querySelector(".importer")?.textContent ?? "";
-    expect(page).toContain(sendingNowNote("message_end"));
-    // Nothing on screen claims the reply in flight is cut short.
-    expect(page).not.toContain(sendingNowNote("next_step"));
-    expect(page).not.toContain("is dropped");
-
-    const messageId = app.importer.current?.items.at(-1)?.messageIds?.[0];
-    if (messageId === undefined) throw new Error("no message id");
-    fake.watch.send(
-      liveActivity({
-        id: "activity:30",
-        attemptId: null,
-        importId: "imp_newest",
-        kind: "turn.taken",
-        headline: "",
-        tool: null,
-        toolName: null,
-        input: null,
-        callId: null,
-        messageIds: [messageId],
-      }),
-    );
-    await settle();
-    expect(
-      document.querySelector(".importer .queued-mark")?.getAttribute("title"),
-    ).toBe(sentNowTitle("message_end"));
-  });
-
   test("on Pi, Send now says it is read once the message and its tool calls finish (harness instances, slice 2)", async () => {
     const sessions = SESSIONS.map((each) =>
       each.importId === "imp_newest"
@@ -2651,7 +2581,6 @@ describe("A6 U6: Stop when the server says something runs, and Send now", () => 
     const page = document.querySelector(".importer")?.textContent ?? "";
     expect(page).toContain(sendingNowNote("step_end"));
     expect(page).not.toContain("is dropped");
-    expect(page).not.toContain("on OpenCode");
   });
 
   test("a turn's Stop that stopped the background work beside it takes the pill away at once, with no 'Stop background work' in between (A6 U6 review)", async () => {
@@ -3051,149 +2980,5 @@ describe("A6 U5: a block while it is being written", () => {
     }
     await settle();
     expect(reads).toBe(before + 1);
-  });
-});
-
-describe("the server's connection to the importer's narration (U13 review 5)", () => {
-  /** A `LiveConnection` frame for the newest session's import. */
-  const connection = (
-    state: "reconnecting" | "restored" | "lost",
-    importId = "imp_newest",
-  ) => ({
-    _tag: "connection" as const,
-    state,
-    detail:
-      state === "restored"
-        ? ""
-        : "SseError: Pending SSE event exceeded the maximum size of 10485760",
-    attemptId: null,
-    roundId: null,
-    goalId: null,
-    importId,
-    at: Date.now(),
-  });
-
-  test("a break is said over the thread; its return reads the replay again, shows what the gap said, and clears the note", async () => {
-    const fake = new FakeServer();
-    const app = await continueWith(fake);
-    expect(app.importer.current?.conversationId).toBe("imp_newest");
-    fake.watch.send(liveOpened());
-    fake.watch.send(connection("reconnecting"));
-    await settle();
-    expect(text()).toContain("live narration was cut off; reconnecting");
-    // The decoder's words are the log's, not the operator's.
-    expect(text()).not.toContain("SseError");
-
-    // What the importer said while the connection was down is in its transcript.
-    fake.onImporterMessages = (_baseUrl, targetId, importId) =>
-      ok(
-        importerConversationView({
-          targetId,
-          importId,
-          at: Date.now(),
-          items: [
-            replayItem(0, "turn.operator", "Describe the three images."),
-            replayItem(1, "turn.reply", "Three squares: red, green and blue."),
-          ],
-        }),
-      );
-    const asked = fake.countOf("importerMessages");
-    fake.watch.send(connection("restored"));
-    await settle();
-    expect(fake.countOf("importerMessages")).toBe(asked + 1);
-    expect(text()).not.toContain("cut off");
-    expect(text()).toContain("Three squares: red, green and blue.");
-  });
-
-  test("a connection that cannot be made again says so, and points at a reload", async () => {
-    const fake = new FakeServer();
-    await continueWith(fake);
-    fake.watch.send(liveOpened());
-    fake.watch.send(connection("reconnecting"));
-    fake.watch.send(connection("lost"));
-    await settle();
-    expect(text()).toContain("could not be reconnected");
-    expect(text()).toContain("reload the page");
-    expect(text()).not.toContain("reconnecting.");
-  });
-
-  /** Types a message into the importer's box and presses Enter. */
-  const say = async (value: string): Promise<void> => {
-    const box = composer();
-    typeInto(box, value);
-    box.focus();
-    press("Enter");
-    await settle();
-  };
-
-  test("a lost connection's note goes once the session has ended (U13 review 6)", async () => {
-    const fake = new FakeServer();
-    const app = await continueWith(fake);
-    fake.watch.send(liveOpened());
-    fake.watch.send(connection("reconnecting"));
-    fake.watch.send(connection("lost"));
-    await settle();
-    expect(text()).toContain("could not be reconnected");
-
-    // Ended elsewhere: the index row says so on its next read, and nothing is retrying.
-    fake.onImporterSessions = () =>
-      ok({
-        sessions: SESSIONS.map((each) =>
-          each.importId === "imp_newest"
-            ? { ...each, endedAt: 1_700_000_300_000, endedReason: "operator" }
-            : each,
-        ),
-      });
-    await app.loadImporterSessions("acme-corp");
-    await settle();
-    expect(app.liveConnection["import:imp_newest"]).toBeUndefined();
-    expect(text()).not.toContain("could not be reconnected");
-  });
-
-  test("a message that resumes the session on a new stream clears the old stream's note (U13 review 6)", async () => {
-    const fake = new FakeServer();
-    const app = await continueWith(fake);
-    fake.watch.send(liveOpened());
-    fake.watch.send(connection("reconnecting"));
-    fake.watch.send(connection("lost"));
-    await settle();
-    expect(text()).toContain("could not be reconnected");
-
-    // A message the server took as a plain follow-up says nothing about the stream.
-    fake.onSendImporterMessage = (_baseUrl, targetId, importId) =>
-      ok(
-        importerTurnAccepted({ targetId, importId, conversation: "continued" }),
-      );
-    await say("Still there?");
-    expect(text()).toContain("could not be reconnected");
-
-    // One that resumed it opened a new stream, which never broke and so never says
-    // `restored`: the note about the old one goes. A resume answers with a **new** import
-    // id (one id per authority period), so it is the id the message was sent to that is
-    // forgotten, not only the answer's (chat shell review 2).
-    fake.onSendImporterMessage = (_baseUrl, targetId) =>
-      ok(
-        importerTurnAccepted({
-          targetId,
-          importId: "imp_resumed",
-          conversation: "resumed",
-        }),
-      );
-    await say("Carry on");
-    expect(app.liveConnection["import:imp_newest"]).toBeUndefined();
-    expect(text()).not.toContain("could not be reconnected");
-  });
-
-  test("another import's break is not this thread's, and its return reads nothing here", async () => {
-    const fake = new FakeServer();
-    await continueWith(fake);
-    fake.watch.send(liveOpened());
-    const asked = fake.countOf("importerMessages");
-    fake.watch.send(connection("reconnecting", "imp_somebody_else"));
-    await settle();
-    expect(text()).not.toContain("cut off");
-    fake.watch.send(connection("restored", "imp_somebody_else"));
-    await settle();
-    expect(fake.countOf("importerMessages")).toBe(asked);
   });
 });

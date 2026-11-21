@@ -26,6 +26,7 @@ import { Schema } from "effect";
 import { SteerUrgency } from "./conversationTurn";
 import { LiveItem } from "./live";
 import { MessageAttachmentView } from "./messageUpload";
+import { PendingQuestion } from "./question";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -94,6 +95,12 @@ export const GoalTurnAccepted = Schema.Struct({
   targetId: Schema.String,
   goalId: Schema.String,
   /**
+   * The goal-agent session the message went to (goal-loop slice 6a): one of the goal's
+   * several conversations, each its own harness session and credential. Stable across a
+   * restart and a reopen; the URL names it (`…/chat?session=<id>`).
+   */
+  goalSessionId: Schema.String,
+  /**
    * The harness session the message went to.
    *
    * Carried because it is the join to the harness's own storage: it is what the replay is
@@ -157,6 +164,9 @@ export type GoalTurnAccepted = typeof GoalTurnAccepted.Type;
  * - `target_unavailable`, `store_unavailable` — the target's database.
  * - `upload_unwritable` — the message carried files and they could not be written into the
  *   goal's `uploads/` folder (A6 F9). Nothing was said to the agent; a live session is kept.
+ * - `session_ended` — the goal-agent session named was ended from the picker (slice 6a): an
+ *   ended session takes no further message. Start a new session instead.
+ * - `unknown_session` — no goal-agent session by that id is recorded on this goal.
  *
  * `409` for {@link PlanRefused}'s reason: every one of them is a conflict with the state
  * of the goal, the process or the installation rather than a malformed request.
@@ -173,6 +183,10 @@ export class GoalConversationRefused extends Schema.TaggedError<GoalConversation
       "target_unavailable",
       "store_unavailable",
       "upload_unwritable",
+      "session_ended",
+      "unknown_session",
+      // The goal agent's file is not in the target's loaded set (goal port slice F).
+      "agent_unavailable",
     ]),
     detail: Schema.String,
   },
@@ -195,7 +209,7 @@ export class GoalConversationRefused extends Schema.TaggedError<GoalConversation
  *   second of the first message.
  * - `forgotten` — the harness no longer holds the session, or cannot be asked about it.
  *   **A note, never an error**: Claude Code deletes transcripts after about thirty days
- *   and an OpenCode session dies with its server, so for a goal last opened weeks ago
+ *   and Pi's session files are deleted by the operator, so for a goal last opened weeks ago
  *   this is the expected answer.
  * - `none` — the harness still knows the session and holds nothing under it. The
  *   conversation really produced nothing.
@@ -227,6 +241,11 @@ export type GoalConversationSource = typeof GoalConversationSource.Type;
 export const GoalConversationView = Schema.Struct({
   targetId: Schema.String,
   goalId: Schema.String,
+  /**
+   * The goal-agent session this is (goal-loop slice 6a), or null when the goal has none yet
+   * and nothing was named.
+   */
+  goalSessionId: Schema.NullOr(Schema.String),
   /** The session this was read from, or null when none has ever been recorded. */
   harnessSessionId: Schema.NullOr(Schema.String),
   /**
@@ -257,5 +276,142 @@ export const GoalConversationView = Schema.Struct({
   omittedBlank: Schema.Int,
   /** When this answer was built. The client's join floor for the live tail. */
   at: EpochMillis,
+  /**
+   * The question the goal agent is waiting on the operator for, when this server holds its
+   * session and the harness says one waits (goal-loop slice 4b: the goal chat's question
+   * dock, for "Send this note to the planner?" and an answer's confirmation). Absent or
+   * null when none waits.
+   */
+  question: Schema.optionalKey(Schema.NullOr(PendingQuestion)),
 });
 export type GoalConversationView = typeof GoalConversationView.Type;
+
+/* ── Several goal-agent sessions per goal (goal-loop slice 6a, A9 H2b) ─────── */
+
+/**
+ * One goal-agent session's state, as the session picker shows it:
+ *
+ * - `needs_attention` — a critical action of this session waits on the operator, or the
+ *   agent waits on a question in its dock (the warning dot);
+ * - `running` — this server holds it and a turn is running;
+ * - `idle` — not running: held and idle, or dormant after a restart (the next message
+ *   reopens it);
+ * - `ended` — ended from the picker; it takes no further message.
+ */
+export const GoalSessionState = Schema.Literals([
+  "needs_attention",
+  "running",
+  "idle",
+  "ended",
+]);
+export type GoalSessionState = typeof GoalSessionState.Type;
+
+/** One goal-agent session, as the picker and Agent sessions list it. */
+export const GoalSessionView = Schema.Struct({
+  goalSessionId: Schema.String,
+  goalId: Schema.String,
+  /** The harness's title for it, or null while it has none. */
+  title: Schema.NullOr(Schema.String),
+  state: GoalSessionState,
+  /** Whether this server process holds it now. False after a restart: it is dormant. */
+  live: Schema.Boolean,
+  harnessSessionId: Schema.String,
+  harnessInstanceId: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  openedAt: EpochMillis,
+  /** The last time a message went to it, or its opening. */
+  lastActiveAt: EpochMillis,
+  endedAt: Schema.NullOr(EpochMillis),
+  /** Critical actions of this session waiting on the operator. */
+  pendingCritical: Schema.Int,
+  /**
+   * Whether it runs with full access (goal-loop slice 6b, goal port P8): every goal-agent
+   * session, on any harness. See `AgentSessionView.fullAccess`.
+   */
+  fullAccess: Schema.Boolean,
+});
+export type GoalSessionView = typeof GoalSessionView.Type;
+
+/** A goal's goal-agent sessions, newest first (A9 H2b: "Sessions for this goal · N"). */
+export const GoalSessionsView = Schema.Struct({
+  goalId: Schema.String,
+  sessions: Schema.Array(GoalSessionView),
+});
+export type GoalSessionsView = typeof GoalSessionsView.Type;
+
+/** A goal-agent session ended from the picker: its harness session ended, its credential revoked. */
+export const GoalSessionEnded = Schema.Struct({
+  goalSessionId: Schema.String,
+  /** False when it had already ended: nothing more was done. */
+  ended: Schema.Boolean,
+  /** How many grants the end revoked (0 for a dormant session: it held none). */
+  credentialsRevoked: Schema.Int,
+  /** Critical actions it had waiting, withdrawn with it: nothing of them was sent. */
+  withdrawnCritical: Schema.Int,
+});
+export type GoalSessionEnded = typeof GoalSessionEnded.Type;
+
+/** Why a goal-agent session could not be ended. */
+export class GoalSessionRefused extends Schema.TaggedError<GoalSessionRefused>()(
+  "GoalSessionRefused",
+  {
+    reason: Schema.Literals(["unknown_session", "store_unavailable"]),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/* ── Critical actions (goal-loop slice 6a, A9 H2) ───────────────────────────── */
+
+/**
+ * What the goal agent asked the operator to approve before bit acts: a message into a
+ * running worker the agent marked critical, or stopping a worker (only the operator stops
+ * one, so every stop request is critical).
+ */
+export const CriticalActionKind = Schema.Literals(["message", "stop"]);
+export type CriticalActionKind = typeof CriticalActionKind.Type;
+
+/**
+ * Where a critical action stands:
+ *
+ * - `pending` — waiting on the operator's answer in the session's dock;
+ * - `approved` — Approve once (a message) or Stop worker (a stop): bit acted;
+ * - `read_only` — Read-only instead: nothing sent, the agent told not to ask for a write;
+ * - `denied` — Deny, Don't stop, or the operator's own words: nothing sent or stopped;
+ * - `dismissed` — put away unanswered: nothing sent or stopped;
+ * - `withdrawn` — its session ended, the attempt stopped running, or the server restarted
+ *   before an answer: nothing sent or stopped.
+ */
+export const CriticalActionState = Schema.Literals([
+  "pending",
+  "approved",
+  "read_only",
+  "denied",
+  "dismissed",
+  "withdrawn",
+]);
+export type CriticalActionState = typeof CriticalActionState.Type;
+
+/** One critical action, as an attempt card and the records show it. */
+export const CriticalActionView = Schema.Struct({
+  actionId: Schema.String,
+  kind: CriticalActionKind,
+  goalId: Schema.String,
+  goalSessionId: Schema.String,
+  attemptId: Schema.String,
+  intentId: Schema.String,
+  /** The message to the worker (`message`), or null for a stop request. */
+  message: Schema.NullOr(Schema.String),
+  /** The agent's one line on why it asks: `why` for a message, `reason` for a stop. */
+  why: Schema.String,
+  state: CriticalActionState,
+  /** What came of it, in words: the operator's own words on a denial, a delivery failure. */
+  outcome: Schema.NullOr(Schema.String),
+  requestedAt: EpochMillis,
+  settledAt: Schema.NullOr(EpochMillis),
+});
+export type CriticalActionView = typeof CriticalActionView.Type;

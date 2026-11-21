@@ -45,8 +45,8 @@ export type ContextCategory = typeof ContextCategory.Type;
 /**
  * Why a reading carries no categories.
  *
- * - `harness_gives_none` — the harness has no breakdown to give (OpenCode publishes tokens
- *   per call and a window per model, and nothing per category).
+ * - `harness_gives_none` — the harness has no breakdown to give (Pi publishes tokens per
+ *   call and a window per model, and nothing per category).
  * - `not_asked` — the breakdown costs the harness a count per category, so it is given only
  *   when asked for (`breakdown=1`), which a screen does when the operator opens it.
  * - `not_live` — the breakdown is the live session's to give, and this server does not hold
@@ -155,7 +155,7 @@ export type ConversationContext = typeof ConversationContext.Type;
  * Measured 2026-11-05 on Claude Code (CLI 2.1.310): a call's `message.model` reads
  * `claude-haiku-4-5-20251001` for the catalogue's `claude-haiku-4-5`, and `claude-sonnet-5`
  * for `claude-sonnet-5`; `getContextUsage().model` and the `/model` echo use the catalogue's
- * spelling. OpenCode names a call's model as the catalogue does, `provider/model`.
+ * spelling. Pi names a call's model as the catalogue does, `provider/model`.
  */
 export const modelKey = (model: string): string =>
   model

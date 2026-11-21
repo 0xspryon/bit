@@ -3,8 +3,8 @@
  *
  * Reconciliation needs one question answered — *what became of this session?* — and it
  * needs the answer to include the cases where there is no answer. That is why this is a
- * service with its own small vocabulary rather than a direct call into
- * {@link OpenCodeClient}: the useful distinctions are between "still going", "finished
+ * service with its own small vocabulary rather than a direct call into a harness client:
+ * the useful distinctions are between "still going", "finished
  * like this" and "we cannot tell", and the client's error channel mixes the last of
  * those with everything else.
  *
@@ -92,6 +92,17 @@ export class HarnessSessionStatus extends Context.Service<
       harnessSessionId: string | null,
       harnessInstanceId: string | null,
     ) => Effect.Effect<HarnessSessionReport>;
+    /**
+     * Ends a session a dead process left running in the harness (slice 4a review 3's
+     * carry-over, 4b): its turn is interrupted and the session ended, so nothing of it runs
+     * on with authority nobody holds. Never fails: answers what it managed, in a sentence
+     * for the sweep's log line. For a planner stage only — a chain round left running has
+     * no fiber to continue it.
+     */
+    readonly end: (
+      harnessSessionId: string,
+      harnessInstanceId: string | null,
+    ) => Effect.Effect<string>;
   }
 >()("bit/recovery/HarnessSessionStatus") {
   /**
@@ -108,16 +119,15 @@ export class HarnessSessionStatus extends Context.Service<
    *
    * **The order of the branches is part of that.** `activity` is checked first, so an
    * outcome reported beside `running` is ignored rather than believed: on both drivers
-   * that outcome belongs to an earlier turn (OpenCode's `Execution.Started` never clears
-   * `idle_outcome`; Claude Code's pump overwrites `record.outcome` per `result`), and both
-   * drivers already drop it. Checking here as well means a third harness that forgets
+   * that outcome belongs to an earlier turn (Claude Code's pump overwrites `record.outcome`
+   * per `result`), and the drivers already drop it. Checking here as well means a third harness that forgets
    * cannot report turn one's answer about turn two through this seam.
    *
    * A session the harness has never heard of is `missing`. The two drivers reach a restart
    * from opposite sides and both end at `uncertain`: Claude Code *fails* for any session it
    * does not hold, because the SDK's live query dies with the process that spawned it, so a
-   * restart there is `missing` or `unreachable`; OpenCode finds the row by primary key in
-   * the user's own SQLite file, so a restart there is `abandoned`. An attempt whose instance
+   * restart there is `missing` or `unreachable`; a harness that still finds the session
+   * with nothing running it answers `abandoned`. An attempt whose instance
    * this process cannot give a harness for is `unreachable` without anything being asked.
    * Anything else is `unreachable` too, including a decode failure: being unable to
    * understand the answer is not the same as being told nothing happened.
@@ -139,7 +149,37 @@ export class HarnessSessionStatus extends Context.Service<
     HarnessSessionStatus,
     Effect.gen(function* () {
       const resolver = yield* HarnessResolver;
+      const end = Effect.fn("HarnessSessionStatus.end")(function* (
+        harnessSessionId: string,
+        harnessInstanceId: string | null,
+      ) {
+        const resolved = yield* Effect.result(
+          resolver.resolve(harnessInstanceId ?? undefined),
+        );
+        if (
+          resolved._tag === "Failure" ||
+          (harnessInstanceId !== null &&
+            resolved.success.instance.instanceId !== harnessInstanceId)
+        ) {
+          return `no harness here holds instance '${harnessInstanceId ?? "default"}', so session ${harnessSessionId} could not be ended`;
+        }
+        const harness = resolved.success.harness;
+        const interrupted = yield* Effect.result(
+          harness
+            .interruptSession(harnessSessionId)
+            .pipe(Effect.timeout("10 seconds")),
+        );
+        // A ref this process never handed out: Claude Code and Pi hold no process for it, so
+        // there is nothing of it running here.
+        const ended = yield* Effect.result(
+          harness
+            .endSession({ id: harnessSessionId })
+            .pipe(Effect.timeout("10 seconds")),
+        );
+        return `session ${harnessSessionId}: interrupt ${interrupted._tag === "Success" ? String(interrupted.success) : `failed (${interrupted.failure.message})`}, end ${ended._tag === "Success" ? "done" : `failed (${ended.failure.message})`}`;
+      });
       return HarnessSessionStatus.of({
+        end,
         of: Effect.fn("HarnessSessionStatus.of")(
           function* (harnessSessionId, harnessInstanceId) {
             if (harnessSessionId === null || harnessSessionId === "") {
@@ -227,10 +267,17 @@ export class HarnessSessionStatus extends Context.Service<
    */
   static readonly fromAnswers = (
     answers: Readonly<Record<string, HarnessObservedStatus>>,
+    /** Collects the sessions `end` was asked to end, for a test to read. */
+    ended?: string[],
   ) =>
     Layer.succeed(
       HarnessSessionStatus,
       HarnessSessionStatus.of({
+        end: (harnessSessionId) =>
+          Effect.sync(() => {
+            ended?.push(harnessSessionId);
+            return `scripted end of session ${harnessSessionId}`;
+          }),
         // The instance is accepted and ignored: a scripted answer is keyed by session id,
         // and a test that wants the foreign-instance branch wants the live layer.
         of: (harnessSessionId) =>

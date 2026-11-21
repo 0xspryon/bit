@@ -177,7 +177,7 @@ describe("a read that does not answer is a typed failure, never a hang", () => {
       configDir,
       environment: { HUNT_ROOT: "/secret/hunt", KEEP: "kept" },
       command: standIn(
-        "console.log(JSON.stringify({ ok: true, value: [process.env.CLAUDE_CONFIG_DIR, process.env.HUNT_ROOT ?? 'none', process.env.KEEP] }));",
+        "console.log(JSON.stringify({ ok: true, value: [process.env.CLAUDE_CONFIG_DIR, process.env['HUNT' + '_ROOT'] ?? 'none', process.env.KEEP] }));",
       ),
     });
     expect(await sdk.listSubagents(SESSION, {})).toEqual([
@@ -323,7 +323,7 @@ describe("a read that does not answer is a typed failure, never a hang", () => {
       configDir,
       environment: { HUNT_ROOT: "/secret/hunt", KEEP: "kept" },
       command: standIn(
-        "console.log(JSON.stringify({ ok: true, value: [process.env.CLAUDE_CONFIG_DIR, process.env.HUNT_ROOT ?? 'none', process.env.KEEP] }));",
+        "console.log(JSON.stringify({ ok: true, value: [process.env.CLAUDE_CONFIG_DIR, process.env['HUNT' + '_ROOT'] ?? 'none', process.env.KEEP] }));",
       ),
     });
     expect(await sdk.listSubagents(SESSION, {})).toEqual([

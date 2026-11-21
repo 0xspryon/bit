@@ -2,9 +2,15 @@
   import type { DockDraft } from "../questionDock";
 
   /**
-   * The operator's draft answers by question set (`questionSignature`), so a dock drawn
-   * again — a reload of the chat, a question withdrawn and offered back as a message under
-   * another id — opens where the operator left it. Ten sets at most: it is a convenience.
+   * The operator's draft answers by question id (`draftKey`), so a dock drawn again — a
+   * reload of the chat — opens where the operator left it; and, for the transcript's copy
+   * of a question a Stop withdrew (`call:<id>`, another id), by its questions
+   * (`questionSignature`). Ten at most: it is a convenience.
+   *
+   * Never by text alone (slice 6a, fix 2, F3): a question asked again with the same words is
+   * a new question, and the answer given to the first must not wait, chosen, on it. A draft
+   * is dropped once its answers are sent, and a **critical action** keeps none at all — its
+   * dock always opens with nothing chosen.
    */
   // A plain Map, not a SvelteMap: nothing renders from it; it is read once, at mount.
   const drafts = new Map<string, { draft: DockDraft; index: number }>();
@@ -62,6 +68,9 @@
     fieldName,
     isAnswered,
     kindTag,
+    criticalParts,
+    draftKey,
+    isTranscriptCopy,
     progressBar,
     questionSignature,
     requirementLabel,
@@ -75,6 +84,8 @@
 
   let pending = $derived(question.pending);
   let fields = $derived(pending.fields);
+  let critical = $derived(pending.tag === "critical");
+  let key = $derived(draftKey(pending));
   let signature = $derived(questionSignature(pending));
   let canMessage = $derived(question.sendAsMessage !== undefined);
   /** Nothing can be sent: the questions are shown read only. */
@@ -87,9 +98,17 @@
   let dismisses = $derived(question.dismiss !== undefined);
 
   // svelte-ignore state_referenced_locally
-  const kept = drafts.get(questionSignature(question.pending));
+  const kept: { draft: DockDraft; index: number } | undefined =
+    question.pending.tag === "critical"
+      ? undefined
+      : (drafts.get(draftKey(question.pending)) ??
+        (isTranscriptCopy(question.pending)
+          ? drafts.get(questionSignature(question.pending))
+          : undefined));
   let draft = $state<DockDraft>(kept?.draft ?? EMPTY_DRAFT);
   let index = $state(kept?.index ?? 0);
+  /** Its answers went out: its draft is not kept again. */
+  let sent = $state(false);
   let showAnswered = $state(false);
   let jumping = $state(false);
   let jumpActive = $state(0);
@@ -97,9 +116,13 @@
   let problem = $state("");
 
   $effect(() => {
+    if (critical || sent) return;
+    drafts.delete(key);
     drafts.delete(signature);
+    drafts.set(key, { draft, index });
+    // Under its questions too, for the copy a Stop leaves in the transcript.
     drafts.set(signature, { draft, index });
-    while (drafts.size > DRAFTS_KEPT) {
+    while (drafts.size > DRAFTS_KEPT * 2) {
       const oldest = drafts.keys().next().value;
       if (oldest === undefined) break;
       drafts.delete(oldest);
@@ -123,6 +146,52 @@
   let mayMoveOn = $derived(!field.required || currentAnswered || readOnly);
   let written = $derived(draft.written[field.key] ?? "");
   let chosen = $derived(draft.chosen[field.key] ?? []);
+
+  /** A critical message's parts, for the capped quote (fix 2). */
+  let parts = $derived(critical ? criticalParts(field.question) : undefined);
+  /** Which question's quote the operator opened in full: one question's, never the next's. */
+  let expandedFor = $state<string | undefined>(undefined);
+  let expanded = $derived(expandedFor === pending.questionId);
+  let quotedText = $state<HTMLElement | undefined>(undefined);
+  /**
+   * How many lines the capped quote shows: six at most, fewer when the dock would
+   * otherwise scroll inside the floating composer — at 1024×768 with the run bar, six lines
+   * of a long message still pushed the own-words field and Send out of view. Measured, and
+   * measured again whenever the composer's box changes size.
+   */
+  const QUOTE_LINES = 6;
+  let quoteLines = $state(QUOTE_LINES);
+  $effect(() => {
+    const quote = quotedText;
+    if (quote === undefined || expanded) return;
+    const scroller = quote.closest<HTMLElement>(".floating-composer");
+    if (scroller === null) return;
+    let frame = 0;
+    const fit = () => {
+      const line = Number.parseFloat(getComputedStyle(quote).lineHeight) || 20;
+      const over = scroller.scrollHeight - scroller.clientHeight;
+      if (over > 0)
+        quoteLines = Math.max(1, quoteLines - Math.ceil(over / line));
+    };
+    const observer = new ResizeObserver(() => {
+      quoteLines = QUOTE_LINES;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    observer.observe(scroller);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  });
+  /** Whether the capped quote hides lines, measured once it is drawn. */
+  let overflows = $state(false);
+  $effect(() => {
+    void parts;
+    void quoteLines;
+    if (quotedText === undefined || expanded) return;
+    overflows = quotedText.scrollHeight > quotedText.clientHeight + 1;
+  });
 
   let root = $state<HTMLElement | undefined>(undefined);
   let jumpButton = $state<HTMLButtonElement | undefined>(undefined);
@@ -170,6 +239,10 @@
       return;
     }
     problem = "";
+    // Sent: its draft is dropped, so nothing of it waits on a later question (fix 2, F3).
+    sent = true;
+    drafts.delete(key);
+    drafts.delete(signature);
     if (pending.answerability === "live") {
       question.answer(answers);
     } else {
@@ -363,9 +436,14 @@
   <header class="head">
     <span class="mark" aria-hidden="true"><IconHelp /></span>
     <span class="counter" id="{uid}-counter">
-      Question <strong>{index + 1}</strong>
-      <span class="of">of</span>
-      <strong>{fields.length}</strong>
+      {#if question.pending.tag === "critical"}
+        <!-- A critical action (A9 H2): what it is, not a count of one. -->
+        <strong>{question.asker} needs your approval</strong>
+      {:else}
+        Question <strong>{index + 1}</strong>
+        <span class="of">of</span>
+        <strong>{fields.length}</strong>
+      {/if}
     </span>
     <span class="bar" aria-hidden="true">
       {#if bar._tag === "segments"}
@@ -509,12 +587,52 @@
 
   <div class="current" role="group" aria-labelledby="{uid}-q-{index}">
     <div class="tags">
+      {#if question.pending.tag === "critical"}
+        <!-- A critical action the goal agent must have your yes for (A9 H2, slice 6a). -->
+        <span class="tag critical">Critical action</span>
+      {/if}
       <span class="tag">{kindTag(field.kind)}</span>
       <span class="requirement">{requirementLabel(field, draft)}</span>
-      {#if field.header !== null}<span class="header-name">{field.header}</span
+      {#if field.header !== null && question.pending.tag !== "critical"}<span
+          class="header-name">{field.header}</span
         >{/if}
     </div>
-    <p class="title" id="{uid}-q-{index}">{field.question}</p>
+    {#if parts !== undefined}
+      <!--
+        A critical message (fix 2): its first line, the message itself capped at six lines
+        with Show all — so a long one leaves the choices and Send in view — and the reason.
+      -->
+      <div class="title lines" id="{uid}-q-{index}">
+        <p class="lead">{parts.lead}</p>
+        <p
+          class={["quoted", !expanded && "clamped"]}
+          style:--quote-lines={quoteLines}
+          id="{uid}-quoted"
+          bind:this={quotedText}
+        >
+          {parts.quoted}
+        </p>
+        {#if overflows || expanded}
+          <button
+            type="button"
+            class="show-all"
+            aria-expanded={expanded}
+            aria-controls="{uid}-quoted"
+            onclick={() =>
+              (expandedFor = expanded ? undefined : pending.questionId)}
+            >{expanded ? "Show less" : "Show all"}</button
+          >
+        {/if}
+        <p class="why">{parts.why}</p>
+      </div>
+    {:else}
+      <p
+        class={["title", question.pending.tag === "critical" && "lines"]}
+        id="{uid}-q-{index}"
+      >
+        {field.question}
+      </p>
+    {/if}
 
     {#if field.kind === "text"}
       <textarea
@@ -928,6 +1046,53 @@
     font: 500 10px/18px var(--font-mono);
     letter-spacing: 0.04em;
     text-transform: uppercase;
+  }
+  .tag.critical {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  /* A critical action's question quotes the message and the reason on lines of their own. */
+  .title.lines {
+    white-space: pre-line;
+  }
+  /* A critical message in parts (fix 2): the lead, the capped quote, the reason. */
+  div.title.lines {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    white-space: normal;
+  }
+  .title .lead,
+  .title .quoted,
+  .title .why {
+    margin: 0;
+    white-space: pre-line;
+  }
+  .quoted.clamped {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--quote-lines, 6);
+    line-clamp: var(--quote-lines, 6);
+  }
+  .show-all {
+    align-self: flex-start;
+    margin-top: -6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font: 500 12px/18px var(--font-sans);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .show-all:hover {
+    color: var(--text-base);
+  }
+  .show-all:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
   }
   .header-name {
     min-width: 0;

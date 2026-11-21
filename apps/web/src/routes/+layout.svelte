@@ -1,8 +1,8 @@
 <script lang="ts">
   // Self-hosted, so the app renders in the faces the design was drawn in rather
   // than in whatever the machine happens to have. Imported before the tokens that
-  // name them. OpenCode bundles the same two families; we take them from
-  // Fontsource instead of @ibm/plex because it ships woff2 and a variable Inter.
+  // name them. Taken from Fontsource rather than @ibm/plex because it ships woff2 and
+  // a variable Inter.
   import "@fontsource-variable/inter";
   import "@fontsource/ibm-plex-mono/400.css";
   // A highlighted fence's keywords are mono at 500 (A6 U11). Without the face the browser

@@ -83,7 +83,7 @@
  *
  * - `preemptive` (Send now) → `streamingBehavior: "steer"`: delivered **after the current
  *   assistant message and its tool calls finish**, before the next model call. Nothing in
- *   flight is cut short — a long reply is finished first, as on OpenCode.
+ *   flight is cut short — a long reply is finished first.
  * - `queued` → `streamingBehavior: "followUp"`: delivered when the agent would otherwise
  *   stop, one at a time.
  *
@@ -97,8 +97,8 @@
  * `abort` stops the run and answers once Pi is idle (measured: a running `bash` is killed,
  * "Command aborted", in ~10 ms). **A queued message is held, not run** — `queuedOnInterrupt:
  * "held"`: Pi keeps it in its queue and runs it after the next prompt. Pi would run the new
- * message *first*; this driver re-sequences so the held one goes first, as on OpenCode and
- * as the Stop notice tells the operator ({@link sendHeldFirst}).
+ * message *first*; this driver re-sequences so the held one goes first, as the Stop notice
+ * tells the operator ({@link sendHeldFirst}).
  *
  * ## Questions for the operator (slice 3)
  *
@@ -239,6 +239,20 @@ import {
   piThinkingOf,
   type PiThinkingLevel,
 } from "./piThinking";
+
+/**
+ * Pi's environment: the server's, less every `bitOnly` name in `@bit/env`'s catalogue
+ * ({@link agentEnvironment}), plus the instance's agent folder. Every Pi this server starts
+ * — a session, the catalogue read, the "Pi's default" probe, `pi --version` — is given this
+ * and nothing wider; the session adds only its own MCP endpoint and fd number on top.
+ */
+export const piEnvironment = (
+  base: Record<string, string | undefined>,
+  agentDir: string | undefined,
+): Record<string, string | undefined> => ({
+  ...agentEnvironment(base),
+  ...(agentDir === undefined ? {} : { PI_CODING_AGENT_DIR: agentDir }),
+});
 
 /** A model of a configured catalogue. */
 export interface PiModelConfig {
@@ -731,6 +745,8 @@ interface SessionRecord {
   readonly directory: string;
   readonly multiTurn: boolean;
   readonly resumed: boolean;
+  /** From `createSession`'s `systemPrompt`: `--append-system-prompt` at every start (slice F). */
+  readonly systemPrompt: string | undefined;
   model: string;
   /** The thinking level chosen for {@link model}; `undefined` for Pi's default. */
   thinking: PiThinkingLevel | undefined;
@@ -802,13 +818,8 @@ export const piHarness = (
               !scopes.memoryController
             ? `memoryMax ${memoryMax} is not enforced: the systemd user manager has no memory controller to give a session's scope.`
             : undefined;
-      /** Pi's environment: the server's, without bit's own settings, and the agent folder. */
-      const environment = (): Record<string, string | undefined> => ({
-        ...agentEnvironment(process.env),
-        ...(options.agentDir === undefined
-          ? {}
-          : { PI_CODING_AGENT_DIR: options.agentDir }),
-      });
+      const environment = (): Record<string, string | undefined> =>
+        piEnvironment(process.env, options.agentDir);
 
       /** Where Pi keeps this instance's sessions: `<agentDir>/sessions`. */
       const sessionsRoot = piSessionsRoot(
@@ -1409,6 +1420,11 @@ export const piHarness = (
             // A resume keeps the name it was given; naming it again appends another
             // `session_info` entry (measured).
             ...(record.resumed ? [] : ["--name", record.title]),
+            // The persona, bit's role protocol and the task pointer (slice F). Pi does not
+            // keep it in the session file, so a resume is given it again.
+            ...(record.systemPrompt === undefined
+              ? []
+              : ["--append-system-prompt", record.systemPrompt]),
             "-e",
             extensionPath,
           ];
@@ -1794,6 +1810,7 @@ export const piHarness = (
           directory: input.directory,
           multiTurn: input.multiTurn === true,
           resumed: input.resume !== undefined,
+          systemPrompt: input.systemPrompt,
           model: input.model,
           thinking: piThinkingOf(input.options),
           // As on Claude Code: only a conversation draws questions, and only one that says so.
@@ -2047,6 +2064,15 @@ export const piHarness = (
         );
         if (sent._tag === "Failure") {
           record.deliveredIds.delete(delivery.messageId);
+          // The process died while the message was going in (goal port slice F, P8 review
+          // F1): that is the session gone, as above, not a Pi that refused it — so a
+          // conversation reopens it from its file and says its process ended.
+          if (record.closed || record.rpc?.exited === true) {
+            return yield* notFound(
+              "pi.prompt",
+              `session ${sessionId}'s Pi process exited while the message was being sent; nothing was delivered`,
+            );
+          }
           return yield* Effect.fail(sent.failure);
         }
         return { delivered: true };
@@ -2180,7 +2206,7 @@ export const piHarness = (
       /**
        * The session's `session_info` name. Pi titles nothing on its own, so it is the name
        * bit gave it at creation (`--name`), which the importer reads as no title
-       * (`importerTitle.ts`), as on OpenCode.
+       * (`importerTitle.ts`).
        */
       const sessionTitle: AgentHarness["Service"]["sessionTitle"] = Effect.fn(
         "piHarness.sessionTitle",
@@ -2283,6 +2309,33 @@ export const piHarness = (
         Effect.suspend(() => {
           const record = handedOut.get(session);
           return record === undefined ? Effect.void : endRecord(record);
+        });
+
+      /**
+       * {@link AgentHarness.forceEnd}: the process and its scope, `SIGKILL` at once, even
+       * while a polite stop of it is still waiting (slice F, P8 review F2).
+       */
+      const forceEnd: NonNullable<AgentHarness["Service"]["forceEnd"]> = (
+        session,
+      ) =>
+        Effect.gen(function* () {
+          const rpc = handedOut.get(session)?.rpc;
+          if (rpc === undefined) return "none" as const;
+          const outcome = yield* stopOwnedChild(
+            {
+              pid: rpc.child.pid,
+              tree: rpc.tree,
+              exited: () =>
+                rpc.child.exitCode !== null || rpc.child.signalCode !== null,
+              kill: (signal) => {
+                rpc.child.kill(signal);
+              },
+            },
+            { ...stopBounds, terminateGrace: 0 },
+          );
+          if (outcome === "survived") return "survived" as const;
+          if (rpc.scope !== undefined) yield* rpc.scope.release;
+          return "gone" as const;
         });
 
       const pendingQuestions: AgentHarness["Service"]["pendingQuestions"] = (
@@ -2396,6 +2449,7 @@ export const piHarness = (
         answerQuestion,
         dismissQuestion,
         endSession,
+        forceEnd,
         sessionEvents,
       });
     }),

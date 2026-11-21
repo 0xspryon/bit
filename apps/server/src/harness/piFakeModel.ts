@@ -6,7 +6,8 @@
  * user's message**: `SCRIPT:[…]` on one line, a JSON list of steps. The newest user message
  * that carries a script is the one followed; the step taken is the number of assistant
  * messages since it, so a tool call's result brings the next step. A message without a
- * script — a steer that only says something, say — keeps the previous script going.
+ * script — a steer that only says something, say — keeps the previous script going. A task
+ * re-read through `bit_read_task` that carries the same script continues it (slice F fix 1).
  *
  * Steps:
  *
@@ -109,23 +110,81 @@ export const startFakeModel = (): FakeModel => {
             ? body.reasoning_effort
             : undefined,
       });
+      /*
+       * The script is in the newest user message that carries one — or, since goal port slice
+       * F, in the newest tool result that does: a session's task (the intent's question with
+       * its script) reaches it through `bit_read_task`, not in its first message. A session
+       * prompted with only the task trigger, with `bit_read_task` offered and not yet called,
+       * calls it first, as a well-behaved agent does.
+       */
+      const scriptIn = (message: { role: string; content: unknown }) => {
+        const text = textOf(message.content);
+        if (!text.includes("SCRIPT:")) return undefined;
+        if (message.role === "user") return text;
+        if (message.role !== "tool") return undefined;
+        const found: string[] = [];
+        const walk = (value: unknown): void => {
+          if (typeof value === "string") {
+            if (value.includes("SCRIPT:")) found.push(value);
+            else if (value.trim().startsWith("{")) {
+              try {
+                walk(JSON.parse(value));
+              } catch {
+                // Not JSON: nothing nested.
+              }
+            }
+          } else if (Array.isArray(value)) value.forEach(walk);
+          else if (value !== null && typeof value === "object")
+            Object.values(value).forEach(walk);
+        };
+        try {
+          walk(JSON.parse(text));
+        } catch {
+          found.push(text);
+        }
+        return found[0];
+      };
       let start = -1;
+      let scripted: string | undefined;
       for (let index = messages.length - 1; index >= 0; index--) {
         const message = messages[index];
-        if (
-          message?.role === "user" &&
-          textOf(message.content).includes("SCRIPT:")
-        ) {
+        const found = message === undefined ? undefined : scriptIn(message);
+        if (found !== undefined) {
           start = index;
+          scripted = found;
           break;
         }
       }
-      let step: FakeStep = { text: "ok" };
+      /*
+       * A re-read of an unchanged task (slice F fix 1): a tool result carrying the same script
+       * as an earlier one continues that script rather than restarting it, so a script can
+       * call `bit_read_task` again — after a gate refusal — and go on to its next step. Back
+       * to the earliest such result, never past a user message that carries a script.
+       */
+      if (start >= 0 && messages[start]?.role === "tool") {
+        for (let index = start - 1; index >= 0; index--) {
+          const message = messages[index];
+          if (message === undefined) continue;
+          const found = scriptIn(message);
+          if (found === undefined) continue;
+          if (message.role !== "tool" || found !== scripted) break;
+          start = index;
+        }
+      }
+      const offered = (body.tools ?? []).map((tool) => tool.function?.name);
+      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+      const readTask =
+        start < 0 &&
+        offered.includes("bit_read_task") &&
+        lastUser !== undefined &&
+        textOf(lastUser.content).includes("bit_read_task") &&
+        !messages.some((message) => message.role === "tool");
+      let step: FakeStep = readTask
+        ? { tool: "bit_read_task", args: {} }
+        : { text: "ok" };
       if (start >= 0) {
         const raw =
-          textOf(messages[start]?.content)
-            .split("SCRIPT:")[1]
-            ?.split("\n")[0] ?? "[]";
+          (scripted ?? "").split("SCRIPT:")[1]?.split("\n")[0] ?? "[]";
         const script = JSON.parse(raw) as FakeStep[];
         const taken = messages
           .slice(start + 1)

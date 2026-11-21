@@ -23,7 +23,14 @@ import { ImporterConversationView } from "@bit/contracts";
 import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 
+import { attachmentReader, withAttachmentLines } from "../harness/attachments";
 import { HarnessTransportError } from "../harness/errors";
+import {
+  PiTranscriptError,
+  parsePiSession,
+  piMessageEntries,
+} from "../harness/piTranscript";
+import { uploadsFolderIn } from "../upload/uploads";
 import { PI_DRIVER } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
@@ -40,9 +47,22 @@ import {
   type RecordedImportSession,
 } from "./importerHistory";
 import {
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-} from "./importerPrompt";
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  importerFollowUpMessage,
+  importerOpeningMessage,
+  importerResumeMessage,
+  untagged,
+  type ImporterPromptInput,
+} from "@bit/prompts";
+import { continuationMessage } from "../recovery/continuation";
+
+/** The importer's opener as bit sends it with its built-in text. */
+const assembleImporterPrompt = (input: ImporterPromptInput) =>
+  importerOpeningMessage(IMPORTER_OPENING, input);
+/** The importer's resume as bit sends it with its built-in text. */
+const assembleImporterResumePrompt = (input: { readonly message: string }) =>
+  importerResumeMessage(IMPORTER_RESUME, input.message);
 
 const TARGET = "acme-corp";
 const IMPORT = "imp_1";
@@ -383,6 +403,174 @@ describe("the operator's words, with this server's framing taken off", () => {
     expect(bodies(view)).toEqual(["first ask", "first answer", "second ask"]);
   });
 
+  test("a restart's continuation, sent inside the resume tag, replays as bit's note and never as the operator's (goal port P2 review)", async () => {
+    const note = continuationMessage({ kind: "importer", importId: IMPORT });
+    const view = await read({
+      messages: [
+        entry({
+          type: "user",
+          text: assembleImporterPrompt({
+            targetName: "Acme Corp",
+            links: [],
+            message: "first ask",
+          }),
+        }),
+        entry({ text: "first answer" }),
+        entry({
+          type: "user",
+          text: importerResumeMessage(IMPORTER_RESUME, note, "bit"),
+        }),
+        entry({ text: "carrying on" }),
+      ],
+    });
+    expect(view.items.map((item) => item.kind)).toEqual([
+      "turn.operator",
+      "turn.reply",
+      "turn.other",
+      "turn.reply",
+    ]);
+    const bit = view.items[2];
+    expect(bit?.headline).toBe("bit");
+    expect(bit?.body).toContain("[bit] This server restarted");
+    expect(bit?.body).not.toContain("<bit_message");
+  });
+
+  test("a restart's continuation that opened a fresh session replays as bit's note, not as the opener's framing or the operator's words (goal port P4, L2)", async () => {
+    const note = continuationMessage({ kind: "importer", importId: IMPORT });
+    const view = await read({
+      messages: [
+        entry({
+          type: "user",
+          text: assembleImporterPrompt({
+            targetName: "Acme Corp",
+            links: [],
+            message: note,
+            earlierPages: ["https://example.com/scope"],
+            fromBit: true,
+          }),
+        }),
+        entry({ text: "carrying on" }),
+      ],
+    });
+    expect(view.items.map((item) => item.kind)).toEqual([
+      "turn.other",
+      "turn.reply",
+    ]);
+    const bit = view.items[0];
+    expect(bit?.headline).toBe("bit");
+    expect(bit?.body?.startsWith("[bit] This server restarted")).toBe(true);
+    expect(bit?.body).not.toContain("continues an earlier session");
+  });
+
+  test("two tagged follow-ups Claude Code merged into one entry are both trimmed (L9)", async () => {
+    const framing = [{ kind: "text" as const, text: "Cite every page." }];
+    const merged = [
+      importerFollowUpMessage(framing, "first ask"),
+      importerFollowUpMessage(framing, "second ask"),
+    ].join("\n");
+    const view = await read({
+      messages: [entry({ type: "user", text: merged })],
+    });
+    expect(bodies(view)).toEqual(["first ask\nsecond ask"]);
+    expect(view.note).toContain("Your messages are shown as you wrote them");
+  });
+
+  test("a Pi session's entries, read from its file, are split by the tag too (goal port P2, H14)", async () => {
+    // Pi stores what bit sent as the user message's text, attachment lines included, and
+    // the replay reads it back through the driver's own reader (`piTranscript.ts`): the
+    // tag has to survive that, and the operator's words come back without bit's framing
+    // or the lines.
+    const uploads = uploadsFolderIn(importDirectory(TARGET, IMPORT));
+    const opener = withAttachmentLines(
+      assembleImporterPrompt({
+        targetName: "Acme Corp",
+        links: [],
+        message: "first ask",
+      }),
+      [
+        {
+          kind: "file",
+          name: "policy.pdf",
+          path: `${uploads}/policy.pdf`,
+          mimeType: "application/pdf",
+          bytes: 1024,
+        },
+      ],
+      uploads,
+    );
+    const resume = assembleImporterResumePrompt({ message: "second ask" });
+    const line = (id: string, parent: string | null, message: unknown) =>
+      JSON.stringify({
+        type: "message",
+        id,
+        parentId: parent,
+        timestamp: "2026-11-20T10:00:01.000Z",
+        message,
+      });
+    const text = [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: SESSION,
+        timestamp: "2026-11-20T10:00:00.000Z",
+        cwd: importDirectory(TARGET, IMPORT),
+      }),
+      line("e1", null, {
+        role: "user",
+        content: [{ type: "text", text: opener }],
+        timestamp: 1,
+      }),
+      line("e2", "e1", {
+        role: "assistant",
+        content: [{ type: "text", text: "first answer" }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6-luna",
+        stopReason: "stop",
+        timestamp: 2,
+      }),
+      line("e3", "e2", { role: "user", content: resume, timestamp: 3 }),
+    ].join("\n");
+    const file = parsePiSession(text, "pi.jsonl");
+    if (file instanceof PiTranscriptError) throw file;
+    const piEntries = piMessageEntries(file, {
+      reader: attachmentReader({ uploadsFolder: uploads }),
+      steerIds: () => undefined,
+    });
+    // Bit's framing is still in the entries Pi's reader hands on: the split is the replay's.
+    expect(
+      piEntries[0]?.text.startsWith('<bit_message kind="importer.opening">'),
+    ).toBe(true);
+    const view = await read({
+      resolver: HarnessResolver.fromEntries([
+        {
+          instance: { ...STUB_INSTANCE, driver: PI_DRIVER },
+          harness: stubHarness({
+            messages: () => Effect.succeed(piEntries),
+            sessionStatus: () =>
+              Effect.die(
+                "the replay must not ask how a session's last turn ended",
+              ),
+          }),
+        },
+      ]),
+    });
+    expect(bodies(view)).toEqual(["first ask", "first answer", "second ask"]);
+    expect(view.items[0]?.attachments?.map((each) => each.name)).toEqual([
+      "policy.pdf",
+    ]);
+    expect(view.note).toContain("Your messages are shown as you wrote them");
+  });
+
+  test("an importer's reply quoting bit's tag is not trimmed: only user entries are", async () => {
+    const quoted = importerFollowUpMessage(
+      [{ kind: "text", text: "F" }],
+      "words",
+    );
+    const view = await read({ messages: [entry({ text: quoted })] });
+    expect(bodies(view)).toEqual([quoted]);
+  });
+
   test("a later message travels verbatim and is left exactly as it is", async () => {
     const view = await read({
       messages: [entry({ type: "user", text: "also the staging hosts" })],
@@ -392,8 +580,9 @@ describe("the operator's words, with this server's framing taken off", () => {
     expect(view.note).not.toContain("Your messages are shown");
   });
 
-  test("an import started from links alone has no operator message below the line, and keeps its prompt", async () => {
-    // Its opening prompt has no delimiter at all: there is nothing of the operator's in it.
+  test("an import started from links alone has no operator message after the tag, and keeps its prompt", async () => {
+    // Nothing follows its tag: there is nothing of the operator's in it, so its framing is
+    // shown untagged, as the whole prompt was before the tag existed.
     const opener = assembleImporterPrompt({
       targetName: "Acme Corp",
       links: ["https://hackerone.com/acme/policy"],
@@ -401,7 +590,7 @@ describe("the operator's words, with this server's framing taken off", () => {
     const view = await read({
       messages: [entry({ type: "user", text: opener })],
     });
-    expect(bodies(view)).toEqual([opener]);
+    expect(bodies(view)).toEqual([untagged(opener)]);
     expect(view.note).not.toContain("Your messages are shown");
   });
 });
@@ -459,60 +648,6 @@ describe("an import the operator ended", () => {
       }),
     );
     expect(view.continuation).toBe("refused");
-  });
-
-  test("A7-S review 2: its last turn's stop, which the end made, reads as the end's and not as a harness error; a server's end leaves it the harness's", async () => {
-    const messages = [
-      entry({ type: "user", text: "start two background sub-agents" }),
-      entry({
-        type: "assistant",
-        text: "",
-        error: "Step interrupted",
-        aborted: true,
-        at: 1_700_000_100_000,
-        endedAt: 1_700_000_100_050,
-      }),
-    ];
-    const ended = await read({
-      recorded: recorded({
-        endedReason: "operator",
-        endedAt: 1_700_000_100_000,
-      }),
-      messages,
-    });
-    expect(ended.items.map((item) => `${item.headline}: ${item.body}`)).toEqual(
-      [
-        "You: start two background sub-agents",
-        "interrupted: Stopped when you ended this session.",
-      ],
-    );
-    expect(ended.items.some((item) => item.outcome === "failed")).toBe(false);
-    // A stop cut before the end was recorded — a Stop all's, say — is not the end's (A7-S
-    // review 3).
-    const earlier = await read({
-      recorded: recorded({
-        endedReason: "operator",
-        endedAt: 1_700_000_100_051,
-      }),
-      messages,
-    });
-    expect(earlier.items.at(-1)).toMatchObject({
-      headline: "error",
-      outcome: "failed",
-    });
-    const shutdown = await read({
-      recorded: recorded({ endedReason: "shutdown" }),
-      messages,
-      continuation: {
-        _tag: "resumable",
-        directory: importDirectory(TARGET, IMPORT),
-        detail: "still held",
-      },
-    });
-    expect(shutdown.items.at(-1)).toMatchObject({
-      headline: "error",
-      outcome: "failed",
-    });
   });
 
   test("an end the *server* recorded is not refused: a message to it opens a way on", async () => {
@@ -602,8 +737,8 @@ describe("a row naming an agent this server does not define", () => {
  *
  * Tested through {@link importerReopen} directly as well as through the view, because the
  * directory check is the part that is about *authority* rather than about resuming: the
- * directory a session runs in is its authority boundary (OpenCode keeps its MCP set per
- * directory, and the role-directory check is of this path), so a resume into a directory
+ * directory a session runs in is its authority boundary (the role-directory check is of this
+ * path), so a resume into a directory
  * this server did not make is an agent among registrations nobody checked.
  */
 describe("whether a session this process does not hold can be carried on", () => {

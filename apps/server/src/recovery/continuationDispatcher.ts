@@ -89,6 +89,11 @@ export interface ContinuationDecided {
   readonly harnessSessionId: string;
   /** The outbox row this is queued as, or `undefined` when nothing is owed. */
   readonly outboxId: string | undefined;
+  /**
+   * An interrupted attempt of a worker chain, which the chain carries on rather than this
+   * pass (slice 5a fix 2 nit: startup must not then say nothing was interrupted).
+   */
+  readonly chain?: true;
   readonly detail: string;
 }
 
@@ -107,6 +112,12 @@ export interface ContinuationDecided {
  *
  * - **Any answer but `abandoned`.** {@link continuationTrigger} owns that, including the
  *   recorded cost that Claude Code does not produce `abandoned` today.
+ * - **A conversation with no turn in flight when the server stopped** (`0010`, goal port P4
+ *   fix 1, M2). A conversation records no outcome, so the harness answers `abandoned` for an
+ *   idle goal chat or importer chat as much as for one cut off mid-turn; prompting an idle
+ *   one would be this server starting work nobody asked for (a goal agent told it was cut
+ *   off once opened a planner round by itself). Only a session whose turn mark survived the
+ *   stop is asked about at all.
  * - **An attempt that is still `running` after the sweep.** The harness says a turn is in
  *   flight; the row is correct and nothing was lost.
  * - **An attempt something already replaces** (`replacedAttemptIds`). A continued attempt
@@ -115,8 +126,10 @@ export interface ContinuationDecided {
  * - **An import whose authority the operator ended.** `ended_reason: 'operator'` is the one
  *   ending that is final (`0027`), its tools refuse every write, and `ScopeImporter.send`
  *   refuses it — so queueing one would be queueing a refusal.
- * - **A goal that is not `active`.** Its agent's writes would all be refused
- *   (`checkGoalAuthority`), so the turn could only disappoint.
+ * - **A goal-agent session with no turn in flight** (slice 6a, goal port P7): dormant after
+ *   a restart, reopened by the operator's next message. A goal has several sessions; each
+ *   has its own turn mark, and only one cut off mid-turn is continued — the rule above,
+ *   per session. An ended session, or a session of a goal that is not running, is not.
  *
  * Every skip is returned with its sentence rather than dropped, because "why did my session
  * not carry on" is the question this whole slice has to be able to answer.
@@ -169,7 +182,16 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       });
     });
 
-    /* Worker attempts, from the sweep's own answers. */
+    /*
+     * Worker attempts, from the sweep's own answers.
+     *
+     * They carry no turn mark (`conversation_turns`, P4 fix 1), deliberately (goal port P5):
+     * an attempt's own row is its mark — it is `running` from the start to the settlement,
+     * and a stop leaves it so for the sweep — and since slice 5a every attempt is a chain
+     * attempt, which a restart does not continue: the sweep settles it `uncertain`, its
+     * intent shows it with Resume in another worker…, and the operator decides. A mark would
+     * add nothing the row does not say.
+     */
     const replaced = yield* store.replacedAttemptIds();
     for (const entry of input.attempts) {
       const attemptId = entry.attempt.id;
@@ -197,6 +219,23 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
         });
         continue;
       }
+      /*
+       * An attempt of a worker chain (goal-loop slice 5a) is not continued here: its chain
+       * keeps the intent's claim, so a continuation could only be refused, and the chain's
+       * own startup step (`RunSupervisor.resumeChains`) already decides what follows — the
+       * intent back to open with Resume in another worker… offered. Retired for them rather
+       * than left to fail in the outbox (slice 5a fix 1, L4).
+       */
+      if (entry.attempt.chain_run !== null) {
+        decided.push({
+          subject,
+          harnessSessionId: entry.attempt.harness_session_id ?? "",
+          outboxId: undefined,
+          chain: true,
+          detail: `attempt ${attemptId} belongs to its intent's worker chain and is not continued automatically; its intent waits for Resume in another worker…`,
+        });
+        continue;
+      }
       if (replaced.has(attemptId)) {
         decided.push({
           subject,
@@ -217,21 +256,56 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
     }
 
     /*
+     * Which conversations had a turn in flight when the server stopped (`0010`, goal port
+     * P4 fix 1, M2). A conversation records no outcome, so the harness answers `abandoned`
+     * for an idle one too; only one whose turn was cut off is owed the restart note. The
+     * mark is consumed once the decision is durable: queued, or definitely nothing to carry
+     * on. One the harness could not be asked about, or says is still running, keeps it for the
+     * next boot.
+     */
+    // The clock first (P5 review F4). The sweep at the end clears only a mark written no
+    // later than this instant, so only one the read below saw: a message that marks a
+    // session from the next millisecond on keeps its mark.
+    const marksReadAt = yield* Effect.clockWith(
+      (clock) => clock.currentTimeMillis,
+    );
+    const inFlight = yield* store.openConversationTurns();
+    const idleDetail = (sessionId: string) =>
+      `no turn was in flight on session ${sessionId} when this server stopped (its last turn had gone idle), so nothing was cut off and nothing is continued`;
+    /** Every session this pass asked about or decided for, whatever it decided. */
+    const looked = new Set<string>();
+    const consumeMark = (sessionId: string) =>
+      inFlight.has(sessionId)
+        ? store.settleConversationTurn(sessionId)
+        : Effect.void;
+
+    /*
      * The importer's conversations: one per harness session, newest period addressed, and
      * only the newest {@link CONTINUATION_SESSIONS_ASKED} of them.
      */
     const imports = yield* store.importSessions(input.targetId);
     for (const session of imports.slice(0, CONTINUATION_SESSIONS_ASKED)) {
+      looked.add(session.harnessSessionId);
       const subject: ContinuationSubject = {
         kind: "importer",
         importId: session.latestImportId,
       };
       if (session.endedReason === "operator") {
+        yield* consumeMark(session.harnessSessionId);
         decided.push({
           subject,
           harnessSessionId: session.harnessSessionId,
           outboxId: undefined,
           detail: `import ${session.latestImportId} was ended by the operator, so its authority is over and nothing is continued under it`,
+        });
+        continue;
+      }
+      if (!inFlight.has(session.harnessSessionId)) {
+        decided.push({
+          subject,
+          harnessSessionId: session.harnessSessionId,
+          outboxId: undefined,
+          detail: idleDetail(session.harnessSessionId),
         });
         continue;
       }
@@ -241,6 +315,12 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       );
       const trigger = continuationTrigger(report.observed, report.detail);
       if (trigger._tag === "none") {
+        if (
+          report.observed !== "unreachable" &&
+          report.observed !== "running"
+        ) {
+          yield* consumeMark(session.harnessSessionId);
+        }
         decided.push({
           subject,
           harnessSessionId: session.harnessSessionId,
@@ -257,21 +337,54 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
         observed: report.observed,
         detail: trigger.detail,
       });
+      yield* consumeMark(session.harnessSessionId);
     }
 
-    /* The goal conversations: one per goal, the latest session each, same bound. */
-    const goals = yield* store.goalSessionsForTarget(input.targetId);
+    /*
+     * The goal-agent sessions (slice 6a: several per goal), each on its own mark, same
+     * bound. Those with a turn marked in flight are asked about first, so the bound never
+     * passes over a session cut off mid-turn for idle ones (goal port P7).
+     */
+    const goals = [
+      ...(yield* store.goalSessionsForTarget(input.targetId)),
+    ].sort(
+      (one, other) =>
+        Number(inFlight.has(other.harnessSessionId)) -
+        Number(inFlight.has(one.harnessSessionId)),
+    );
     for (const session of goals.slice(0, CONTINUATION_SESSIONS_ASKED)) {
+      looked.add(session.harnessSessionId);
       const subject: ContinuationSubject = {
         kind: "goal",
         goalId: session.goalId,
+        goalSessionId: session.goalSessionId,
       };
-      if (session.goalStatus !== "active") {
+      if (session.endedAt !== null) {
+        yield* consumeMark(session.harnessSessionId);
+        decided.push({
+          subject,
+          harnessSessionId: session.harnessSessionId,
+          outboxId: undefined,
+          detail: `goal-agent session ${session.goalSessionId} was ended, so nothing is continued in it`,
+        });
+        continue;
+      }
+      if (session.goalStatus !== "running" && session.goalStatus !== "paused") {
+        yield* consumeMark(session.harnessSessionId);
         decided.push({
           subject,
           harnessSessionId: session.harnessSessionId,
           outboxId: undefined,
           detail: `goal ${session.goalId} is ${session.goalStatus}, so its agent's authority has ended and a turn into it would be refused`,
+        });
+        continue;
+      }
+      if (!inFlight.has(session.harnessSessionId)) {
+        decided.push({
+          subject,
+          harnessSessionId: session.harnessSessionId,
+          outboxId: undefined,
+          detail: idleDetail(session.harnessSessionId),
         });
         continue;
       }
@@ -281,6 +394,12 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       );
       const trigger = continuationTrigger(report.observed, report.detail);
       if (trigger._tag === "none") {
+        if (
+          report.observed !== "unreachable" &&
+          report.observed !== "running"
+        ) {
+          yield* consumeMark(session.harnessSessionId);
+        }
         decided.push({
           subject,
           harnessSessionId: session.harnessSessionId,
@@ -291,12 +410,35 @@ export const enqueueContinuations = Effect.fn("enqueueContinuations")(
       }
       yield* queue({
         subject,
-        subjectId: session.goalId,
+        subjectId: session.goalSessionId,
         harnessSessionId: session.harnessSessionId,
         harnessInstanceId: session.harnessInstanceId,
         observed: report.observed,
         detail: trigger.detail,
       });
+      yield* consumeMark(session.harnessSessionId);
+    }
+
+    /*
+     * The marks no conversation above accounts for (P4 review 2, L4): a session past
+     * {@link CONTINUATION_SESSIONS_ASKED}, a goal-agent session whose harness session a
+     * fresh one has since replaced, a conversation whose record is gone. Nothing will ever ask about them,
+     * so they are cleared here, deliberately, rather than lie in the table for ever — and a
+     * conversation that later reopens one of those sessions writes a fresh mark of its own.
+     * Only a mark written by the time this pass read them: one a message wrote since is that
+     * turn's.
+     */
+    const unasked = [...inFlight].filter((sessionId) => !looked.has(sessionId));
+    for (const sessionId of unasked) {
+      yield* store.settleConversationTurn(sessionId, {
+        openedAtOrBefore: marksReadAt,
+      });
+    }
+    if (unasked.length > 0) {
+      yield* Effect.logInfo(
+        "turn marks on sessions this restart did not ask about were cleared; nothing is continued for them",
+        { targetId: input.targetId, cleared: unasked.length },
+      );
     }
 
     const notAsked =

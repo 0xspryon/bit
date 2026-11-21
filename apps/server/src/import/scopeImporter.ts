@@ -149,9 +149,12 @@ import {
   type RecordedImportSession,
 } from "./importerHistory";
 import { resolveImporterModel } from "./importerModel";
-import { operatorPages, type ImporterPromptInput } from "./importerPrompt";
+import { sessionPermissions, type ImporterPromptInput } from "@bit/prompts";
+import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
+import { agentNamed, definitionText } from "../agent/promptTexts";
+import { IMPORTER_DEFINITION_ID, systemPromptText } from "@bit/prompts";
 import { IMPORTER_AGENT, type AgentDefinition } from "../agent/registry";
 import {
   makeConversations,
@@ -173,6 +176,7 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import { newImportId } from "../persistence/identifier";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { conversationTurnMarks } from "../conversation/turnMarks";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import type { ReadUpload } from "../upload/uploads";
@@ -204,14 +208,16 @@ export type ScopeImportStarted =
       readonly _tag: "refused";
       /**
        * No harness at all, the chosen one cannot take a session, the agent asked for is
-       * granted an authority this service does not mint, or the model the operator named is
-       * not in its harness's catalogue (see `startWith`).
+       * granted an authority this service does not mint, the model the operator named is
+       * not in its harness's catalogue, or this target's text for the agent could not be
+       * read (see `startWith`).
        */
       readonly reason:
         | "no_harness"
         | "harness_not_ready"
         | "agent_unavailable"
-        | "model_unavailable";
+        | "model_unavailable"
+        | "store_unavailable";
       readonly detail: string;
     };
 
@@ -258,6 +264,8 @@ interface ImportRow extends ConversationRow {
   readonly pages: readonly string[] | null;
   /** The agent the session runs as (`0002`). */
   readonly agentId: string;
+  /** The system prompt its session was opened with (`0016`, goal port slice F); null before. */
+  readonly systemPrompt: string | null;
 }
 
 /** What a message made citable, which an accepted message names. */
@@ -355,6 +363,11 @@ export interface ScopeImportRequest {
    */
   readonly message?: string | undefined;
   /**
+   * {@link message} is bit's own words — a restart's continuation note — so a resumed
+   * session's first message carries it inside bit's tag (goal port P2 review).
+   */
+  readonly messageFromBit?: boolean | undefined;
+  /**
    * The files that first message carried, read and checked (A6 F9). Stored in the
    * session's directory once the spine has checked it, before the opening prompt.
    */
@@ -391,6 +404,11 @@ export interface ScopeImportRequest {
   readonly resume?:
     | { readonly sessionId: string; readonly directoryImportId: string }
     | undefined;
+  /**
+   * The system prompt the resumed session was opened with (goal port slice F), from its
+   * row; absent for a new session or one opened before agent files, which takes today's.
+   */
+  readonly systemPrompt?: string | undefined;
   /**
    * The operator's pick, when they touched the importer's picker: `ImportModelDraft` as it
    * arrived.
@@ -508,6 +526,8 @@ export class ScopeImporter extends Context.Service<
       readonly urgency?: SteerUrgency | undefined;
       /** The files the message carried (A6 F9), read and checked by the route. */
       readonly uploads?: readonly ReadUpload[] | undefined;
+      /** The text is bit's own (a restart's continuation note), not the operator's. */
+      readonly fromBit?: boolean | undefined;
     }) => Effect.Effect<
       ImporterTurnAccepted,
       ImporterConversationRefused | ScopeImportNotFound
@@ -753,6 +773,7 @@ export class ScopeImporter extends Context.Service<
                   endedReason: row.endedReason,
                   latestId: row.latestImportId,
                   pages: row.pages,
+                  systemPrompt: row.systemPrompt,
                   agentId: row.agentId,
                 },
         );
@@ -804,6 +825,8 @@ export class ScopeImporter extends Context.Service<
             // the same — which is what makes "three tools, and nowhere else" a property of
             // the registration rather than of a filter.
             endpoint: (urls) => urls.importerMcp,
+            // Unchanged by slice 6b (`dontAsk`): the role list's one map decides.
+            permissions: sessionPermissions("importer"),
             // No clock, as a goal's has none (S2.3). A fourth caller kind is still what
             // makes this session's three tools unreachable from a worker, a planner or a goal
             // agent. What stands behind the missing clock is an `operator` end (`0026`,
@@ -824,6 +847,8 @@ export class ScopeImporter extends Context.Service<
               closed: "a scope import's session was closed",
               idKey: "importId",
             },
+            // What a restart reads to tell a chat cut off mid-turn from an idle one (M2).
+            turns: conversationTurnMarks(stores, "importer conversation"),
           },
           // The owner is the target's Auto-load chat: one per target.
           ownerOf: (opened) => opened.targetId,
@@ -858,9 +883,32 @@ export class ScopeImporter extends Context.Service<
               reason: reason === "ended" ? "import_ended" : reason,
               detail,
             }),
-          // The agent's own prompts, and only through it: the agent pinned to the entry.
-          followUp: (meta, text) =>
-            meta.agent.prompt.followUp({ message: text }),
+          /*
+           * The agent's own prompts, and only through it: the agent pinned to the entry,
+           * with **this target's follow-up text as it stands now** — an edit saved since
+           * the session opened is in this message (no versions). Read outside any
+           * transaction, rendered after the read.
+           */
+          followUp: (entry, text) =>
+            withTargetStore(stores, entry.targetId, (store) =>
+              definitionText(
+                store,
+                entry.targetId,
+                IMPORTER_DEFINITION_ID,
+                "followUp",
+              ),
+            ).pipe(
+              Effect.map((template) =>
+                entry.meta.agent.prompt.followUp(template, { message: text }),
+              ),
+              Effect.mapError(
+                (failure) =>
+                  new ImporterConversationRefused({
+                    reason: "store_unavailable",
+                    detail: `this target's text for the importer could not be read (${failure.message}), so the message was not sent`,
+                  }),
+              ),
+            ),
           reopen: ({ send, row }) => reopen(send, row),
           accepted: turnAccepted,
           words: {
@@ -994,6 +1042,63 @@ export class ScopeImporter extends Context.Service<
         }
 
         /*
+         * **This target's text for the agent, as it stands now** (goal-loop slice 3): its
+         * edit, or bit's. Read here, before anything is resolved, minted or written, so a
+         * target whose file cannot be read opens nothing, and outside any transaction; the
+         * opener renders it when it is sent, a moment later.
+         */
+        const texts = yield* Effect.result(
+          withTargetStore(stores, request.targetId, (store) =>
+            Effect.all({
+              // bit's text for the importer role, whichever importer agent it is.
+              opening: definitionText(
+                store,
+                request.targetId,
+                IMPORTER_DEFINITION_ID,
+                "opening",
+              ),
+              resume: definitionText(
+                store,
+                request.targetId,
+                IMPORTER_DEFINITION_ID,
+                "resume",
+              ),
+              // Its persona, from the target's loaded set (goal port slice F).
+              persona: Effect.result(
+                agentNamed(store, request.targetId, agent.id, "importer"),
+              ),
+            }),
+          ),
+        );
+        if (texts._tag === "Failure") {
+          return {
+            _tag: "refused",
+            reason: "store_unavailable",
+            detail: `this target's text for the importer could not be read (${texts.failure.message}), so no session was opened.${consequence}`,
+          } as const;
+        }
+        /*
+         * Its persona from the target's loaded set, as its system prompt (goal port slice F):
+         * the importer's task is the operator's conversation, so it has no bit_read_task. A
+         * resumed session is given the text it was opened with.
+         */
+        let systemPrompt: string;
+        if (request.systemPrompt !== undefined)
+          systemPrompt = request.systemPrompt;
+        else if (texts.success.persona._tag === "Failure") {
+          return {
+            _tag: "refused",
+            reason: "agent_unavailable",
+            detail: `${texts.success.persona.failure.message}${consequence}`,
+          } as const;
+        } else
+          systemPrompt = systemPromptText({
+            persona: texts.success.persona.success.persona,
+            protocol: "",
+            readsTask: false,
+          });
+
+        /*
          * Bounded here rather than refused in the contract.
          *
          * One session reads every link (D15), so they share one context window, and a
@@ -1064,8 +1169,7 @@ export class ScopeImporter extends Context.Service<
          * **A model the operator named is one its harness's catalogue lists** (U8 review 5),
          * the check a switch makes (`harness/modelSwitch.ts`, `model_unavailable`) and before
          * anything is minted or spawned. Without it an unknown model was accepted and opened
-         * a real session — Claude Code does not check the name it is given, and OpenCode
-         * answered 202 and then wrote "Model unavailable" into the transcript — so a refusal
+         * a real session — Claude Code does not check the name it is given — so a refusal
          * the server could have given at once became a live session with nothing to run on.
          *
          * **Only a fresh pick.** A reopen (`predecessor`) opens on the model its row recorded,
@@ -1152,6 +1256,7 @@ export class ScopeImporter extends Context.Service<
                 modelOptions: dispatchedOptions,
                 pages: given.pages,
                 agentId: agent.id,
+                systemPrompt,
               }),
             ).pipe(
               Effect.catch((failure) =>
@@ -1186,9 +1291,8 @@ export class ScopeImporter extends Context.Service<
               : { options: dispatchedOptions }),
             sessionId,
             // `importerTitle.ts` recognises this name when a harness hands it back.
-            // V2(chat): V1 opens every session under this name, and OpenCode titles only a
-            // session created without one, so an OpenCode importer session is never named
-            // in D5's list — it is labelled by its date alone. The operator decided (U8,
+            // V2(chat): V1 opens every session under this name, and Pi titles nothing on its
+            // own, so a Pi importer session is never named in D5's list — it is labelled by its date alone. The operator decided (U8,
             // 2026-11-05) to keep the harnesses' names for V1. V2 should author the title in
             // bit from the operator's first message and keep it on the import's row.
             title: importerSessionTitle(request.targetName),
@@ -1208,6 +1312,7 @@ export class ScopeImporter extends Context.Service<
             // Reading the program's pages is its job: on Claude Code, `WebFetch` is
             // pre-approved for it, whatever the operator's settings allow otherwise.
             fetchesPages: true,
+            systemPrompt,
             workspace: request.workspacePath ?? undefined,
             /*
              * The session now exists, and the index is told so (`0025`). Advisory like the
@@ -1236,12 +1341,18 @@ export class ScopeImporter extends Context.Service<
              */
             openingPrompt: () =>
               resume !== undefined && request.message !== undefined
-                ? agent.prompt.resume({ message: request.message })
-                : agent.prompt.opening({
+                ? agent.prompt.resume(texts.success.resume, {
+                    message: request.message,
+                    fromBit: request.messageFromBit,
+                  })
+                : agent.prompt.opening(texts.success.opening, {
                     targetName: request.targetName,
                     links,
                     message: request.message,
                     earlierPages: carried.added,
+                    // A continuation that could not resume the session opens a fresh
+                    // one: the note is still bit's, inside the tag (goal port P4, L2).
+                    fromBit: request.messageFromBit,
                   }),
             // Pinned to the entry, so every later message is framed by the agent that
             // opened it.
@@ -1422,6 +1533,7 @@ export class ScopeImporter extends Context.Service<
           workspacePath: target.workspacePath ?? null,
           links: [],
           message: input.text,
+          ...(input.fromBit === true ? { messageFromBit: true } : {}),
           ...(input.uploads === undefined ? {} : { uploads: input.uploads }),
           earlierPages,
           predecessor: input.conversationId,
@@ -1432,6 +1544,10 @@ export class ScopeImporter extends Context.Service<
                   sessionId: decided.sessionId,
                   directoryImportId: decided.directoryImportId,
                 },
+                // The text it was opened with (goal port slice F), when the row has it.
+                ...(row.systemPrompt === null
+                  ? {}
+                  : { systemPrompt: row.systemPrompt }),
               }
             : {}),
           // The same harness the earlier session ran on, and the model it is on now — the
@@ -1519,6 +1635,7 @@ export class ScopeImporter extends Context.Service<
             text: input.text,
             urgency: input.urgency,
             uploads: input.uploads,
+            fromBit: input.fromBit,
           }),
         replay,
         switchModel: (input) =>

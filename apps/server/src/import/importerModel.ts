@@ -21,8 +21,8 @@
  *
  * ## Why step 3 is `defaultModel` and not a second named model
  *
- * D15 originally said "when the OpenCode catalogue does not offer it: the Claude Code
- * harness's Haiku", and this module implemented a heuristic over model *names* to find it
+ * D15 originally said "when the catalogue does not offer it: the Claude Code harness's
+ * Haiku", and this module implemented a heuristic over model *names* to find it
  * without hardcoding an id. **That was a second specific model to keep true as catalogues
  * move**, reached through a rule that guessed at provider naming, and it answered a
  * question the harness already answers for itself. `defaultModel` is a value the harness
@@ -48,8 +48,8 @@
  * retired that model the importer would be started against one that does not exist —
  * reported, if at all, as a session that failed to open. Both steps above read what the
  * harnesses actually reported: `instance.models` for the lookup, `instance.defaultModel`
- * for the fallback. `harness/resolver.ts` fills both at layer build, from
- * `GET /api/model` on OpenCode and from the driver's own list on Claude Code.
+ * for the fallback. `harness/resolver.ts` fills both at layer build, from the driver's own
+ * list on Claude Code (or the instance file's) and from Pi's own model list on Pi.
  *
  * If a harness could not be built, its listing carries a reason and no usable catalogue,
  * and {@link chooseImporterModel} skips it rather than preferring a model on a harness
@@ -60,12 +60,12 @@ import type { ImporterModelOrigin } from "@bit/contracts";
 import { isReady, type HarnessListing } from "../harness/resolver";
 
 /**
- * The model the operator named for this work, as OpenCode's catalogue spells it.
+ * The model the operator named for this work: the OpenCode Zen *provider's* free GLM, as
+ * Pi's catalogue spells it (`provider/model`; Pi lists that provider when it holds a key
+ * for it). A model provider Pi can reach, not a harness bit drives.
  *
  * Free, so an import cannot die on a paid account's usage limit, and small, because
  * reading a table out of a page is not the expensive part of a hunt.
- * `spike/usageProbe.ts:75` records this spelling, having read it off a live
- * `GET /api/model` rather than off a provider's documentation.
  *
  * **It is a key this module looks up, and nothing more.** Nothing here assumes it exists,
  * nothing reports it as available, and no descriptor is remembered for it. A build whose

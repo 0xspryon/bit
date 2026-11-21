@@ -3,22 +3,24 @@
  *
  * Third sibling of `mcp/tools.ts` (a worker attempt's) and `mcp/plannerTools.ts` (a planner
  * round's), on a third endpoint, under a third kind of credential. The separation is not
- * tidiness: under OpenCode the directory is the authority boundary (DECISIONS.md §24.2), so
- * each role's tools live in that role's own directory under that role's own bearer, and
+ * tidiness: each role's tools live in that role's own directory under that role's own
+ * bearer (DECISIONS.md §24.2), and
  * `mcp/server.ts` additionally refuses a credential whose tag is not the role an endpoint
  * serves.
  *
- * ## Eight tools, and the one that is deliberately absent
+ * ## The tools, and the ones that are deliberately absent
  *
  * | Tool | Writes |
  * | --- | --- |
  * | `steer_planner` | yes — delivers a directive into a live round, or opens one carrying it |
  * | `wake_planner` | yes — opens a planner round |
- * | `end_goal` | yes — ends the caller's own goal |
+ * | `send_planner_note` | yes — a note for the next round's main agent to resolve (slice 4b) |
+ * | `answer_planner_question` | yes — the answer the operator confirmed (slice 4b) |
  * | `get_goal_briefing` | no |
  * | `list_intents` | no |
  * | `list_attempts` | no |
  * | `list_observations` | no |
+ * | `read_observation` | no — one observation of the goal in full (goal port G2) |
  * | `list_open_questions` | no |
  *
  * **There is no `add_intent` here and there is no `record_observation`.** That is this
@@ -31,13 +33,17 @@
  * the store's refusal, because a tool the model can see and call is a tool it will describe
  * to the operator as available.
  *
+ * **There is no `end_goal` either, by the operator's decision of 2026-11-07.** Ending a goal
+ * is the operator's own act — Overview's "End goal…" and "Mark as complete", recorded
+ * `ended_by: operator` — and a planner round's `objective_met`. The goal agent talks about
+ * a goal; it does not close one. The test asserts its absence the same way.
+ *
  * ## Everything is scoped by the credential, including the goal
  *
  * There is no `goal_id` parameter anywhere in this file, exactly as there is none in
  * `plannerTools.ts`. The goal comes from {@link McpInvocation}, which the endpoint's auth
  * middleware builds from the presented bearer, so an agent naming another goal would be
- * describing a resource it has no way to address. `end_goal` in particular cannot reach a
- * goal other than its own, which is what makes it safe to expose at all.
+ * describing a resource it has no way to address.
  *
  * ## Refusals are results, not torn-down turns
  *
@@ -46,23 +52,30 @@
  * "a round is already planning this goal, so I steered that one instead" is a sentence an
  * operator can act on, and a turn that died on a transport error is not.
  */
+import { SessionTasks } from "../agent/sessionTasks";
+import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
-  GoalEndStatus,
   FollowUpStatus,
   IntentStatus,
+  PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
+  steerNotDeliveredWords,
   type Observation,
   type OpenQuestion,
 } from "@bit/contracts";
-import { Context, Effect, Layer, Schema, Semaphore } from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
+import { Tool } from "effect/ai";
+import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
 import {
   PlannerObservationWire,
   PlannerQuestionWire,
+  ReadObservationArgs,
+  ReadObservationOutcome,
   observationWire,
   questionWire,
+  readGoalObservation,
 } from "./plannerTools";
 import { openQuestionsOf } from "../briefing/briefing";
 import {
@@ -71,6 +84,7 @@ import {
 } from "../briefing/goalBriefing";
 import { derivedMessageId } from "../harness/messageId";
 import { ObservationStore } from "../persistence/store";
+import { pillText } from "../run/workerChain";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 /*
  * `PlanRefused` from the **contract** rather than from `plan/planSupervisor`, which
@@ -87,6 +101,21 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
  */
 import type { PlanSupervisor, SteerAttempt } from "../plan/planSupervisor";
 import type { RoundOpener } from "../plan/roundOpener";
+import type { GoalCriticalActions } from "../plan/criticalActions";
+import {
+  AttemptSteerRefused,
+  type AttemptSteered,
+  type GoalWorkerMessageInput,
+} from "../run/steering";
+import { HarnessResolver as HarnessResolverTag } from "../harness/resolver";
+import {
+  attemptReads,
+  attemptWire,
+  observationConditions,
+  ReadAttempt,
+  type AttemptWire,
+} from "./attemptReads";
+import { AGENT_REASON_MAX_CHARS, neutraliseTag, oneLine } from "@bit/prompts";
 
 /**
  * The two planning operations the goal agent's tools reach, and nothing else.
@@ -111,6 +140,36 @@ export class GoalPlanning extends Context.Service<
   {
     readonly steer: PlanSupervisor["Service"]["steer"];
     readonly openRound: RoundOpener["Service"]["open"];
+    /**
+     * A message into a running worker of the goal, sent at once (slice 6a): the critical
+     * actions' `messageNow`, which checks the operation id's receipt in both tables (fix 2,
+     * F1) and then sends through the run supervisor. Never reached for a critical message —
+     * that goes to {@link requestCritical} and waits for the operator.
+     */
+    readonly messageWorker: (
+      input: GoalWorkerMessageInput,
+    ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
+    /**
+     * A critical action into the session's dock (slice 6a, `plan/criticalActions.ts`). Its
+     * refusal is matched by tag: this file takes no value from `plan/`.
+     */
+    readonly requestCritical: (
+      input: Parameters<GoalCriticalActions["Service"]["request"]>[0],
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<GoalCriticalActions["Service"]["request"]>>,
+      {
+        readonly _tag: "CriticalActionRefused";
+        readonly reason:
+          | "unknown_attempt"
+          | "other_goal"
+          | "not_running"
+          | "session_not_held"
+          | "unavailable"
+          | "conflict"
+          | "ended";
+        readonly detail: string;
+      }
+    >;
   }
 >()("bit/mcp/GoalPlanning") {
   /**
@@ -134,6 +193,19 @@ export class GoalPlanning extends Context.Service<
               "this server has no agent harness, so there is nothing to run a planner round in: either the harness HARNESS names could not be started, or it was switched off with HARNESS=0",
           }),
         ),
+      messageWorker: (input) =>
+        Effect.fail(
+          new AttemptSteerRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      requestCritical: (input) =>
+        Effect.fail({
+          _tag: "CriticalActionRefused",
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+        } as const),
     }),
   );
 }
@@ -211,6 +283,13 @@ export class GoalBriefingCeiling extends Context.Service<
  * - `unauthorized` — this credential is not a goal agent's, or names another goal.
  * - `unavailable` — the target's database could not be reached. Nothing was read or
  *   recorded, and this is the one reason that says nothing about what was asked for.
+ * - `unknown_question` / `question_not_open` — `answer_planner_question` on a question this
+ *   goal does not have, or one already answered (goal-loop slice 4b).
+ * - `invalid` — intents named that are not this goal's.
+ * - `unknown_attempt` / `not_yours` — an attempt this target does not hold, or one of
+ *   another goal (slice 6a: `read_attempt`, `message_worker`, `request_worker_stop`).
+ * - `not_running` — the attempt is not running, so there is no worker to message or stop.
+ * - `not_delivered` — the harness did not take the message; nothing was recorded.
  */
 export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
   "GoalToolRefused",
@@ -223,6 +302,15 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "conflict",
       "unauthorized",
       "unavailable",
+      "unknown_question",
+      "question_not_open",
+      "invalid",
+      "unknown_attempt",
+      "not_yours",
+      "not_running",
+      "not_delivered",
+      // Its session has not read its task's current revision (goal port slice F).
+      "task_unread",
     ]),
     detail: Schema.String,
   },
@@ -243,11 +331,22 @@ export const STEER_PLANNER_DESCRIPTION = [
   "Tell the planner what to take into account. This is how anything the operator",
   "wants investigated actually becomes work: you do not create intents yourself.",
   "",
-  "If a planner round is working this goal right now, the directive is injected into",
-  "that round's own session, so it keeps everything it already has — the briefing it",
-  "was given, the intents it has added, its budget. If no round is running, a new one",
-  "is opened and your directive is part of the prompt it starts with. The result says",
-  "which of the two happened; both are a real answer and neither needs a follow-up.",
+  "A round is a chain: challengers draft first, then the round's MAIN AGENT decides what",
+  "runs. A directive only ever goes to the main agent. If its main agent is working now,",
+  "the directive is injected into its session. If the round's challengers are still",
+  "running, the directive is QUEUED for that round's main agent and is part of the",
+  "message it starts with — challengers never see it. If no round is running, a new one",
+  "is opened and your directive is part of its main agent's opening. The result's `how`",
+  "says which happened (steered, queued or opened); each is a real answer and none needs",
+  "a follow-up.",
+  "",
+  "A QUEUED directive reaches the main agent only if the round gets that far. If the",
+  "round is stopped, its main agent's stage fails, or the server stops first, it is NOT",
+  "delivered: the operator is told so in this chat, and it is never moved to a later",
+  "round on its own. So tell the operator plainly, e.g. 'queued for the main agent of",
+  "round 3: it reaches it if the round gets that far, and you will be told if it does",
+  "not.' get_goal_briefing lists what became of your queued directives; send one again,",
+  "with a new operation_id, if it was not delivered and still matters.",
   "",
   "urgency decides what happens to work already in flight.",
   "  queued     — the default. The round finishes the tool call or the reasoning it is",
@@ -267,9 +366,10 @@ export const STEER_PLANNER_DESCRIPTION = [
   "'the operator says the login flow is out of scope, so drop anything about it' is",
   "actionable, 'as discussed' is not.",
   "",
-  "The directive itself is NOT recorded anywhere. What is recorded is that a steer",
-  "happened, with its timing, so the round's conclusion is not read as answering the",
-  "question it opened with.",
+  "A directive steered into a live main agent is NOT recorded anywhere: what is recorded",
+  "is that a steer happened, with its timing, so the round's conclusion is not read as",
+  "answering the question it opened with. A QUEUED directive is kept, with what became of",
+  "it, so that one that was not delivered can be shown and sent again.",
   "",
   "operation_id is yours and it is the identity of one delivery. Reuse the same value to",
   "retry this call safely: a retry sends nothing a second time and answers with what that",
@@ -299,14 +399,26 @@ export const SteerPlannerArgs = Schema.Struct({
 export const SteerPlannerOutcome = Schema.Struct({
   /** The round the directive reached, whether it was live or opened for it. */
   round_id: Schema.String,
+  /** That round's number in the goal, from 1, for "queued for the main agent of round N". */
+  round_number: Schema.optional(Schema.Int),
+  /**
+   * For a queued directive, what has become of it so far (fix 2): `queued` (waiting for the
+   * main agent), `delivered`, or `not_delivered` with {@link not_delivered_reason}. A
+   * replayed call answers with the current state.
+   */
+  steer_state: Schema.optional(
+    Schema.Literals(["queued", "delivered", "not_delivered"]),
+  ),
+  not_delivered_reason: Schema.optional(Schema.String),
   goal_id: Schema.String,
   /**
    * Which branch was taken.
    *
-   * `steered` — a round was live and the directive went into its session.
+   * `steered` — a round's main agent was working and the directive went into its session.
+   * `queued` — a round's challengers were running; the directive waits for its main agent.
    * `opened` — no round was live, so one was opened whose prompt carries the directive.
    */
-  how: Schema.Literals(["steered", "opened"]),
+  how: Schema.Literals(["steered", "opened", "queued"]),
   urgency: Schema.Literals(["queued", "preemptive"]),
   /**
    * False when this `operation_id` had already reached the planner: nothing was sent again.
@@ -315,6 +427,10 @@ export const SteerPlannerOutcome = Schema.Struct({
    * than the message id alone: a retry replays what the id already did — whether that was a
    * steer into a live round or a round opened carrying the directive — and `how` and
    * `round_id` are the first call's answer.
+   *
+   * **Always false for `queued`** (fix 2): a queued directive has not reached the planner
+   * yet, and may never — `steer_state` says what became of it. Read live, a `true` there
+   * was taken by the goal agent for "delivered to the main agent".
    */
   delivered: Schema.Boolean,
   /**
@@ -364,9 +480,8 @@ export const WakePlannerOutcome = Schema.Struct({
   goal_id: Schema.String,
   /** How many intents this round may add. A property of the round; it cannot be raised. */
   budget: Schema.Int,
-  /** Which configured harness and model are running it. */
-  instance_id: Schema.String,
-  model_id: Schema.String,
+  /** How many stages its planner chain runs, the main agent included (goal-loop slice 4a). */
+  stages: Schema.Int,
   /** The rendered briefing's length, so the agent can say how much the round was given. */
   briefing_chars: Schema.Int,
 });
@@ -379,60 +494,102 @@ export const WakePlanner = Tool.make("wake_planner", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
-/* ── end_goal ────────────────────────────────────────────────────────────────── */
+/* ── send_planner_note (goal-loop slice 4b) ──────────────────────────────────── */
 
-export const END_GOAL_DESCRIPTION = [
-  "End this goal. It is one-way: an ended goal is never reopened, and a different",
-  "conclusion later is a new goal.",
+export const SEND_PLANNER_NOTE_DESCRIPTION = [
+  "Send the planner a note: an idea from this conversation that the operator wants",
+  "considered. Call it ONLY after the operator confirmed the exact text in their",
+  'question dock ("Send this note to the planner?" → Send note). The note is the',
+  "idea restated in one or two sentences, in your words, as they confirmed it.",
   "",
-  "  met       — the objective is established by the evidence already recorded. Not",
-  "              'we think it probably is': the observations have to support it.",
-  "  abandoned — stopping without establishing it: out of scope, no longer wanted,",
-  "              superseded by something else.",
+  "A note is NEVER added to a round that is already running: it waits for the next",
+  "round, whose main agent must resolve it — adopted as intents, or declined with a",
+  "reason. Nothing starts a round by itself yet, so tell the operator it waits for the",
+  "next round, which they start with Plan next on the Planner tab. The result's",
+  "running_round_number names a round running now, which will not see it.",
   "",
-  "ONLY AT THE OPERATOR'S REQUEST, or when they have agreed to it in this",
-  "conversation. You are the surface they talk to, and ending their goal because you",
-  "judged it finished is a decision that is theirs to make.",
+  "Sent is not adopted: the operator sees what became of it on the goal's Overview.",
+  "Never say the planner took it up before that shows.",
   "",
-  "WHAT ENDING DOES: no further work is dispatched under the goal and no later planner",
-  "round is opened on it. WHAT IT DOES NOT DO: it does not stop an attempt that is",
-  "already running. That work was started and may still record something; stopping it",
-  "is a control the operator has and you do not.",
-  "",
-  "The reason is stored with the ending and is read by a person. Say what was",
-  "established, or why the goal is being dropped.",
-  "",
-  "This also ends your own authority: the goal's credential is refused by every write",
-  "after this, so end_goal is the last tool call you make. You can still talk.",
+  "intent_ids may name intents of this goal the note is about. operation_id is yours:",
+  "reuse it to retry safely, and use a new one for a new note.",
 ].join("\n");
 
-export const EndGoalArgs = Schema.Struct({
+export const SendPlannerNoteArgs = Schema.Struct({
   operation_id: Schema.NonEmptyString.annotate({
-    description: "Stable operation identity. An exact retry replays.",
-  }),
-  status: GoalEndStatus.annotate({
-    description: "met or abandoned. See the tool description.",
-  }),
-  reason: Schema.NonEmptyString.annotate({
     description:
-      "Why, in your own words. Stored with the ending and read by a person.",
+      "Stable operation identity. An exact retry sends nothing twice; the same id with different text is refused as a conflict.",
+  }),
+  text: Schema.NonEmptyString.check(
+    Schema.isMaxLength(PLANNER_NOTE_MAX_CHARS),
+  ).annotate({
+    description:
+      "The note, in one or two sentences, exactly as the operator confirmed it.",
+  }),
+  intent_ids: Schema.optionalKey(
+    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
+  ).annotate({
+    description: "Intents of this goal the note is about. May be empty.",
   }),
 });
 
-export const EndGoalOutcome = Schema.Struct({
-  goal_id: Schema.String,
-  status: GoalEndStatus,
-  /** Always `goal_agent` from this tool: who ended it is not an argument. */
-  ended_by: Schema.String,
-  ended_at: Schema.Finite,
-  /** True when this call replayed an earlier one rather than ending anything now. */
+export const SendPlannerNoteOutcome = Schema.Struct({
+  note_id: Schema.String,
+  /** "Note #3": its number in this goal. */
+  number: Schema.Int,
+  /** Always `waiting` when sent: only a main agent resolves a note. */
+  state: Schema.Literals(["waiting", "adopted", "declined"]),
+  /** A round running now, which will NOT see this note; null when none runs. */
+  running_round_number: Schema.NullOr(Schema.Int),
   replayed: Schema.Boolean,
 });
 
-export const EndGoal = Tool.make("end_goal", {
-  description: END_GOAL_DESCRIPTION,
-  parameters: EndGoalArgs,
-  success: EndGoalOutcome,
+export const SendPlannerNote = Tool.make("send_planner_note", {
+  description: SEND_PLANNER_NOTE_DESCRIPTION,
+  parameters: SendPlannerNoteArgs,
+  success: SendPlannerNoteOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── answer_planner_question (goal-loop slice 4b) ────────────────────────────── */
+
+export const ANSWER_PLANNER_QUESTION_DESCRIPTION = [
+  "Record the operator's answer to a question the planner asked them. Call it ONLY",
+  "after they confirmed the answer in their question dock: restate it in one or two",
+  'sentences and ask "Record this answer for the planner?" first. Never record an',
+  "answer they did not confirm.",
+  "",
+  "question_id is the id in the message you were sent when they clicked Answer. Once",
+  "recorded, later rounds read it as settled in their briefing, and Overview shows it",
+  "with this chat; the operator can Reopen it there. A question already answered is",
+  "refused with 'question_not_open'. operation_id is yours: reuse it to retry safely.",
+].join("\n");
+
+export const AnswerPlannerQuestionArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry records nothing twice.",
+  }),
+  question_id: Schema.NonEmptyString.annotate({
+    description: "The planner question's id.",
+  }),
+  answer: Schema.NonEmptyString.annotate({
+    description: "The answer, as the operator confirmed it.",
+  }),
+});
+
+export const AnswerPlannerQuestionOutcome = Schema.Struct({
+  question_id: Schema.String,
+  number: Schema.Int,
+  state: Schema.Literal("answered"),
+  replayed: Schema.Boolean,
+});
+
+export const AnswerPlannerQuestion = Tool.make("answer_planner_question", {
+  description: ANSWER_PLANNER_QUESTION_DESCRIPTION,
+  parameters: AnswerPlannerQuestionArgs,
+  success: AnswerPlannerQuestionOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -449,20 +606,40 @@ export const GoalBriefingOutcome = Schema.Struct({
   size_chars: Schema.Int,
   /** The graph sequence it was built at. Provenance, never a snapshot guarantee. */
   prepared_at_sequence: Schema.Int,
+  /**
+   * Your directives that were queued for a round's main agent, newest first (up to 50),
+   * with what became of each (fix 2). A `not_delivered` one never reached the planner and
+   * was not moved to a later round: send it again if it still matters.
+   */
+  queued_steers: Schema.Array(
+    Schema.Struct({
+      round_id: Schema.String,
+      operation_id: Schema.String,
+      directive: Schema.String,
+      state: Schema.Literals(["queued", "delivered", "not_delivered"]),
+      not_delivered_reason: Schema.NullOr(Schema.String),
+      queued_at: Schema.Finite,
+    }),
+  ),
 });
 
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
   description: [
-    "The whole record of this goal, rendered exactly as a planner round is given it:",
-    "every intent, every observation under all of them, in full, with nothing omitted.",
+    "This goal's record, rendered exactly as a planner round is given it: every intent and",
+    "every observation named, the full records a round needs, and a coverage index of what",
+    "has been touched. read_observation returns an observation it condensed to its line.",
     "",
     "Read it before you steer. It is the only way to say something to the planner that",
     "takes account of what has already been established — and it is what the planner",
     "will have in front of it when your directive arrives, so a directive that",
     "contradicts it will read to the planner exactly as it reads to you now.",
     "",
-    "It is LARGE for a goal with history: this is the complete record and not a summary.",
+    "It is LARGE for a goal with history: every observation is named in it, not summarised.",
     "Read it once and work from it rather than calling this between every message.",
+    "",
+    "It also lists your directives that were QUEUED for a round's main agent and what",
+    "became of each: delivered, still queued, or not delivered with the reason. Tell the",
+    "operator about any that were not delivered.",
     "",
     "If it is over this server's ceiling the call is refused naming both numbers, and no",
     "planner round can be opened on the goal either — the same configured ceiling bounds",
@@ -596,6 +773,26 @@ export const ListObservations = Tool.make("list_observations", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/**
+ * One observation of this goal in full (goal port G2): what the briefing condensed to its
+ * line, on request. The planner stages' tool with the goal agent's refusal.
+ */
+export const ReadObservation = Tool.make("read_observation", {
+  description: [
+    "One observation of this goal in full: its claim, outcome, the assets it linked,",
+    "every case with its actors and ordered actions, the worker's interpretation and its",
+    "limitations — exactly as the briefing's Records prints one — then the untested",
+    "dimensions it raised, each with its address and where it stands now. The briefing",
+    "condenses some observations to their line; read one here before you quote it to the",
+    "operator.",
+    "Only this goal's observations can be read.",
+  ].join("\n"),
+  parameters: ReadObservationArgs,
+  success: ReadObservationOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const ListOpenQuestionsOutcome = Schema.Struct({
   goal_id: Schema.String,
   graph_sequence: Schema.Int,
@@ -623,6 +820,152 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── Workers (goal-loop slice 6a) ────────────────────────────────────────────── */
+
+/** The most a message to a worker may hold. */
+export const WORKER_MESSAGE_MAX_CHARS = 4_000;
+
+export const MESSAGE_WORKER_DESCRIPTION = [
+  "Send one message into a RUNNING attempt of this goal: a question for its worker, a",
+  "narrower check, something the operator wants it to look at. It lands at the worker's",
+  "next step and is recorded on the attempt, with your session. Only running attempts of",
+  "this goal can be messaged (list_attempts says which are running).",
+  "",
+  "Set critical: true when what you ask would change data, touch another account than the",
+  "worker's own, or go beyond the intent's conditions, and say why in one line. A",
+  "critical message is NOT sent now: bit asks the operator in their question dock, tagged",
+  "Critical action, and this call answers status 'awaiting_operator'. You are told their",
+  "choice in a message from bit: Approve once sends exactly this message; Read-only",
+  "instead means you must not ask the worker for a write; Deny or their own words means",
+  "nothing was sent. An approval covers this one message only.",
+].join("\n");
+
+export const MessageWorkerArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry sends nothing a second time.",
+  }),
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The running attempt, as list_attempts names it.",
+  }),
+  message: Schema.NonEmptyString.check(
+    Schema.isMaxLength(WORKER_MESSAGE_MAX_CHARS),
+  ).annotate({
+    description: "What the worker should take into account, in full sentences.",
+  }),
+  critical: Schema.Boolean.annotate({
+    description:
+      "true when it would change data, touch another account, or go beyond the intent's conditions: the operator must approve it first.",
+  }),
+  why: Schema.NonEmptyString.check(
+    Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+  ).annotate({
+    description:
+      "One line on why you send it; for a critical message, why it is critical. The operator reads it. Line breaks are joined into one line.",
+  }),
+});
+
+export const MessageWorkerOutcome = Schema.Struct({
+  attempt_id: Schema.String,
+  /** `delivered` — sent and recorded; `awaiting_operator` — a critical message, not sent. */
+  status: Schema.Literals(["delivered", "awaiting_operator"]),
+  /** The critical action waiting on the operator, for a critical message. */
+  action_id: Schema.NullOr(Schema.String),
+  /** False on a retry that sent nothing again. */
+  delivered: Schema.Boolean,
+  /** What happened, in a sentence to pass on. */
+  said: Schema.String,
+});
+
+export const MessageWorker = Tool.make("message_worker", {
+  description: MESSAGE_WORKER_DESCRIPTION,
+  parameters: MessageWorkerArgs,
+  success: MessageWorkerOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+export const REQUEST_WORKER_STOP_DESCRIPTION = [
+  "Ask the operator to stop a RUNNING worker of this goal. You cannot stop one yourself:",
+  "only the operator stops a worker. bit asks them in their question dock, tagged Critical",
+  'action — "Stop Worker N on …? — <your reason>" — and stops it only on their yes,',
+  "recording the reason. This call answers at once that they were asked; you are told",
+  "what they chose in a message from bit. Do not say the worker stopped until then.",
+].join("\n");
+
+export const RequestWorkerStop = Tool.make("request_worker_stop", {
+  description: REQUEST_WORKER_STOP_DESCRIPTION,
+  parameters: Schema.Struct({
+    operation_id: Schema.NonEmptyString.annotate({
+      description:
+        "Stable operation identity. An exact retry asks nothing a second time.",
+    }),
+    attempt_id: Schema.NonEmptyString.annotate({
+      description: "The running attempt, as list_attempts names it.",
+    }),
+    reason: Schema.NonEmptyString.check(
+      Schema.isMaxLength(AGENT_REASON_MAX_CHARS),
+    ).annotate({
+      description:
+        "Why it should stop, in one line. The operator reads it. Line breaks are joined into one line.",
+    }),
+  }),
+  success: Schema.Struct({
+    attempt_id: Schema.String,
+    status: Schema.Literal("awaiting_operator"),
+    action_id: Schema.String,
+    said: Schema.String,
+  }),
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** One intent, as `read_graph` gives it. */
+export const GraphIntentWire = Schema.Struct({
+  intent_id: Schema.String,
+  question: Schema.String,
+  status: Schema.String,
+  anchored_to: Schema.Array(Schema.String),
+  addresses_dimension: Schema.NullOr(Schema.String),
+  /** The workers chosen to run it, in order: `definition (harness › model › thinking)`. */
+  chain: Schema.Array(Schema.String),
+  /** The chain's next worker (0-based) while it runs, or null. */
+  chain_next: Schema.NullOr(Schema.Int),
+});
+
+export const GraphObservationWire = Schema.Struct({
+  observation_id: Schema.String,
+  intent_id: Schema.NullOr(Schema.String),
+  tested_claim: Schema.String,
+  outcome: Schema.String,
+  conditions: Schema.String,
+});
+
+export const ReadGraphOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  objective: Schema.String,
+  graph_sequence: Schema.Int,
+  intents: Schema.Array(GraphIntentWire),
+  observations: Schema.Array(GraphObservationWire),
+  attempts: Schema.Array(Schema.Any),
+  /** The size of this answer, held to the goal briefing's ceiling. */
+  size_chars: Schema.Int,
+});
+
+export const ReadGraph = Tool.make("read_graph", {
+  description: [
+    "One read of this goal's graph: its intents (status, anchors, the dimension each",
+    "addresses, its chain of workers), its observations (claim, outcome, conditions) and",
+    "its attempts (status, worker, definition). Read-only. Held to the same ceiling as",
+    "get_goal_briefing: a goal whose graph is over it is refused briefing_too_large, and",
+    "then list_intents, list_observations and list_attempts read it in parts.",
+  ].join("\n"),
+  parameters: Tool.EmptyParams,
+  success: ReadGraphOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /**
  * The goal agent's whole tool surface.
  *
@@ -632,16 +975,24 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
  * a call arrived. This list is the half an operator can see in the model's own tool list,
  * and it is asserted directly in `goalTools.test.ts`.
  */
-export const GoalToolkit = Toolkit.make(
-  SteerPlanner,
-  WakePlanner,
-  EndGoal,
-  GetGoalBriefing,
-  ListIntents,
-  ListAttempts,
-  ListObservations,
-  ListOpenQuestions,
-);
+// Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.
+export const GoalToolkit = roleToolkit("goal", {
+  read_task: ReadTask,
+  steer_planner: SteerPlanner,
+  wake_planner: WakePlanner,
+  send_planner_note: SendPlannerNote,
+  answer_planner_question: AnswerPlannerQuestion,
+  message_worker: MessageWorker,
+  request_worker_stop: RequestWorkerStop,
+  get_goal_briefing: GetGoalBriefing,
+  read_graph: ReadGraph,
+  list_intents: ListIntents,
+  list_attempts: ListAttempts,
+  read_attempt: ReadAttempt,
+  list_observations: ListObservations,
+  read_observation: ReadObservation,
+  list_open_questions: ListOpenQuestions,
+});
 
 /* ── Handlers ────────────────────────────────────────────────────────────────── */
 
@@ -672,6 +1023,21 @@ const asRefusal = (error: {
 }): GoalToolRefused => {
   const detail = error.detail ?? error.message ?? "that call was refused";
   switch (error._tag) {
+    case "ChannelWriteRefused":
+      switch (error.reason) {
+        case "unknown_question":
+          return refused("unknown_question", detail);
+        case "question_not_open":
+          return refused("question_not_open", detail);
+        case "invalid":
+          return refused("invalid", detail);
+        case "unauthorized":
+          return refused("unauthorized", detail);
+        case "stale":
+          return refused("goal_ended", detail);
+        default:
+          return refused("conflict", detail);
+      }
     case "MutationError":
       switch (error.reason) {
         case "conflict":
@@ -750,6 +1116,39 @@ const storeDetail = (error: { readonly _tag: string }): string => {
   return "no detail";
 };
 
+/** A worker message's refusal, as one the agent can tell the operator. */
+const steerRefusal = (failure: AttemptSteerRefused): GoalToolRefused =>
+  failure.reason === "other_goal"
+    ? refused("not_yours", failure.detail)
+    : failure.reason === "not_running"
+      ? refused("not_running", failure.detail)
+      : failure.reason === "not_delivered"
+        ? refused("not_delivered", failure.detail)
+        : refused("conflict", failure.detail);
+
+/** A critical action's refusal: nothing was asked. */
+const criticalRefusal = (failure: {
+  readonly reason: string;
+  readonly detail: string;
+}): GoalToolRefused => {
+  switch (failure.reason) {
+    case "unknown_attempt":
+      return refused("unknown_attempt", failure.detail);
+    case "other_goal":
+      return refused("not_yours", failure.detail);
+    case "not_running":
+      return refused("not_running", failure.detail);
+    case "session_not_held":
+      return refused("harness_unavailable", failure.detail);
+    case "conflict":
+      return refused("conflict", failure.detail);
+    case "ended":
+      return refused("goal_ended", failure.detail);
+    default:
+      return refused("unavailable", failure.detail);
+  }
+};
+
 /** Borrows the caller's own target store for one tool call. */
 const onCallersStore = <A>(
   stores: TargetStores["Service"],
@@ -814,6 +1213,16 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
     // The configured ceiling, read once here rather than per call: it is a constant for the
     // life of the process and the figure `get_goal_briefing` refuses by.
     const briefingCeiling = yield* GoalBriefingCeiling;
+    // `read_attempt`'s transcript, through this graph's resolver when there is one.
+    const resolver = yield* Effect.serviceOption(HarnessResolverTag).pipe(
+      Effect.map(Option.getOrUndefined),
+    );
+    const reads = attemptReads(stores, resolver);
+    // Every live session's task and write gate (goal port slice F), when this process has it.
+    const tasks = Option.getOrUndefined(
+      yield* Effect.serviceOption(SessionTasks),
+    );
+    const read_task = yield* readTaskHandler;
 
     /**
      * One permit per `(caller scope, operation id)`, held for the length of one steer.
@@ -882,6 +1291,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
         planning.openRound({
           targetId: input.targetId,
           goalId: input.goalId,
+          // The goal agent's own wake, or a steer that found no live round (slice 6c).
+          trigger: { startedBy: "goal_agent" },
           ...(input.directive === undefined
             ? {}
             : { directive: input.directive }),
@@ -893,343 +1304,656 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
       return started.success;
     });
 
-    return GoalToolkit.of({
-      /**
-       * Delivers a directive, and three orderings in it are decisions rather than code.
-       *
-       * ## 1. The receipt is read **before** either branch is chosen
-       *
-       * `steer_planner` has two ways of reaching the planner — into a live round, or in the
-       * opening prompt of a round opened for it — and one `operation_id` must reach it
-       * **once, whichever way**. A review measured what the absence of this read cost: an
-       * operation that opened a round, retried a moment later when that round was live,
-       * delivered the same directive a second time *as a steer* and wrote a
-       * `plan.round.steered` event claiming the round had changed direction when it had
-       * started that way. `harness/messageId.ts`'s dedupe cannot help — the new round's
-       * session has never been offered that id — so the identity has to be the receipt, and
-       * the receipt has to be consulted before a round is opened.
-       *
-       * A retry therefore replays: the answer names the round the operation really reached
-       * and says `delivered: false`.
-       *
-       * **A receipt cannot make a concurrent retry safe, and an earlier version of this
-       * comment claimed it degraded to a refusal. It did not.** The gap is on the `opened`
-       * side: `plan/planSupervisor.ts` publishes a round as steerable *before* the start's
-       * gate completes, so from that moment until the first call's receipt commits — the
-       * remainder of `openRound` plus one transaction, milliseconds — a second call with the
-       * same id would pass the receipt read, find a live round, and steer the directive into
-       * the session that already has it in its opening prompt. Nothing downstream catches
-       * that: the derived message id has never been offered to that session, so the harness's
-       * own dedupe has nothing to match.
-       *
-       * So the window is closed here instead, with a permit per `(caller scope, operation
-       * id)` held across all three steps — see {@link steering}, including why in-process
-       * exclusion is sufficient for this particular authority rather than a best effort.
-       *
-       * ## 2. Deliver, then record
-       *
-       * The two cannot be atomic — one is a prompt into a harness and the other is a
-       * transaction — so one of them is going to be able to happen without the other, and
-       * which way round that is is a decision. Recording first would mean a delivery
-       * failure left an event for a steer that never reached the round: a false record, and
-       * the kind that is impossible to detect later. Delivering first means a record
-       * failure leaves a round that really was steered with nothing in its transcript to
-       * say so — reported to the agent as `recorded: false` so it can tell the operator,
-       * and logged. The directive being in the session is the primary fact; the record is
-       * what explains it.
-       *
-       * ## 3. A record failure is never reported as a refusal
-       *
-       * **Not even a `conflict`,** and an earlier version of this comment had that exactly
-       * wrong in both directions. It claimed a reused `operation_id` with different words
-       * reached this branch; it does not — the directive is deliberately not in the hashed
-       * input, so such a call is indistinguishable from a retry and is now answered by the
-       * receipt read above, before anything is delivered. And it mis-described the case that
-       * *does* reach here: a store `invalid` (a round that is not this goal's) arrives as
-       * `conflict` through `asRefusal`'s default, and refusing with "nothing was recorded"
-       * would tell the agent nothing happened **after the directive had already landed**.
-       * So every failure from here on is `recorded: false` plus an error log, which is the
-       * one description that is true of all of them.
-       */
-      steer_planner: Effect.fn("steer_planner")(function* (input) {
-        const caller = yield* goalCaller();
-        const urgency = input.urgency ?? "queued";
-        const messageId = derivedMessageId(
-          caller.callerScope,
-          input.operation_id,
-        );
-        // Everything from the receipt read to the record, under this operation's own
-        // permit. See {@link steering} for the window that leaves open without it.
-        return yield* perOperation(
-          `${caller.callerScope}:${input.operation_id}`,
-          Effect.gen(function* () {
-            /*
-             * What this operation id already did, if anything. See part 1 above.
-             *
-             * A read failure is **not** treated as "no receipt": that would be the double
-             * delivery again, reached by a database that could not be opened. It is refused
-             * with the store's own `unavailable`, which says nothing was read or recorded.
-             */
-            const prior = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) => store.steerReceipt(caller, input.operation_id),
+    return GoalToolkit.of(
+      // The writes wait for the session to read its task (goal port slice F).
+      gateHandlers(
+        tasks,
+        // Held to the role list at run time too: a handler not listed, or a listed tool
+        // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+        roleHandlers("goal", {
+          read_task,
+          /**
+           * Delivers a directive, and three orderings in it are decisions rather than code.
+           *
+           * ## 1. The receipt is read **before** either branch is chosen
+           *
+           * `steer_planner` has two ways of reaching the planner — into a live round, or in the
+           * opening prompt of a round opened for it — and one `operation_id` must reach it
+           * **once, whichever way**. A review measured what the absence of this read cost: an
+           * operation that opened a round, retried a moment later when that round was live,
+           * delivered the same directive a second time *as a steer* and wrote a
+           * `plan.round.steered` event claiming the round had changed direction when it had
+           * started that way. `harness/messageId.ts`'s dedupe cannot help — the new round's
+           * session has never been offered that id — so the identity has to be the receipt, and
+           * the receipt has to be consulted before a round is opened.
+           *
+           * A retry therefore replays: the answer names the round the operation really reached
+           * and says `delivered: false`.
+           *
+           * **A receipt cannot make a concurrent retry safe, and an earlier version of this
+           * comment claimed it degraded to a refusal. It did not.** The gap is on the `opened`
+           * side: `plan/planSupervisor.ts` publishes a round as steerable *before* the start's
+           * gate completes, so from that moment until the first call's receipt commits — the
+           * remainder of `openRound` plus one transaction, milliseconds — a second call with the
+           * same id would pass the receipt read, find a live round, and steer the directive into
+           * the session that already has it in its opening prompt. Nothing downstream catches
+           * that: the derived message id has never been offered to that session, so the harness's
+           * own dedupe has nothing to match.
+           *
+           * So the window is closed here instead, with a permit per `(caller scope, operation
+           * id)` held across all three steps — see {@link steering}, including why in-process
+           * exclusion is sufficient for this particular authority rather than a best effort.
+           *
+           * ## 2. Deliver, then record
+           *
+           * The two cannot be atomic — one is a prompt into a harness and the other is a
+           * transaction — so one of them is going to be able to happen without the other, and
+           * which way round that is is a decision. Recording first would mean a delivery
+           * failure left an event for a steer that never reached the round: a false record, and
+           * the kind that is impossible to detect later. Delivering first means a record
+           * failure leaves a round that really was steered with nothing in its transcript to
+           * say so — reported to the agent as `recorded: false` so it can tell the operator,
+           * and logged. The directive being in the session is the primary fact; the record is
+           * what explains it.
+           *
+           * ## 3. A record failure is never reported as a refusal
+           *
+           * **Not even a `conflict`,** and an earlier version of this comment had that exactly
+           * wrong in both directions. It claimed a reused `operation_id` with different words
+           * reached this branch; it does not — the directive is deliberately not in the hashed
+           * input, so such a call is indistinguishable from a retry and is now answered by the
+           * receipt read above, before anything is delivered. And it mis-described the case that
+           * *does* reach here: a store `invalid` (a round that is not this goal's) arrives as
+           * `conflict` through `asRefusal`'s default, and refusing with "nothing was recorded"
+           * would tell the agent nothing happened **after the directive had already landed**.
+           * So every failure from here on is `recorded: false` plus an error log, which is the
+           * one description that is true of all of them.
+           */
+          steer_planner: Effect.fn("steer_planner")(function* (input) {
+            const caller = yield* goalCaller();
+            const urgency = input.urgency ?? "queued";
+            const messageId = derivedMessageId(
+              caller.callerScope,
+              input.operation_id,
             );
-            if (prior !== undefined) {
-              return {
-                round_id: prior.roundId,
-                goal_id: caller.goalId,
-                how: prior.how,
-                urgency: prior.urgency,
-                // Nothing was sent again, which is the whole point of the id being derived
-                // from the operation rather than minted per attempt.
-                delivered: false,
-                recorded: true,
-              };
-            }
-
-            const attempt = yield* Effect.result(
-              planning.steer({
-                goalId: caller.goalId,
-                directive: input.directive,
-                urgency,
-                messageId,
-              }),
-            );
-            if (attempt._tag === "Failure") {
-              return yield* asPlanRefusal(attempt.failure);
-            }
-
-            /**
-             * Writes the receipt, and the event only for a round that was really redirected.
-             *
-             * One function for both branches so that the receipt cannot be written on one and
-             * forgotten on the other, which is the shape of the defect this fixes. A failure is
-             * reported rather than raised; the caller decides what to say about it.
-             */
-            const record = (how: "steered" | "opened", roundId: string) =>
-              Effect.result(
-                onCallersStore(stores, caller.targetId, (store) =>
-                  store.recordRoundSteer(caller, {
-                    operationId: input.operation_id,
-                    roundId,
-                    how,
-                    urgency,
-                    messageId,
-                  }),
+            /** A round's place in the goal, from 1; `undefined` when it cannot be read. */
+            const roundNumberFor = (roundId: string) =>
+              Effect.map(
+                Effect.result(
+                  onCallersStore(stores, caller.targetId, (store) =>
+                    store.roundsForGoal(caller.goalId),
+                  ),
                 ),
-              );
-
-            if (attempt.success._tag === "noLiveRound") {
-              // Decision 12's second clause. The directive is in the new round's own opening
-              // prompt, so nothing was redirected and no `plan.round.steered` is written — but
-              // the receipt is, because without it the retry above has nothing to replay.
-              const started = yield* openRound({
-                targetId: caller.targetId,
-                goalId: caller.goalId,
-                directive: input.directive,
-              });
-              const recorded = yield* record("opened", started.roundId);
-              if (recorded._tag === "Failure") {
-                /*
-                 * The round is open and carrying the directive, and this operation is now
-                 * unprotected against a retry: there is no receipt to replay, so a second call
-                 * under the same id would steer the round it just opened. Said to the agent as
-                 * `recorded: false` — whose field doc is what tells it not to retry blindly —
-                 * and logged, because the consequence is a double delivery rather than a
-                 * missing sentence.
-                 */
-                yield* Effect.logError(
-                  "a round was opened carrying a directive and the operation could not be recorded; a retry under the same operation id would deliver it again",
-                  {
-                    roundId: started.roundId,
-                    goalId: caller.goalId,
-                    operationId: input.operation_id,
-                    reason: recorded.failure.reason,
-                    detail: recorded.failure.detail,
-                  },
-                );
-              }
-              return {
-                round_id: started.roundId,
-                goal_id: caller.goalId,
-                how: "opened" as const,
-                urgency,
-                delivered: true,
-                recorded: recorded._tag === "Success",
-              };
-            }
-
-            const steered = attempt.success;
-            const recorded = yield* record("steered", steered.roundId);
-            if (recorded._tag === "Failure") {
-              yield* Effect.logError(
-                "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
-                {
-                  roundId: steered.roundId,
-                  goalId: caller.goalId,
-                  urgency,
-                  reason: recorded.failure.reason,
-                  detail: recorded.failure.detail,
+                (read) => {
+                  if (read._tag === "Failure") return undefined;
+                  const at = read.success.findIndex(
+                    (round) => round.roundId === roundId,
+                  );
+                  return at < 0 ? undefined : read.success.length - at;
                 },
               );
-            }
+            // Everything from the receipt read to the record, under this operation's own
+            // permit. See {@link steering} for the window that leaves open without it.
+            return yield* perOperation(
+              `${caller.callerScope}:${input.operation_id}`,
+              Effect.gen(function* () {
+                /*
+                 * What this operation id already did, if anything. See part 1 above.
+                 *
+                 * A read failure is **not** treated as "no receipt": that would be the double
+                 * delivery again, reached by a database that could not be opened. It is refused
+                 * with the store's own `unavailable`, which says nothing was read or recorded.
+                 */
+                const prior = yield* onCallersStore(
+                  stores,
+                  caller.targetId,
+                  (store) => store.steerReceipt(caller, input.operation_id),
+                );
+                if (prior !== undefined) {
+                  const number = yield* roundNumberFor(prior.roundId);
+                  const queued =
+                    prior.how === "queued"
+                      ? yield* Effect.result(
+                          onCallersStore(stores, caller.targetId, (store) =>
+                            store.steerByMessage(prior.messageId),
+                          ),
+                        )
+                      : undefined;
+                  const steer =
+                    queued?._tag === "Success" ? queued.success : undefined;
+                  return {
+                    round_id: prior.roundId,
+                    ...(number === undefined ? {} : { round_number: number }),
+                    goal_id: caller.goalId,
+                    how: prior.how,
+                    ...(steer === undefined
+                      ? {}
+                      : {
+                          steer_state: steer.state,
+                          ...(steer.reason === null
+                            ? {}
+                            : {
+                                not_delivered_reason: steerNotDeliveredWords(
+                                  steer.reason,
+                                ),
+                              }),
+                        }),
+                    urgency: prior.urgency,
+                    // Nothing was sent again, which is the whole point of the id being derived
+                    // from the operation rather than minted per attempt.
+                    delivered: false,
+                    recorded: true,
+                  };
+                }
+
+                const attempt = yield* Effect.result(
+                  planning.steer({
+                    goalId: caller.goalId,
+                    directive: input.directive,
+                    urgency,
+                    messageId,
+                    operationId: input.operation_id,
+                    // A queued steer records the session that sent it (slice 6a).
+                    goalSessionId: caller.goalSessionId,
+                  }),
+                );
+                if (attempt._tag === "Failure") {
+                  return yield* asPlanRefusal(attempt.failure);
+                }
+
+                /**
+                 * Writes the receipt, and the event only for a round that was really redirected.
+                 *
+                 * One function for both branches so that the receipt cannot be written on one and
+                 * forgotten on the other, which is the shape of the defect this fixes. A failure is
+                 * reported rather than raised; the caller decides what to say about it.
+                 */
+                const record = (
+                  how: "steered" | "opened" | "queued",
+                  roundId: string,
+                ) =>
+                  Effect.result(
+                    onCallersStore(stores, caller.targetId, (store) =>
+                      store.recordRoundSteer(caller, {
+                        operationId: input.operation_id,
+                        roundId,
+                        how,
+                        urgency,
+                        messageId,
+                      }),
+                    ),
+                  );
+
+                if (attempt.success._tag === "noLiveRound") {
+                  // Decision 12's second clause. The directive is in the new round's own opening
+                  // prompt, so nothing was redirected and no `plan.round.steered` is written — but
+                  // the receipt is, because without it the retry above has nothing to replay.
+                  const started = yield* openRound({
+                    targetId: caller.targetId,
+                    goalId: caller.goalId,
+                    directive: input.directive,
+                  });
+                  const recorded = yield* record("opened", started.roundId);
+                  if (recorded._tag === "Failure") {
+                    /*
+                     * The round is open and carrying the directive, and this operation is now
+                     * unprotected against a retry: there is no receipt to replay, so a second call
+                     * under the same id would steer the round it just opened. Said to the agent as
+                     * `recorded: false` — whose field doc is what tells it not to retry blindly —
+                     * and logged, because the consequence is a double delivery rather than a
+                     * missing sentence.
+                     */
+                    yield* Effect.logError(
+                      "a round was opened carrying a directive and the operation could not be recorded; a retry under the same operation id would deliver it again",
+                      {
+                        roundId: started.roundId,
+                        goalId: caller.goalId,
+                        operationId: input.operation_id,
+                        reason: recorded.failure.reason,
+                        detail: recorded.failure.detail,
+                      },
+                    );
+                  }
+                  return {
+                    round_id: started.roundId,
+                    goal_id: caller.goalId,
+                    how: "opened" as const,
+                    urgency,
+                    delivered: true,
+                    recorded: recorded._tag === "Success",
+                  };
+                }
+
+                const steered = attempt.success;
+                // The round's place in the goal, so the agent can say "round N".
+                const roundNumber = yield* roundNumberFor(steered.roundId);
+                if (steered._tag === "queued") {
+                  // Already recorded, with its receipt, by the queue itself (fix 2): the row,
+                  // the receipt and `plan.round.steer.queued`, in one transaction. Nothing
+                  // claims a redirect until the main agent takes it.
+                  return {
+                    round_id: steered.roundId,
+                    ...(roundNumber === undefined
+                      ? {}
+                      : { round_number: roundNumber }),
+                    goal_id: caller.goalId,
+                    how: "queued" as const,
+                    steer_state: "queued" as const,
+                    urgency,
+                    // Not delivered yet: it waits for the main agent (see the field's doc).
+                    delivered: false,
+                    recorded: true,
+                  };
+                }
+                const how = "steered" as const;
+                const recorded = yield* record(how, steered.roundId);
+                if (recorded._tag === "Failure") {
+                  yield* Effect.logError(
+                    "a steer was delivered into a live round and could not be recorded; the round's transcript will not explain its change of direction",
+                    {
+                      roundId: steered.roundId,
+                      goalId: caller.goalId,
+                      urgency,
+                      reason: recorded.failure.reason,
+                      detail: recorded.failure.detail,
+                    },
+                  );
+                }
+                return {
+                  round_id: steered.roundId,
+                  ...(roundNumber === undefined
+                    ? {}
+                    : { round_number: roundNumber }),
+                  goal_id: caller.goalId,
+                  how,
+                  urgency,
+                  delivered: steered.delivered,
+                  recorded: recorded._tag === "Success",
+                };
+              }),
+            );
+          }),
+
+          wake_planner: Effect.fn("wake_planner")(function* () {
+            const caller = yield* goalCaller();
+            const started = yield* openRound({
+              targetId: caller.targetId,
+              goalId: caller.goalId,
+            });
             return {
-              round_id: steered.roundId,
+              round_id: started.roundId,
               goal_id: caller.goalId,
-              how: "steered" as const,
-              urgency,
-              delivered: steered.delivered,
-              recorded: recorded._tag === "Success",
+              budget: started.budget,
+              stages: started.stages,
+              briefing_chars: started.briefingChars,
             };
           }),
-        );
-      }),
 
-      wake_planner: Effect.fn("wake_planner")(function* () {
-        const caller = yield* goalCaller();
-        const started = yield* openRound({
-          targetId: caller.targetId,
-          goalId: caller.goalId,
-        });
-        return {
-          round_id: started.roundId,
-          goal_id: caller.goalId,
-          budget: started.budget,
-          instance_id: started.instanceId,
-          model_id: started.modelId,
-          briefing_chars: started.briefingChars,
-        };
-      }),
-
-      end_goal: Effect.fn("end_goal")(function* (input) {
-        const caller = yield* goalCaller();
-        const ended = yield* onCallersStore(stores, caller.targetId, (store) =>
-          store.endGoalAsAgent(caller, {
-            operationId: input.operation_id,
-            status: input.status,
-            reason: input.reason,
+          send_planner_note: Effect.fn("send_planner_note")(function* (input) {
+            const caller = yield* goalCaller();
+            const sent = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.sendNote(caller, {
+                  operationId: input.operation_id,
+                  text: input.text,
+                  intentIds: input.intent_ids ?? [],
+                }),
+            );
+            return {
+              note_id: sent.noteId,
+              number: sent.number,
+              state: sent.state,
+              running_round_number: sent.runningRound?.number ?? null,
+              replayed: sent.replayed,
+            };
           }),
-        );
-        return {
-          goal_id: ended.goalId,
-          status: ended.status,
-          ended_by: ended.endedBy,
-          ended_at: ended.endedAt,
-          replayed: ended.replayed,
-        };
-      }),
 
-      get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
-        const caller = yield* goalCaller();
-        const prepared = yield* onCallersStore(
-          stores,
-          caller.targetId,
-          (store) =>
-            // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
-            // for the two ways reading the wrong one was visible to an operator.
-            buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
-              Effect.provideService(ObservationStore, store),
-            ),
-        );
-        return {
-          goal_id: prepared.briefing.goalId,
-          objective: prepared.briefing.description,
-          rendered: prepared.rendered,
-          size_chars: prepared.briefing.sizeChars,
-          prepared_at_sequence: prepared.briefing.preparedAtSequence,
-        };
-      }),
+          answer_planner_question: Effect.fn("answer_planner_question")(
+            function* (input) {
+              const caller = yield* goalCaller();
+              const answered = yield* onCallersStore(
+                stores,
+                caller.targetId,
+                (store) =>
+                  store.answerQuestion(caller, {
+                    operationId: input.operation_id,
+                    questionId: input.question_id,
+                    answer: input.answer,
+                  }),
+              );
+              return {
+                question_id: answered.questionId,
+                number: answered.number,
+                state: "answered" as const,
+                replayed: answered.replayed,
+              };
+            },
+          ),
 
-      list_intents: Effect.fn("list_intents")(function* () {
-        const caller = yield* goalCaller();
-        const intents = yield* onCallersStore(
-          stores,
-          caller.targetId,
-          (store) => store.intentsForGoal(caller.goalId),
-        );
-        return {
-          goal_id: caller.goalId,
-          // Every intent, including the finished ones: see `LIVE_INTENT_STATUSES` above
-          // on why this does not filter where the planner's own `list_intents` does.
-          intents: intents.map((intent) => ({
-            intent_id: intent.intentId,
-            question: intent.question,
-            status: intent.status,
-            anchored_to: intent.anchoredTo,
-            addresses_dimension: intent.addressesDimension,
-            attempts: intent.attemptCount,
-            created_at: intent.createdAt,
-          })),
-        };
-      }),
-
-      list_attempts: Effect.fn("list_attempts")(function* () {
-        const caller = yield* goalCaller();
-        const attempts = yield* onCallersStore(
-          stores,
-          caller.targetId,
-          (store) => store.attemptsForGoal(caller.goalId),
-        );
-        return {
-          goal_id: caller.goalId,
-          attempts: attempts.map((attempt) => ({
-            attempt_id: attempt.id,
-            intent_id: attempt.intent_id,
-            status: attempt.status,
-            provider_id: attempt.provider_id,
-            model_id: attempt.model_id,
-            started_at: attempt.started_at,
-            ended_at: attempt.ended_at,
-            recovery_disposition: attempt.recovery_disposition,
-          })),
-        };
-      }),
-
-      list_observations: Effect.fn("list_observations")(function* () {
-        const caller = yield* goalCaller();
-        const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-          Effect.all({
-            observations: store.observationsForGoal(caller.goalId),
-            sequence: store.currentSequence,
+          get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
+            const caller = yield* goalCaller();
+            const prepared = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
+                // for the two ways reading the wrong one was visible to an operator.
+                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
+                  Effect.provideService(ObservationStore, store),
+                ),
+            );
+            const steers = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.goalSteers(caller.goalId),
+            );
+            return {
+              goal_id: prepared.briefing.goalId,
+              objective: prepared.briefing.title,
+              rendered: prepared.rendered,
+              size_chars: prepared.briefing.sizeChars,
+              prepared_at_sequence: prepared.briefing.preparedAtSequence,
+              queued_steers: steers.map((steer) => ({
+                round_id: steer.roundId,
+                operation_id: steer.operationId,
+                directive: steer.directive,
+                state: steer.state,
+                not_delivered_reason:
+                  steer.reason === null
+                    ? null
+                    : steerNotDeliveredWords(steer.reason),
+                queued_at: steer.queuedAt,
+              })),
+            };
           }),
-        );
-        return {
-          goal_id: caller.goalId,
-          graph_sequence: read.sequence,
-          observations: [...read.observations]
-            .sort(
-              (left: Observation, right: Observation) =>
-                left.sequence - right.sequence,
-            )
-            .map(observationWire),
-        };
-      }),
 
-      list_open_questions: Effect.fn("list_open_questions")(function* () {
-        const caller = yield* goalCaller();
-        const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-          Effect.all({
-            observations: store.observationsForGoal(caller.goalId),
-            dimensions: store.dimensionsForGoal(caller.goalId),
-            links: store.dimensionLinksForGoal(caller.goalId),
-            schedules: store.dimensionSchedulesForGoal(caller.goalId),
-            sequence: store.currentSequence,
+          list_intents: Effect.fn("list_intents")(function* () {
+            const caller = yield* goalCaller();
+            const intents = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.intentsForGoal(caller.goalId),
+            );
+            return {
+              goal_id: caller.goalId,
+              // Every intent, including the finished ones: see `LIVE_INTENT_STATUSES` above
+              // on why this does not filter where the planner's own `list_intents` does.
+              intents: intents.map((intent) => ({
+                intent_id: intent.intentId,
+                question: intent.question,
+                status: intent.status,
+                anchored_to: intent.anchoredTo,
+                addresses_dimension: intent.addressesDimension,
+                attempts: intent.attemptCount,
+                created_at: intent.createdAt,
+              })),
+            };
           }),
-        );
-        return {
-          goal_id: caller.goalId,
-          graph_sequence: read.sequence,
-          // The briefing's own derivation, reused rather than reimplemented — the same
-          // join the planner's tool uses, for the same reason.
-          questions: openQuestionsOf(
-            read.observations,
-            read.dimensions,
-            read.links,
-            read.schedules,
-          ).map((question: OpenQuestion) => questionWire(question)),
-        };
-      }),
-    });
+
+          list_attempts: Effect.fn("list_attempts")(function* () {
+            const caller = yield* goalCaller();
+            const attempts = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.attemptsForGoal(caller.goalId),
+            );
+            return {
+              goal_id: caller.goalId,
+              attempts: attempts.map((attempt) => ({
+                attempt_id: attempt.id,
+                intent_id: attempt.intent_id,
+                status: attempt.status,
+                provider_id: attempt.provider_id,
+                model_id: attempt.model_id,
+                started_at: attempt.started_at,
+                ended_at: attempt.ended_at,
+                recovery_disposition: attempt.recovery_disposition,
+              })),
+            };
+          }),
+
+          /*
+           * `read_attempt` for the goal agent (slice 6a): the 5a reader, scoped by the
+           * credential to this goal's attempts (`mcp/attemptReads.ts`). Its refusals are the
+           * reader's own, which the shared tool declares.
+           */
+          read_attempt: reads.read_attempt,
+
+          /**
+           * `message_worker` (slice 6a). A message not marked critical is delivered now, through
+           * the attempt steer's mechanism, and recorded with this session only once the harness
+           * took it. **A critical one is never delivered here**: it becomes a pending critical
+           * action in this session's dock, and only the operator's Approve once sends it.
+           */
+          message_worker: Effect.fn("message_worker")(function* (input) {
+            const caller = yield* goalCaller();
+            // One line, at the boundary (fix 2, F4): the agent's reason is stored, shown and
+            // quoted back as one line, so it can never open a paragraph of bit's.
+            const why = oneLine(input.why);
+            if (input.critical) {
+              const asked = yield* planning
+                .requestCritical({
+                  caller,
+                  kind: "message",
+                  attemptId: input.attempt_id,
+                  message: input.message,
+                  why,
+                  operationId: input.operation_id,
+                })
+                .pipe(Effect.mapError(criticalRefusal));
+              const settled = asked.action.state !== "pending";
+              return {
+                attempt_id: input.attempt_id,
+                status: "awaiting_operator" as const,
+                action_id: asked.action.actionId,
+                delivered: false,
+                said: settled
+                  ? `This critical message (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}. Nothing more was sent.`
+                  : `Nothing has been sent yet. The operator is asked in their question dock whether to send this message to ${asked.worker}; you will be told their choice in a message from bit. Do not send it again.`,
+              };
+            }
+            const messageId = derivedMessageId(
+              caller.callerScope,
+              input.operation_id,
+            );
+            const sent = yield* planning
+              .messageWorker({
+                targetId: caller.targetId,
+                goalId: caller.goalId,
+                goalSessionId: caller.goalSessionId,
+                attemptId: input.attempt_id,
+                message: input.message,
+                why,
+                actionId: null,
+                callerScope: caller.callerScope,
+                operationId: input.operation_id,
+                messageId,
+              })
+              .pipe(Effect.mapError(steerRefusal));
+            return {
+              attempt_id: sent.attemptId,
+              status: "delivered" as const,
+              action_id: null,
+              delivered: sent.delivered,
+              said: sent.delivered
+                ? "Delivered: it lands at the worker's next step, and it is recorded on the attempt."
+                : "Already delivered under this operation id; nothing was sent again.",
+            };
+          }),
+
+          /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
+          request_worker_stop: Effect.fn("request_worker_stop")(
+            function* (input) {
+              const caller = yield* goalCaller();
+              const asked = yield* planning
+                .requestCritical({
+                  caller,
+                  kind: "stop",
+                  attemptId: input.attempt_id,
+                  message: null,
+                  // One line, at the boundary (fix 2, F4).
+                  why: oneLine(input.reason),
+                  operationId: input.operation_id,
+                })
+                .pipe(Effect.mapError(criticalRefusal));
+              return {
+                attempt_id: input.attempt_id,
+                status: "awaiting_operator" as const,
+                action_id: asked.action.actionId,
+                said:
+                  asked.action.state === "pending"
+                    ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`
+                    : `This request (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}.`,
+              };
+            },
+          ),
+
+          /**
+           * `read_graph` (slice 6a): intents, observations and attempts in one read, every
+           * agent-written string neutralised, held to the briefing's ceiling.
+           */
+          read_graph: Effect.fn("read_graph")(function* () {
+            const caller = yield* goalCaller();
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  goal: store.loadGoal(caller.goalId),
+                  intents: store.intentsForGoal(caller.goalId),
+                  observations: store.observationsForGoal(caller.goalId),
+                  attempts: store.attemptsForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
+            );
+            const numbers = new Map<string, number>();
+            const attempts: AttemptWire[] = read.attempts.map((row) => {
+              const number = (numbers.get(row.intent_id) ?? 0) + 1;
+              numbers.set(row.intent_id, number);
+              return attemptWire(
+                row,
+                number,
+                read.observations.filter(
+                  (observation) => observation.provenance.attemptId === row.id,
+                ),
+              );
+            });
+            const answer = {
+              goal_id: caller.goalId,
+              objective: neutraliseTag(read.goal?.title ?? ""),
+              graph_sequence: read.sequence,
+              intents: read.intents.map((intent) => ({
+                intent_id: intent.intentId,
+                question: neutraliseTag(intent.question),
+                status: intent.status,
+                anchored_to: intent.anchoredTo,
+                addresses_dimension: intent.addressesDimension,
+                chain: [...intent.workers, ...intent.suggestedWorkers].map(
+                  (worker) =>
+                    `${worker.definitionId} (${pillText(worker.pill)})`,
+                ),
+                chain_next: intent.chainNext,
+              })),
+              observations: [...read.observations]
+                .sort((left, right) => left.sequence - right.sequence)
+                .map((observation) => ({
+                  observation_id: observation.observationId,
+                  intent_id: observation.provenance.intentId ?? null,
+                  tested_claim: neutraliseTag(observation.testedClaim),
+                  outcome: observation.outcome,
+                  conditions: neutraliseTag(observationConditions(observation)),
+                })),
+              attempts,
+            };
+            const size = JSON.stringify(answer).length;
+            if (size > briefingCeiling.maxChars) {
+              return yield* refused(
+                "briefing_too_large",
+                `this goal's graph reads as ${String(size)} characters, over this server's ceiling of ${String(briefingCeiling.maxChars)} (GOAL_BRIEFING_MAX_CHARS); read it in parts with list_intents, list_observations and list_attempts`,
+              );
+            }
+            return { ...answer, size_chars: size };
+          }),
+
+          list_observations: Effect.fn("list_observations")(function* () {
+            const caller = yield* goalCaller();
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  observations: store.observationsForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
+            );
+            return {
+              goal_id: caller.goalId,
+              graph_sequence: read.sequence,
+              observations: [...read.observations]
+                .sort(
+                  (left: Observation, right: Observation) =>
+                    left.sequence - right.sequence,
+                )
+                .map(observationWire),
+            };
+          }),
+
+          read_observation: Effect.fn("read_observation")(function* (input) {
+            const caller = yield* goalCaller();
+            const found = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                readGoalObservation(store, caller.goalId, input.observation_id),
+            );
+            if (found === undefined)
+              return yield* refused(
+                "invalid",
+                `'${input.observation_id}' is not an observation of goal ${caller.goalId}; nothing was read. get_goal_briefing and list_observations name this goal's observations.`,
+              );
+            return found;
+          }),
+
+          list_open_questions: Effect.fn("list_open_questions")(function* () {
+            const caller = yield* goalCaller();
+            const read = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  observations: store.observationsForGoal(caller.goalId),
+                  dimensions: store.dimensionsForGoal(caller.goalId),
+                  links: store.dimensionLinksForGoal(caller.goalId),
+                  schedules: store.dimensionSchedulesForGoal(caller.goalId),
+                  sequence: store.currentSequence,
+                }),
+            );
+            return {
+              goal_id: caller.goalId,
+              graph_sequence: read.sequence,
+              // The briefing's own derivation, reused rather than reimplemented — the same
+              // join the planner's tool uses, for the same reason.
+              questions: openQuestionsOf(
+                read.observations,
+                read.dimensions,
+                read.links,
+                read.schedules,
+              ).map((question: OpenQuestion) => questionWire(question)),
+            };
+          }),
+        }),
+        [
+          "steer_planner",
+          "wake_planner",
+          "send_planner_note",
+          "answer_planner_question",
+          "message_worker",
+          "request_worker_stop",
+        ],
+        (detail) => new GoalToolRefused({ reason: "task_unread", detail }),
+      ),
+    );
   }),
 );

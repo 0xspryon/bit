@@ -29,6 +29,7 @@
  *   operator's review of an imported scope is the only control on it, and that review
  *   exists only because there is a real gap between the import and the first execution.
  */
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
@@ -66,7 +67,16 @@ import {
   type AgentDefinition,
 } from "../agent/registry";
 import { agentUnavailableDetail } from "./importerHistory";
-import { operatorTextOf, type ImporterPromptInput } from "./importerPrompt";
+import {
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  splitBitMessage,
+  type ImporterPromptInput,
+} from "@bit/prompts";
+
+/** The operator's words after bit's tag, as a replay splits them. */
+const operatorTextOf = (text: string): string | undefined =>
+  splitBitMessage(text)?.operatorText;
 import { ScopeImportProgress } from "./progress";
 import { continuationMessage } from "../recovery/continuation";
 import {
@@ -238,6 +248,8 @@ interface Script {
     directory: string;
     /** Whether the harness pre-approves its page fetch (Claude Code's `WebFetch`). */
     fetchesPages: boolean;
+    /** What it may do beyond its bit tools: the importer keeps `preapproved` (slice 6b). */
+    permissions: string | undefined;
     /** The model the session is opened on: a reopen after a switch opens on the new one. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
@@ -493,6 +505,7 @@ const scriptedHarness = (script: Script) => {
               resume: input.resume,
               directory: input.directory,
               fetchesPages: input.fetchesPages === true,
+              permissions: input.permissions,
               model: input.model,
               options: input.options,
             });
@@ -966,6 +979,7 @@ const importWith = async (
         workspacePath: workspace,
       });
       yield* fleet.migrateTarget(TARGET);
+      yield* seedEveryTargetsTestAgents;
 
       const started = yield* importer.start({
         targetId: TARGET,
@@ -1154,6 +1168,87 @@ describe("the session index", () => {
     await runtime.dispose();
   });
 
+  /*
+   * Goal port P4 fix 1, M2: the importer's turn is marked in flight while it runs and the
+   * mark goes when the session is idle, so a restart after the import finished owes the
+   * conversation nothing. The goal chat's suite has the in-flight half on both drivers.
+   */
+  test("a finished import leaves no turn marked in flight, so a restart owes it nothing (M2)", async () => {
+    const { runtime, view } = await importWith([PAGE_GOOD]);
+    expect(view?.status).toBe("finished");
+    let marks: string[] = ["unread"];
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      marks = await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.map(store.openConversationTurns(), (open) => [...open]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      if (marks.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(marks).toEqual([]);
+    await runtime.dispose();
+  });
+
+  /*
+   * Goal port P5 (P4 review 2, L1 A): the importer wires the durable mark at all. Its
+   * opening prompt is parked, so its turn is in flight, and the target's store must say so
+   * — a restart then owes the importer the note. Once the turn is idle the mark goes.
+   */
+  test("an import's turn in flight is marked in the target's store, and the mark goes once it is idle (L1 A)", async () => {
+    const built = world([PAGE_GOOD]);
+    const held = {
+      entered: Effect.runSync(Deferred.make<void>()),
+      gate: Effect.runSync(Deferred.make<void>()),
+    };
+    built.script.holdPrompt = held;
+    const runtime = ManagedRuntime.make(built.layer);
+    const started = await runtime.runPromise(
+      Effect.gen(function* () {
+        const fleet = yield* FleetStore;
+        yield* fleet.register({
+          targetId: TARGET,
+          name: "Acme Corp",
+          scopeNote: "",
+          workspacePath: workspace,
+        });
+        yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
+        return yield* (yield* ScopeImporter).start({
+          targetId: TARGET,
+          targetName: "Acme Corp",
+          workspacePath: workspace,
+          links: [PAGE_GOOD],
+        });
+      }),
+    );
+    if (started._tag !== "started") throw new Error("the import did not start");
+    await Effect.runPromise(Deferred.await(held.entered));
+    const marksNow = () =>
+      runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.map(store.openConversationTurns(), (open) => [...open]),
+          ),
+        ).pipe(Effect.orDie),
+      );
+    expect(await marksNow()).toEqual(["ses_import"]);
+
+    built.script.holdPrompt = undefined;
+    await Effect.runPromise(Deferred.succeed(held.gate, undefined));
+    await built.script.done;
+    let marks: string[] = ["unread"];
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      marks = await marksNow();
+      if (marks.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(marks).toEqual([]);
+    await runtime.dispose();
+  });
+
   test("a session that never opened is recorded but not listed", async () => {
     const { built, runtime, view } = await importWith([PAGE_GOOD], {
       failCreate: true,
@@ -1280,6 +1375,8 @@ describe("nothing is started but the import", () => {
     // And it reads pages with the harness's own fetch, so that is pre-approved for it
     // (Claude Code's `WebFetch`) whatever the operator's settings allow otherwise.
     expect(built.script.created[0]?.fetchesPages).toBe(true);
+    // Unchanged by slice 6b: the importer keeps `dontAsk`.
+    expect(built.script.created[0]?.permissions).toBe("preapproved");
     await runtime.dispose();
   });
 
@@ -1591,6 +1688,7 @@ describe("more links than one session can read", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget("many-corp");
+        yield* seedEveryTargetsTestAgents;
         return yield* importer.start({
           targetId: "many-corp",
           targetName: "Many Corp",
@@ -1862,6 +1960,7 @@ describe("a session that outlives its first turn", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* (yield* ScopeImporter).start({
           targetId: TARGET,
           targetName: "Acme Corp",
@@ -1929,11 +2028,12 @@ const sendTo = (
   runtime: ManagedRuntime.ManagedRuntime<ScopeImporter, unknown>,
   importId: string,
   text: string,
+  fromBit?: boolean,
 ) =>
   runtime.runPromise(
     Effect.result(
       Effect.flatMap(ScopeImporter, (importer) =>
-        importer.send({ targetId: TARGET, importId, text }),
+        importer.send({ targetId: TARGET, importId, text, fromBit }),
       ),
     ),
   );
@@ -2483,6 +2583,7 @@ describe("a conversation opened with no links", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -2541,6 +2642,7 @@ describe("an import directory inside the workspace", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -2570,7 +2672,7 @@ describe("an import directory inside the workspace", () => {
 
 /**
  * A fresh pick of a model its harness's catalogue does not list (U8 review 5): refused with
- * a sentence before anything is minted or spawned, as a switch to one is. Live, OpenCode had
+ * a sentence before anything is minted or spawned, as a switch to one is. Live, a harness had
  * answered 202 for `no-such-model` and opened a session that read "Model unavailable". A
  * reopen opens on the model its row recorded, unchecked, as `resolveImporterModel` says.
  */
@@ -2588,6 +2690,7 @@ describe("a model the catalogue does not list", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -2991,6 +3094,7 @@ describe("a message to an import that is still opening", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* (yield* ScopeImporter).start({
           targetId: TARGET,
           targetName: "Acme Corp",
@@ -3319,7 +3423,8 @@ describe("a reopen that resumes", () => {
       kind: "importer",
       importId: started.importId,
     });
-    const continued = await sendTo(restarted, started.importId, message);
+    // As the dispatcher sends it (`main.ts`): bit's own words, not the operator's.
+    const continued = await sendTo(restarted, started.importId, message, true);
     expect(continued._tag).toBe("Success");
     if (continued._tag !== "Success") return;
     await built.script.done;
@@ -3331,12 +3436,16 @@ describe("a reopen that resumes", () => {
     expect(continued.success.harnessSessionId).toBe("ses_import");
     expect(built.script.created.at(-1)?.resume).toBe("ses_import");
 
-    // What the agent was handed: the resume framing this server puts above the delimiter,
-    // and below it the server's own message, marked.
+    // What the agent was handed: the resume framing and, below it, the server's own
+    // message, marked — both inside bit's tag, so a replay never shows the note as the
+    // operator's (goal port P2 review).
     const prompt = built.script.prompts.at(-1) ?? "";
     expect(prompt).toContain("reconnected");
-    expect(operatorTextOf(prompt)).toBe(message);
-    expect(operatorTextOf(prompt)?.startsWith("[bit] ")).toBe(true);
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    const split = splitBitMessage(prompt);
+    expect(split?.kind).toBe("importer.resume");
+    expect(split?.framing.endsWith(message)).toBe(true);
+    expect(split?.framing).toContain("\n\n[bit] This server restarted");
     expect(prompt).toContain("read_scope");
 
     await restarted.dispose();
@@ -3357,7 +3466,7 @@ describe("a reopen that resumes", () => {
     ]);
     // And the opener is that agent's, byte for byte.
     expect(built.script.prompts[0]).toBe(
-      IMPORTER_AGENT.prompt.opening({
+      IMPORTER_AGENT.prompt.opening(IMPORTER_OPENING, {
         targetName: "Acme Corp",
         links: [PAGE_GOOD],
         message: undefined,
@@ -3375,7 +3484,7 @@ describe("a reopen that resumes", () => {
 
     // The resume note is the recorded agent's, not one chosen afresh.
     expect(built.script.prompts.at(-1)).toBe(
-      IMPORTER_AGENT.prompt.resume({ message: "Continue." }),
+      IMPORTER_AGENT.prompt.resume(IMPORTER_RESUME, { message: "Continue." }),
     );
     // The successor's row names the same agent, so a second reopen reads it again.
     const successor = agentsOf(built.root).find(
@@ -3501,6 +3610,36 @@ describe("a reopen that resumes", () => {
     expect(built.script.created.at(-1)?.resume).toBeUndefined();
     // And the picker is honest about it: two sessions, because there are two.
     expect(await indexOf(restarted)).toHaveLength(2);
+    await restarted.dispose();
+  });
+
+  test("a restart continuation into a session the harness swept opens a fresh one, and its note is bit's, inside the opener's tag (goal port P4, L2)", async () => {
+    const { built, runtime, started } = await importWith([PAGE_GOOD], {
+      links: [PAGE_GOOD],
+    });
+    if (started._tag !== "started") throw new Error("the import did not start");
+    // `holds` left empty: nothing to resume.
+    await runtime.dispose();
+
+    const restarted = ManagedRuntime.make(built.layer);
+    const message = continuationMessage({
+      kind: "importer",
+      importId: started.importId,
+    });
+    const continued = await sendTo(restarted, started.importId, message, true);
+    expect(continued._tag).toBe("Success");
+    if (continued._tag !== "Success") return;
+    await built.script.done;
+    expect(continued.success.conversation).toBe("opened");
+
+    const prompt = built.script.prompts.at(-1) ?? "";
+    // Nothing after the tag: the note is not the operator's words.
+    expect(operatorTextOf(prompt)).toBeUndefined();
+    const split = splitBitMessage(prompt);
+    expect(split?.kind).toBe("importer.opening");
+    expect(split?.framing.endsWith(message)).toBe(true);
+    // The opener's rules are still there: a fresh session has not read them.
+    expect(prompt).toContain(SCOPE_IMPORT_DATA_NOT_INSTRUCTIONS);
     await restarted.dispose();
   });
 
@@ -3638,6 +3777,7 @@ describe("an agent granted another authority", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -3818,7 +3958,7 @@ describe("switching an import's model", () => {
       reason: "model_unavailable",
     });
     // The sentence names the refused model and the catalogue it is not in, and does not
-    // list that catalogue: on OpenCode it is dozens of ids, which the picker already shows.
+    // list that catalogue: on Pi it is dozens of ids, which the picker already shows.
     expect(refused.failure.message).toBe(
       `model_unavailable: 'anthropic/claude-opus-5-5' is not in the catalogue of Scripted harness (harness instance 'stub'), the harness import ${importId} is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.`,
     );
@@ -3873,7 +4013,7 @@ describe("switching an import's model", () => {
   });
 
   test("a session the harness no longer runs has only its row switched, whichever way the 404 is said", async () => {
-    // Claude Code's tag with its 404, then OpenCode's bare 404.
+    // The tag with its 404, then a bare 404.
     for (const tag of [SESSION_NOT_FOUND_TAG, undefined]) {
       const { built, runtime, importId } = await liveImport();
       built.script.switchAnswer = Effect.fail(notFound(tag));
@@ -4652,6 +4792,7 @@ describe("a message's files (A6 F9)", () => {
           workspacePath: workspace,
         });
         yield* fleet.migrateTarget(TARGET);
+        yield* seedEveryTargetsTestAgents;
         return yield* Effect.result(
           (yield* ScopeImporter).converse({
             targetId: TARGET,
@@ -4851,6 +4992,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
           workspacePath: join(base, "other-work"),
         });
         yield* fleet.migrateTarget("other-corp");
+        yield* seedEveryTargetsTestAgents;
         yield* withTargetStore(stores, "other-corp", (store) =>
           store.recordImportSession({
             importId,
@@ -4928,7 +5070,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
 
   /*
    * A dismissal the harness did not answer is followed up (A7-Q review 2): a paused
-   * `opencode serve` keeps its event socket, so nothing else would ever re-offer a question
+   * harness that keeps its event connection would offer nothing else, so nothing else would ever re-offer a question
    * it still waits on once it is back.
    */
   const unreachable = new HarnessTransportError({

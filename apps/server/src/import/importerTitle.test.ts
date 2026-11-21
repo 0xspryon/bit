@@ -11,10 +11,20 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 
 import {
-  IMPORTER_PROMPT_DELIMITER,
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-} from "./importerPrompt";
+  IMPORTER_OPENING,
+  IMPORTER_RESUME,
+  importerOpeningMessage,
+  importerResumeMessage,
+  splitBitMessage,
+  type ImporterPromptInput,
+} from "@bit/prompts";
+
+/** The importer's opener as bit sends it with its built-in text. */
+const assembleImporterPrompt = (input: ImporterPromptInput) =>
+  importerOpeningMessage(IMPORTER_OPENING, input);
+/** The importer's resume as bit sends it with its built-in text. */
+const assembleImporterResumePrompt = (input: { readonly message: string }) =>
+  importerResumeMessage(IMPORTER_RESUME, input.message);
 import {
   IMPORTER_SESSION_TITLE_PREFIX,
   importerSessionTitle,
@@ -51,8 +61,8 @@ describe("which harness answers are a title", () => {
   });
 
   /**
-   * OpenCode keeps the name a session was created under and never generates one over it, so
-   * this is what every importer session on OpenCode answers. It is the same for every session
+   * Pi keeps the name a session was created under and never generates one over it, so this
+   * is what every importer session on Pi answers. It is the same for every session
    * of a target, which says less than the date.
    */
   test("the name this server opened the session under is not a title", () => {
@@ -72,9 +82,7 @@ describe("which harness answers are a title", () => {
    */
   test("a whole opener as a title shows the operator's words, not our framing", () => {
     expect(OPENER.length).toBeGreaterThan(2_000);
-    expect(OPENER.indexOf(IMPORTER_PROMPT_DELIMITER)).toBeGreaterThan(
-      SESSION_TITLE_MAX,
-    );
+    expect(OPENER.indexOf(OPERATOR)).toBeGreaterThan(SESSION_TITLE_MAX);
     expect(importerTitleOf(titled(OPENER))).toBe(OPERATOR);
   });
 
@@ -116,13 +124,13 @@ describe("which harness answers are a title", () => {
     expect(importerTitleOf(titled(resumeFlattened))).toBeUndefined();
   });
 
-  /** An opener started from links alone has no delimiter at all, and is all framing. */
+  /** An opener started from links alone has nothing after its tag, and is all framing. */
   test("an opener with no operator message is no title", () => {
     const linksOnly = assembleImporterPrompt({
       targetName: "Acme",
       links: ["https://acme.test/policy"],
     });
-    expect(linksOnly).not.toContain(IMPORTER_PROMPT_DELIMITER);
+    expect(splitBitMessage(linksOnly)?.operatorText).toBeUndefined();
     expect(importerTitleOf(titled(linksOnly))).toBeUndefined();
   });
 

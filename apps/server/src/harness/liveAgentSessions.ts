@@ -65,6 +65,7 @@
  * to the permit finds the entry either preambled or gone.
  */
 import { bitMcpServerName, type ModelOptionSelection } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   type Duration,
   Effect,
@@ -130,10 +131,18 @@ const createRoleSession = (
     readonly operatorQuestions?: boolean | undefined;
     /** See {@link OpenPlan.fetchesPages}. */
     readonly fetchesPages?: boolean | undefined;
+    /** See {@link LiveSessionRole.permissions}. */
+    readonly permissions: RolePermissions;
+    /** See {@link OpenPlan.systemPrompt}. */
+    readonly systemPrompt?: string | undefined;
   },
 ) =>
   harness.createSession({
     title: input.title,
+    permissions: input.permissions,
+    ...(input.systemPrompt === undefined
+      ? {}
+      : { systemPrompt: input.systemPrompt }),
     ...(input.operatorQuestions === true ? { operatorQuestions: true } : {}),
     ...(input.fetchesPages === true ? { fetchesPages: true } : {}),
     model: input.model,
@@ -147,6 +156,10 @@ const createRoleSession = (
       : { resume: input.resume }),
     multiTurn: true,
   });
+
+/** A fresh id for one delivered message: random, never derived (see `deliver`). */
+export const newDeliveryId = (): string =>
+  crypto.randomUUID().replaceAll("-", "");
 
 /** One session this process is holding, as the registry knows it. */
 export interface LiveAgentSession<Meta> {
@@ -226,6 +239,12 @@ export interface LiveSessionRole<Meta> {
   /** Which of the role endpoints this session's MCP registration points at. */
   readonly endpoint: (urls: WorkerUrls) => string;
   /**
+   * What the session may do beyond its bit tools: the surface's role's entry in
+   * `@bit/prompts`' `ROLE_PERMISSIONS` (slice 6b), handed to `createSession` as it is.
+   * Fixed per surface, beside the endpoint and the credential it goes with.
+   */
+  readonly permissions: RolePermissions;
+  /**
    * Mints the session's credential, in the session's own scope. `meta` is the open's own
    * ({@link OpenPlan.meta}), for a surface whose grant names more than the id (the
    * conversation core's owner).
@@ -251,6 +270,27 @@ export interface LiveSessionRole<Meta> {
     entry: LiveAgentSession<Meta>,
     reason: LiveSessionCloseReason,
   ) => Effect.Effect<void>;
+  /**
+   * The durable mark of a turn in flight (goal port P4 fix 1, M2), for a conversation a
+   * restart may owe a continuation: `open` before each message goes to the harness,
+   * `settled` once the harness says the session went idle, or when the session is closed for
+   * any reason but a server stop. A stop leaves it, which is the whole point: a restart
+   * finds the mark only on a session whose turn the stop cut off. Neither may fail.
+   */
+  readonly turns?: {
+    /** Answers the mark written — its identity for `settled` — or `undefined` if none was. */
+    readonly open: (
+      entry: LiveAgentSession<Meta>,
+    ) => Effect.Effect<number | undefined>;
+    /**
+     * With `mark`, takes away only that mark, so a later message's mark written meanwhile
+     * stays (goal port P6, P5 review F3); without one, any mark the session has.
+     */
+    readonly settled: (
+      entry: LiveAgentSession<Meta>,
+      mark?: number,
+    ) => Effect.Effect<void>;
+  };
   /** The log lines, in the surface's own words. */
   readonly words: {
     readonly unregisterRefused: string;
@@ -282,8 +322,8 @@ export interface OpenPlan<Meta> {
    *
    * **{@link ensureDirectory} must make the directory the harness itself resolves that
    * session in** (`AgentHarness.sessionContinuation`), not a new one. Both drivers need it:
-   * OpenCode resolves a prompt through the session's stored directory and refuses a missing
-   * one, and Claude Code finds a transcript under the project its `cwd` belongs to. And it
+   * Claude Code finds a transcript under the project its `cwd` belongs to, and Pi keeps its
+   * sessions per working directory. And it
    * is the directory the containment check is asked about, so a resume into a directory the
    * surface did not make would be an unchecked agent — and the surface, not this module, is
    * what can tell whether the harness's path is one of ours.
@@ -302,6 +342,12 @@ export interface OpenPlan<Meta> {
    * (`AgentHarness.createSession`'s `fetchesPages`): the importer.
    */
   readonly fetchesPages?: boolean | undefined;
+  /**
+   * Appended to the harness's system prompt (`AgentHarness.createSession`'s
+   * `systemPrompt`, goal port slice F): the agent's persona, bit's role protocol and the task
+   * pointer. A resume passes the text the session was opened with.
+   */
+  readonly systemPrompt?: string | undefined;
   readonly title: string;
   /** Makes the role directory. Checked by the spine and by no other code path. */
   readonly ensureDirectory: Effect.Effect<
@@ -345,7 +391,7 @@ export interface ModelSwitchPlan<Meta, E, R> {
    * live entry on any other instance is not switched: see {@link ModelSwitchStale}.
    */
   readonly instanceId: string;
-  /** A name in that instance's catalogue: a malformed id throws in OpenCode's decoder. */
+  /** A name in that instance's catalogue, checked before a harness is handed it. */
   readonly model: string;
   /** Already resolved against {@link model}'s descriptors; absent for nothing chosen. */
   readonly options: readonly ModelOptionSelection[] | undefined;
@@ -401,10 +447,10 @@ export type ModelSwitchApplied = "live" | "recorded";
  * means "that session is not running here".
  *
  * Claude Code and Pi say so with {@link SESSION_NOT_FOUND_TAG} (and 404) for a session that
- * is gone or going; OpenCode's `session.switchModel` 404 carries no tag, so the status is
- * the test, as every other not-found reader on the seam already does.
+ * is gone or going; the status is tested as well, as every other not-found reader on the
+ * seam already does.
  */
-const foundNoSession = (failure: HarnessFailure): boolean =>
+export const foundNoSession = (failure: HarnessFailure): boolean =>
   failure._tag === "HarnessTransportError" &&
   (failure.tag === SESSION_NOT_FOUND_TAG || failure.status === 404);
 
@@ -506,13 +552,27 @@ interface TurnState {
   followUps: number;
   epoch: number;
   watching: boolean;
+  /**
+   * How many turn marks this process has written for the session (`LiveSessionRole.turns`).
+   * Bumped before the mark is written, so a watcher whose wait began before a message's
+   * mark went in can tell, even while that message's prompt is still being accepted and
+   * {@link epoch} has not moved (goal port P5, P4 review 2 L2).
+   */
+  marks: number;
+  /**
+   * The last mark written, by its number in {@link marks} and what `turns.open` answered
+   * for it: the watcher settles a mark by its identity, so the delete itself cannot take a
+   * follow-up's mark that lands between the watcher's check and the write (P5 review F3).
+   */
+  written:
+    { readonly seq: number; readonly mark: number | undefined } | undefined;
 }
 
 /**
  * How long an interrupted turn is given to go idle before a Stop is answered.
  *
- * Measured at ~10 ms (Claude Code, the `result` after the acknowledgement) and ~50 ms
- * (OpenCode, `idle` after `session.interrupt`) on the interrupt probe, so two seconds is
+ * Measured at ~10 ms (Claude Code, the `result` after the acknowledgement) on the
+ * interrupt probe and ~10 ms on Pi (`abort` answered once idle), so two seconds is
  * generous for the turn that was stopped and short of any turn that runs after it — which
  * is the case `working: true` reports.
  */
@@ -529,6 +589,8 @@ export const SHUTDOWN_CLOSE_CONCURRENCY = 8;
 export interface LiveAgentSessions<Meta> {
   /** The entry for one id, preambled or not. For reads that only need the session id. */
   readonly get: (id: string) => LiveAgentSession<Meta> | undefined;
+  /** Every id with an entry now, preambled or not (a goal's several sessions, slice 6a). */
+  readonly ids: () => readonly string[];
   /**
    * The entry for one id **only if it has had its opening prompt**: the outside-the-permit
    * fast path. An unpreambled entry reads as absent, so its caller falls through to
@@ -604,6 +666,12 @@ export interface LiveAgentSessions<Meta> {
      * was never asked.
      */
     uploads?: readonly ReadUpload[],
+    /**
+     * The id to deliver under, minted by a caller that must know it before the harness can
+     * take the message (slice 6b: the goal chat waits for a `taken` naming it). Absent: one
+     * is minted here. Either way a fresh random id, never derived.
+     */
+    messageId?: string,
   ) => Effect.Effect<
     {
       /**
@@ -652,14 +720,21 @@ export interface LiveAgentSessions<Meta> {
     reason: LiveSessionCloseReason,
   ) => Effect.Effect<void>;
   /**
+   * Why this process last let go of one id's session, or `undefined` when it never held one
+   * — which, for a session a row says existed, means another server process held it: a
+   * restart (goal port slice F, P8 review F1). Kept until the id's next session publishes, so
+   * a reopen can tell the agent what actually happened rather than one story for every
+   * reopen. Memory only, as the sessions are.
+   */
+  readonly departure: (id: string) => LiveSessionCloseReason | undefined;
+  /**
    * Moves one id's session onto another model of its harness, and keeps the registry's copy
    * of the model in step (A6 F4).
    *
    * **One switch at a time per id, refused rather than queued.** A second switch while one
-   * is in flight fails with {@link ModelSwitchInFlight} at once. Two concurrent OpenCode
-   * switches are two HTTP calls that can reach the server in one order and complete in the
-   * other, so a row written on each completion could disagree with the server; and a
-   * Claude Code switch waits on a control response with no bound of its own beyond the
+   * is in flight fails with {@link ModelSwitchInFlight} at once. Two concurrent switches
+   * can reach the harness in one order and complete in the other, so a row written on each
+   * completion could disagree with the harness; and a Claude Code switch waits on a control response with no bound of its own beyond the
    * control timeout, so a queue behind a hung CLI would time out one entry after another.
    *
    * **Under the id's opening permit**, so a switch never interleaves with an open: an open
@@ -711,6 +786,15 @@ export const makeLiveAgentSessions = <Meta>(
      * interrupting work.
      */
     const live = new Map<string, LiveAgentSession<Meta>>();
+    /** Why each id's last session was let go, until its next one publishes (`departure`). */
+    const departures = new Map<string, LiveSessionCloseReason>();
+
+    /**
+     * Set when the layer finalizer starts closing every session: this server is stopping.
+     * From then on nothing takes a turn mark away (`LiveSessionRole.turns`), so a restart
+     * finds the mark on exactly the sessions whose turn the stop cut off.
+     */
+    let stopping = false;
 
     /**
      * One permit per id, held while a session is being opened for it.
@@ -772,7 +856,10 @@ export const makeLiveAgentSessions = <Meta>(
       reason: LiveSessionCloseReason,
     ) {
       const current = live.get(entry.id)?.scope === entry.scope;
-      if (current) live.delete(entry.id);
+      if (current) {
+        live.delete(entry.id);
+        departures.set(entry.id, reason);
+      }
       const buildsAtClose = builds.get(entry.id) ?? 0;
       /*
        * V2(chat): the policy gate was told first here, so it refused this opening's tool
@@ -801,6 +888,11 @@ export const makeLiveAgentSessions = <Meta>(
         },
       );
       yield* Scope.close(entry.scope, Exit.void);
+      // A close that is not this server stopping ends whatever turn was in flight here, so
+      // a restart owes it nothing. A stop leaves the mark for the restart to find.
+      if (reason !== "shutdown" && !stopping && role.turns !== undefined) {
+        yield* role.turns.settled(entry);
+      }
       if (!current) {
         yield* Effect.logDebug(
           "a stale close found a newer session, or none, under the same id; only its own scope was closed",
@@ -877,10 +969,30 @@ export const makeLiveAgentSessions = <Meta>(
         followUps: 0,
         epoch: 0,
         watching: false,
+        marks: 0,
+        written: undefined,
       };
       turns.set(scope, made);
       return made;
     };
+
+    /**
+     * Writes the durable mark of a message's turn before the message goes to the harness:
+     * numbered first, so a watcher whose wait began earlier sees it coming (L2), and kept by
+     * its identity once written, for the watcher that settles it (F3).
+     */
+    const markTurn = (
+      entry: LiveAgentSession<Meta>,
+      marks: NonNullable<LiveSessionRole<Meta>["turns"]>,
+    ) =>
+      Effect.gen(function* () {
+        const state = turnsOf(entry.scope);
+        state.marks += 1;
+        const seq = state.marks;
+        const mark = yield* marks.open(entry);
+        if (state.written === undefined || state.written.seq < seq)
+          state.written = { seq, mark };
+      });
 
     /**
      * Records that a prompt was accepted into one session, and watches for it going idle.
@@ -903,11 +1015,46 @@ export const makeLiveAgentSessions = <Meta>(
           Effect.gen(function* () {
             for (;;) {
               const epoch = state.epoch;
-              yield* Effect.result(entry.harness.waitForIdle(entry.sessionId));
+              const marks = state.marks;
+              const idle = yield* Effect.result(
+                entry.harness.waitForIdle(entry.sessionId),
+              );
               if (state.epoch === epoch) {
                 state.busy = false;
                 state.followUps = 0;
                 state.watching = false;
+                /*
+                 * The durable mark goes only on an idle the harness reported for a session
+                 * this process still holds and is not stopping: a wait that ends because
+                 * the session is being ended, or the server is going down, is not the turn
+                 * finishing (goal port P4 fix 1, M2). A failed wait — the CLI or Pi dying
+                 * mid-turn, a cgroup-wide SIGTERM reaching it before this server's
+                 * finalizer — keeps the mark too: that turn really was cut off.
+                 *
+                 * Nor when a message was marked since this wait began (P4 review 2, L2):
+                 * that mark is the next turn's, written before its prompt is accepted and so
+                 * before `epoch` moves. Its own acceptance starts a watcher of its own, which
+                 * settles it; a prompt the harness refuses closes the session, which does.
+                 */
+                /*
+                 * And only the mark this turn's message wrote, named in the delete itself
+                 * (P5 review F3): a follow-up can still write its own between this check and
+                 * the statement, and the write moves the mark's identity on. A mark whose
+                 * write has not answered yet is a message not yet accepted, so not this
+                 * turn's: it stays for that message's own watcher. A mark that could not be
+                 * written leaves nothing to name, and takes away whatever is there.
+                 */
+                const written = state.written;
+                if (
+                  idle._tag === "Success" &&
+                  state.marks === marks &&
+                  !stopping &&
+                  !ended.has(entry.scope) &&
+                  role.turns !== undefined &&
+                  (marks === 0 || written?.seq === marks)
+                ) {
+                  yield* role.turns.settled(entry, written?.mark);
+                }
                 return;
               }
             }
@@ -922,10 +1069,16 @@ export const makeLiveAgentSessions = <Meta>(
     // bounded by the control timeout, and a shutdown against a harness that has stopped
     // answering would otherwise wait for that timeout once per session (A6 F5 review).
     yield* Effect.addFinalizer(() =>
-      Effect.forEach(
-        [...live.values()],
-        (entry) => closeSession(entry, "shutdown"),
-        { concurrency: SHUTDOWN_CLOSE_CONCURRENCY, discard: true },
+      Effect.andThen(
+        // From here on an idle is the stop's doing, not a turn finishing: the marks stay.
+        Effect.sync(() => {
+          stopping = true;
+        }),
+        Effect.forEach(
+          [...live.values()],
+          (entry) => closeSession(entry, "shutdown"),
+          { concurrency: SHUTDOWN_CLOSE_CONCURRENCY, discard: true },
+        ),
       ),
     );
 
@@ -933,8 +1086,8 @@ export const makeLiveAgentSessions = <Meta>(
      * The acquire order, inside the session's own scope, and nothing published yet.
      *
      * **1. The directory, through `roleDirectory` and no other way**, which refuses one inside
-     * the workspace. Under OpenCode the directory is also the authority boundary (DECISIONS.md §24.2) — the only session in it is this one,
-     * which is what makes a credential with no expiry containable.
+     * the workspace. The only session in it is this one, which is what makes a credential
+     * with no expiry containable.
      *
      * **2. The session, `multiTurn`** — or, with {@link OpenPlan.resume}, the session the
      * harness already has, named rather than created. `multiTurn` is set here rather than by
@@ -974,6 +1127,10 @@ export const makeLiveAgentSessions = <Meta>(
               ? { operatorQuestions: true }
               : {}),
             ...(plan.fetchesPages === true ? { fetchesPages: true } : {}),
+            ...(plan.systemPrompt === undefined
+              ? {}
+              : { systemPrompt: plan.systemPrompt }),
+            permissions: role.permissions,
           }),
           (made) =>
             endHarnessSession(harness, made, scope, {
@@ -1148,11 +1305,14 @@ export const makeLiveAgentSessions = <Meta>(
                     meta: plan.meta,
                   };
                   live.set(input.id, entry);
+                  departures.delete(input.id);
                   stage = { _tag: "published", entry };
 
                   if (plan.beforePrompt !== undefined)
                     yield* plan.beforePrompt(entry);
 
+                  if (role.turns !== undefined)
+                    yield* markTurn(entry, role.turns);
                   const prompted = yield* Effect.result(
                     harness.prompt(
                       entry.sessionId,
@@ -1212,15 +1372,14 @@ export const makeLiveAgentSessions = <Meta>(
 
     /*
      * V2(chat): follow-ups are queued *in the harness*, not here. Each one goes straight to
-     * the session as a `queued` steer (OpenCode `delivery: "queue"`, Claude Code
-     * `priority: "later"`), so once sent it cannot be edited, cancelled or reordered; a
+     * the session as a `queued` steer (Claude Code `priority: "later"`, Pi `followUp`), so
+     * once sent it cannot be edited, cancelled or reordered; a
      * Claude Code message queued but not yet run lives in the CLI's input stream and is lost
-     * if bit restarts (OpenCode keeps its queue in its own database). And a Stop treats it
+     * if bit restarts (Pi's, in its process, likewise). And a Stop treats it
      * differently on each harness (measured 2026-11-04, `AgentHarness.interruptSession`):
      * Claude Code runs a message queued behind the interrupted turn at once, as a turn of its
-     * own, so the conversation answers it straight after the Stop; OpenCode holds it in the
-     * session's inbox, out of the transcript, and runs it ahead of the operator's next
-     * message in the same execution. Proper V2: an app-owned queue (T3's model) that the
+     * own, so the conversation answers it straight after the Stop; Pi holds it in its
+     * queue, and this driver sends it ahead of the operator's next message. Proper V2: an app-owned queue (T3's model) that the
      * operator can edit, cancel and reorder, that survives a restart, that a Stop holds back
      * on both harnesses alike, and from which a message can be promoted to an immediate steer.
      */
@@ -1229,6 +1388,7 @@ export const makeLiveAgentSessions = <Meta>(
       prompt,
       urgency,
       uploads,
+      minted,
     ) =>
       Effect.gen(function* () {
         // Stored before the harness is asked, and a failure here closes nothing.
@@ -1236,7 +1396,8 @@ export const makeLiveAgentSessions = <Meta>(
           uploads === undefined || uploads.length === 0
             ? []
             : yield* storeUploads(entry.directory, uploads);
-        const messageId = crypto.randomUUID().replaceAll("-", "");
+        const messageId = minted ?? newDeliveryId();
+        if (role.turns !== undefined) yield* markTurn(entry, role.turns);
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,
@@ -1313,8 +1474,8 @@ export const makeLiveAgentSessions = <Meta>(
         );
         /*
          * On a harness that holds a queued message, whether one is held is the harness's to
-         * say, not this registry's to infer: OpenCode starts a queued message the moment the
-         * turn ahead of it finishes, with no idle between, so `followUp` is still counted
+         * say, not this registry's to infer: a harness can start a queued message the moment
+         * the turn ahead of it finishes, with no idle between, so `followUp` is still counted
          * for the message that became the turn just stopped (A6 F5 review). Asked after the
          * settle, when the interrupt has done what it does to the inbox. A harness that
          * cannot be asked leaves the inference standing, which is all there is.
@@ -1494,6 +1655,7 @@ export const makeLiveAgentSessions = <Meta>(
 
     return {
       get: (id) => live.get(id),
+      ids: () => [...live.keys()],
       ready,
       open,
       closeSession,
@@ -1505,5 +1667,6 @@ export const makeLiveAgentSessions = <Meta>(
         const entry = live.get(id);
         return entry === undefined ? Effect.void : closeSession(entry, reason);
       },
+      departure: (id) => departures.get(id),
     } satisfies LiveAgentSessions<Meta>;
   });

@@ -17,6 +17,7 @@
  */
 import { Schema } from "effect";
 
+import { ObservationAssetRelation, ObservationOutcome } from "./observation";
 import { normaliseHost, ScopeState } from "./scope";
 
 /**
@@ -446,6 +447,21 @@ export const ImportAssetResultWire = ImportAssetResult.pipe(
  * keyed by — which is why it is here as its own column and not left implicit in
  * `identity`. Grouping by host is the only grouping that matches what a label reaches.
  */
+/**
+ * One observation linked to an asset, as the Assets screen lists it (goal port G1): how it
+ * relates, how it came out, its claim, and where it lives — its intent under its goal, which
+ * is what the screen links to.
+ */
+export const AssetObservationView = Schema.Struct({
+  observationId: Schema.String,
+  relation: ObservationAssetRelation,
+  outcome: ObservationOutcome,
+  testedClaim: Schema.String,
+  intentId: Schema.String,
+  goalId: Schema.String,
+});
+export type AssetObservationView = typeof AssetObservationView.Type;
+
 export const AssetView = Schema.Struct({
   assetId: Schema.String,
   kind: AssetKind,
@@ -519,5 +535,17 @@ export const AssetView = Schema.Struct({
    * row's state here cannot disagree with what the agent was told.
    */
   scope: ScopeState,
+  /**
+   * The observations linked to it, newest first (goal port G1): tested ones and ones that
+   * only used it. Bounded by the server (goal port G2, G1 review L5) to the newest five of
+   * each relation; {@link testedCount} and {@link usedCount} say how many there are in all.
+   * Empty for an asset no observation linked — every observation recorded before links
+   * existed named its endpoints only in its text.
+   */
+  observations: Schema.Array(AssetObservationView),
+  /** How many observations linked it as tested, listed or not (goal port G2). */
+  testedCount: Schema.Int,
+  /** How many observations linked it as used, listed or not (goal port G2). */
+  usedCount: Schema.Int,
 });
 export type AssetView = typeof AssetView.Type;

@@ -72,9 +72,11 @@
 import {
   LIVE_HEARTBEAT_SECONDS,
   ScopeKind,
+  SteerNotDeliveredReason,
   bareToolName,
   bitMcpServerName,
   describeScopeEntry,
+  steerNotDeliveredWords,
   type LiveCursor,
   type LiveFrame,
   type LiveItem,
@@ -86,6 +88,7 @@ import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
   goalIdFromScope,
+  goalSessionIdFromScope,
   importIdFromScope,
   roundIdFromScope,
 } from "../persistence/store";
@@ -97,6 +100,7 @@ import {
   type SubagentState,
 } from "../harness/agentHarness";
 import { pendingQuestionView } from "../harness/questions";
+import { historyLine } from "../http/intentViews";
 import type {
   NarrationSubject,
   RunNarration,
@@ -229,7 +233,23 @@ const ROUND_SUBJECT_KINDS: ReadonlySet<string> = new Set([
   // agent's. So it is the one event that fills both `roundId` (from here) and `goalId`
   // (from the scope), which is exactly what puts it in both chats.
   "plan.round.steered",
+  // A steer held for the main agent, and one that never reached it (slice 4a, fix 2):
+  // the same two scopes, for the same reason.
+  "plan.round.steer.queued",
+  "plan.round.steer.not_delivered",
 ]);
+
+/**
+ * How a steer record names its round: "round 3" when the event carries the number, and
+ * the round id otherwise (a steer written before fix 2 has none).
+ */
+const roundPhrase = (event: RecordedEvent): string => {
+  const number = (event.payload as { roundNumber?: unknown } | null)
+    ?.roundNumber;
+  return typeof number === "number"
+    ? `round ${String(number)} (${event.subjectId})`
+    : `round ${event.subjectId}`;
+};
 
 /**
  * How an intent event names its intent: the question when the event carries it, and always
@@ -256,6 +276,25 @@ const intentPhrase = (event: RecordedEvent): string => {
  * because the record channel's sequence is a contiguous claim and a silently dropped item
  * would leave a gap a client would be right to read as a loss.
  */
+/**
+ * A goal ending's status as an operator reads it (A8), and the two older spellings rows
+ * written before migration `0004` still carry in their event payloads.
+ */
+const GOAL_ENDING_WORDS: Readonly<Record<string, string>> = {
+  completed_met: "Completed · Met",
+  completed_not_met: "Completed · Not met",
+  ended: "Ended by operator",
+  met: "Completed · Met",
+  abandoned: "Ended by operator",
+};
+
+/** Who recorded an ending, in words. */
+const ENDER_WORDS: Readonly<Record<string, string>> = {
+  operator: "the operator",
+  planner: "the planner",
+  goal_agent: "the goal agent",
+};
+
 export const projectEvent = (event: RecordedEvent): LiveItem => {
   const base = {
     _tag: "item" as const,
@@ -317,6 +356,8 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
      * thing that says so.
      */
     goalId: goalIdFromScope(event.callerScope) ?? null,
+    /** The goal-agent session that wrote it (slice 6a), from the same scope. */
+    ...goalSessionOf(event.callerScope),
     /**
      * Which import's **conversation** this item belongs to, from the caller scope only —
      * `goalId`'s rule above, for the same reason.
@@ -451,10 +492,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         ...base,
         kind: "goal.added",
         headline: "Goal added",
-        // The objective rather than the label: the label is a handle for a list row, and
-        // a transcript is read for what was being attempted. An unnamed goal is the
-        // ordinary case, so the name is not worth a sentence of its own here.
-        body: text(event.payload, "description"),
+        // The goal's title, which is the goal. Events written before `0004` carry the
+        // objective as `description`, so that is read when there is no title.
+        body:
+          text(event.payload, "title") || text(event.payload, "description"),
         outcome: null,
       };
     case "goal.ended": {
@@ -465,16 +506,21 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       // person ending a goal and the planner concluding it are different facts. The
       // reason follows when there is one, and an ending with none says nothing rather
       // than a placeholder.
+      const words = GOAL_ENDING_WORDS[status] ?? status;
+      const by = ENDER_WORDS[endedBy] ?? endedBy;
+      // "Ended by operator" already says who; anything else names who recorded it.
       const sentence =
-        endedBy === ""
-          ? `The goal ended as ${status}.`
-          : `The goal ended as ${status}, ended by ${endedBy}.`;
+        endedBy === "" ||
+        (words === GOAL_ENDING_WORDS["ended"] && endedBy === "operator")
+          ? `The goal was recorded as ${words}.`
+          : `The goal was recorded as ${words}, by ${by}.`;
       return {
         ...base,
         kind: "goal.ended",
         headline: "Goal ended",
         body: reason === "" ? sentence : `${sentence} ${reason}`,
-        outcome: status === "" ? null : status,
+        // The chip beside it shows this, so it is the status's words, not its id.
+        outcome: status === "" ? null : words,
       };
     }
     case "intent.abandoned": {
@@ -530,26 +576,120 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     }
     case "plan.round.steered": {
       const urgency = text(event.payload, "urgency");
+      const queued = (event.payload as { queued?: unknown } | null)?.queued;
+      const via = text(event.payload, "via");
+      const round = roundPhrase(event);
       /*
        * What a steer says on a screen, and what it deliberately cannot say.
        *
        * **No directive text, because the event carries none** (`event.ts`): the
-       * conversation that produced it is not stored, and a transcript holding the one
-       * sentence that redirected a round while holding none of the words around it would
-       * be worse than holding nothing. What the item gives a reader is the fact and the
-       * timing — `queued` let the round finish what it was doing, `preemptive` cut it off
-       * — because that is what explains the round's own output afterwards.
+       * conversation that produced it is not stored. What the item gives a reader is the
+       * fact and the timing. A steer that was queued while the challengers ran (fix 2)
+       * says so — it reached the main agent in its opening, or as soon as it was prompted —
+       * rather than the generic "queued behind the work in flight", which describes a steer
+       * into a working main agent.
        */
       const timing =
-        urgency === "preemptive"
-          ? "It was delivered pre-emptively, so work in flight was cut short."
-          : "It was queued behind the work already in flight.";
+        queued === true
+          ? via === "late"
+            ? "It was queued while the round's challengers ran and reached the main agent as soon as it was prompted."
+            : "It was queued while the round's challengers ran and reached the main agent in its opening."
+          : urgency === "preemptive"
+            ? "It was delivered pre-emptively, so work in flight was cut short."
+            : "It was queued behind the work already in flight.";
       return {
         ...base,
         kind: "plan.round.steered",
         headline: "Planner round steered",
-        body: `The goal agent steered round ${event.subjectId}. ${timing} The directive itself is not recorded; what the round does next is below.`,
+        body:
+          queued === true
+            ? `The goal agent steered ${round}. ${timing} Its words are kept with the round's steers; what the round does next is below.`
+            : `The goal agent steered ${round}. ${timing} A directive steered straight into a working main agent is not stored; what the round does next is below.`,
         outcome: null,
+      };
+    }
+    case "plan.round.steer.queued": {
+      const round = roundPhrase(event);
+      return {
+        ...base,
+        kind: "plan.round.steer.queued",
+        headline: "Steer queued",
+        body: `The goal agent's steer is queued for the main agent of ${round}, whose challengers are running. It reaches the main agent only if the round gets that far; if it does not, this conversation says so.`,
+        outcome: null,
+      };
+    }
+    case "plan.round.steer.not_delivered": {
+      const round = roundPhrase(event);
+      const reason = text(event.payload, "reason");
+      const directive = text(event.payload, "directive");
+      const why = Schema.is(SteerNotDeliveredReason)(reason)
+        ? steerNotDeliveredWords(reason)
+        : reason === ""
+          ? "the round ended first"
+          : reason;
+      return {
+        ...base,
+        kind: "plan.round.steer.not_delivered",
+        headline: "Steer not delivered",
+        body: `The goal agent's steer for ${round} was not delivered: ${why}. It said: “${directive}” It was not moved to a later round; send it again if it still matters.`,
+        outcome: null,
+      };
+    }
+    case "plan.question.asked": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.asked",
+        headline: "Question for you",
+        body: `The planner asked you question #${String(number)}: “${text(event.payload, "question")}” It holds nothing back; answer it from the goal's Overview.`,
+        outcome: null,
+      };
+    }
+    case "plan.question.answered": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.answered",
+        headline: "Answer recorded",
+        body: `The answer to the planner's question #${String(number)} was recorded: “${text(event.payload, "answer")}” Later rounds read it as settled; you can Reopen it on Overview.`,
+        outcome: null,
+      };
+    }
+    case "plan.question.reopened": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.reopened",
+        headline: "Question reopened",
+        body: `The planner's question #${String(number)} was reopened; its earlier answer is kept.`,
+        outcome: null,
+      };
+    }
+    case "plan.note.sent": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.note.sent",
+        // What happened, and only that (fix 1, M1): the note's state moves after this record
+        // is written, so the chat's card reads it from the goal's channels, never from here.
+        headline: `Sent note #${String(number)} to the planner`,
+        body: text(event.payload, "text"),
+        outcome: null,
+      };
+    }
+    case "plan.note.resolved": {
+      const number = count(event.payload, "number");
+      const outcome = text(event.payload, "outcome");
+      const reason = text(event.payload, "reason");
+      return {
+        ...base,
+        kind: "plan.note.resolved",
+        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : "declined"}`,
+        body:
+          outcome === "adopted"
+            ? `The main agent adopted note #${String(number)} as ${((event.payload as { intentIds?: unknown } | null)?.intentIds as string[] | undefined)?.join(", ") ?? "intents"}.${reason === "" ? "" : ` ${reason}`}`
+            : `The main agent declined note #${String(number)}: ${reason}`,
+        outcome: outcome === "" ? null : outcome,
       };
     }
     case "intent.released": {
@@ -570,6 +710,99 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    case "intent.rejected": {
+      const reason = text(event.payload, "reason");
+      const sentence = `${intentPhrase(event)} was rejected by the operator.`;
+      return {
+        ...base,
+        kind: "intent.rejected",
+        headline: "Intent rejected",
+        body: reason === "" ? sentence : `${sentence} ${reason}`,
+        outcome: null,
+      };
+    }
+    // The worker chain's steps (goal-loop slice 5a), in the Intents tab's history words. A
+    // chain that ran no worker and a planner's closure move the status too (slice 5b): the
+    // Intents tab and Overview's At a glance re-read on them. The goal agent's worker
+    // messages and critical actions (slice 6a) too: the goal chat shows the agent's own as
+    // records.
+    case "intent.completed":
+    case "intent.handoff":
+    case "intent.worker_failed":
+    case "intent.worker_skipped":
+    case "intent.worker_suggested":
+    case "intent.chain.paused":
+    case "intent.chain.no_result":
+    case "intent.chain.start_refused":
+    case "intent.chain.none_ran":
+    case "intent.closed_by_planner":
+    case "intent.reopened":
+    case "intent.approved":
+    case "intent.goal_message":
+    case "intent.critical_action.requested":
+    case "intent.critical_action.settled": {
+      const line = historyLine(
+        {
+          kind: event.kind,
+          payload: event.payload,
+          recordedAt: event.recordedAt,
+          callerScope: event.callerScope,
+        },
+        () => null,
+      );
+      return {
+        ...base,
+        kind: "intent.chain",
+        headline: `Intent ${text(event.payload, "intentId") || event.subjectId}`,
+        body: line?.text ?? event.kind,
+        outcome:
+          event.kind === "intent.completed"
+            ? text(event.payload, "outcome") || null
+            : null,
+      };
+    }
+    case "plan.attempt.steered":
+      return {
+        ...base,
+        kind: "plan.attempt.steered",
+        headline: "Worker steered",
+        body: `The main agent steered attempt ${text(event.payload, "attemptId")} (intent ${text(event.payload, "intentId")}); the harness took it: ${text(event.payload, "message")}`,
+        outcome: null,
+      };
+    // A stray worker the round's main agent stopped (slice 6c): an event in the round's
+    // stream, never stage output. Its reason, not its message — the message is on the
+    // attempt ("Stop message to the worker").
+    case "plan.attempt.stopped":
+      return {
+        ...base,
+        kind: "plan.attempt.stopped",
+        headline: "Worker stopped by the planner",
+        body: `The main agent stopped attempt ${text(event.payload, "attemptId")} (intent ${text(event.payload, "intentId")}): ${text(event.payload, "reason")}. ${event.payload !== null && (event.payload as { messageDelivered?: unknown }).messageDelivered === false ? "Its stop message could not be delivered first; " : "Its stop message was delivered first; "}the chain moves on to the next worker with it.`,
+        outcome: null,
+      };
+    // A goal paused or resumed, and a save of the target's goal defaults (goal-loop slice
+    // 2): records an operator reads, with no item kind of their own, so `record.other`
+    // with words rather than the raw kind.
+    case "goal.paused":
+    case "goal.resumed":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: event.kind === "goal.paused" ? "Goal paused" : "Goal resumed",
+        body:
+          event.kind === "goal.paused"
+            ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
+            : "The goal was resumed: planner rounds and attempts may start again.",
+        outcome: null,
+      };
+    case "goal.defaults.saved":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "Goal defaults saved",
+        body: `The target's goal defaults were saved as v${String(count(event.payload, "version"))}. Goals that already exist keep their own settings.`,
+        outcome: null,
+      };
     default:
       return {
         ...base,
@@ -579,6 +812,14 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
   }
+};
+
+/** The goal-agent session a record's caller scope names, as an optional field (slice 6a). */
+const goalSessionOf = (
+  callerScope: string | null,
+): { readonly goalSessionId?: string } => {
+  const goalSessionId = goalSessionIdFromScope(callerScope);
+  return goalSessionId === undefined ? {} : { goalSessionId };
 };
 
 /* ── Projecting live activity ────────────────────────────────────────────────── */
@@ -591,7 +832,7 @@ const subjectKey = (subject: NarrationSubject): string => {
     case "round":
       return subject.roundId;
     case "goal":
-      return subject.goalId;
+      return subject.goalSessionId;
     case "import":
       return subject.importId;
   }
@@ -607,6 +848,9 @@ const subjectIds = (subject: NarrationSubject) => ({
   attemptId: subject._tag === "attempt" ? subject.attemptId : null,
   roundId: subject._tag === "round" ? subject.roundId : null,
   goalId: subject._tag === "goal" ? subject.goalId : null,
+  // Which of the goal's several conversations (slice 6a): beside the goal, never instead.
+  // Only on a goal's frames: every other subject's frames are as they were.
+  ...(subject._tag === "goal" ? { goalSessionId: subject.goalSessionId } : {}),
   importId: subject._tag === "import" ? subject.importId : null,
 });
 
@@ -913,12 +1157,12 @@ export interface ReplayProjection {
  *   it marks (`interrupted`, `task`, `compacted`), in either kind of session: nobody said
  *   it, so it is never `You` and never opens a turn of the operator's, and it stays on
  *   screen because it is where the Stop landed, the task ended, or the replay begins.
- * - an entry the harness lists that is neither side — OpenCode's `shell`, `synthetic`,
- *   `system` — as `turn.other` under the harness's own word, so it never reads as the agent;
+ * - an entry the harness lists that is neither side — a harness's own `shell`, `synthetic`
+ *   or `system` entry — as `turn.other` under the harness's own word, so it never reads as the agent;
  * - an `error` the harness recorded on an entry, as `turn.other` labelled `error`,
- *   `outcome` `failed` — once a turn: OpenCode records a failed turn's error on its
- *   assistant message (`step.failed`) **and** on the `idle` entry that ends the turn
- *   (`execution.failed`), and live narrates only the second. An `idle` entry's error that
+ *   `outcome` `failed` — once a turn: a harness may record a failed turn's error on its
+ *   assistant message **and** on the `idle` entry that ends the turn, and live narrates
+ *   only the second. An `idle` entry's error that
  *   repeats one already drawn since the turn's `user` entry is dropped (A6 U4 review).
  * - an operator message stored **directly before another**, nothing the harness wrote
  *   between them, as a `turn.carried` item after it (A6 U6 review 2): its turn ended before
@@ -936,30 +1180,12 @@ export interface ReplayProjection {
  * a message it never marked finished keeps its start and says so (`endUnknown`). `model` is each assistant entry's own, which is what a
  * turn's footer names rather than the session's current model.
  */
-/**
- * What the stop a session's end made reads as, in the turn it cut (A7-S review 2): the
- * harness records it as an interrupted step — OpenCode's "Step interrupted" — which is the
- * operator's own doing, so it is said as that, not as an error.
- */
-export const ENDED_STOP_NOTE = "Stopped when you ended this session.";
-
 export const projectReplay = (input: {
   readonly entries: readonly MessageEntry[];
   readonly subject: NarrationSubject;
   readonly harnessSessionId: string;
   readonly users: ReplayUserEntries;
   readonly fallbackAt: number;
-  /**
-   * When the operator ended the session, in epoch milliseconds, or absent when they did not
-   * (A7-S reviews 2 and 3): a stop the harness recorded in its last turn
-   * ({@link MessageEntry.aborted}) that ended at or after this time is that end's, drawn as
-   * the turn's interrupt marker with {@link ENDED_STOP_NOTE}, not as an error the harness
-   * stopped the turn with. One that ended before it — a Stop's, a Stop all's, a restart's —
-   * keeps its own reading: review 3 saw a Stop all's aborted step relabelled by a later End.
-   * The end is recorded before anything is interrupted (`ScopeImporter.stop`), so every
-   * step the end's stop cut finished after it.
-   */
-  readonly endedByOperatorAt?: number | undefined;
 }): ReplayProjection => {
   const items: LiveItem[] = [];
   let blank = 0;
@@ -975,7 +1201,7 @@ export const projectReplay = (input: {
   /*
    * Every body below is capped as a live part's text is (`truncateNarration`, which says in
    * the value that it cut): a stored entry is not bounded by anything the stream bounds,
-   * and an OpenCode `system` entry with no summary is a whole tool catalogue.
+   * and a harness's own `system` entry can be a whole tool catalogue.
    */
   const note = (at: number, headline: string, body: string, failed: boolean) =>
     items.push({
@@ -985,26 +1211,12 @@ export const projectReplay = (input: {
   /** The errors drawn since the last `user` entry: a turn's, for the `idle` rule above. */
   let turnErrors = new Set<string>();
   /**
-   * Where the last turn starts — the newest message anybody sent — for the end's stop
-   * ({@link input.endedByOperatorAt}); -1 when the operator did not end the session.
-   */
-  let lastTurn = -1;
-  const endedAt = input.endedByOperatorAt;
-  if (endedAt !== undefined) {
-    input.entries.forEach((entry, at) => {
-      if (entry.type === "user" && entry.marker === undefined) lastTurn = at;
-    });
-  }
-  let endStopDrawn = false;
-  let index = -1;
-  /**
    * The operator message the entry before this one was, by the ids it names, if it was one:
    * for the `turn.carried` rule above. Any other entry in between — a reply, a tool result,
    * the CLI's interrupt marker, a harness note — clears it.
    */
   let lastOperator: readonly string[] | undefined;
   for (const entry of input.entries) {
-    index += 1;
     const before = items.length;
     const previousOperator = lastOperator;
     lastOperator = undefined;
@@ -1094,18 +1306,7 @@ export const projectReplay = (input: {
         ...(entry.model === undefined ? {} : { model: entry.model }),
       });
     }
-    if (
-      entry.error !== undefined &&
-      entry.aborted === true &&
-      endedAt !== undefined &&
-      index > lastTurn &&
-      // When the step was cut: its end where the harness keeps one, else its start.
-      (entry.endedAt ?? entry.at ?? -Infinity) >= endedAt
-    ) {
-      // The stop the operator's end made, once, however many entries record it.
-      if (!endStopDrawn) note(at, "interrupted", ENDED_STOP_NOTE, false);
-      endStopDrawn = true;
-    } else if (entry.error !== undefined) {
+    if (entry.error !== undefined) {
       const said = entry.error.trim();
       if (!(entry.type === "idle" && turnErrors.has(said))) {
         items.push(errorItem(baseAt(at), entry.error, entry.processExit));
@@ -1242,6 +1443,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
         attemptId: base.attemptId,
         roundId: base.roundId,
         goalId: base.goalId,
+        ...(base.goalSessionId === undefined || base.goalSessionId === null
+          ? {}
+          : { goalSessionId: base.goalSessionId }),
         importId: base.importId,
         at: base.at,
       };
@@ -1255,6 +1459,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
         attemptId: base.attemptId,
         roundId: base.roundId,
         goalId: base.goalId,
+        ...(base.goalSessionId === undefined || base.goalSessionId === null
+          ? {}
+          : { goalSessionId: base.goalSessionId }),
         importId: base.importId,
         at: base.at,
       };

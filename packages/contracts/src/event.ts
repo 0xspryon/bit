@@ -104,9 +104,8 @@ import { Schema } from "effect";
  * **`plan.round.steered` is the odd one out: it is the only event here that records
  * something an agent *said*, and it carries none of it.** A steer is the goal agent
  * injecting a directive into a live round's session. Neither driver's narration, as bit
- * reduces it, can show that it happened — OpenCode's steer is a `session.inbox.*` pair and
- * Claude Code's is a `command_lifecycle` frame plus a second `system/init`, and both map
- * to `opaque` (DECISIONS.md §24.1, consequence 6). So without this event a round whose
+ * reduces it, can show that it happened — Claude Code's steer is a `command_lifecycle` frame
+ * plus a second `system/init`, which maps to `opaque` (DECISIONS.md §24.1, consequence 6). So without this event a round whose
  * framing changed mid-flight would read as having answered the question it opened with,
  * and its disposition would be attributed to a prompt that had been superseded.
  *
@@ -148,11 +147,51 @@ export const EventKind = Schema.Literals([
   "attempt.settled",
   "goal.added",
   "goal.ended",
+  /*
+   * The operator pausing or resuming a goal (goal-loop slice 2): paused starts no new
+   * planner round and no new attempt. Host-originated, subject the goal.
+   */
+  "goal.paused",
+  "goal.resumed",
+  /*
+   * A save of the target's goal defaults: a settings record, so the subject is the target,
+   * never a goal. The payload names the version written and the sections that changed.
+   */
+  "goal.defaults.saved",
   "intent.abandoned",
   "intent.released",
   "plan.round.started",
   "plan.round.settled",
   "plan.round.steered",
+  /*
+   * A steer held for a round's main agent while its challengers run (goal-loop slice 4a,
+   * fix 2), and one that never reached it.
+   *
+   * `queued` is written with the steer's `round_steers` row and the receipt, in one
+   * transaction, and claims nothing was redirected yet: `plan.round.steered` follows only
+   * when the main agent actually takes it. `not_delivered` is written when the round ends
+   * with it still queued, or by the startup sweep, and carries the reason and the directive
+   * — the one place a directive is in the log, because an operator told a steer was lost
+   * has to know which. Both carry the goal agent's caller scope, so they reach the goal's
+   * conversation, and the round as subject, so they sit under the round.
+   */
+  "plan.round.steer.queued",
+  "plan.round.steer.not_delivered",
+  /*
+   * The two channels between the operator and the planner (goal-loop slice 4b).
+   *
+   * `plan.question.asked` is a main agent's `ask_operator` (round caller scope, subject the
+   * question); `answered` is the goal agent's `answer_planner_question` (goal caller scope,
+   * so it reaches the goal chat); `reopened` is the operator's Reopen on Overview (operator
+   * scope). `plan.note.sent` is the goal agent's `send_planner_note` (goal caller scope,
+   * subject the note), and `plan.note.resolved` a main agent's `resolve_planner_note`.
+   * Every one carries the goal id in its payload.
+   */
+  "plan.question.asked",
+  "plan.question.answered",
+  "plan.question.reopened",
+  "plan.note.sent",
+  "plan.note.resolved",
   /*
    * The scope, authored and labelled.
    *

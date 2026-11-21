@@ -261,7 +261,29 @@ describe("resolution", () => {
       if (result._tag !== "Failure") return;
       expect(result.failure.instanceId).toBe("gamma");
       expect(result.failure.message).toContain("'alpha'");
-      expect(result.failure.message).toContain("pinned");
+      expect(result.failure.configured).toBe(false);
+      // The sentence ends at the instances it drives: an attempt adds its own pinning
+      // sentence, and a planner stage or goal chat refused the same way has no attempt.
+      expect(result.failure.message).not.toContain("attempt");
+      expect(result.failure.message.endsWith("'alpha'.")).toBe(true);
+    });
+  });
+
+  test("an attempt or pill naming the removed OpenCode instance is refused by name (goal port C1)", async () => {
+    // Rows written while bit drove OpenCode still say `opencode`. Nothing configures it
+    // now, so a run on it is refused with the instance named, exactly as for any instance
+    // taken out of the configuration (D3) — never moved onto whatever is the default.
+    await withResolver([working(ALPHA)], async (resolver) => {
+      const result = await Effect.runPromise(
+        Effect.result(resolver.resolve("opencode")),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag !== "Failure") return;
+      expect(result.failure.instanceId).toBe("opencode");
+      expect(result.failure.configured).toBe(false);
+      expect(result.failure.message).toContain(
+        "does not configure a harness instance by that name",
+      );
     });
   });
 
@@ -332,6 +354,39 @@ describe("resolution", () => {
     );
     expect(String(resolved.instance.instanceId)).toBe(
       String(STUB_INSTANCE.instanceId),
+    );
+  });
+});
+
+describe("the instance file's model labels (goal port D1)", () => {
+  test("label the catalogue the driver reported, and the placeholder of one that would not build; nothing is added or dropped", async () => {
+    await withResolver(
+      [
+        {
+          ...working(ALPHA, ["claude-haiku-4-5", "claude-sonnet-5"]),
+          modelLabels: {
+            "claude-haiku-4-5": "Claude Haiku 4.5",
+            "not-listed": "Never shown",
+          },
+        },
+        {
+          ...broken(BETA, "no binary"),
+          placeholder: instanceFor(BETA, {
+            models: [{ id: "zai/glm-5.3-flash" }],
+          }),
+          modelLabels: { "zai/glm-5.3-flash": "GLM-5.3 Flash" },
+        },
+      ],
+      (resolver) => {
+        const [alpha, beta] = resolver.instances;
+        expect(alpha?.instance.models).toEqual([
+          { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+          { id: "claude-sonnet-5" },
+        ]);
+        expect(beta?.instance.models).toEqual([
+          { id: "zai/glm-5.3-flash", label: "GLM-5.3 Flash" },
+        ]);
+      },
     );
   });
 });

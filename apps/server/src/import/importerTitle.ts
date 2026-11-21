@@ -2,8 +2,8 @@
  * What an importer session is called, read from the harness that minted it (S9).
  *
  * The session list used to be labelled by its clock alone — `openedAt`, from bit's own
- * `import_sessions` row. Both harnesses can do better: OpenCode keeps a `title` on the
- * session row and Claude Code an `ai-title` in the transcript. This module asks for it, and
+ * `import_sessions` row. A harness can do better: Claude Code keeps an `ai-title` in the
+ * transcript, and Pi a session name. This module asks for it, and
  * decides what of the answer is fit to show.
  *
  * ## The date stays, and this is why it is a separate field
@@ -23,22 +23,20 @@
  * Two different ways a harness could hand back something bit wrote, and each is recognised by
  * a string this server writes itself rather than by a guess about prose:
  *
- * - **OpenCode keeps the name it was created with.** The importer opens every session with
- *   `title: importerSessionTitle(targetName)`, and OpenCode generates a title only for a
- *   session that has none — so every importer session on OpenCode answers
- *   `bit scope importer: <target>` for ever. That is the same string for every session of a
+ * - **Pi keeps the name it was created with.** The importer opens every session with
+ *   `title: importerSessionTitle(targetName)`, and Pi titles nothing on its own — so every
+ *   importer session on Pi answers `bit scope importer: <target>` for ever. That is the same string for every session of a
  *   target and says less than the date does, so a title beginning with
  *   {@link IMPORTER_SESSION_TITLE_PREFIX} is not one.
  * - **A prompt, if a harness ever titles a session with one.** The Claude Code driver already
  *   refuses the SDK's prompt fallback (`claudeCodeHarness.sessionTitle` says why it cannot be
  *   trimmed), so today nothing reaches here that way. The check below is the second line
- *   behind it, and it is exact for the reason the replay's is: `assembleImporterPrompt` and
- *   `assembleImporterResumePrompt` end their framing with `IMPORTER_PROMPT_DELIMITER`, which
- *   `operatorTextOf` splits at, and they *begin* it with a fixed first line this module reads
- *   off the assemblers themselves. A title carrying the delimiter is shown as the operator's
- *   words below it; a title that begins with our framing and has lost the delimiter — the
- *   SDK's flattened, 200-character `firstPrompt` is exactly that — is no title at all, since
- *   whatever of the operator's words it held has been cut off.
+ *   behind it, and it is exact for the reason the replay's is: every message bit sends
+ *   begins with its `<bit_message kind="…">` tag (goal-loop slice 3). A title carrying a
+ *   whole tagged message is shown as the operator's words after it; a title that begins with
+ *   the tag and has lost the rest — the SDK's flattened, 200-character `firstPrompt` is
+ *   exactly that — is no title at all, since whatever of the operator's words it held has
+ *   been cut off.
  *
  * ## Whether the list waits for titles
  *
@@ -50,20 +48,14 @@
  * again.
  *
  * The other arrangement — answer without titles and let the browser fetch them on a second
- * read — was weighed and not taken. Titles cost a local file read on Claude Code and a
- * localhost round trip on OpenCode, so in the ordinary case the budget is never approached
+ * read — was weighed and not taken. Titles cost a local file read on Claude Code and on Pi, so in the ordinary case the budget is never approached
  * and the second read would be a second request, a second route and a repaint to save
  * milliseconds. The budget is what the list pays *only* when a harness is unreachable, and
  * it is paid once per list rather than once per session.
  */
 import { Effect, type Duration } from "effect";
 
-import {
-  IMPORTER_PROMPT_DELIMITER,
-  assembleImporterPrompt,
-  assembleImporterResumePrompt,
-  operatorTextOf,
-} from "./importerPrompt";
+import { BIT_MESSAGE_TAG, splitBitMessage } from "@bit/prompts";
 import { capSessionTitle, type SessionTitle } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
 
@@ -71,7 +63,7 @@ import type { HarnessResolver } from "../harness/resolver";
  * The start of the name the importer gives every session it opens.
  *
  * Fixed text this server writes, so recognising it is exact. See this module's header on why
- * OpenCode hands it back.
+ * Pi hands it back.
  */
 export const IMPORTER_SESSION_TITLE_PREFIX = "bit scope importer: ";
 
@@ -91,19 +83,8 @@ export const IMPORTER_TITLES_BUDGET: Duration.Input = "1500 millis";
 /** How many harness lookups run at once. A target's sessions grow by an operator's hand, so this is rarely the bound. */
 export const IMPORTER_TITLES_CONCURRENCY = 8;
 
-/** Whitespace collapsed, so a check holds against a harness that flattened new lines. */
-const flat = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-/**
- * The first line of each kind of framing this server puts above an operator's words.
- *
- * Read off the assemblers rather than copied, so a reworded rule changes both at once. The
- * first line of each is fixed text with nothing of the target's or the operator's in it.
- */
-const FRAMING_OPENINGS: readonly string[] = [
-  assembleImporterPrompt({ targetName: "", links: [] }),
-  assembleImporterResumePrompt({ message: "" }),
-].map((prompt) => flat(prompt.split("\n")[0] ?? ""));
+/** The start of every message bit sends, flattened or not. */
+const BIT_MESSAGE_START = `<${BIT_MESSAGE_TAG} `;
 
 /**
  * The label one harness answer gives an importer session, or `undefined` for none.
@@ -113,23 +94,21 @@ const FRAMING_OPENINGS: readonly string[] = [
  * them the same way: by the date. The harness's own distinctions are on {@link SessionTitle},
  * where a caller that needs them still has them.
  *
- * Capped **last**, after the framing checks: the delimiter sits about three kilobytes into an
- * opener, so a title cut to `SESSION_TITLE_MAX` characters first would have lost it and
- * would show a line of this server's rules as the session's name.
+ * Capped **last**, after the framing checks: the operator's words sit about three kilobytes
+ * into an opener, so a title cut to `SESSION_TITLE_MAX` characters first would have lost
+ * them and would show a line of this server's rules as the session's name.
  */
 export const importerTitleOf = (answer: SessionTitle): string | undefined => {
   if (answer._tag !== "titled") return undefined;
   const title = answer.title;
   if (title.trimStart().startsWith(IMPORTER_SESSION_TITLE_PREFIX))
     return undefined;
-  const operator = operatorTextOf(title);
-  if (operator !== undefined) return capSessionTitle(operator);
-  const line = flat(title);
-  if (
-    line.includes(flat(IMPORTER_PROMPT_DELIMITER)) ||
-    FRAMING_OPENINGS.some((opening) => line.startsWith(opening))
-  )
-    return undefined;
+  const message = splitBitMessage(title);
+  if (message !== undefined)
+    return message.operatorText === undefined
+      ? undefined
+      : capSessionTitle(message.operatorText);
+  if (title.trimStart().startsWith(BIT_MESSAGE_START)) return undefined;
   return capSessionTitle(title);
 };
 

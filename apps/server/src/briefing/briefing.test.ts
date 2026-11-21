@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { RecordObservationInput } from "@bit/contracts";
+import type { OpenQuestion, RecordObservationInput } from "@bit/contracts";
 import { Effect } from "effect";
 
 import {
@@ -25,6 +25,7 @@ import {
   BriefingError,
   PREPARATION_HEADING,
   buildBriefing,
+  raisedDimensionLines,
   renderBriefing,
   stablePrefixOf,
 } from "./briefing";
@@ -76,7 +77,7 @@ const withSeeded = <A, E>(
           question: "Probe the per-client limiter on POST /login.",
           attemptId: "attempt-1",
           workerId: "worker-1",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -562,7 +563,7 @@ describe("a dimension an intent declared it addresses", () => {
             question: "Probe the per-client limiter on POST /login.",
             attemptId: "attempt-1",
             workerId: "worker-1",
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             modelOptions: null,
@@ -595,7 +596,7 @@ describe("a dimension an intent declared it addresses", () => {
               question: "Measure the per-account limiter directly.",
               attemptId: "attempt-account",
               workerId: "worker-1",
-              harnessInstanceId: "opencode",
+              harnessInstanceId: "claude-code",
               providerId: "openai",
               modelId: "gpt-5.6-sol",
               modelOptions: null,
@@ -750,5 +751,67 @@ describe("a dimension an intent declared it addresses", () => {
     expect(outcome.prefix).not.toContain("intent-account-limit");
     expect(outcome.rendered).toContain(PREPARATION_HEADING);
     expect(outcome.rendered).toContain(outcome.address);
+  });
+});
+
+describe("the dimensions an observation raised, for read_observation (goal port G2 fix 2, G2 review 2 L3)", () => {
+  const reference = (observationId: string, sequence: number) => ({
+    observationId,
+    sequence,
+    outcome: "negative" as const,
+    includedInBriefing: false,
+  });
+  const questions: readonly OpenQuestion[] = [
+    {
+      address: "obs_000001_a#0",
+      dimension: "The per-account limit.",
+      raisedBy: reference("obs_000001_a", 1),
+      status: "addressedInconclusive",
+      addressedBy: [
+        { ...reference("obs_000004_b", 4), outcome: "inconclusive" },
+      ],
+      scheduledBy: [
+        {
+          intentId: "int-2",
+          question: "Does the per-account limit hold?",
+          attemptsTotal: 1,
+          attemptsOpen: false,
+        },
+      ],
+    },
+    {
+      address: "obs_000001_a#1",
+      dimension: "The same as an admin.",
+      raisedBy: reference("obs_000001_a", 1),
+      status: "uninvestigated",
+      addressedBy: [],
+      scheduledBy: [],
+    },
+    {
+      address: "obs_000002_a#0",
+      dimension: "Someone else's question.",
+      raisedBy: reference("obs_000002_a", 2),
+      status: "scheduled",
+      addressedBy: [],
+      scheduledBy: [],
+    },
+  ] as unknown as readonly OpenQuestion[];
+
+  test("each with its address, its state in Open questions' words, who addressed it and which intents took it on; only its own", () => {
+    expect(raisedDimensionLines("obs_000001_a", questions).join("\n")).toBe(
+      [
+        "- untested dimensions it raised (2), each as it stands now:",
+        "  - [obs_000001_a#0] The per-account limit. — Addressed, still undecided",
+        "    addressed by obs_000004_b (sequence 4, outcome inconclusive)",
+        "    was taken on under intent int-2 (1 attempt, settled): Does the per-account limit hold?",
+        "  - [obs_000001_a#1] The same as an admin. — Uninvestigated",
+      ].join("\n"),
+    );
+  });
+
+  test("one that raised none says so", () => {
+    expect(raisedDimensionLines("obs_000003_a", questions)).toEqual([
+      "- untested dimensions it raised: none",
+    ]);
   });
 });

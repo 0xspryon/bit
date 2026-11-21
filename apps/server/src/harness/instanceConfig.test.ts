@@ -10,6 +10,8 @@ import {
   decodeInstanceConfig,
   modelsWithoutSpelling,
   readInstanceConfig,
+  modelLabelsOf,
+  withModelLabels,
   type FolderCheck,
   type InstanceConfigResult,
 } from "./instanceConfig";
@@ -44,7 +46,7 @@ const GOOD = {
       defaultModel: "sonnet",
       maxRetries: 1,
     },
-    { id: "opencode", driver: "opencode" },
+    { id: "pi", driver: "pi" },
   ],
 };
 
@@ -56,12 +58,12 @@ describe("a good file", () => {
     expect(result.instances.map((each) => String(each.id))).toEqual([
       "claude-code",
       "cc-zai",
-      "opencode",
+      "pi",
     ]);
-    const [stock, zai, openCode] = result.instances;
+    const [stock, zai, pi] = result.instances;
     // The stock id reads as the driver's own name, as it did before the file existed.
     expect(stock?.displayName).toBe("Claude Code");
-    expect(openCode?.displayName).toBe("OpenCode");
+    expect(pi?.displayName).toBe("Pi");
     expect(zai).toEqual({
       driver: "claude-code",
       id: zai?.id as never,
@@ -184,7 +186,7 @@ describe("each bad field is named", () => {
     ],
     [{ instances: [{ id: "x" }] }, "instances[0].driver: missing"],
     [
-      { instances: [{ id: "oc", driver: "opencode", configDir: ZAI }] },
+      { instances: [{ id: "p", driver: "pi", configDir: ZAI }] },
       "instances[0].configDir: Expected no excess property",
     ],
   ])("%j", (value, expected) => {
@@ -219,15 +221,23 @@ describe("each bad field is named", () => {
     );
   });
 
-  test("a second OpenCode instance", () => {
+  test("an OpenCode entry left in the file stops startup by name: the driver was removed (goal port C1)", () => {
+    // Refused rather than skipped: silently dropping an instance the operator listed would
+    // move every run that named it onto whichever instance is first.
     expect(
       refusal({
         instances: [
-          { id: "oc", driver: "opencode" },
-          { id: "oc2", driver: "opencode" },
+          { id: "claude-code", driver: "claude-code" },
+          { id: "opencode", driver: "opencode" },
         ],
       }),
-    ).toContain("instances[1].driver: only one opencode instance");
+    ).toContain(
+      "instances[1].driver: 'opencode' is not a driver this build has (it has claude-code, pi). OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead.",
+    );
+    // Only OpenCode is said to be removed: a typo is just not a driver.
+    expect(
+      refusal({ instances: [{ id: "x", driver: "claude-cod" }] }),
+    ).not.toContain("removed");
   });
 });
 
@@ -405,5 +415,68 @@ describe("a Pi instance", () => {
         ],
       }),
     ).toContain("instances[0].defaultModel: 'zai/glm-5.3-flash' is not one of");
+  });
+});
+
+describe("model labels (goal port D1)", () => {
+  test("are read for either driver, and only label: a model's own label wins, nothing is added", () => {
+    const result = decode({
+      instances: [
+        {
+          id: "claude-code",
+          driver: "claude-code",
+          modelLabels: { "claude-haiku-4-5": "Claude Haiku 4.5" },
+        },
+        {
+          id: "pi",
+          driver: "pi",
+          modelLabels: { "openai/gpt-5.6-luna": "Luna" },
+        },
+      ],
+    });
+    expect(result._tag).toBe("configured");
+    if (result._tag !== "configured") return;
+    expect(result.instances.map((each) => each.modelLabels)).toEqual([
+      { "claude-haiku-4-5": "Claude Haiku 4.5" },
+      { "openai/gpt-5.6-luna": "Luna" },
+    ]);
+    // A label the driver reported (Pi names every model it lists) loses to the file's
+    // (goal port G1, D1 review L1); a model the map does not name keeps its own.
+    expect(
+      withModelLabels(
+        [
+          { id: "claude-haiku-4-5" },
+          { id: "fake/fake-1", label: "Fake One" },
+          { id: "fake/fake-2", label: "Fake Two" },
+        ],
+        {
+          "claude-haiku-4-5": "Claude Haiku 4.5",
+          "fake/fake-1": "Scripted One",
+          gone: "X",
+        },
+      ),
+    ).toEqual([
+      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+      { id: "fake/fake-1", label: "Scripted One" },
+      { id: "fake/fake-2", label: "Fake Two" },
+    ]);
+    // A `models` entry's own label wins: its id is left out of the map applied.
+    expect(
+      modelLabelsOf({
+        models: [{ id: "opus", label: "Own" }, { id: "haiku" }],
+        modelLabels: { opus: "Other", haiku: "Haiku" },
+      }),
+    ).toEqual({ haiku: "Haiku" });
+    expect(modelLabelsOf({ models: undefined })).toBeUndefined();
+  });
+
+  test("a label that is not text is refused naming the field", () => {
+    expect(
+      refusal({
+        instances: [
+          { id: "claude-code", driver: "claude-code", modelLabels: { a: 1 } },
+        ],
+      }),
+    ).toContain("modelLabels");
   });
 });

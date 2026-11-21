@@ -23,12 +23,30 @@
  * carries its own protocol metadata and a test that hand-rolled part of it would be
  * asserting against its own mistake.
  */
+import { seedTestAgents, testWorker } from "../agent/testAgents";
+import { derivedMessageId } from "../harness/messageId";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import {
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Scope,
+} from "effect";
+import {
+  GOAL_OPENING,
+  ROLE_TOOLS,
+  answerQuestionMessage,
+  builtInBrief,
+  goalOpeningMessage,
+} from "@bit/prompts";
 
 import { dimensionAddress } from "@bit/contracts";
 
@@ -42,7 +60,15 @@ import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
 import { McpCallCounter } from "./server";
+import { SessionTasks } from "../agent/sessionTasks";
+import { WorkerStopping, type AttemptStopInput } from "../run/steering";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { AgentHarness } from "../harness/agentHarness";
+import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
+import { HarnessResolver } from "../harness/resolver";
+import { goalConversationNarration } from "../plan/goalNarration";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-planner-tools-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -60,6 +86,8 @@ const ROUND = "rnd-1";
 const GOAL_MET = "goal-met";
 const ROUND_MET = "rnd-met";
 const BUDGET = 3;
+const GOAL_CHAIN = "goal-chain";
+const ROUND_CHAIN = "rnd-chain";
 
 const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET } as const;
 
@@ -83,9 +111,9 @@ const ATTEMPT: AttemptCaller = {
  */
 const HARNESSES = PlannerHarnesses.listing([
   {
-    instance_id: "opencode",
-    driver: "opencode",
-    display_name: "OpenCode",
+    instance_id: "pi",
+    driver: "pi",
+    display_name: "Pi",
     ready: true,
     reason: null,
     is_default: true,
@@ -128,6 +156,8 @@ class Seeded extends Context.Service<
     readonly roundToken: string;
     readonly metRoundToken: string;
     readonly workerToken: string;
+    readonly challengerToken: string;
+    readonly chainRoundToken: string;
   }
 >()("test/PlannerSeeded") {
   static readonly layer = Layer.effect(
@@ -148,7 +178,7 @@ class Seeded extends Context.Service<
         question: "Probe the per-client limiter.",
         attemptId: ATTEMPT.attemptId,
         workerId: ATTEMPT.workerId,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         modelOptions: null,
@@ -156,20 +186,61 @@ class Seeded extends Context.Service<
       });
       const recorded = yield* store.recordObservation(
         ATTEMPT,
-        multiCaseInput({ operationId: "op-seed-observation" }),
+        multiCaseInput({
+          operationId: "op-seed-observation",
+          // Linked to the endpoint it tested (goal port G1): read_attempt names it.
+          assets: [
+            {
+              url: "http://127.0.0.1:9/login",
+              method: "POST",
+              relation: "tested",
+            },
+          ],
+        }),
       );
+      // An attempt of another intent of the *same* goal (goal port P5): a worker may not
+      // read it, the goal's round may.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL,
+        goal: "Determine whether authentication rate limits can be bypassed.",
+        intentId: "intent-sibling",
+        question: "Probe the per-account limiter.",
+        attemptId: "attempt-sibling",
+        workerId: "worker-sibling",
+        harnessInstanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_sibling",
+      });
+      // An attempt of another goal and another intent (goal-loop slice 5a): what a worker
+      // and a round may not read, and a round may not steer.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: "goal-other",
+        goal: "Another goal entirely.",
+        intentId: "intent-other",
+        question: "Something else.",
+        attemptId: "attempt-other",
+        workerId: "worker-other",
+        harnessInstanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_other",
+      });
       yield* store.openGoal(HOST, {
         operationId: "op-open-goal-met",
         goalId: GOAL_MET,
-        name: "",
-        description: "A goal a planner will declare met.",
+        title: "A goal a planner will declare met.",
       });
 
       const planned = yield* store.openRound(HOST, {
         goalId: GOAL,
         roundId: ROUND,
         budget: BUDGET,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_planner",
@@ -178,7 +249,7 @@ class Seeded extends Context.Service<
         goalId: GOAL_MET,
         roundId: ROUND_MET,
         budget: BUDGET,
-        harnessInstanceId: "opencode",
+        harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
         harnessSessionId: "ses_met",
@@ -207,8 +278,128 @@ class Seeded extends Context.Service<
         workerId: ATTEMPT.workerId,
         attemptFence: 0,
       });
+      // A steer this round already delivered (fix 1 nit), for a retry to find by its
+      // operation: the tool derives the message id from the round's scope and operation_id.
+      yield* store.recordAttemptSteer({
+        messageId: derivedMessageId(
+          `${TARGET}/round/${ROUND}`,
+          "steer_attempt:op-steer-retry",
+        ),
+        attemptId: ATTEMPT.attemptId,
+        intentId: ATTEMPT.intentId,
+        roundId: ROUND,
+        goalId: GOAL,
+        targetId: TARGET,
+        callerScope: `${TARGET}/round/${ROUND}`,
+        operationId: "op-steer-retry",
+        message: "Stay on /api/v2.",
+      });
+
+      // An attempt of this goal the round already stopped (slice 6c): a retry of that stop
+      // finds it by its operation, a new stop in the same round is refused.
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: GOAL,
+        goal: "Determine whether the login limiter can be bypassed.",
+        intentId: "intent-stopped",
+        question: "Is the CSV export paginated?",
+        attemptId: "attempt-stopped",
+        workerId: "worker-stopped",
+        harnessInstanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: "ses_stopped",
+      });
+      yield* store.recordPlannerStop({
+        attemptId: "attempt-stopped",
+        intentId: "intent-stopped",
+        goalId: GOAL,
+        targetId: TARGET,
+        roundId: ROUND,
+        callerScope: `${TARGET}/round/${ROUND}`,
+        operationId: "op-stop-retry",
+        messageId: derivedMessageId(
+          `${TARGET}/round/${ROUND}`,
+          "stop_attempt:op-stop-retry",
+        ),
+        reason: "Out of scope",
+        message:
+          "STOP-SECRET: you are testing the admin API, which is out of scope.",
+        // The worker never took the message (goal port W1, B1 review nit): a retry says so.
+        messageDelivered: false,
+      });
+
+      // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
+      // two drafts a stage and approval on. Stage 1 is running, with its own credential.
+      yield* store.openGoal(HOST, {
+        operationId: "op-open-goal-chain",
+        goalId: GOAL_CHAIN,
+        title: "A goal planned by a chain.",
+      });
+      const chained = yield* store.openRound(HOST, {
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        budget: 2,
+        harnessInstanceId: null,
+        providerId: null,
+        modelId: null,
+        harnessSessionId: null,
+        chain: {
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Narrow it.",
+              pill: {
+                harness: "pi",
+                model: "gpt-6.1-terra",
+                thinking: null,
+              },
+            },
+            {
+              definitionId: "main-agent",
+              brief: "",
+              pill: { harness: null, model: null, thinking: null },
+            },
+          ],
+          intentsPerRound: 2,
+          requireApproval: false,
+          endAsNotMetAfter: 2,
+          defaultWorker: {
+            definitionId: "worker",
+            pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
+          },
+        },
+      });
+      yield* store.startStage(ROUND_CHAIN, 1, {
+        harnessSessionId: "ses_challenger",
+        instanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-6.1-terra",
+        thinking: null,
+        message: "the stage's message",
+        givenDrafts: 0,
+        givenSuggestions: 0,
+      });
+      const challenger = yield* credentials.issue({
+        _tag: "challenger",
+        targetId: TARGET,
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        stage: 1,
+        roundFence: chained.writeFence,
+      });
+      const chainRound = yield* credentials.issue({
+        _tag: "round",
+        targetId: TARGET,
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        roundFence: chained.writeFence,
+      });
 
       return Seeded.of({
+        challengerToken: Redacted.value(challenger.token),
+        chainRoundToken: Redacted.value(chainRound.token),
         dimension: dimensionAddress(recorded.observationId, 0),
         observationId: recorded.observationId,
         roundToken: Redacted.value(round.token),
@@ -219,26 +410,62 @@ class Seeded extends Context.Service<
   );
 }
 
+/** Every stop the round's `stop_attempt` handed the supervisor (slice 6c). */
+const stopsMade: AttemptStopInput[] = [];
+
+/** The task registry the endpoint gates through; only the gate's own test registers into it. */
+const taskRegistry = ManagedRuntime.make(SessionTasks.layer).runSync(
+  Effect.gen(function* () {
+    return yield* SessionTasks;
+  }),
+);
+
+/**
+ * One store layer value, so the build memoises one connection (goal port B1): three calls of
+ * `ObservationStore.layer` made three connections, and one migrating while the seed's
+ * transactions ran met SQLite's write lock.
+ */
+const storeLayer = ObservationStore.layer(databaseFile);
+
 const testLayer = Layer.mergeAll(
-  ControlPlaneEndpoint.layer({ harnesses: HARNESSES }),
+  ControlPlaneEndpoint.layer({
+    harnesses: HARNESSES,
+    tasks: Layer.succeed(SessionTasks, taskRegistry),
+    // A supervisor that stops whatever it is asked to: what the handler hands it is the test.
+    workers: Layer.succeed(WorkerStopping, {
+      stop: (input) =>
+        Effect.sync(() => {
+          stopsMade.push(input);
+          return {
+            attemptId: input.attemptId,
+            intentId: "intent-1",
+            messageId: input.messageId,
+            stoppedAt: 1_000,
+            messageDelivered: true,
+            status: "interrupted",
+          };
+        }),
+    }),
+  }),
   Seeded.layer,
   McpCredentials.layer,
   McpCallCounter.layer,
-  ObservationStore.layer(databaseFile),
+  storeLayer,
 ).pipe(
   Layer.provideMerge(McpCredentials.layer),
   Layer.provideMerge(McpCallCounter.layer),
-  Layer.provideMerge(ObservationStore.layer(databaseFile)),
+  Layer.provideMerge(storeLayer),
   Layer.provideMerge(
-    TargetStores.ofStore(TARGET).pipe(
-      Layer.provide(ObservationStore.layer(databaseFile)),
-    ),
+    TargetStores.ofStore(TARGET).pipe(Layer.provide(storeLayer)),
   ),
 );
 
 const runtime = ManagedRuntime.make(testLayer);
 
 let plannerUrl = "";
+let challengerUrl = "";
+let challengerToken = "";
+let chainRoundToken = "";
 let workerUrl = "";
 let roundToken = "";
 let metRoundToken = "";
@@ -252,6 +479,9 @@ beforeAll(async () => {
       const endpoint = yield* ControlPlaneEndpoint;
       const seeded = yield* Seeded;
       plannerUrl = endpoint.plannerMcpUrl;
+      challengerUrl = endpoint.challengerMcpUrl;
+      challengerToken = seeded.challengerToken;
+      chainRoundToken = seeded.chainRoundToken;
       workerUrl = endpoint.mcpUrl;
       roundToken = seeded.roundToken;
       metRoundToken = seeded.metRoundToken;
@@ -381,12 +611,24 @@ describe("the tool surface matches the authority", () => {
     const names = await toolNames(plannerUrl, roundToken);
     expect(names).toEqual([
       "add_intent",
+      "ask_operator",
+      "close_draft",
       "list_harnesses",
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "read_attempt",
+      "read_drafts",
+      "read_observation",
+      "read_task",
       "record_round_disposition",
+      "resolve_planner_note",
+      "steer_attempt",
+      "stop_attempt",
     ]);
+    // The goal agent's channel writes are not the main agent's (slice 4b).
+    expect(names).not.toContain("send_planner_note");
+    expect(names).not.toContain("answer_planner_question");
     // The assertion slice 5 could not make. Not "the store refuses it" — that was always
     // true — but that it is not on the list at all.
     expect(names).not.toContain("record_observation");
@@ -407,6 +649,9 @@ describe("the tool surface matches the authority", () => {
     const names = await toolNames(workerUrl, workerToken);
     expect(names).toEqual([
       "list_assets",
+      "list_attempts",
+      "read_attempt",
+      "read_task",
       "record_asset",
       "record_observation",
     ]);
@@ -492,7 +737,7 @@ describe("list_harnesses", () => {
     const harnesses = outcome.data["harnesses"] as
       Array<Record<string, unknown>> | undefined;
     expect(harnesses).toHaveLength(2);
-    expect(harnesses?.[0]?.["instance_id"]).toBe("opencode");
+    expect(harnesses?.[0]?.["instance_id"]).toBe("pi");
     expect(harnesses?.[0]?.["models"]).toEqual([
       "gpt-5.6-sol",
       "gpt-6.1-terra",
@@ -547,6 +792,59 @@ describe("the graph reads", () => {
     expect(dimensions?.[0]?.["address"]).toBe(dimension);
   });
 
+  test("read_observation returns one of the goal's observations in full, as the briefing's Records prints it (goal port G2)", async () => {
+    const outcome = await callPlanner("read_observation", {
+      observation_id: observationId,
+    });
+    expect(outcome.isError).toBe(false);
+    expect(outcome.data["goal_id"]).toBe(GOAL);
+    expect(outcome.data["intent_id"]).toBe(ATTEMPT.intentId);
+    const record = String(outcome.data["record"]);
+    expect(record).toContain(`### ${observationId} (sequence`);
+    expect(record).toContain("- assets tested: POST http://127.0.0.1:9/login");
+    expect(record).toContain("case case-saturate:");
+    expect(record).toContain("- worker interpretation (not established fact):");
+    // The untested dimensions it raised, with their addresses and state, after the record
+    // (G2 fix 2, G2 review 2 L3): the read of a condensed raiser is complete.
+    const frontier = await callPlanner("list_open_questions", {});
+    const raised = (
+      frontier.data["questions"] as Array<Record<string, unknown>>
+    ).filter(
+      (question) => question["raised_by_observation_id"] === observationId,
+    );
+    expect(raised.length).toBeGreaterThan(0);
+    expect(outcome.data["untested_dimensions"]).toEqual(raised);
+    expect(record).toContain(
+      `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+    );
+    for (const question of raised)
+      expect(record).toContain(
+        `  - [${String(question["address"])}] ${String(question["dimension"])} — `,
+      );
+    expect(record).not.toContain("untested dimensions it raised: none");
+  });
+
+  test("read_observation refuses another goal's observation exactly as it refuses an unknown id, naming nothing of it (goal port G2)", async () => {
+    // The met goal's round, and a challenger of a third goal, ask for this goal's one.
+    for (const asked of [
+      callPlanner(
+        "read_observation",
+        { observation_id: observationId },
+        metRoundToken,
+      ),
+      callChallenger("read_observation", { observation_id: observationId }),
+      callPlanner("read_observation", { observation_id: "obs_000999_nope" }),
+    ]) {
+      const outcome = await asked;
+      expect(outcome.isError).toBe(true);
+      expect(outcome.data["reason"]).toBe("invalid");
+      expect(String(outcome.data["detail"])).toContain(
+        "is not an observation of goal",
+      );
+      expect(JSON.stringify(outcome.data)).not.toContain("X-Client-Id");
+    }
+  });
+
   test("list_open_questions is the frontier with its state", async () => {
     const outcome = await callPlanner("list_open_questions", {});
     expect(outcome.isError).toBe(false);
@@ -584,7 +882,7 @@ describe("add_intent", () => {
         "Does the limiter reset on a new window for a rotated client id?",
       anchor_observation_ids: [anchor],
       addresses_dimension: dimension,
-      suggested_instance_id: "opencode",
+      suggested_instance_id: "pi",
       suggested_model: "gpt-5.6-sol",
     });
     expect(outcome.isError).toBe(false);
@@ -607,7 +905,7 @@ describe("add_intent", () => {
     expect(stored?.goalId).toBe(GOAL);
     expect(stored?.status).toBe("open");
     expect(stored?.anchoredTo).toEqual([anchor]);
-    expect(stored?.suggestion.instanceId).toBe("opencode");
+    expect(stored?.suggestion.instanceId).toBe("pi");
   });
 
   test("the same operation_id replays and does not spend the budget twice", async () => {
@@ -622,7 +920,7 @@ describe("add_intent", () => {
         "Does the limiter reset on a new window for a rotated client id?",
       anchor_observation_ids: [anchor],
       addresses_dimension: dimension,
-      suggested_instance_id: "opencode",
+      suggested_instance_id: "pi",
       suggested_model: "gpt-5.6-sol",
     });
     expect(again.isError).toBe(false);
@@ -695,8 +993,9 @@ describe("add_intent", () => {
     const intents = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.intentsForGoal(GOAL)),
     );
-    // The seeded intent plus the three the round added.
-    expect(intents).toHaveLength(4);
+    // The three seeded intents (the third, slice 6c's stopped attempt's) plus the three the
+    // round added.
+    expect(intents).toHaveLength(6);
   });
 });
 
@@ -723,7 +1022,7 @@ describe("record_round_disposition", () => {
     const goal = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL)),
     );
-    expect(goal?.status).toBe("active");
+    expect(goal?.status).toBe("running");
   });
 
   test("a round concludes once; a second call is a conflict naming what was recorded", async () => {
@@ -774,7 +1073,7 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     const goal = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL_MET)),
     );
-    expect(goal?.status).toBe("met");
+    expect(goal?.status).toBe("completed_met");
     // The one disposition with a consequence beyond the round, and the record says who.
     expect(goal?.endedBy).toBe("planner");
     expect(goal?.endReason).toContain("establish the objective");
@@ -805,7 +1104,7 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     expect(outcome.isError).toBe(true);
     expect(outcome.data["reason"]).toBe("goal_ended");
     const detail = String(outcome.data["detail"]);
-    expect(detail).toContain("is met");
+    expect(detail).toContain("is completed_met");
     expect(detail).toContain("NOT created");
     // Instructive: it says what the round may still do.
     expect(detail).toContain("record this round's disposition");
@@ -852,5 +1151,1491 @@ describe("a round's reads may be broad and its writes are not", () => {
     );
     expect(counted.round).toBeGreaterThan(0);
     expect(counted.phantom).toBe(0);
+  });
+});
+
+/* ── The challenger endpoint (goal-loop slice 4a) ────────────────────────────── */
+
+const callChallenger = async (
+  name: string,
+  args: Record<string, unknown>,
+  bearer: string = challengerToken,
+) =>
+  outcomeOf(
+    (await rpc(challengerUrl, "tools/call", { name, arguments: args }, bearer))
+      .body,
+  );
+
+describe("a challenger stage's grant is its tool list", () => {
+  test("it is offered exactly the challenger tools: no add_intent, nothing that stops a worker", async () => {
+    const names = await toolNames(challengerUrl, challengerToken);
+    expect(names).toEqual([
+      "append_suggestion",
+      "list_intents",
+      "list_observations",
+      "list_open_questions",
+      "read_drafts",
+      "read_observation",
+      "read_task",
+      "save_draft",
+    ]);
+    for (const forbidden of [
+      "add_intent",
+      "close_draft",
+      "record_round_disposition",
+      "record_observation",
+    ])
+      expect(names).not.toContain(forbidden);
+  });
+
+  test("its credential is refused at the planner endpoint, and a round's at its own", async () => {
+    const asPlanner = await rpc(plannerUrl, "tools/list", {}, challengerToken);
+    expect(asPlanner.status).toBe(401);
+    const asChallenger = await rpc(
+      challengerUrl,
+      "tools/list",
+      {},
+      chainRoundToken,
+    );
+    expect(asChallenger.status).toBe(401);
+  });
+
+  test("naming add_intent on its own endpoint reaches no such tool and creates nothing", async () => {
+    const before = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    const response = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "add_intent",
+        arguments: {
+          operation_id: "op-sneak",
+          question: "Can a challenger create an intent?",
+          anchor_observation_ids: [],
+          addresses_dimension: null,
+        },
+      },
+      challengerToken,
+    );
+    const result = response.body?.["result"] as
+      { isError?: boolean } | undefined;
+    expect(
+      response.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
+    const after = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    expect(after.length).toBe(before.length);
+  });
+
+  test("it saves drafts up to the round's limit, suggests on none of its own, and the main agent promotes and closes them", async () => {
+    const draft = (n: number) =>
+      callChallenger("save_draft", {
+        operation_id: `op-draft-${String(n)}`,
+        thesis: `Thesis ${String(n)}`,
+        conditions: "buyer-a, lab",
+        requests: "POST /redeem twice",
+        why_new: "nobody tried two carts",
+      });
+    const first = await draft(1);
+    expect(first.isError).toBe(false);
+    expect(first.data["saved"]).toBe(1);
+    expect(first.data["limit"]).toBe(2);
+    // A retry replays: nothing saved twice.
+    const again = await draft(1);
+    expect(again.data["replayed"]).toBe(true);
+    expect(again.data["limit"]).toBe(2);
+    expect(again.data["limit"]).toBe(2);
+    expect((await draft(2)).isError).toBe(false);
+    const third = await draft(3);
+    expect(third.isError).toBe(true);
+    expect(third.data["reason"]).toBe("budget_spent");
+
+    const own = await callChallenger("append_suggestion", {
+      operation_id: "op-suggest-own",
+      draft_id: first.data["draft_id"],
+      text: "narrow it",
+    });
+    expect(own.isError).toBe(true);
+    expect(own.data["reason"]).toBe("own_draft");
+
+    // The stage ends: its writes are refused durably, before any credential is revoked.
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.finishStage(ROUND_CHAIN, 1, "done", null),
+      ),
+    );
+    const late = await draft(4);
+    expect(late.isError).toBe(true);
+    expect(late.data["reason"]).toBe("stale");
+
+    // The main agent reads the drafts and promotes one with approval and a worker from the
+    // stage that drafted it; it closes the other citing an attempt.
+    const read = await callPlanner("read_drafts", {}, chainRoundToken);
+    const drafts = read.data["drafts"] as Array<{ draft_id: string }>;
+    expect(drafts).toHaveLength(2);
+    const promoted = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-promote-1",
+        question: "Does a second cart reuse the coupon?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        from_draft_id: drafts[0]?.draft_id,
+        note: "Kept it, narrowed to the checkout.",
+        needs_approval: true,
+        approval_reason: "it changes an order",
+        worker_stages: [1],
+      },
+      chainRoundToken,
+    );
+    expect(promoted.isError).toBe(false);
+    expect(promoted.data["status"]).toBe("proposed");
+    const wrongWorker = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-promote-bad",
+        question: "Another?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        worker_stages: [7],
+      },
+      chainRoundToken,
+    );
+    expect(wrongWorker.isError).toBe(true);
+    expect(wrongWorker.data["reason"]).toBe("worker_stage");
+    const closed = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-close-2",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: "attempt-1 tested exactly this",
+      },
+      chainRoundToken,
+    );
+    // attempt-1 is under another goal, so citing it is refused, with its own reason.
+    expect(closed.isError).toBe(true);
+    expect(closed.data["reason"]).toBe("citation");
+
+    const intents = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intentsForGoal(GOAL_CHAIN),
+      ),
+    );
+    expect(intents).toHaveLength(1);
+    expect(intents[0]?.status).toBe("proposed");
+    expect(intents[0]?.promotion?.approvalBy).toBe("main_agent");
+    expect(intents[0]?.promotion?.approvalReason).toBe("it changes an order");
+    expect(intents[0]?.workers).toEqual([
+      {
+        definitionId: "worker",
+        pill: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
+        from: "stage",
+        stage: 1,
+      },
+    ]);
+  });
+});
+
+/* ── A challenger stage on Pi (goal port P3) ─────────────────────────────────── */
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
+const GOAL_PI = "goal-pi";
+const ROUND_PI = "rnd-pi";
+
+/**
+ * A challenger stage that runs on Pi gets its tools through `piBitTools.extension.ts`, which
+ * lists them at load with the stage's credential: so what the model is offered is exactly the
+ * challenger endpoint's list, from Pi's own side, and nothing of the main agent's. Revoking
+ * the credential — what a stage's scope does when it ends — leaves the Pi process with a
+ * token bit refuses. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
+  test("Pi offers the model exactly the challenger's tools, a call writes a draft under the stage, and once the credential is revoked a call is refused", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-challenger-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      // A round of its own, its challenger stage running on Pi, so the other tests' drafts
+      // do not count against this stage's limit; and the stage's own credential, in a scope
+      // this test closes, as a stage's scope does.
+      const token = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi",
+            goalId: GOAL_PI,
+            title: "A goal whose challenger runs on Pi.",
+          });
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI,
+            roundId: ROUND_PI,
+            budget: 2,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+            chain: {
+              plannerChain: [
+                {
+                  definitionId: "challenger",
+                  brief: "Narrow it.",
+                  pill: {
+                    harness: "pi-test",
+                    model: "fake/fake-1",
+                    thinking: null,
+                  },
+                },
+                {
+                  definitionId: "main-agent",
+                  brief: "",
+                  pill: { harness: null, model: null, thinking: null },
+                },
+              ],
+              intentsPerRound: 2,
+              requireApproval: false,
+              endAsNotMetAfter: 2,
+              defaultWorker: {
+                definitionId: "worker",
+                pill: { harness: null, model: null, thinking: null },
+              },
+            },
+          });
+          yield* store.startStage(ROUND_PI, 1, {
+            harnessSessionId: "ses_pi_challenger",
+            instanceId: "pi-test",
+            providerId: "fake",
+            modelId: "fake-1",
+            thinking: null,
+            message: "the stage's message",
+            givenDrafts: 0,
+            givenSuggestions: 0,
+          });
+          const issued = yield* credentials
+            .issue({
+              _tag: "challenger",
+              targetId: TARGET,
+              goalId: GOAL_PI,
+              roundId: ROUND_PI,
+              stage: 1,
+              roundFence: round.writeFence,
+            })
+            .pipe(Scope.provide(grantScope));
+          return Redacted.value(issued.token);
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "challenger on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-rnd-pi-s1", {
+          url: challengerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([
+            {
+              tool: "bit_save_draft",
+              args: {
+                operation_id: "op-pi-draft",
+                thesis: "A coupon applies twice when two carts race.",
+                conditions: "Two sessions on one account.",
+                requests: "Two concurrent POST /checkout with the same code.",
+                why_new: "No attempt raced two carts.",
+              },
+            },
+            { text: "drafted" },
+          ]),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      // From Pi's side: the tools it offered the model.
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.challenger.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).not.toContain("bit_add_intent");
+      const drafts = await runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.roundDrafts(ROUND_PI),
+        ),
+      );
+      expect(
+        drafts.some(
+          (draft) =>
+            draft.thesis === "A coupon applies twice when two carts race." &&
+            draft.stage === 1,
+        ),
+      ).toBe(true);
+
+      // The stage ends: its credential is revoked. The Pi process still holds the token,
+      // and bit refuses it.
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([{ tool: "bit_read_drafts", args: {} }, { text: "read" }]),
+          { _tag: "steer", urgency: "queued", messageId: "msg-after" },
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+      const lastTool = model.requests
+        .at(-1)
+        ?.messages.filter((message) => message.role === "tool")
+        .at(-1);
+      expect(lastTool?.text ?? "").toContain("401");
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── The main agent on Pi: planner questions and notes (goal port P4) ────────── */
+
+const GOAL_PI_MAIN = "goal-pi-main";
+const ROUND_PI_MAIN = "rnd-pi-main";
+
+/**
+ * Slice 4b's main-agent tools reach a main stage that runs on Pi through the extension, by
+ * the same `tools/list` as every other role's: `ask_operator` and `resolve_planner_note` are
+ * offered, the goal agent's `send_planner_note` and `answer_planner_question` are not. The
+ * model asks the operator a question and declines the round's note, and both land in the
+ * store under the round. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("the main agent on Pi (goal port P4)", () => {
+  test("Pi offers the main agent's tools, ask_operator writes a planner question, and resolve_planner_note resolves the round's note", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-main-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      // A goal with one note waiting, then a round that takes it, its main agent on Pi.
+      const { token, noteId } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi-main",
+            goalId: GOAL_PI_MAIN,
+            title: "A goal whose main agent runs on Pi.",
+          });
+          const note = yield* store.sendNote(
+            {
+              callerScope: `${TARGET}/goal/${GOAL_PI_MAIN}`,
+              targetId: TARGET,
+              goalId: GOAL_PI_MAIN,
+            },
+            {
+              operationId: "op-note-pi",
+              text: "Try the refund path.",
+              intentIds: [],
+            },
+          );
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI_MAIN,
+            roundId: ROUND_PI_MAIN,
+            budget: 1,
+            harnessInstanceId: "pi-test",
+            providerId: "fake",
+            modelId: "fake-1",
+            harnessSessionId: "ses_pi_main",
+          });
+          const issued = yield* credentials
+            .issue({
+              _tag: "round",
+              targetId: TARGET,
+              goalId: GOAL_PI_MAIN,
+              roundId: ROUND_PI_MAIN,
+              roundFence: round.writeFence,
+            })
+            .pipe(Scope.provide(grantScope));
+          return { token: Redacted.value(issued.token), noteId: note.noteId };
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "main agent on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-rnd-pi-main", {
+          url: plannerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          script([
+            {
+              tool: "bit_ask_operator",
+              args: {
+                operation_id: "op-pi-ask",
+                question: "Is the refund endpoint in scope?",
+                suggested_answers: ["Yes", "No"],
+                why: "Two drafts depend on it.",
+              },
+            },
+            {
+              tool: "bit_resolve_planner_note",
+              args: {
+                operation_id: "op-pi-resolve",
+                note_id: noteId,
+                outcome: "declined",
+                reason:
+                  "The refund path is out of scope until the operator answers.",
+              },
+            },
+            { text: "asked and resolved" },
+          ]),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.main.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).toContain("bit_ask_operator");
+      expect(offered).toContain("bit_resolve_planner_note");
+      expect(offered).not.toContain("bit_send_planner_note");
+      expect(offered).not.toContain("bit_answer_planner_question");
+
+      const stored = await runtime.runPromise(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          return {
+            questions: yield* store.plannerQuestions(GOAL_PI_MAIN),
+            notes: yield* store.plannerNotes(GOAL_PI_MAIN),
+          };
+        }),
+      );
+      expect(
+        stored.questions.map((question) => [
+          question.question,
+          question.roundId,
+          question.state,
+        ]),
+      ).toEqual([["Is the refund endpoint in scope?", ROUND_PI_MAIN, "open"]]);
+      expect(
+        stored.notes.map((note) => [
+          note.noteId,
+          note.state,
+          note.resolution?.reason,
+        ]),
+      ).toEqual([
+        [
+          noteId,
+          "declined",
+          "The refund path is out of scope until the operator answers.",
+        ],
+      ]);
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── The goal chat on Pi: notes, answers and the question tool (goal port P4) ── */
+
+const GOAL_PI_CHAT = "goal-pi-chat";
+const ROUND_PI_CHAT = "rnd-pi-chat";
+
+/**
+ * A goal conversation on Pi: the goal agent is offered its role's tools — slice 4b's
+ * `send_planner_note` and `answer_planner_question` among them, the main agent's
+ * `ask_operator` not — and Pi's own question tool, `ask_user_question`, because the goal chat
+ * docks questions. Answer's brief, delivered into the live session as bit's tagged message,
+ * comes back from **Pi's own transcript** as bit's line naming the question, never as the
+ * operator's words. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
+  test("Pi offers the goal agent's tools and its question tool, a note it sends is stored, and Answer's brief replays from Pi's transcript as bit's", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-goal-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    const grantScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const { token, goalUrl, asked } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const credentials = yield* McpCredentials;
+          const store = yield* ObservationStore;
+          const endpoint = yield* ControlPlaneEndpoint;
+          yield* store.openGoal(HOST, {
+            operationId: "op-open-goal-pi-chat",
+            goalId: GOAL_PI_CHAT,
+            title: "A goal whose chat runs on Pi.",
+          });
+          const round = yield* store.openRound(HOST, {
+            goalId: GOAL_PI_CHAT,
+            roundId: ROUND_PI_CHAT,
+            budget: 1,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          });
+          const question = yield* store.askOperator(
+            {
+              callerScope: `${TARGET}/round/${ROUND_PI_CHAT}`,
+              targetId: TARGET,
+              goalId: GOAL_PI_CHAT,
+              roundId: ROUND_PI_CHAT,
+              roundFence: round.writeFence,
+            },
+            {
+              operationId: "op-pi-chat-q",
+              question: "Is acct_7731 a test account?",
+              suggestedAnswers: ["Yes", "No"],
+              why: "It decides the drafts.",
+              intentIds: [],
+            },
+          );
+          const issued = yield* credentials
+            .issue({
+              _tag: "goal",
+              targetId: TARGET,
+              goalId: GOAL_PI_CHAT,
+              goalSessionId: GOAL_PI_CHAT,
+            })
+            .pipe(Scope.provide(grantScope));
+          return {
+            token: Redacted.value(issued.token),
+            goalUrl: endpoint.goalMcpUrl,
+            asked: question,
+          };
+        }),
+      );
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "goal chat on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+          operatorQuestions: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, `bit-${GOAL_PI_CHAT}`, {
+          url: goalUrl,
+          headers: { authorization: Redacted.make(`Bearer ${token}`) },
+          directory: work,
+        }),
+      );
+      const script = (steps: readonly unknown[]) =>
+        `SCRIPT:${JSON.stringify(steps)}`;
+      // The operator's first message, as the goal chat sends it: the opening in bit's tag,
+      // the operator's words after it.
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          goalOpeningMessage(GOAL_OPENING, {
+            goalId: GOAL_PI_CHAT,
+            targetName: "Acme",
+            objective: "A goal whose chat runs on Pi.",
+            message: script([
+              {
+                tool: "bit_send_planner_note",
+                args: {
+                  operation_id: "op-pi-chat-note",
+                  text: "Try the refund path.",
+                },
+              },
+              { text: "sent the note" },
+              { text: "I will ask you about it" },
+            ]),
+          }),
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter(
+          (name) => name.startsWith("bit_") || name === "ask_user_question",
+        )
+        .sort();
+      expect(offered).toEqual(
+        [
+          ...ROLE_TOOLS.goal.map((name) => `bit_${name}`),
+          "ask_user_question",
+        ].sort(),
+      );
+      expect(offered).not.toContain("bit_ask_operator");
+
+      // Answer's brief, into the live session as the route sends it: bit's whole message.
+      const brief = answerQuestionMessage(
+        builtInBrief("answer-question")?.builtIn ?? [],
+        {
+          questionId: asked.questionId,
+          question: "Is acct_7731 a test account?",
+          suggestedAnswers: ["Yes", "No"],
+          why: "It decides the drafts.",
+        },
+      );
+      await Effect.runPromise(
+        harness.prompt(ref.id, brief, {
+          _tag: "steer",
+          urgency: "queued",
+          messageId: "msg-answer",
+        }),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const notes = await runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.plannerNotes(GOAL_PI_CHAT),
+        ),
+      );
+      expect(notes.map((note) => [note.text, note.state])).toEqual([
+        ["Try the refund path.", "waiting"],
+      ]);
+
+      const view = await Effect.runPromise(
+        goalConversationNarration({
+          resolver: HarnessResolver.fromEntries([
+            { instance: harness.instance, harness },
+          ]),
+          targetId: TARGET,
+          goalId: GOAL_PI_CHAT,
+          goalSessionId: GOAL_PI_CHAT,
+          recorded: {
+            harnessSessionId: ref.id,
+            harnessInstanceId: "pi-test",
+          },
+          liveSessionId: ref.id,
+          plannerQuestions: new Map([
+            [
+              asked.questionId,
+              {
+                number: asked.number,
+                question: "Is acct_7731 a test account?",
+              },
+            ],
+          ]),
+        }),
+      );
+      const rows = view.items
+        .filter((item) => item.kind.startsWith("turn."))
+        .map((item) => `${item.kind}|${item.headline}`);
+      const bit = view.items.find(
+        (item) => item.kind === "turn.other" && item.headline === "bit",
+      );
+      expect(bit?.body).toBe(
+        `bit asked the goal agent to answer the planner's question #${String(asked.number)}: “Is acct_7731 a test account?”`,
+      );
+      // Only the first message is the operator's; the brief is never "You".
+      expect(
+        rows.filter((row) => row.startsWith("turn.operator")),
+      ).toHaveLength(1);
+      for (const item of view.items.filter(
+        (each) => each.kind === "turn.operator",
+      ))
+        expect(item.body).not.toMatch(/bit_message|planner's question/);
+    } finally {
+      await Effect.runPromise(Scope.close(grantScope, Exit.void));
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── The goal agent's tools over workers, on Pi (goal port P7, slice 6a) ─────── */
+
+/**
+ * A goal-agent session on Pi reads the goal's graph and one of its attempts through bit's
+ * Pi extension — over **its own session's** credential — and once that session is ended
+ * (its grant revoked) its next call is refused, while another session of the same goal
+ * keeps its tools. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)(
+  "the goal agent's tools over workers on Pi (goal port P7)",
+  () => {
+    test("read_graph and read_attempt answer through the session's credential; End session's revoke refuses its next call and leaves the other session's", async () => {
+      const model = await startFakeModel();
+      const piRoot = mkdtempSync(join(tmpdir(), "bit-goal-p7-pi-"));
+      const agentDir = join(piRoot, "agent");
+      const work = join(piRoot, "work");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(work, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const harnessScope = await Effect.runPromise(Scope.make());
+      const grantScope = await Effect.runPromise(Scope.make());
+      try {
+        const context = await Effect.runPromise(
+          Layer.buildWithScope(
+            piHarness({
+              instanceId: InstanceId.make("pi-test"),
+              displayName: "Pi test",
+              agentDir,
+              recordDirectory: join(piRoot, "records"),
+              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+            }),
+            harnessScope,
+          ),
+        );
+        const harness = Context.get(context, AgentHarness);
+        const issue = (goalSessionId: string) =>
+          Effect.flatMap(McpCredentials, (credentials) =>
+            credentials
+              .issue({
+                _tag: "goal",
+                targetId: TARGET,
+                goalId: GOAL,
+                goalSessionId,
+              })
+              .pipe(
+                Scope.provide(grantScope),
+                Effect.map((issued) => Redacted.value(issued.token)),
+              ),
+          );
+        const { one, two, goalUrl } = await runtime.runPromise(
+          Effect.gen(function* () {
+            const endpoint = yield* ControlPlaneEndpoint;
+            return {
+              one: yield* issue("gas_p7_one"),
+              two: yield* issue("gas_p7_two"),
+              goalUrl: endpoint.goalMcpUrl,
+            };
+          }),
+        );
+        const ref = await Effect.runPromise(
+          harness.createSession({
+            title: "goal-agent session on Pi",
+            model: "fake/fake-1",
+            directory: work,
+            sessionId: harness.newSessionId(),
+            multiTurn: true,
+            operatorQuestions: true,
+          }),
+        );
+        await Effect.runPromise(
+          harness.registerMcpServer(ref.id, "bit-gas_p7_one", {
+            url: goalUrl,
+            headers: { authorization: Redacted.make(`Bearer ${one}`) },
+            directory: work,
+          }),
+        );
+        const script = (steps: readonly unknown[]) =>
+          `SCRIPT:${JSON.stringify(steps)}`;
+        await Effect.runPromise(
+          harness.prompt(
+            ref.id,
+            goalOpeningMessage(GOAL_OPENING, {
+              goalId: GOAL,
+              targetName: "Acme",
+              objective: "The goal this suite plans.",
+              message: script([
+                { tool: "bit_read_graph", args: {} },
+                {
+                  tool: "bit_read_attempt",
+                  args: { attempt_id: ATTEMPT.attemptId },
+                },
+                {
+                  tool: "bit_read_observation",
+                  args: { observation_id: observationId },
+                },
+                { text: "read all three" },
+              ]),
+            }),
+          ),
+        );
+        await Effect.runPromise(harness.waitForIdle(ref.id));
+        const offered = (model.requests.at(-1)?.tools ?? [])
+          .filter((name) => name.startsWith("bit_"))
+          .sort();
+        expect(offered).toEqual(
+          ROLE_TOOLS.goal.map((name) => `bit_${name}`).sort(),
+        );
+        for (const tool of [
+          "bit_read_graph",
+          "bit_read_attempt",
+          "bit_message_worker",
+          "bit_request_worker_stop",
+        ])
+          expect(offered).toContain(tool);
+        // What the model was handed back: the graph names the attempt, and the attempt read
+        // is its own goal's.
+        const results = (model.requests.at(-1)?.messages ?? [])
+          .filter((message) => message.role !== "user")
+          .map((message) => message.text)
+          .join("\n");
+        expect(results).toContain(ATTEMPT.attemptId);
+        expect(results).toContain('"intent_id"');
+        // A refusal is the extension's "HTTP 401"; the record's own text names 401s.
+        expect(results).not.toMatch(/unauthori[sz]ed|HTTP 401/i);
+        // read_observation through Pi's own tool path: the record, then the dimensions it
+        // raised with their addresses (G2 fix 2, G2 review 2 L3).
+        expect(results).toContain(`### ${observationId} (sequence`);
+        expect(results).toContain("untested dimensions it raised (");
+        expect(results).toContain(`[${observationId}#`);
+        expect(results).toContain('"untested_dimensions"');
+
+        // The picker's End session: this session's grants revoked, the other's kept.
+        await runtime.runPromise(
+          Effect.flatMap(McpCredentials, (credentials) =>
+            credentials.revokeGoalSession("gas_p7_one"),
+          ),
+        );
+        await Effect.runPromise(
+          harness.prompt(
+            ref.id,
+            script([
+              { tool: "bit_read_graph", args: {} },
+              { text: "after the end" },
+            ]),
+            { _tag: "steer", urgency: "queued", messageId: "msg-after-end" },
+          ),
+        );
+        await Effect.runPromise(harness.waitForIdle(ref.id));
+        const last = model.requests.at(-1)?.messages.at(-1)?.text ?? "";
+        expect(last).not.toContain('"intent_id"');
+        expect(last).toMatch(/401|unauthori[sz]ed|revoked|not valid|error/i);
+        // The other session of the same goal still reads its tools.
+        const listed = await rpc(goalUrl, "tools/list", {}, two);
+        expect(listed.status).toBe(200);
+        const revoked = await rpc(goalUrl, "tools/list", {}, one);
+        expect(revoked.status).toBe(401);
+      } finally {
+        await Effect.runPromise(Scope.close(grantScope, Exit.void));
+        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+        await model.stop();
+        rmSync(piRoot, { recursive: true, force: true });
+      }
+    }, 60_000);
+  },
+);
+
+/* ── Reading and steering attempts (goal-loop slice 5a) ─────────────────────── */
+
+const callWorker = async (name: string, args: Record<string, unknown>) =>
+  outcomeOf(
+    (await rpc(workerUrl, "tools/call", { name, arguments: args }, workerToken))
+      .body,
+  );
+
+describe("read_attempt and list_attempts are scoped in code", () => {
+  test("a worker lists its own intent's attempts and no other", async () => {
+    const listed = await callWorker("list_attempts", {});
+    expect(listed.isError).toBe(false);
+    const attempts = listed.data["attempts"] as ReadonlyArray<{
+      attempt_id: string;
+    }>;
+    expect(attempts.map((attempt) => attempt.attempt_id)).toEqual([
+      ATTEMPT.attemptId,
+    ]);
+  });
+
+  test("a worker reads its own intent's attempt, with the transcript said to be unreadable here", async () => {
+    const read = await callWorker("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(read.isError).toBe(false);
+    expect(read.data["attempt"]).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      observation_count: 1,
+    });
+    expect(read.data["transcript"]).toBe("");
+    expect(String(read.data["transcript_note"])).toContain("no harness runs");
+    // Each observation names the assets it linked (goal port G1).
+    const observations = read.data["observations"] as readonly {
+      assets: readonly Record<string, unknown>[];
+    }[];
+    expect(observations[0]?.assets).toEqual([
+      expect.objectContaining({
+        identity: "POST http://127.0.0.1:9/login",
+        relation: "tested",
+      }),
+    ]);
+  });
+
+  test("a worker reads when its attempt was steered but never the steer's words; the main agent reads them (goal port P5)", async () => {
+    const asWorker = await callWorker("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(asWorker.isError).toBe(false);
+    const workerSteers = asWorker.data["steers"] as readonly Record<
+      string,
+      unknown
+    >[];
+    expect(workerSteers.length).toBeGreaterThan(0);
+    for (const steer of workerSteers) {
+      expect(steer["message"]).toBeUndefined();
+      expect(typeof steer["delivered_at"]).toBe("string");
+    }
+    expect(JSON.stringify(asWorker.data)).not.toContain("Stay on /api/v2.");
+    const asMain = await callPlanner("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(
+      (asMain.data["steers"] as readonly Record<string, unknown>[]).map(
+        (steer) => steer["message"],
+      ),
+    ).toContain("Stay on /api/v2.");
+  });
+
+  test("a worker may not read an attempt of another intent of its own goal; the goal's round may (goal port P5)", async () => {
+    const asWorker = await callWorker("read_attempt", {
+      attempt_id: "attempt-sibling",
+    });
+    expect(asWorker.isError).toBe(true);
+    expect(asWorker.data).toMatchObject({ reason: "not_yours" });
+    const listed = await callWorker("list_attempts", {});
+    expect(JSON.stringify(listed.data)).not.toContain("attempt-sibling");
+    const asMain = await callPlanner("read_attempt", {
+      attempt_id: "attempt-sibling",
+    });
+    expect(asMain.isError).toBe(false);
+  });
+
+  test("a worker may not read another intent's attempt", async () => {
+    const read = await callWorker("read_attempt", {
+      attempt_id: "attempt-other",
+    });
+    expect(read.isError).toBe(true);
+    expect(read.data).toMatchObject({ reason: "not_yours" });
+  });
+
+  test("a round reads its own goal's attempt and not another goal's", async () => {
+    const own = await callPlanner("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(own.isError).toBe(false);
+    const other = await callPlanner("read_attempt", {
+      attempt_id: "attempt-other",
+    });
+    expect(other.isError).toBe(true);
+    expect(other.data).toMatchObject({ reason: "not_yours" });
+  });
+});
+
+describe("steer_attempt is the main agent's, for its own goal's running workers", () => {
+  test("another goal's attempt is refused as such", async () => {
+    const steered = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-other",
+      attempt_id: "attempt-other",
+      message: "Look elsewhere.",
+    });
+    expect(steered.isError).toBe(true);
+    expect(steered.data).toMatchObject({ reason: "other_goal" });
+  });
+
+  test("an attempt nobody recorded is refused, and one not running here is not_running", async () => {
+    const unknown = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-unknown",
+      attempt_id: "attempt-nonesuch",
+      message: "Hello.",
+    });
+    expect(unknown.data).toMatchObject({ reason: "unknown_attempt" });
+    // This suite runs no worker, so the goal's own attempt is not running here.
+    const idle = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-idle",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Hello.",
+    });
+    expect(idle.data).toMatchObject({ reason: "not_running" });
+  });
+
+  test("a retry with the same operation_id replays the stored answer, not already_steered", async () => {
+    const retried = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-retry",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Stay on /api/v2.",
+    });
+    expect(retried.isError).toBe(false);
+    expect(retried.data).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      intent_id: ATTEMPT.intentId,
+      delivered: true,
+      replayed: true,
+    });
+    // A new operation in the same round is still the second steer, and refused as such
+    // once the attempt runs; here, where nothing runs, it is not_running.
+    const fresh = await callPlanner("steer_attempt", {
+      operation_id: "op-steer-new",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Something else.",
+    });
+    expect(fresh.data).toMatchObject({ reason: "not_running" });
+  });
+
+  test("a challenger has no steer_attempt: not on its endpoint, and refused at the planner's", async () => {
+    const own = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "steer_attempt",
+        arguments: {
+          operation_id: "op-c",
+          attempt_id: ATTEMPT.attemptId,
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    // An unknown tool: a JSON-RPC error or a tool error, never a success.
+    const result = own.body?.["result"] as { isError?: boolean } | undefined;
+    expect(own.body?.["error"] !== undefined || result?.isError === true).toBe(
+      true,
+    );
+    const atPlanner = await rpc(
+      plannerUrl,
+      "tools/call",
+      {
+        name: "steer_attempt",
+        arguments: {
+          operation_id: "op-c2",
+          attempt_id: ATTEMPT.attemptId,
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(atPlanner.status).toBe(401);
+  });
+});
+
+describe("stop_attempt is the main agent's, for its own goal's running workers (slice 6c)", () => {
+  test("another goal's attempt is refused, and nothing is stopped", async () => {
+    const before = stopsMade.length;
+    const stopped = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-other",
+      attempt_id: "attempt-other",
+      reason: "Out of scope",
+      message: "Stop.",
+    });
+    expect(stopped.isError).toBe(true);
+    expect(stopped.data).toMatchObject({ reason: "other_goal" });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("an attempt nobody recorded is refused", async () => {
+    const unknown = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-unknown",
+      attempt_id: "attempt-nonesuch",
+      reason: "Looping",
+      message: "Stop.",
+    });
+    expect(unknown.data).toMatchObject({ reason: "unknown_attempt" });
+  });
+
+  test("a second stop in the round is refused; a retry of the first replays it", async () => {
+    const before = stopsMade.length;
+    const again = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-again",
+      attempt_id: "attempt-stopped",
+      reason: "Looping",
+      message: "Stop again.",
+    });
+    expect(again.isError).toBe(true);
+    expect(again.data).toMatchObject({ reason: "already_stopped" });
+    const retried = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-retry",
+      attempt_id: "attempt-stopped",
+      reason: "Out of scope",
+      message:
+        "STOP-SECRET: you are testing the admin API, which is out of scope.",
+    });
+    expect(retried.isError).toBe(false);
+    expect(retried.data).toMatchObject({
+      attempt_id: "attempt-stopped",
+      intent_id: "intent-stopped",
+      // As the stop recorded it, not `true` whatever happened (goal port W1, B1 review nit).
+      message_delivered: false,
+      replayed: true,
+    });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("read_attempt says a stopped attempt was stopped by the planner and why, never the message", async () => {
+    const read = await callPlanner("read_attempt", {
+      attempt_id: "attempt-stopped",
+    });
+    expect(read.isError).toBe(false);
+    expect(read.data).toMatchObject({
+      attempt: {
+        stopped_by: "planner",
+        stopped_by_operator: false,
+        stop_reason: "Out of scope",
+      },
+    });
+    expect(JSON.stringify(read.data)).not.toContain("STOP-SECRET");
+  });
+
+  test("a reason of more than two words is refused, and nothing is stopped", async () => {
+    const before = stopsMade.length;
+    const wordy = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-wordy",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "it is clearly out of scope",
+      message: "Stop.",
+    });
+    expect(wordy.data).toMatchObject({ reason: "invalid_reason" });
+    expect(stopsMade).toHaveLength(before);
+  });
+
+  test("a running attempt of its own goal is handed to the supervisor with the round, the reason on one line, the message whole and a derived message id", async () => {
+    const stopped = await callPlanner("stop_attempt", {
+      operation_id: "op-stop-own",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "Premise\n disproven",
+      message: "Line one.\nLine two.",
+    });
+    expect(stopped.isError).toBe(false);
+    expect(stopped.data).toMatchObject({
+      attempt_id: ATTEMPT.attemptId,
+      message_delivered: true,
+      status: "interrupted",
+    });
+    const made = stopsMade.at(-1);
+    expect(made).toMatchObject({
+      targetId: TARGET,
+      goalId: GOAL,
+      roundId: ROUND,
+      attemptId: ATTEMPT.attemptId,
+      reason: "Premise disproven",
+      message: "Line one.\nLine two.",
+      operationId: "op-stop-own",
+      messageId: derivedMessageId(
+        `${TARGET}/round/${ROUND}`,
+        "stop_attempt:op-stop-own",
+      ),
+    });
+  });
+
+  test("it waits for the main agent to read its task, like every bit write tool (goal port B1)", async () => {
+    const before = stopsMade.length;
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `round:${ROUND}`,
+        role: "main",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "r1" }),
+      }),
+    );
+    try {
+      const unread = await callPlanner("stop_attempt", {
+        operation_id: "op-stop-gated",
+        attempt_id: ATTEMPT.attemptId,
+        reason: "Looping",
+        message: "Stop.",
+      });
+      expect(unread.isError).toBe(true);
+      expect(unread.data).toMatchObject({ reason: "task_unread" });
+      expect(stopsMade).toHaveLength(before);
+      await Effect.runPromise(
+        Effect.ignore(taskRegistry.read(`round:${ROUND}`)),
+      );
+      const read = await callPlanner("stop_attempt", {
+        operation_id: "op-stop-gated-2",
+        attempt_id: ATTEMPT.attemptId,
+        reason: "Looping",
+        message: "Stop.",
+      });
+      expect(read.isError).toBe(false);
+      expect(stopsMade).toHaveLength(before + 1);
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+  });
+
+  test("a challenger has no stop_attempt: not on its endpoint, and refused at the planner's", async () => {
+    const own = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-cs",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    const result = own.body?.["result"] as { isError?: boolean } | undefined;
+    expect(own.body?.["error"] !== undefined || result?.isError === true).toBe(
+      true,
+    );
+    const atPlanner = await rpc(
+      plannerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-cs2",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(atPlanner.status).toBe(401);
+    const offered = await toolNames(challengerUrl, challengerToken);
+    expect(offered).not.toContain("stop_attempt");
+  });
+});
+
+/* ── A worker on Pi: its tools and the attempt reads (goal port P5) ──────────── */
+
+/**
+ * A worker attempt that runs on Pi gets its tools through `piBitTools.extension.ts`, which
+ * lists them at load with the attempt's credential: what the model is offered is exactly the
+ * worker endpoint's list — `list_attempts` and `read_attempt` among them, nothing of the
+ * planner's — and the reads are scoped in code to the worker's own intent, from Pi's side
+ * as from any other. Real `pi --mode rpc` on the scripted fake model.
+ */
+describe.skipIf(!hasPi)("a worker on Pi (goal port P5)", () => {
+  test("Pi offers the model exactly the worker's tools, list_attempts lists its own intent's attempts and read_attempt refuses another intent's", async () => {
+    const model = await startFakeModel();
+    const piRoot = mkdtempSync(join(tmpdir(), "bit-worker-pi-"));
+    const agentDir = join(piRoot, "agent");
+    const work = join(piRoot, "work");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+    const harnessScope = await Effect.runPromise(Scope.make());
+    try {
+      const context = await Effect.runPromise(
+        Layer.buildWithScope(
+          piHarness({
+            instanceId: InstanceId.make("pi-test"),
+            displayName: "Pi test",
+            agentDir,
+            recordDirectory: join(piRoot, "records"),
+            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+          }),
+          harnessScope,
+        ),
+      );
+      const harness = Context.get(context, AgentHarness);
+      const ref = await Effect.runPromise(
+        harness.createSession({
+          title: "worker on Pi",
+          model: "fake/fake-1",
+          directory: work,
+          sessionId: harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        harness.registerMcpServer(ref.id, "bit-attempt-1", {
+          url: workerUrl,
+          headers: { authorization: Redacted.make(`Bearer ${workerToken}`) },
+          directory: work,
+        }),
+      );
+      await Effect.runPromise(
+        harness.prompt(
+          ref.id,
+          `SCRIPT:${JSON.stringify([
+            { tool: "bit_list_attempts", args: {} },
+            {
+              tool: "bit_read_attempt",
+              args: { attempt_id: "attempt-other" },
+            },
+            { text: "read what I may" },
+          ])}`,
+        ),
+      );
+      await Effect.runPromise(harness.waitForIdle(ref.id));
+
+      const offered = (model.requests.at(-1)?.tools ?? [])
+        .filter((name) => name.startsWith("bit_"))
+        .sort();
+      expect(offered).toEqual(
+        ROLE_TOOLS.worker.map((name) => `bit_${name}`).sort(),
+      );
+      expect(offered).toContain("bit_read_attempt");
+      expect(offered).toContain("bit_list_attempts");
+      expect(offered).not.toContain("bit_steer_attempt");
+      const results = (model.requests.at(-1)?.messages ?? [])
+        .filter((message) => message.role === "tool")
+        .map((message) => message.text);
+      expect(results).toHaveLength(2);
+      expect(results[0]).toContain(ATTEMPT.attemptId);
+      expect(results[0]).not.toContain("attempt-other");
+      expect(results[1]).toContain("not_yours");
+    } finally {
+      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
+      await model.stop();
+      rmSync(piRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+/* ── Custom workers (goal-loop slice 5b) ─────────────────────────────────────── */
+
+describe("the main agent names a worker definition", () => {
+  test("list_harnesses lists the target's loaded workers by name; add_intent takes one, and refuses one not loaded or of another role by name (goal port slice F)", async () => {
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.gen(function* () {
+          yield* seedTestAgents(store, TARGET, [
+            testWorker("worker-race", "Sends each request twice at once."),
+          ]);
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const listed = await callPlanner("list_harnesses", {}, chainRoundToken);
+    expect(listed.isError).toBe(false);
+    expect(listed.data["worker_definitions"]).toEqual([
+      {
+        id: "worker",
+        description:
+          "Runs one intent against the target and records what it observed.",
+      },
+      {
+        id: "worker-race",
+        description: "Sends each request twice at once.",
+      },
+    ]);
+
+    for (const [name, words] of [
+      [
+        "worker-nobody-made",
+        "No agent 'worker-nobody-made' is in this target's loaded agent definitions",
+      ],
+      ["challenger", "is a challenger agent, not a worker"],
+    ] as const) {
+      const refused = await callPlanner(
+        "add_intent",
+        {
+          operation_id: `op-definition-${name}`,
+          question: `Run as ${name}?`,
+          anchor_observation_ids: [],
+          addresses_dimension: null,
+          worker_definition: name,
+        },
+        chainRoundToken,
+      );
+      expect([name, refused.isError, refused.data["reason"]]).toEqual([
+        name,
+        true,
+        "worker_definition",
+      ]);
+      expect(String(refused.data["detail"])).toContain(words);
+    }
+
+    const added = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-definition-race",
+        question: "Does a coupon apply twice when both requests race?",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+        worker_definition: "worker-race",
+      },
+      chainRoundToken,
+    );
+    expect(added.isError).toBe(false);
+    const stored = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.intent(String(added.data["intent_id"])),
+      ),
+    );
+    // The goal's default worker's pill, run as the definition the main agent named.
+    expect(stored?.workers).toEqual([
+      {
+        definitionId: "worker-race",
+        pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
+        from: "default",
+        stage: null,
+      },
+    ]);
   });
 });

@@ -19,13 +19,13 @@
  * ## The directory check, which is about authority rather than about resuming
  *
  * Both drivers resolve a conversation through the directory the session was created in —
- * OpenCode through the session's stored directory, answering `LocationNotFoundError` for
- * one that is gone, and Claude Code through the project its `cwd` belongs to. That much is
+ * Claude Code through the project its `cwd` belongs to, Pi through its per-directory session
+ * folder. That much is
  * S2.5's caveat, and verifying it costs one comparison.
  *
  * The *reason* to verify is stronger than the caveat. **The directory is the session's
- * authority boundary** — OpenCode keeps its MCP set per directory, and the role-directory
- * check (`harness/roleDirectory.ts`) is of this path — so a resume into a directory this
+ * authority boundary** — the role-directory check (`harness/roleDirectory.ts`) is of this
+ * path — so a resume into a directory this
  * server did not make is an agent among registrations nobody checked. (It also held the
  * pre-execution policy gate until that was removed, 2026-11-06.)
  * The path the harness reports is therefore not merely checked for existence: it has to be
@@ -37,7 +37,7 @@
  * A harness that reports no directory at all is `fresh` for the same reason: there is
  * nothing to match, and "we could not tell where it runs" is not permission to resume into
  * it. The directory does not have to *exist* — the caller's own `ensure…Directory` recreates
- * a swept one, which is also the answer to OpenCode's `LocationNotFoundError`.
+ * a swept one.
  */
 import { Effect } from "effect";
 

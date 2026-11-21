@@ -164,6 +164,10 @@ export const newScopeEntryId = (): string => prefixed("scope");
  * reserved-segment list must stay disjoint, and this is the fourth entry on both sides.
  */
 export const newImportId = (): string => prefixed("imp");
+/** A goal-agent session (goal-loop slice 6a): one of a goal's several conversations. */
+export const newGoalSessionId = (): string => prefixed("gas");
+/** A critical action a goal-agent session asks the operator to approve (slice 6a). */
+export const newCriticalActionId = (): string => prefixed("cra");
 
 /**
  * Resets the process-local clock and counter.

@@ -43,7 +43,7 @@ const arrived = async (): Promise<App> => {
       attemptTranscript({
         source: "harness",
         ephemeral: true,
-        note: "From OpenCode, which may delete it.",
+        note: "From Pi, which may delete it.",
         entries: [{ index: 0, type: "assistant", text: "read the login form" }],
       }),
     );
