@@ -14,7 +14,7 @@ Objective (the broad aim, NOT settled by any single observation below):
 
 WHY THIS ROUND STARTED: the operator asked for it (Plan next).
 
-WHAT CHANGED SINCE ROUND 1 ENDED
+WHAT CHANGED SINCE ROUND 1 BEGAN
 
 ## Open questions carried forward (1)
 
@@ -65,8 +65,8 @@ assets gives its flow in the order the worker sent them, and every line names th
 actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids
 share one {id} line. "in Records" means the full record is below; "condensed" means
 read_observation(observation_id) returns it — a later observation of the same claim,
-assets and actors superseded it, or its intent is settled and it is older than the
-previous round and not positive.
+assets and actors superseded it, or its intent is settled and it was recorded before
+the previous round began and is not positive.
 
 ### shop.test:8080 [asset_<1>]
 - obs_000009_attempt-intent-coupon · inconclusive · tested · as alice/end-user+anonymous · The shop sends HSTS. · in Records
@@ -90,8 +90,8 @@ previous round and not positive.
 - obs_000007_attempt-intent-orders · positive · used · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
 
 ### Observations that link no asset (1)
-Each is in full under Records unless its intent is settled and it is older than the
-previous round and not positive.
+Each is in full under Records unless its intent is settled and it was recorded before
+the previous round began and is not positive.
 - obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · The admin panel is not reachable without a session. · in Records
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
@@ -230,7 +230,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim and actors
+### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
 - tested claim: The cart total is recomputed on every change
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]
@@ -270,7 +270,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim and actors
+### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
 - tested claim: A used coupon is refused at checkout.
 - assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
@@ -310,7 +310,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round; the latest on its assets for its claim and actors
+### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
 - tested claim: Checkout completes with a zero total after stacking coupons.
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]; POST http://shop.test:8080/checkout [asset_<7>]; GET http://shop.test:8080/api/orders/7 [asset_<4>]
@@ -351,7 +351,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000008_attempt-intent-orders (sequence 8, under intent intent-orders) — in full: recorded since the previous round; it links no asset
+### obs_000008_attempt-intent-orders (sequence 8, under intent intent-orders) — in full: recorded since the previous round began; it links no asset
 - outcome: negative — relative to the tested claim only
 - tested claim: The admin panel is not reachable without a session.
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
@@ -390,7 +390,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 - worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
 - limitations: A request header is not a network address.
 
-### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round; the latest on its assets for its claim and actors
+### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
 - tested claim: The shop sends HSTS.
 - assets tested: shop.test:8080 [asset_<1>]

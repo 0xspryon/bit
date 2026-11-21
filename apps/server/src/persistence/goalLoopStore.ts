@@ -97,11 +97,22 @@ export interface StoredPlannerStop {
   readonly messageDelivered: boolean;
 }
 
-/** What "what changed" reads: everything under a goal since its previous round ended. */
+/**
+ * What "what changed" reads: everything under a goal since its previous round's planner was
+ * briefed (goal port G2 fix 2).
+ */
 export interface StoredWhatChanged {
-  /** The previous round, or `undefined` for a goal's first round. */
+  /**
+   * The previous round and the point it is measured from — when its briefing was prepared,
+   * or its start for a round from before `0021` — or `undefined` for a goal's first round.
+   */
   readonly since:
-    { readonly roundId: string; readonly endedAt: number | null } | undefined;
+    | {
+        readonly roundId: string;
+        readonly briefedAt: number;
+        readonly briefedAtSequence: number;
+      }
+    | undefined;
   readonly intentsCompleted: readonly {
     readonly intentId: string;
     readonly status: string;
@@ -383,28 +394,44 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
   );
 
   /**
-   * Everything under a goal since its previous round ended — or since it began, for its
-   * first round — for the "what changed" block (decision 6): the intents that reached an
-   * outcome, the attempts that ended and the observations recorded, each with its id.
-   * `before` is the round being opened, which is excluded.
+   * Everything under a goal since its previous round's planner was briefed — or since it
+   * began, for its first round — for the "what changed" block (decision 6) and the
+   * briefing's `since_last_round`: the intents that reached an outcome, the attempts that
+   * ended and the observations recorded, each with its id. `before` is the round being
+   * opened, which is excluded.
+   *
+   * **Measured from the previous round's briefing, not its end** (goal port G2 fix 2, G2
+   * review 2 M1). That round's planner read a briefing prepared as it started; anything
+   * recorded while it ran — a worker the loop let run beside it — was in no briefing it
+   * read, so it belongs here. The point is the round's `briefed_at_sequence`/`briefed_at`
+   * (migration `0021`), else its start. Observations compare by sequence, which is exact;
+   * intents and attempts by the clock, at or after the point, so one that finished in the
+   * same millisecond is listed twice rather than never.
    */
   const whatChangedSince = Effect.fn("ObservationStore.whatChangedSince")(
     function* (goalId: string, before?: string | undefined) {
       const previous = yield* query(
         sql<{
           id: string;
-          ended_at: number | null;
-          ended_at_sequence: number | null;
           started_at: number;
-        }>`SELECT id, ended_at, ended_at_sequence, started_at FROM planner_rounds
+          started_at_sequence: number;
+          briefed_at: number | null;
+          briefed_at_sequence: number | null;
+        }>`SELECT id, started_at, started_at_sequence, briefed_at, briefed_at_sequence
+          FROM planner_rounds
           WHERE goal_id = ${goalId} AND status <> 'running'
             AND id <> ${before ?? ""}
           ORDER BY started_at DESC, id DESC LIMIT 1`,
       );
       const since = previous[0];
-      const fromTime = since === undefined ? 0 : Number(since.ended_at ?? 0);
+      const fromTime =
+        since === undefined
+          ? 0
+          : Number(since.briefed_at ?? since.started_at);
       const fromSequence =
-        since === undefined ? 0 : Number(since.ended_at_sequence ?? 0);
+        since === undefined
+          ? 0
+          : Number(since.briefed_at_sequence ?? since.started_at_sequence);
       const intents = yield* query(
         sql<{
           id: string;
@@ -413,7 +440,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           completed_at: number;
         }>`SELECT id, status, question, completed_at FROM intents
           WHERE goal_id = ${goalId} AND status LIKE 'completed_%'
-            AND completed_at IS NOT NULL AND completed_at > ${fromTime}
+            AND completed_at IS NOT NULL AND completed_at >= ${fromTime}
           ORDER BY completed_at, id`,
       );
       const attempts = yield* query(
@@ -431,7 +458,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             attempts.start_refusal AS start_refusal, attempts.ended_at AS ended_at
           FROM attempts JOIN intents ON intents.id = attempts.intent_id
           WHERE intents.goal_id = ${goalId} AND attempts.status <> 'running'
-            AND attempts.ended_at IS NOT NULL AND attempts.ended_at > ${fromTime}
+            AND attempts.ended_at IS NOT NULL AND attempts.ended_at >= ${fromTime}
           ORDER BY attempts.ended_at, attempts.id`,
       );
       const observations = yield* query(
@@ -456,8 +483,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             ? undefined
             : {
                 roundId: since.id,
-                endedAt:
-                  since.ended_at === null ? null : Number(since.ended_at),
+                briefedAt: fromTime,
+                briefedAtSequence: fromSequence,
               },
         intentsCompleted: intents.map((row) => ({
           intentId: row.id,

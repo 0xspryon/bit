@@ -23,10 +23,11 @@
  *    asset it links (a multi-asset line names its flow), labelled a reference and not a
  *    to-do, then the "untested known endpoints" hint;
  * 4. **Records**: the full bodies this round needs, once each, keyed by id — observations
- *    since the previous round, the latest per asset, claim and actors (not superseded), the
- *    ones open work builds on, and the ones that link no asset — except that a settled
- *    intent's non-positive observations from before the previous round are condensed unless
- *    open work builds on them (`coverage.ts` decides which, and sets out the precedence).
+ *    since the previous round began (G2 fix 2), the latest per asset, claim and actors (not
+ *    superseded), the ones open work builds on, and the ones that link no asset — except
+ *    that a settled intent's non-positive observations from before the previous round began
+ *    are condensed unless open work builds on them (`coverage.ts` decides which, and sets out
+ *    the precedence and when an open question counts as open work).
  *
  * Every other observation is **condensed** to its line, and `read_observation` returns it
  * in full; `condensedObservationIds` lists them. Nothing is omitted: an observation is
@@ -481,7 +482,7 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
 
 /** Why a body is in Records, in the heading's words. */
 const RECORD_REASON_WORDS: Readonly<Record<BriefingRecordReason, string>> = {
-  since_last_round: "recorded since the previous round",
+  since_last_round: "recorded since the previous round began",
   latest: "the latest on its assets for its claim and actors",
   open_work: "open work builds on it",
   unlinked: "it links no asset",
@@ -537,8 +538,8 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
     `actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids`,
     `share one {id} line. "in Records" means the full record is below; "condensed" means`,
     `read_observation(observation_id) returns it — a later observation of the same claim,`,
-    `assets and actors superseded it, or its intent is settled and it is older than the`,
-    `previous round and not positive.`,
+    `assets and actors superseded it, or its intent is settled and it was recorded before`,
+    `the previous round began and is not positive.`,
   ];
   const byId = new Map(
     briefing.index.map((entry) => [entry.observationId, entry] as const),
@@ -572,8 +573,8 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
     lines.push(
       ``,
       `### Observations that link no asset (${String(unlinked.length)})`,
-      `Each is in full under Records unless its intent is settled and it is older than the`,
-      `previous round and not positive.`,
+      `Each is in full under Records unless its intent is settled and it was recorded before`,
+      `the previous round began and is not positive.`,
       ...unlinked.map(
         (entry) =>
           `- ${entry.observationId} · ${entry.outcome} · ${actorsText(entry.actors)} · ${entry.claim} · ${recordMark(entry)}`,

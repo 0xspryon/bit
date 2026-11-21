@@ -93,7 +93,7 @@ const SAMPLE_BRIEFING = [
   "",
   "## Records (1 of 2 observations in full)",
   "",
-  "### obs_000012_att-3 (sequence 12, under intent int-7) — in full: recorded since the previous round",
+  "### obs_000012_att-3 (sequence 12, under intent int-7) — in full: recorded since the previous round began",
   "- outcome: negative — relative to the tested claim only",
 ].join("\n");
 

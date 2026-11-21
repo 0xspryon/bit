@@ -143,7 +143,7 @@ CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NO
 ## table planner_questions (on planner_questions)
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
-CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)))
+CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER)
 ## table retired_prompt_edits (on retired_prompt_edits)
 CREATE TABLE retired_prompt_edits ( target_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('definition', 'brief')), record_id TEXT NOT NULL, role TEXT, description TEXT, opening TEXT, follow_up TEXT, resume TEXT, text TEXT, archived INTEGER NOT NULL DEFAULT 0, written_at INTEGER, PRIMARY KEY (target_id, kind, record_id) )
 ## table round_drafts (on round_drafts)
@@ -512,6 +512,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   target_id TEXT notnull=1 default=- pk=0
   why TEXT notnull=1 default=- pk=0
 ## columns planner_rounds
+  briefed_at INTEGER notnull=0 default=- pk=0
+  briefed_at_sequence INTEGER notnull=0 default=- pk=0
   budget INTEGER notnull=1 default=- pk=0
   chain TEXT notnull=0 default=- pk=0
   disposition TEXT notnull=0 default=- pk=0

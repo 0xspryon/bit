@@ -766,6 +766,45 @@ describe("0020: the order of an observation's links (goal port G2, G1 review L1)
   });
 });
 
+describe("0021: the point a round's briefing was prepared (goal port G2 fix 2)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0021"),
+    ),
+  );
+
+  test("a round written before it keeps no briefing point (no backfill); a new one may carry one", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at, ended_at, ended_at_sequence)
+          VALUES ('r-1', 'g-1', 't', 'settled', 3, 1, 10, 20, 7)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at, briefed_at_sequence, briefed_at)
+          VALUES ('r-2', 'g-1', 't', 'running', 9, 1, 30, 8, 29)`;
+        return yield* sql<{
+          id: string;
+          briefed_at_sequence: number | null;
+          briefed_at: number | null;
+        }>`SELECT id, briefed_at_sequence, briefed_at FROM planner_rounds ORDER BY id`;
+      }),
+    );
+    expect(read).toEqual([
+      { id: "r-1", briefed_at_sequence: null, briefed_at: null },
+      { id: "r-2", briefed_at_sequence: 8, briefed_at: 29 },
+    ]);
+  });
+});
+
 describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
   /** The chain as it stood before `0011`: a database from goal port P4. */
   const before = SqliteMigrator.fromRecord(
@@ -1228,6 +1267,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [18, "attempt_folders"],
       [19, "observation_assets"],
       [20, "observation_asset_position"],
+      [21, "round_briefed_at"],
     ]);
     expect(read.goals).toEqual([
       {

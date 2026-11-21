@@ -256,7 +256,7 @@ const fixture = (store: Store) =>
   });
 
 const OPENING =
-  "WHY THIS ROUND STARTED: the operator asked for it (Plan next).\n\nWHAT CHANGED SINCE ROUND 1 ENDED";
+  "WHY THIS ROUND STARTED: the operator asked for it (Plan next).\n\nWHAT CHANGED SINCE ROUND 1 BEGAN";
 
 const built = () =>
   withGoal((store) =>

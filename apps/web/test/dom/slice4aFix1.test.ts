@@ -410,7 +410,7 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
           targetId,
           goalId,
           rendered:
-            "# Briefing\n\n## Why this round started and what changed\n\nWHAT CHANGED SINCE ROUND 1 ENDED\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice\n\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
+            "# Briefing\n\n## Why this round started and what changed\n\nWHAT CHANGED SINCE ROUND 1 BEGAN\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice\n\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
           observationCount: 2,
           condensedObservationIds: ["obs_1"],
         }),
@@ -429,7 +429,7 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
       text(each),
     );
     expect(blocks).toHaveLength(1);
-    expect(blocks[0]).toContain("WHAT CHANGED SINCE ROUND 1 ENDED");
+    expect(blocks[0]).toContain("WHAT CHANGED SINCE ROUND 1 BEGAN");
     expect(blocks[0]).toContain("obs_2 (intent int_1) · positive");
     expect(blocks[0]).toContain(
       "[obs_1#u0] addressed with evidence by obs_2 (positive)",

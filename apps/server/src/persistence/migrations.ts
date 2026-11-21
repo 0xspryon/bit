@@ -2006,6 +2006,24 @@ const observationAssetPosition = statements(
 );
 
 /**
+ * `0021`: **the point a round's briefing was prepared** (goal port G2 fix 2, G2 review 2 M1).
+ *
+ * "What changed since the previous round" — the opening's block and the briefing's
+ * `since_last_round` — is measured from the moment the previous round's planner was briefed,
+ * not from the moment that round ended: an observation recorded while a round runs was in
+ * no briefing that round's planner read, so the next round must list it and print it in
+ * full. `briefed_at_sequence` is the observation sequence read before the round's opening and
+ * briefing were read, and `briefed_at` the clock at that moment — both lower bounds, so
+ * anything they might have missed counts as changed. **Nullable, with no backfill**: a round
+ * from before this has none, and is measured from its start (`started_at_sequence`,
+ * `started_at`), which is read after its briefing and is the nearest recorded point.
+ */
+const roundBriefedAt = statements(
+  `ALTER TABLE planner_rounds ADD COLUMN briefed_at_sequence INTEGER`,
+  `ALTER TABLE planner_rounds ADD COLUMN briefed_at INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2044,6 +2062,7 @@ export const MIGRATIONS: Record<
   "0018_attempt_folders": attemptFolders,
   "0019_observation_assets": observationAssets,
   "0020_observation_asset_position": observationAssetPosition,
+  "0021_round_briefed_at": roundBriefedAt,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

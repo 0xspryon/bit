@@ -226,6 +226,72 @@ describe("buildGoalBriefing", () => {
     expect(prepared.rendered).toContain("account=none (unauthenticated)");
   });
 
+  test("an observation recorded while a round runs is in full in the next round's briefing, though its intent settled before that round ended (G2 fix 2, G2 review 2 M1)", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const worker = yield* seedIntent(store, "intent-1", "Coupon reuse.");
+        const before = yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "before",
+            testedClaim: "claim before the round",
+            outcome: "negative",
+          }),
+        );
+        const briefedAt = {
+          sequence: yield* store.currentSequence,
+          at: Date.now(),
+        };
+        yield* store.openRound(HOST, {
+          goalId: GOAL,
+          roundId: "round-1",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          briefedAt,
+        });
+        const during = yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "during",
+            testedClaim: "claim recorded while the round ran",
+            outcome: "negative",
+          }),
+        );
+        yield* store.endChain({
+          intentId: "intent-1",
+          heldBy: null,
+          status: "completed_negative",
+          kind: undefined,
+          payload: {},
+        });
+        yield* store.settleRound("round-1", "settled", { _tag: "supervisor" });
+        const prepared = yield* buildGoalBriefing(GOAL);
+        return { before, during, prepared };
+      }),
+    );
+    const because = new Map(
+      read.prepared.briefing.index.map((entry) => [
+        entry.observationId,
+        entry.recordBecause,
+      ]),
+    );
+    // The round's planner never saw it: in full, as what changed.
+    expect(because.get(read.during.observationId)?.[0]).toBe(
+      "since_last_round",
+    );
+    expect(read.prepared.briefing.index[1]?.intentSettled).toBe(true);
+    expect(read.prepared.rendered).toContain(
+      `### ${read.during.observationId} (sequence ${String(read.during.sequence)}, under intent intent-1) — in full: recorded since the previous round began`,
+    );
+    // The one it was briefed with condenses: settled, older, negative.
+    expect(read.prepared.briefing.condensedObservationIds).toEqual([
+      read.before.observationId,
+    ]);
+  });
+
   test("observations are one ascending sequence across the goal, not grouped by intent", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {

@@ -1180,6 +1180,16 @@ export interface OpenRoundInput {
    */
   readonly startedBy?: RoundTrigger | undefined;
   readonly startedFor?: readonly string[] | undefined;
+  /**
+   * Where the graph stood when this round's opening and briefing were read (goal port G2
+   * fix 2): the observation sequence and the clock, each read before them. The next round's
+   * "what changed" and its `since_last_round` are measured from here, so whatever this
+   * round's planner was not shown is shown to the next. Absent stores none, and the round is
+   * measured from its start.
+   */
+  readonly briefedAt?:
+    | { readonly sequence: number; readonly at: number }
+    | undefined;
 }
 
 /**
@@ -7506,14 +7516,15 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
               write_fence, harness_session_id, harness_instance_id, provider_id,
               model_id, started_at_sequence, budget, disposition, started_at, ended_at,
-              chain, started_by, started_for)
+              chain, started_by, started_for, briefed_at_sequence, briefed_at)
             VALUES (${input.roundId}, ${input.goalId}, ${host.targetId}, 'running',
                     0, ${input.harnessSessionId}, ${input.harnessInstanceId},
                     ${input.providerId}, ${input.modelId}, ${startedAtSequence},
                     ${input.budget}, NULL, ${now}, NULL,
                     ${chain === null ? null : encodeRoundChain(chain)},
                     ${input.startedBy ?? null},
-                    ${input.startedFor === undefined || input.startedFor.length === 0 ? null : JSON.stringify(input.startedFor)})`.pipe(
+                    ${input.startedFor === undefined || input.startedFor.length === 0 ? null : JSON.stringify(input.startedFor)},
+                    ${input.briefedAt?.sequence ?? null}, ${input.briefedAt?.at ?? null})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // The chain is fixed here, with the row: a settings change applies from the next

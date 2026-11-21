@@ -418,11 +418,15 @@ DRAFTS FROM EARLIER STAGES OF THIS ROUND
 
 /**
  * What the "what changed" block lists: everything that happened under the goal since its
- * previous round, each with its id. bit's data, filled into a variable and neutralised like
+ * previous round began — since that round's planner was briefed, so what was recorded while
+ * it ran is listed here (goal port G2 fix 2) — each with its id. bit's data, filled into a variable and neutralised like
  * every value.
  */
 export interface WhatChanged {
-  /** The previous round's place in the goal, or `null` for the goal's first round. */
+  /**
+   * The previous round's place in the goal, or `null` for the goal's first round. The block
+   * is measured from when that round began.
+   */
   readonly sinceRound: number | null;
   readonly intentsCompleted: readonly {
     readonly intentId: string;
@@ -449,7 +453,9 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
   const since =
     changed.sinceRound === null
       ? "since the goal began (this is its first round)"
-      : `since round ${String(changed.sinceRound)} ended`;
+      : // From the moment that round's planner was briefed, not from its end (goal port G2
+        // fix 2): what was recorded while it ran is new to the planner reading this.
+        `since round ${String(changed.sinceRound)} began`;
   const lines: string[] = [`WHAT CHANGED ${since.toUpperCase()}`];
   const section = (
     heading: string,
@@ -529,7 +535,7 @@ const ROUND_OPENING_VARIABLES = [
     name: "what_changed",
     required: false,
     description:
-      "What happened under the goal since its previous round — intents that reached an outcome, attempts that ended, observations recorded — each with its id",
+      "What happened under the goal since its previous round began — intents that reached an outcome, attempts that ended, observations recorded — each with its id",
     mock: "",
   },
   {

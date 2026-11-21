@@ -69,7 +69,7 @@ describe("the waiting opening and the why line (goal port D1)", () => {
     );
     expect(opening).not.toContain("Review Running now first");
     expect(opening).not.toContain("nothing is waiting to run");
-    expect(opening).toContain("WHAT CHANGED SINCE ROUND 1 ENDED");
+    expect(opening).toContain("WHAT CHANGED SINCE ROUND 1 BEGAN");
   });
 
   test("a round with no opening of its own leads with why it started when that is known", () => {
@@ -80,10 +80,10 @@ describe("the waiting opening and the why line (goal port D1)", () => {
         runningCount: 0,
       }),
     ).toMatch(
-      /^WHY THIS ROUND STARTED: the goal agent asked the planner to plan\.\n\nWHAT CHANGED SINCE ROUND 1 ENDED/,
+      /^WHY THIS ROUND STARTED: the goal agent asked the planner to plan\.\n\nWHAT CHANGED SINCE ROUND 1 BEGAN/,
     );
     expect(
       roundOpeningSection(undefined, { whatChanged: nothing, runningCount: 0 }),
-    ).toMatch(/^WHAT CHANGED SINCE ROUND 1 ENDED/);
+    ).toMatch(/^WHAT CHANGED SINCE ROUND 1 BEGAN/);
   });
 });

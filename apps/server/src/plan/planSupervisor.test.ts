@@ -646,10 +646,14 @@ const readAfterShutdown = (root: string) => {
             budget: number;
             disposition: string | null;
             ended_at: number | null;
+            started_at: number;
+            started_at_sequence: number;
+            briefed_at: number | null;
+            briefed_at_sequence: number | null;
           },
           []
         >(
-          "SELECT id, goal_id, status, write_fence, budget, disposition, ended_at FROM planner_rounds ORDER BY started_at",
+          "SELECT id, goal_id, status, write_fence, budget, disposition, ended_at, started_at, started_at_sequence, briefed_at, briefed_at_sequence FROM planner_rounds ORDER BY started_at",
         )
         .all(),
       events: database
@@ -1405,7 +1409,15 @@ describe("opening a planner round", () => {
       // Nothing recorded a disposition: there are no tools yet, and settlement never
       // invents the planner's answer.
       disposition: null,
+      // Where the graph stood when its opening and briefing were read, before the row was
+      // written (goal port G2 fix 2): the next round's "what changed" starts there.
+      briefed_at_sequence: 0,
     });
+    const round = rows.rounds[0];
+    expect(round?.briefed_at).not.toBeNull();
+    expect(round?.briefed_at ?? Infinity).toBeLessThanOrEqual(
+      round?.started_at ?? 0,
+    );
     expect(rows.events.map((event) => event.kind)).toEqual([
       "plan.round.started",
       "plan.round.settled",

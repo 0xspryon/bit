@@ -86,6 +86,7 @@ import {
 import { literalDefault } from "@bit/env";
 import {
   Cause,
+  Clock,
   Context,
   Deferred,
   Effect,
@@ -848,7 +849,12 @@ const make = Effect.fnUntraced(function* (options?: {
      * slice 6c), rendered: the main agent's trigger opening then the "what changed" block
      * (`main`), and the block alone for a challenger (`challenger`).
      */
-    readonly opening: { readonly main: string; readonly challenger: string };
+    readonly opening: {
+      readonly main: string;
+      readonly challenger: string;
+      /** Where the graph stood before the opening and briefing were read (G2 fix 2). */
+      readonly briefedAt: { readonly sequence: number; readonly at: number };
+    };
     /** What started it, for its row. */
     readonly trigger: {
       readonly startedBy: RoundTrigger;
@@ -1561,6 +1567,7 @@ const make = Effect.fnUntraced(function* (options?: {
               notes: ctx.notes,
               startedBy: ctx.trigger.startedBy,
               startedFor: ctx.trigger.intentIds,
+              briefedAt: ctx.opening.briefedAt,
             },
           ),
         );
@@ -1855,6 +1862,13 @@ const make = Effect.fnUntraced(function* (options?: {
       stores.open(input.targetId).pipe(
         Effect.flatMap((store) =>
           Effect.gen(function* () {
+            // Where the graph stands before anything this round is shown is read (goal
+            // port G2 fix 2): the next round's "what changed" starts here, so whatever is
+            // recorded from now on and missed by these reads is shown to the next planner.
+            const briefedAt = {
+              sequence: yield* store.currentSequence,
+              at: yield* Clock.currentTimeMillis,
+            };
             const changed = yield* store.whatChangedSince(input.goalId);
             const work = yield* store.workInFlight(input.goalId);
             const rounds = yield* store.roundsForGoal(input.goalId);
@@ -1888,6 +1902,7 @@ const make = Effect.fnUntraced(function* (options?: {
             return {
               main: roundOpeningSection(kind, values),
               challenger: roundOpeningSection(undefined, values),
+              briefedAt,
             };
           }),
         ),
