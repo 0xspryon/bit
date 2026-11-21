@@ -521,6 +521,7 @@ const intentViewOf = (
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startedAutomatically: row.started_automatically === 1,
+        folder: row.folder,
         startRefusal: row.start_refusal,
         steers: steers
           .filter((steer) => steer.attemptId === row.id)

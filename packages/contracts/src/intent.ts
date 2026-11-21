@@ -440,6 +440,13 @@ export const IntentAttemptView = Schema.Struct({
    */
   startedAutomatically: Schema.optional(Schema.Boolean),
   /**
+   * The folder its session ran in (goal port W1): `<target folder>/attempts/<attempt-id>`,
+   * as a path on the server's machine (the operator's own). Null before W1, and for a
+   * target without a folder, whose attempts ran in the server's workspace root. Absent on a
+   * view from before W1.
+   */
+  folder: Schema.optional(Schema.NullOr(Schema.String)),
+  /**
    * Why this attempt never ran, when its start failed after its row was written (fix 2,
    * M-1): it is `failed`, and its worker "could not start". `null` for one that ran.
    */

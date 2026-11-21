@@ -12,7 +12,11 @@
    * top and on its row: a goal created now copies the reference as it is rather than failing
    * or quietly substituting another agent, so this page is where the operator finds out.
    */
-  import { missingAgentDefinitions } from "@bit/contracts";
+  import {
+    MAX_CONCURRENT,
+    MIN_CONCURRENT,
+    missingAgentDefinitions,
+  } from "@bit/contracts";
 
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
@@ -31,6 +35,17 @@
   );
   let dirty = $state(false);
   let confirming = $state(false);
+  /**
+   * "Run at most (whole target)" being edited (goal port W1): saved on its own, since it is a
+   * fact about the target rather than a goal setting a new goal copies.
+   */
+  let limitDraft = $state<number | undefined>(undefined);
+  let limitShown = $derived(limitDraft ?? view?.targetMaxConcurrent ?? 1);
+  let limitChanged = $derived(
+    limitDraft !== undefined &&
+      view !== undefined &&
+      limitDraft !== view.targetMaxConcurrent,
+  );
   let missing = $derived(
     view === undefined
       ? []
@@ -98,6 +113,58 @@
           which version it started from.
         </p>
       </div>
+
+      <section class="run-limit" aria-labelledby="target-run-limit">
+        <div class="about">
+          <h3 id="target-run-limit">
+            <label for="target-max-concurrent">Run at most (whole target)</label
+            >
+          </h3>
+          <p>
+            How many worker attempts of all this target's goals run at the same
+            time, beside each goal's own Run at most. Each attempt works in a
+            folder of its own inside the target's; a chain's next worker takes
+            the place of the one before it. A run over the cap waits for room —
+            or, started by you, is refused naming what runs.
+          </p>
+        </div>
+        <div class="control">
+          <input
+            id="target-max-concurrent"
+            class="number"
+            type="number"
+            min={MIN_CONCURRENT}
+            max={MAX_CONCURRENT}
+            step="1"
+            value={limitShown}
+            disabled={settingsState.runLimitSaving}
+            oninput={(event) => {
+              limitDraft = event.currentTarget.valueAsNumber;
+              settingsState.runLimitLine = "";
+            }}
+          />
+          <span class="unit">attempts at once</span>
+          <Button
+            size="sm"
+            disabled={!limitChanged || settingsState.runLimitSaving}
+            onclick={async () => {
+              if (limitDraft === undefined) return;
+              if (await settingsState.saveRunLimit(limitDraft))
+                limitDraft = undefined;
+            }}
+          >
+            {settingsState.runLimitSaving ? "Saving…" : "Save cap"}
+          </Button>
+          {#if settingsState.runLimitLine !== ""}
+            <p
+              class={["limit-line", settingsState.runLimitRefused && "refused"]}
+              role={settingsState.runLimitRefused ? "alert" : "status"}
+            >
+              {settingsState.runLimitLine}
+            </p>
+          {/if}
+        </div>
+      </section>
 
       {#if missing.length > 0}
         <Banner tone="warning">
@@ -226,6 +293,64 @@
     margin: 0;
     color: var(--text-faint);
     font-size: 13px;
+  }
+  .run-limit {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    padding: 4px 0 14px;
+    border-bottom: 1px solid var(--border-muted);
+  }
+  .run-limit h3 {
+    margin: 0;
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
+  }
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .about p {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
+  }
+  .control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 28px;
+    min-width: 0;
+  }
+  /* As the goal settings form draws its number fields. */
+  .number {
+    width: 80px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+    font: 400 13px/1 var(--font-mono);
+  }
+  .number:disabled {
+    opacity: 0.6;
+  }
+  .unit {
+    color: var(--text-muted);
+    font: 400 13px/18px var(--font-sans);
+  }
+  .limit-line {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .limit-line.refused {
+    color: var(--state-fg-danger);
   }
   .note {
     display: flex;

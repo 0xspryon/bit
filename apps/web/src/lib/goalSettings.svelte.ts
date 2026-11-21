@@ -95,12 +95,69 @@ export class GoalSettingsState {
   /** A sentence after a write that worked, for the bar's status line. */
   saved = $state("");
 
+  /* ── The target's "Run at most (whole target)" (goal port W1) ──────────────── */
+
+  /** Its save is with the server. Apart from the record's: it is not a goal setting. */
+  runLimitSaving = $state(false);
+  /** The last save's line: what was saved, or why it was refused. */
+  runLimitLine = $state("");
+  /** Whether {@link runLimitLine} is a refusal. */
+  runLimitRefused = $state(false);
+
+  /**
+   * Saves the target's "Run at most (whole target)" and puts the answer into the records on
+   * screen, so the defaults page and the goal's Settings tab say the new cap.
+   */
+  async saveRunLimit(maxConcurrent: number): Promise<boolean> {
+    if (this.runLimitSaving) return false;
+    const targetId = this.#host.viewTargetId;
+    this.runLimitSaving = true;
+    this.runLimitLine = "";
+    this.runLimitRefused = false;
+    try {
+      const call = await this.#host.client.saveTargetRunLimit(
+        this.#host.serverUrl,
+        targetId,
+        maxConcurrent,
+      );
+      if (this.#host.viewTargetId !== targetId) return false;
+      if (call._tag === "Unreachable") {
+        this.runLimitRefused = true;
+        this.runLimitLine = UNREACHABLE;
+        return false;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.#host.signOut("expired");
+          return false;
+        }
+        this.runLimitRefused = true;
+        this.runLimitLine = detailOf(
+          call.error,
+          "Run at most (whole target) could not be saved.",
+        );
+        return false;
+      }
+      const saved = call.value.maxConcurrent;
+      if (this.defaults !== undefined && this.defaultsTargetId === targetId)
+        this.defaults = { ...this.defaults, targetMaxConcurrent: saved };
+      if (this.goal !== undefined)
+        this.goal = { ...this.goal, targetMaxConcurrent: saved };
+      this.runLimitLine = `Saved: at most ${String(saved)} at once across this target's goals.`;
+      return true;
+    } finally {
+      this.runLimitSaving = false;
+    }
+  }
+
   /** Forgets everything: a target change. */
   clear(): void {
     this.defaults = undefined;
     this.defaultsTargetId = "";
     this.defaultsState = "idle";
     this.defaultsDetail = "";
+    this.runLimitLine = "";
+    this.runLimitRefused = false;
     this.clearGoal();
   }
 

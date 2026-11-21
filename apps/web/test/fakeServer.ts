@@ -502,6 +502,7 @@ export const goalDefaultsView = (
   builtIn: builtInGoalSettings(),
   definitions: chainDefinitions(),
   warnings: [],
+  targetMaxConcurrent: 1,
   ...over,
 });
 
@@ -536,6 +537,7 @@ export const goalSettingsView = (
   defaultsVersion: 0,
   definitions: chainDefinitions(),
   warnings: [],
+  targetMaxConcurrent: 1,
   ...over,
 });
 
@@ -1440,6 +1442,11 @@ export class FakeServer implements ServerClient {
       }),
     );
 
+  onSaveTargetRunLimit: (
+    ...args: Parameters<ServerClient["saveTargetRunLimit"]>
+  ) => Answer<"saveTargetRunLimit"> = (_baseUrl, targetId, maxConcurrent) =>
+    ok({ targetId, maxConcurrent, updatedAt: AT + 1 });
+
   onGoalSettings: (
     ...args: Parameters<ServerClient["goalSettings"]>
   ) => Answer<"goalSettings"> = (_baseUrl, _targetId, goalId) =>
@@ -1912,6 +1919,13 @@ export class FakeServer implements ServerClient {
 
   goalSettings = (...args: Parameters<ServerClient["goalSettings"]>) =>
     this.record("goalSettings", args, () => this.onGoalSettings(...args));
+
+  saveTargetRunLimit = (
+    ...args: Parameters<ServerClient["saveTargetRunLimit"]>
+  ) =>
+    this.record("saveTargetRunLimit", args, () =>
+      this.onSaveTargetRunLimit(...args),
+    );
 
   saveGoalSettings = (...args: Parameters<ServerClient["saveGoalSettings"]>) =>
     this.record("saveGoalSettings", args, () =>

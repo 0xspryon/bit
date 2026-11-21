@@ -414,6 +414,40 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
   });
 });
 
+describe("each attempt's own folder (goal port W1)", () => {
+  test("an attempt card names the folder its session ran in; one from before W1 names none", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-f",
+        status: "claimed",
+        chain: [worker("default", "a"), worker("operator", "b")],
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            result: null,
+            folder: "/work/acme/attempts/att_1",
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "running",
+            result: null,
+            chainIndex: 1,
+            folder: null,
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-f").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-f");
+    const lines = [...(details?.querySelectorAll(".folder-line") ?? [])].map(
+      (line) => text(line),
+    );
+    expect(lines).toEqual(["Folder /work/acme/attempts/att_1"]);
+  });
+});
+
 describe("Reject… from the menu (H4c)", () => {
   test("by keyboard: the menu, the reason, the button", async () => {
     const { fake } = await openIntents([

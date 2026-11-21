@@ -914,6 +914,16 @@ describe("an intent's workers run one after another", () => {
       expect(handoff).toContain(
         `- The worker before you worked in ${folderOf(first!.id)}:`,
       );
+      // The intent's attempt cards show each folder.
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(views[0]?.attemptList.map((each) => each.folder)).toEqual([
+        folderOf(first!.id),
+        folderOf(second!.id),
+      ]);
       // Worker 1's session was ended once its summary was taken.
       expect(world.fake.ended).toContain(started.harnessSessionId);
       // The intent stays claimed between the two workers, held by worker 2 now.

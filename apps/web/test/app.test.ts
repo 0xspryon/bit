@@ -681,7 +681,10 @@ describe("runs", () => {
    * that emptied optimistically would make the operator find their intent again every time.
    */
   test.each([
-    ["workspace_busy", "another run is already working in /work/acme-corp"],
+    [
+      "target_at_capacity",
+      "target 'acme-corp' runs at most 1 attempt at once across its goals, and 1 is running: attempt att_1 (intent int_1, goal goal_1)",
+    ],
     ["harness_not_ready", "Claude Code is configured but not authenticated"],
   ] as const)("a %s refusal surfaces its text", async (reason, detail) => {
     const [app, fake] = await onTarget();

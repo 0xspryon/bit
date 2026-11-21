@@ -3237,6 +3237,56 @@ describe("a target's goals", () => {
     });
   });
 
+  test("Run at most (whole target): 1 until saved, saved on its own route, said on the defaults and every goal's settings, refused outside 1–20 (goal port W1)", async () => {
+    const created = await read(
+      await create(first, { title: "A goal beside the target's cap." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const before = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(before.body["targetMaxConcurrent"]).toBe(1);
+    for (const bad of [0, 21, 1.5]) {
+      const refused = await read(
+        await signedIn(`/targets/${first}/run-limit`, {
+          method: "PUT",
+          body: { maxConcurrent: bad },
+        }),
+      );
+      expect([bad, refused.status, refused.body["_tag"]]).toEqual([
+        bad,
+        400,
+        "GoalSettingsInvalid",
+      ]);
+      expect(String(refused.body["detail"])).toContain(
+        "Run at most (whole target) is a whole number from 1 to 20.",
+      );
+    }
+    const saved = await read(
+      await signedIn(`/targets/${first}/run-limit`, {
+        method: "PUT",
+        body: { maxConcurrent: 3 },
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body["maxConcurrent"]).toBe(3);
+    expect(typeof saved.body["updatedAt"]).toBe("number");
+    const defaults = await read(
+      await signedIn(`/targets/${first}/goal-defaults`),
+    );
+    expect(defaults.body["targetMaxConcurrent"]).toBe(3);
+    // Not part of the defaults record: its version did not move.
+    expect(defaults.body["version"]).toBe(before.body["version"]);
+    const goal = await read(
+      await signedIn(`/targets/${first}/goals/${goalId}/settings`),
+    );
+    expect(goal.body["targetMaxConcurrent"]).toBe(3);
+    await signedIn(`/targets/${first}/run-limit`, {
+      method: "PUT",
+      body: { maxConcurrent: 1 },
+    });
+  });
+
   test("a goal's own save does not check the goal agent, which its tab does not show; the defaults do", async () => {
     const created = await read(
       await create(first, { title: "Goal agent picked elsewhere." }),

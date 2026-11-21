@@ -722,6 +722,21 @@ export const server = {
       ),
     ),
 
+  /** Saves the target's "Run at most (whole target)" (goal port W1). */
+  saveTargetRunLimit: (
+    baseUrl: string,
+    targetId: string,
+    maxConcurrent: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.saveTargetRunLimit({
+          params: { targetId },
+          payload: { maxConcurrent },
+        }),
+      ),
+    ),
+
   /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
   agentFolder: (baseUrl: string, targetId: string) =>
     run(

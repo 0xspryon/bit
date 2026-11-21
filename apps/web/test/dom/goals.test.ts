@@ -134,6 +134,8 @@ const open = async (
     readonly tab?: GoalTab;
     /** Pi configured but down: not ready, its catalogue a placeholder. */
     readonly piDown?: boolean;
+    /** Answers to set before the screen first reads them. */
+    readonly before?: (fake: FakeServer) => void;
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
@@ -152,6 +154,7 @@ const open = async (
         : harness("pi", "Pi", "anthropic/claude-opus-5"),
       harness("claude-code", "Claude Code", "claude-sonnet-5"),
     ]);
+  options.before?.(fake);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -871,6 +874,35 @@ describe("a goal's Settings tab (H6)", () => {
     }
   });
 
+  test("beside the goal's Run at most, the target's: said, and set in Target settings (goal port W1)", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    void fake;
+    const field = [...document.querySelectorAll(".field")].find((each) =>
+      (each.querySelector("h3")?.textContent ?? "").includes("Run at most"),
+    );
+    expect(text(field?.querySelector(".target-max") ?? undefined)).toBe(
+      "And at most 1 at once across all this target's goals: Run at most (whole target), in Target settings › Goal defaults.",
+    );
+  });
+
+  test("the target's Run at most follows what the server says", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+      before: (each) => {
+        each.onGoalSettings = (_b, _t, goalId) =>
+          ok(goalSettingsView({ goalId, targetMaxConcurrent: 3 }));
+      },
+    });
+    void fake;
+    expect(text(document.querySelector(".target-max") ?? undefined)).toContain(
+      "And at most 3 at once",
+    );
+  });
+
   test("adding a challenger and saving sends the chain with the main agent last", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",
@@ -1337,6 +1369,63 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const draft = sent?.args[2] as { version: number; settings: GoalSettings };
     expect(draft.version).toBe(7);
     expect(draft.settings.plannerChain.length).toBe(2);
+  });
+
+  test("Run at most (whole target) is set on its own, beside the defaults: shown, saved, and said on a goal's Settings tab (goal port W1)", async () => {
+    const { app, fake } = await open([COUPON]);
+    app.openTargetSettings();
+    await settle();
+    const input = document.getElementById(
+      "target-max-concurrent",
+    ) as HTMLInputElement | null;
+    expect(input?.value).toBe("1");
+    expect(text()).toContain("Run at most (whole target)");
+    const save = button("Save cap");
+    expect(save.disabled).toBe(true);
+    if (input === null) throw new Error("no cap input");
+    input.value = "2";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(button("Save cap").disabled).toBe(false);
+    click(button("Save cap"));
+    await settle();
+    const sent = fake.calls.find(
+      (call) => call.method === "saveTargetRunLimit",
+    );
+    expect(sent?.args.slice(1)).toEqual(["acme-corp", 2]);
+    expect(text()).toContain(
+      "Saved: at most 2 at once across this target's goals.",
+    );
+    // Not a goal setting: the defaults record was not saved with it.
+    expect(fake.calls.some((call) => call.method === "saveGoalDefaults")).toBe(
+      false,
+    );
+  });
+
+  test("a refused cap says why, by the field", async () => {
+    const { app, fake } = await open([COUPON]);
+    fake.onSaveTargetRunLimit = () =>
+      refused(
+        new GoalSettingsInvalid({
+          record: "target",
+          problems: [],
+          detail: "Run at most (whole target) is a whole number from 1 to 20.",
+        }),
+      );
+    app.openTargetSettings();
+    await settle();
+    const input = document.getElementById(
+      "target-max-concurrent",
+    ) as HTMLInputElement | null;
+    if (input === null) throw new Error("no cap input");
+    input.value = "3";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click(button("Save cap"));
+    await settle();
+    expect(
+      text(document.querySelector(".limit-line.refused") ?? document.body),
+    ).toBe("Run at most (whole target) is a whole number from 1 to 20.");
   });
 
   test("a deleted agent definition the defaults use is flagged at the top", async () => {

@@ -185,6 +185,7 @@
         settings={view.settings}
         definitions={view.definitions}
         briefingCeilingChars={settingsState.briefingCeiling}
+        targetMax={view.targetMaxConcurrent}
         instances={app.harnesses}
         {editable}
         saving={settingsState.saving}

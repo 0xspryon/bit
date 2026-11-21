@@ -325,6 +325,12 @@
                 {/if}
               </span>
             </div>
+            {#if (attempt.folder ?? null) !== null}
+              <!-- Where its session ran (goal port W1): its own folder in the target's. -->
+              <p class="quiet folder-line">
+                Folder <span class="mono folder">{attempt.folder}</span>
+              </p>
+            {/if}
             {#if attempt.conditions !== ""}
               <p class="quiet">Conditions: {attempt.conditions}</p>
             {/if}
@@ -564,6 +570,10 @@
   .mono {
     font-family: var(--font-mono);
     font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  /* A long server path wraps rather than widening the card (goal port W1). */
+  .folder {
     overflow-wrap: anywhere;
   }
   .quiet {
