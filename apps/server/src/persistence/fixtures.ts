@@ -177,6 +177,10 @@ export const multiCaseWireArgs = (
   limitations: ["A request header is not a network address."],
   untested_dimensions: ["The per-account limit was never approached."],
   addresses_dimensions: [],
+  // At least one link is required over MCP (goal port G2): the endpoint its cases call.
+  assets: [
+    { url: "http://127.0.0.1:9/login", method: "POST", relation: "tested" },
+  ],
   ...overrides,
 });
 

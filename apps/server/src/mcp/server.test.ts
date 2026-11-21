@@ -1007,6 +1007,63 @@ describe("record_observation over MCP", () => {
     expect(stored.every((o) => o._tag === "caseBased")).toBe(true);
   });
 
+  test("at least one asset link is required: none is refused with how to link a host, and nothing is written; a host-only or a used-only link is enough (goal port G2, B.7)", async () => {
+    const count = () =>
+      runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          Effect.map(
+            store.observationsForIntent("intent-1"),
+            (all) => all.length,
+          ),
+        ),
+      );
+    const before = await count();
+    for (const assets of [[], undefined]) {
+      const payload = args({ operation_id: "op-no-links" });
+      if (assets === undefined) delete payload["assets"];
+      else payload["assets"] = assets;
+      const refused = payloadOf((await callTool(payload)).body);
+      expect(refused.isError).toBe(true);
+      expect(refused.data["reason"]).toBe("invalid");
+      expect(String(refused.data["detail"])).toContain(
+        "needs at least one asset link",
+      );
+      expect(String(refused.data["detail"])).toContain(
+        'link the host: { "url": "http://host:port/", "relation": "tested" } with no method',
+      );
+    }
+    expect(await count()).toBe(before);
+    const host = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-host-only",
+            assets: [{ url: "http://127.0.0.1:9/", relation: "tested" }],
+          }),
+        )
+      ).body,
+    );
+    expect(host.isError).toBe(false);
+    const used = payloadOf(
+      (
+        await callTool(
+          args({
+            operation_id: "op-used-only",
+            assets: [
+              {
+                url: "http://127.0.0.1:9/login",
+                method: "POST",
+                relation: "used",
+              },
+            ],
+          }),
+        )
+      ).body,
+    );
+    expect(used.isError).toBe(false);
+    expect(await count()).toBe(before + 2);
+  });
+
   test("a case submitted in snake_case reads back as the camelCase domain value", async () => {
     // The full round trip: wire decode, storage, stored decode. Nothing in between is
     // allowed to lose the association between an actor and what it saw.

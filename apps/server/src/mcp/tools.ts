@@ -103,14 +103,16 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "observation addresses no earlier question. Naming an address does not close the",
   "question \u2014 it records that you took it on, and your outcome says what came of that.",
   "",
-  "List in assets every endpoint or host this observation is about: relation 'tested'",
+  "List in assets every endpoint or host this observation is about \u2014 at least one,",
+  "or nothing is recorded: relation 'tested'",
   "for the requests your tested_claim is about, 'used' for a supporting call the test",
   "needed (a login, a token, a setup request). An endpoint is its absolute url and the",
   "method you used; a host is its url with no method. One entry per asset and relation",
   "for the whole observation, not per case. An endpoint not recorded yet is recorded by",
   "this call, so you need not record_asset it first. A url that cannot be read refuses",
   "the whole call and nothing is recorded. The result lists each asset linked, with",
-  "created (recorded by this call) and scope_state.",
+  "created (recorded by this call) and scope_state. When no endpoint applies \u2014 a claim",
+  "about a host or service as a whole \u2014 link the host: its url, no method.",
   "",
   "Provenance (target, intent, attempt, session) is derived from your authenticated",
   "session and cannot be set here. operation_id is yours: reuse the same value to",
@@ -129,6 +131,16 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
  * receipt conflict is information the worker needs ("you already used that
  * operation_id"), not a reason to tear down its turn.
  */
+/**
+ * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so the
+ * planner's coverage index can name every observation under what it touched. Any relation
+ * counts — a summary or flow observation can honestly link only what it `used` — and a
+ * claim about a host or service as a whole links the host. The store itself still accepts
+ * an observation without links: one recorded before links existed, and the fixtures.
+ */
+export const NO_ASSET_LINK_REFUSAL =
+  'record_observation needs at least one asset link in assets, and this call had none, so nothing was recorded. Link each endpoint your tested_claim is about as { "url": "http://host:port/path", "method": "GET", "relation": "tested" }, and a login or token request the test needed as { "url": …, "method": …, "relation": "used" }. When no endpoint applies — a claim about a host or a service as a whole — link the host: { "url": "http://host:port/", "relation": "tested" } with no method. Then send the observation again under the same operation_id.';
+
 export class RecordObservationRefused extends Schema.TaggedError<RecordObservationRefused>()(
   "RecordObservationRefused",
   {
@@ -580,16 +592,23 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         record_observation: Effect.fn("record_observation")(function* (input) {
           const caller = yield* McpInvocation;
           return yield* gated(
-            onWorkersStore(
-              stores,
-              {
-                targetId: caller.targetId,
-                tool: "record_observation",
-                consequence: "this observation was NOT recorded",
-                refuse: (refusal) => new RecordObservationRefused(refusal),
-              },
-              (store) => store.recordObservation(caller, input),
-            ),
+            (input.assets ?? []).length === 0
+              ? Effect.fail(
+                  new RecordObservationRefused({
+                    reason: "invalid",
+                    detail: NO_ASSET_LINK_REFUSAL,
+                  }),
+                )
+              : onWorkersStore(
+                  stores,
+                  {
+                    targetId: caller.targetId,
+                    tool: "record_observation",
+                    consequence: "this observation was NOT recorded",
+                    refuse: (refusal) => new RecordObservationRefused(refusal),
+                  },
+                  (store) => store.recordObservation(caller, input),
+                ),
             (detail) =>
               new RecordObservationRefused({ reason: "task_unread", detail }),
           );
