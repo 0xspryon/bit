@@ -1850,6 +1850,23 @@ export class AgentHarness extends Context.Service<
       session: SessionRef,
     ) => Effect.Effect<void, HarnessFailure>;
     /**
+     * Stops one session's process **by force**, asking it nothing (goal port slice F, P8
+     * review F2): `SIGKILL` to the process and everything it started — Pi's scope, Claude
+     * Code's CLI and its process group — and a bounded wait for them to be gone. For when
+     * {@link endSession} failed or did not finish in time, so a caller can tell a process
+     * it knows is gone from one that may still be running in the folder it was given.
+     *
+     * - `gone` — it was stopped, or had already exited.
+     * - `none` — this harness holds no process for the session (never started, or ended).
+     * - `survived` — still alive after `SIGKILL` and the wait.
+     *
+     * Optional: a harness without one (OpenCode, test stubs) is taken as `survived` by a
+     * caller that needs certainty.
+     */
+    readonly forceEnd?: (
+      session: SessionRef,
+    ) => Effect.Effect<"gone" | "none" | "survived">;
+    /**
      * The harness's narration for one session, from now on.
      *
      * **Live-only, and not the settlement signal.** Both implementations have a window

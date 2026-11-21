@@ -6065,6 +6065,33 @@ export const claudeCodeHarness = (
         yield* endRecord(record);
       });
 
+      /** {@link AgentHarness.forceEnd}: the CLI and its group, `SIGKILL` at once (slice F). */
+      const forceEnd: NonNullable<AgentHarness["Service"]["forceEnd"]> = (
+        session,
+      ) =>
+        Effect.gen(function* () {
+          const record = handedOut.get(session);
+          const cli = record?.cli;
+          if (record === undefined || cli === undefined) return "none" as const;
+          const { child } = cli;
+          const outcome = yield* stopOwnedChild(
+            {
+              pid: child.pid,
+              tree: cli.tree,
+              exited: () =>
+                child.exitCode !== null || child.signalCode !== null,
+              kill: (signal) => {
+                child.kill(signal);
+              },
+            },
+            { ...cliStopBounds, terminateGrace: 0 },
+          );
+          if (outcome === "survived") return "survived" as const;
+          if (record.cli === cli) record.cli = undefined;
+          forgetIfFinished(record);
+          return "gone" as const;
+        });
+
       const heldQuestion = (
         sessionId: string,
         questionId: string,
@@ -6148,6 +6175,7 @@ export const claudeCodeHarness = (
         answerQuestion,
         dismissQuestion,
         endSession,
+        forceEnd,
         sessionEvents,
       });
     }),

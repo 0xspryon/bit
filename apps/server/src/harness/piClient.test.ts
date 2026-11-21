@@ -1665,6 +1665,37 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
     }
   });
 
+  test("forceEnd kills a stopped Pi at once and says it is gone; a session with no process is none (goal port slice F, P8 review F2)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      await Effect.runPromise(f.harness.prompt(ref.id, S([{ hang: true }])));
+      await until(
+        () => readdirSync(f.records).length > 0,
+        "the process record",
+      );
+      const pid = recordedPid(f.records);
+      // A Pi that answers nothing, as one whose polite end hangs.
+      process.kill(pid, "SIGSTOP");
+      const started = Date.now();
+      const forced = await Effect.runPromise(
+        f.harness.forceEnd?.(ref) ?? Effect.succeed("absent"),
+      );
+      expect(forced).toBe("gone");
+      expect(alive(pid)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      await Effect.runPromise(f.harness.endSession(ref));
+      const never = await open(f.harness, f.work, "");
+      expect(
+        await Effect.runPromise(
+          f.harness.forceEnd?.(never) ?? Effect.succeed("absent"),
+        ),
+      ).toBe("none");
+    } finally {
+      await close(f);
+    }
+  }, 30_000);
+
   test("ending a session whose Pi never answers the abort still withdraws its question (review L4)", async () => {
     const f = await fixture();
     try {

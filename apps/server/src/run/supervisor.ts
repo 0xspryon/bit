@@ -1133,16 +1133,29 @@ const make = Effect.fnUntraced(function* (options?: {
     });
 
   /** Gives a workspace back. Idempotent, and safe to call for a claim we never made. */
+  /**
+   * Attempts whose session's process could not be confirmed gone, even by force (goal port
+   * slice F, P8 review F2). Their folder is never freed by this process: a second run beside
+   * an agent that may still be running in it is what the claim exists to prevent.
+   */
+  const unkilled = new Set<string>();
   const releaseWorkspace = (
     workspace: string,
     attemptId: string,
   ): Effect.Effect<void> =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
+      if (unkilled.has(attemptId)) {
+        return Effect.logError(
+          "a folder stays held: the attempt's process may still be running in it",
+          { attemptId, workspace },
+        );
+      }
       // Only our own claim: a release that fired late must not hand away a folder a
       // *later* run has since claimed.
       if (claimedWorkspaces.get(workspace)?.attemptId === attemptId) {
         claimedWorkspaces.delete(workspace);
       }
+      return Effect.void;
     });
   /**
    * What each run settled to, written by the supervisor's finalizer.
@@ -1519,14 +1532,42 @@ const make = Effect.fnUntraced(function* (options?: {
     const held = sessionRefs.get(row.id);
     if (held !== undefined) {
       sessionRefs.delete(row.id);
-      const ended = yield* Effect.result(
+      // An exit, not a result: an end that dies is as unfinished as one that failed.
+      const ended = yield* Effect.exit(
         Effect.timeout(held.harness.endSession(held.ref), askTimeout),
       );
       if (ended._tag === "Failure") {
         yield* Effect.logWarning(
-          "a worker session could not be ended; its authority is revoked either way",
-          { attemptId: row.id, detail: String(ended.failure) },
+          "a worker session could not be ended; its authority is revoked either way, and its process is stopped by force",
+          { attemptId: row.id, detail: String(ended.cause) },
         );
+        /*
+         * The end failed or ran out of time, so its process may still be running in the
+         * folder (goal port slice F, P8 review F2). It is killed outright — Pi's scope,
+         * Claude Code's CLI group — and waited for, bounded. Only a process known gone lets
+         * the folder go: one that may still run keeps it held ({@link releaseWorkspace}).
+         */
+        const forced = yield* Effect.result(
+          Effect.timeout(
+            held.harness.forceEnd?.(held.ref) ??
+              Effect.succeed("survived" as const),
+            askTimeout,
+          ),
+        );
+        const outcome =
+          forced._tag === "Success" ? forced.success : "survived";
+        if (outcome === "survived") {
+          unkilled.add(row.id);
+          yield* Effect.logError(
+            "a worker session's process could not be confirmed gone after SIGKILL; its folder stays held so no other run starts beside it",
+            { attemptId: row.id },
+          );
+        } else {
+          yield* Effect.logInfo(
+            "a worker session that would not end was stopped by force; its folder can be freed",
+            { attemptId: row.id, outcome },
+          );
+        }
       }
       return;
     }
@@ -2104,9 +2145,15 @@ const make = Effect.fnUntraced(function* (options?: {
                             harness_instance_id: resolved.instance.instanceId,
                           }).pipe(
                             Effect.catchCause((cause) =>
-                              Effect.logError(
-                                "ending a stopped start's session died; its folder is freed all the same",
-                                { attemptId: ids.attemptId, cause },
+                              Effect.andThen(
+                                // Not known to be gone: the folder stays held (slice F, F2).
+                                Effect.sync(() => {
+                                  unkilled.add(ids.attemptId);
+                                }),
+                                Effect.logError(
+                                  "ending a stopped start's session died; its process may still run, so its folder stays held",
+                                  { attemptId: ids.attemptId, cause },
+                                ),
                               ),
                             ),
                           )

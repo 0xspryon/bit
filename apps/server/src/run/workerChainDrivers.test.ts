@@ -399,6 +399,13 @@ const newWorld = async (options: {
    * review L3): the backstop's own end cut short by a defect.
    */
   readonly dieOnEnd?: "pi" | "cc";
+  /**
+   * The harness whose `endSession` never answers and ends nothing (goal port slice F, P8
+   * review F2): the supervisor's bounded end runs out, and only its force stop is left.
+   */
+  readonly hangOnEnd?: "pi" | "cc";
+  /** The harness whose `forceEnd` answers `survived` without stopping anything (slice F). */
+  readonly forceSurvives?: "pi" | "cc";
 }) => {
   const base = mkdtempSync(join(root, "world-"));
   const records = join(base, "pi-records");
@@ -444,8 +451,14 @@ const newWorld = async (options: {
         options.dieOnInterrupt === which
           ? Effect.die(new Error("a defect while interrupting (test)"))
           : real.interruptSession(sessionId),
+      forceEnd: (ref) =>
+        options.forceSurvives === which
+          ? Effect.succeed("survived" as const)
+          : (real.forceEnd?.(ref) ?? Effect.succeed("survived" as const)),
       endSession: (ref) =>
-        options.dieOnEnd === which
+        options.hangOnEnd === which
+          ? Effect.never
+          : options.dieOnEnd === which
           ? Effect.andThen(
               real.endSession(ref),
               Effect.die(new Error("a defect while ending (test)")),
@@ -1842,6 +1855,94 @@ describe.skipIf(!hasPi)(
         release();
         await world.dispose();
       }
+    }, 60_000);
+  },
+);
+
+/* ── An end that hangs (goal port slice F, P8 review F2) ───────────────────── */
+
+describe.skipIf(!hasPi)(
+  "a worker session whose end hangs: its process is killed before its folder is freed (goal port slice F, P8 review F2)",
+  () => {
+    /** Starts a Pi worker that runs a long command, Stops it, and answers what was left. */
+    const stopWhileRunning = async (options: {
+      readonly forceSurvives?: "pi";
+    }) => {
+      const world = await newWorld({ hangOnEnd: "pi", ...options });
+      try {
+        const intentId = await seed(
+          world,
+          `Is the cart shared? ${S([
+            { tool: "bash", args: { command: "sleep 30" } },
+            { text: "never" },
+          ])}`,
+          [],
+        );
+        await onStore(world, (store) =>
+          store.addIntent(
+            { callerScope: `${TARGET}/operator`, targetId: TARGET },
+            {
+              operationId: "op-int-after",
+              goalId: "goal-1",
+              intentId: "int-after",
+              question: `After? ${S([{ text: "ok" }])}`,
+              anchorObservationIds: [],
+              addressesDimension: null,
+            },
+          ),
+        );
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        const [pid] = await until(
+          async () => piPids(world).filter(alive),
+          (pids) => pids.length === 1,
+        );
+        await until(
+          async () => requestsWith("Is the cart shared?").length,
+          (count) => count > 0,
+        );
+        await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.stop(started.attemptId, "stop it")),
+          ),
+        );
+        /** Whether another intent's Run is let into the folder, and when Pi was gone. */
+        let goneAtAccept: boolean | undefined;
+        const next = await until(
+          async () => {
+            const result = await world.run(
+              Effect.flatMap(RunSupervisor, (supervisor) =>
+                Effect.result(supervisor.start(input(world, "int-after"))),
+              ),
+            );
+            if (result._tag === "Success") goneAtAccept = !alive(pid ?? 0);
+            return result;
+          },
+          (result) =>
+            result._tag === "Success" ||
+            result.failure.reason !== "workspace_busy",
+          // The supervisor's bounded end (5 s here), then its force stop.
+          options.forceSurvives === undefined ? 20_000 : 9_000,
+        ).catch(() => undefined);
+        return { next, goneAtAccept, pid: pid ?? 0 };
+      } finally {
+        await world.dispose();
+      }
+    };
+
+    test("on Pi: the hung end runs out, the process is killed, and only then is the folder freed", async () => {
+      const outcome = await stopWhileRunning({});
+      expect(outcome.next?._tag).toBe("Success");
+      expect(outcome.goneAtAccept).toBe(true);
+    }, 60_000);
+
+    test("on Pi: a process the force stop cannot confirm gone keeps the folder held", async () => {
+      const outcome = await stopWhileRunning({ forceSurvives: "pi" });
+      // Still refused as busy when the wait ran out.
+      expect(outcome.next).toBeUndefined();
     }, 60_000);
   },
 );

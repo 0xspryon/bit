@@ -2303,6 +2303,33 @@ export const piHarness = (
           return record === undefined ? Effect.void : endRecord(record);
         });
 
+      /**
+       * {@link AgentHarness.forceEnd}: the process and its scope, `SIGKILL` at once, even
+       * while a polite stop of it is still waiting (slice F, P8 review F2).
+       */
+      const forceEnd: NonNullable<AgentHarness["Service"]["forceEnd"]> = (
+        session,
+      ) =>
+        Effect.gen(function* () {
+          const rpc = handedOut.get(session)?.rpc;
+          if (rpc === undefined) return "none" as const;
+          const outcome = yield* stopOwnedChild(
+            {
+              pid: rpc.child.pid,
+              tree: rpc.tree,
+              exited: () =>
+                rpc.child.exitCode !== null || rpc.child.signalCode !== null,
+              kill: (signal) => {
+                rpc.child.kill(signal);
+              },
+            },
+            { ...stopBounds, terminateGrace: 0 },
+          );
+          if (outcome === "survived") return "survived" as const;
+          if (rpc.scope !== undefined) yield* rpc.scope.release;
+          return "gone" as const;
+        });
+
       const pendingQuestions: AgentHarness["Service"]["pendingQuestions"] = (
         sessionId,
       ) =>
@@ -2414,6 +2441,7 @@ export const piHarness = (
         answerQuestion,
         dismissQuestion,
         endSession,
+        forceEnd,
         sessionEvents,
       });
     }),

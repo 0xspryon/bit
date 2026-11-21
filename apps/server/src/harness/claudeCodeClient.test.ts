@@ -5733,7 +5733,10 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
   const TOOL = `sh -c 'while kill -0 ${String(process.pid)} 2>/dev/null; do sleep 0.2; done'`;
 
   /** Opens a conversation on a CLI running `script`, ends it, and says what was left. */
-  const endedWhileRunning = async (script: (pidFile: string) => string) => {
+  const endedWhileRunning = async (
+    script: (pidFile: string) => string,
+    how: "endSession" | "forceEnd" = "endSession",
+  ) => {
     const scratch = await mkdtemp(join(tmpdir(), "bit-cli-stop-"));
     const pidFile = join(scratch, "tool.pid");
     const { sdk, seen } = spawningSdk(script(pidFile));
@@ -5766,7 +5769,12 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
                 tool: processIdentity(tool) !== undefined,
               };
               const started = Date.now();
-              yield* harness.endSession(ref);
+              const forced =
+                how === "forceEnd"
+                  ? yield* harness.forceEnd?.(ref) ??
+                    Effect.succeed("absent" as const)
+                  : undefined;
+              if (how === "endSession") yield* harness.endSession(ref);
               const took = Date.now() - started;
               // Read at the instant `endSession` returned: that is the contract.
               const after = {
@@ -5775,7 +5783,7 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
               };
               // Ending twice is ending once.
               yield* harness.endSession(ref);
-              return { before, after, took, closes: seen.closes };
+              return { before, after, took, closes: seen.closes, forced };
             }),
           ).pipe(
             Effect.provide(
@@ -5809,6 +5817,19 @@ describe("ending a session stops the CLI it runs in, and what that CLI started",
     expect(outcome.closes).toBe(1);
     // Inside the SIGTERM grace, and far inside the SDK's own 2 s.
     expect(outcome.took).toBeLessThan(1_000);
+  }, 10_000);
+
+  test("forceEnd kills a CLI that ignores SIGTERM, tool and all, at once, without asking it anything (goal port slice F, P8 review F2)", async () => {
+    const outcome = await endedWhileRunning(
+      (pidFile) =>
+        `trap '' TERM; setsid ${TOOL} & echo $! > '${pidFile}'; wait`,
+      "forceEnd",
+    );
+    expect(outcome.forced).toBe("gone");
+    expect(outcome.before).toEqual({ leader: true, tool: true });
+    expect(outcome.after).toEqual({ leader: false, tool: false });
+    // No SIGTERM grace: straight to SIGKILL (the grace here is 300 ms).
+    expect(outcome.took).toBeLessThan(250);
   }, 10_000);
 
   test("a CLI that ignores SIGTERM is killed, tool and all, within the bounds", async () => {
