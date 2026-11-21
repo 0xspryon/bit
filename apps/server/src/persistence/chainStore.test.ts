@@ -264,6 +264,45 @@ describe("stage sessions for Agent sessions (slice 6c §7, goal port D1)", () =>
   });
 });
 
+describe("stage sessions of two goals (goal port G2, G1 review L3)", () => {
+  test("each round is numbered within its own goal: another goal's rounds, interleaved in time, do not count", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        yield* openGoal(store, "h");
+        const start = (roundId: string, session: string) =>
+          store.startStage(roundId, 1, {
+            harnessSessionId: session,
+            instanceId: "claude-code",
+            providerId: "anthropic",
+            modelId: "claude-haiku-4-5",
+            thinking: null,
+            message: "m",
+            givenDrafts: 0,
+            givenSuggestions: 0,
+          });
+        // g1, h1, g2, h2, h3 — in that order of start.
+        for (const [goalId, roundId] of [
+          ["g", "g1"],
+          ["h", "h1"],
+          ["g", "g2"],
+          ["h", "h2"],
+          ["h", "h3"],
+        ] as const) {
+          yield* openRound(store, goalId, roundId, chain());
+          yield* start(roundId, `ses_${roundId}`);
+          yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
+          yield* Effect.sleep("5 millis");
+        }
+        return yield* store.stageSessionsForTarget(TARGET, 10);
+      }),
+    );
+    expect(
+      read.map((each) => `${each.harnessSessionId}:${String(each.roundNumber)}`),
+    ).toEqual(["ses_h3:3", "ses_h2:2", "ses_g2:2", "ses_h1:1", "ses_g1:1"]);
+  });
+});
+
 describe("stage sessions on a long-running goal (goal port G1, D1 review M2)", () => {
   test("4,000 rounds read in well under a second, newest first, each numbered by its start within its goal (ties by id)", async () => {
     const read = await withStore(newDatabasePath(), (store) =>

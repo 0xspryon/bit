@@ -745,6 +745,74 @@ describe("asset links in the goal briefing (goal port G1)", () => {
   });
 });
 
+describe("the untested-endpoints hint is per goal (goal port G2, G1 review L3)", () => {
+  test("another goal's tested link does not take an endpoint off this goal's hint", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const mine = yield* seedIntent(store, "intent-1", "Coupons?");
+        yield* store.recordObservation(
+          mine,
+          multiCaseInput({
+            operationId: "op-mine",
+            assets: [
+              {
+                url: "http://shop.test:8080/cart/coupon",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
+        );
+        // A second goal of the same target tests the login endpoint.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-2",
+          goal: "Another objective",
+          intentId: "intent-other",
+          question: "Login?",
+          attemptId: "attempt-other",
+          workerId: "worker-1",
+          harnessInstanceId: "claude-code",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_attempt-other",
+        });
+        yield* store.recordObservation(
+          callerFor("intent-other", "attempt-other"),
+          multiCaseInput({
+            operationId: "op-other",
+            assets: [
+              {
+                url: "http://shop.test:8080/login",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
+        );
+        return {
+          mine: yield* buildGoalBriefing(GOAL),
+          other: yield* buildGoalBriefing("goal-2"),
+        };
+      }),
+    );
+    expect(read.mine.briefing.untestedEndpoints?.inScope).toBe(2);
+    expect(
+      read.mine.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual(["POST http://shop.test:8080/login"]);
+    expect(
+      read.other.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual(["POST http://shop.test:8080/cart/coupon"]);
+  });
+});
+
 describe("the untested-endpoints hint is bounded (goal port G1)", () => {
   test("it names the oldest fifteen and counts the rest", async () => {
     const read = await withGoal((store) =>
