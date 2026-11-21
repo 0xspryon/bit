@@ -2086,18 +2086,27 @@ const make = Effect.fnUntraced(function* (options?: {
             // It ends the session first, as above (goal port P7, P6 review N1): a stopped
             // CLI or Pi process still held must not outlive the folder it ran in. A
             // session the finalizer already ended has left `sessionRefs`, and is not
-            // asked twice.
+            // asked twice. The folder is freed once that end has settled either way: an
+            // end that dies too is logged, never left to wedge the folder (goal port P8,
+            // P7 review L3).
             Effect.ensuring(
               Effect.suspend(() =>
                 started
                   ? Effect.void
-                  : Effect.andThen(
+                  : Effect.ensuring(
                       sessionRefs.has(ids.attemptId)
                         ? endAttemptSession({
                             id: ids.attemptId,
                             harness_session_id: harnessSessionId,
                             harness_instance_id: resolved.instance.instanceId,
-                          })
+                          }).pipe(
+                            Effect.catchCause((cause) =>
+                              Effect.logError(
+                                "ending a stopped start's session died; its folder is freed all the same",
+                                { attemptId: ids.attemptId, cause },
+                              ),
+                            ),
+                          )
                         : Effect.void,
                       Effect.andThen(
                         releaseWorkspace(input.workspace, ids.attemptId),

@@ -394,6 +394,11 @@ const newWorld = async (options: {
    * start's finalizer cut short by a defect before it ends the session.
    */
   readonly dieOnInterrupt?: "pi" | "cc";
+  /**
+   * The harness whose `endSession` dies once it has ended the session (goal port P8, P7
+   * review L3): the backstop's own end cut short by a defect.
+   */
+  readonly dieOnEnd?: "pi" | "cc";
 }) => {
   const base = mkdtempSync(join(root, "world-"));
   const records = join(base, "pi-records");
@@ -440,15 +445,20 @@ const newWorld = async (options: {
           ? Effect.die(new Error("a defect while interrupting (test)"))
           : real.interruptSession(sessionId),
       endSession: (ref) =>
-        end === undefined || end.on !== which
-          ? real.endSession(ref)
-          : Effect.andThen(
-              Effect.andThen(
-                Effect.sync(end.entered),
-                Effect.promise(() => end.gate),
-              ),
+        options.dieOnEnd === which
+          ? Effect.andThen(
               real.endSession(ref),
-            ),
+              Effect.die(new Error("a defect while ending (test)")),
+            )
+          : end === undefined || end.on !== which
+            ? real.endSession(ref)
+            : Effect.andThen(
+                Effect.andThen(
+                  Effect.sync(end.entered),
+                  Effect.promise(() => end.gate),
+                ),
+                real.endSession(ref),
+              ),
     };
   };
   const pi = parked(realPi, "pi");
@@ -1757,6 +1767,77 @@ describe.skipIf(!hasPi)(
             10_000,
           );
         }
+      } finally {
+        release();
+        await world.dispose();
+      }
+    }, 60_000);
+
+    test("on Pi: the backstop frees the folder even when ending the session dies too (goal port P8, P7 review L3)", async () => {
+      let entered: () => void = () => undefined;
+      const inPrompt = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const world = await newWorld({
+        parkOpening: { entered, gate },
+        dieOnInterrupt: "pi",
+        dieOnEnd: "pi",
+      });
+      try {
+        const intentId = await seed(
+          world,
+          `Is the cart shared? ${S([
+            { tool: "bash", args: { command: "sleep 30" } },
+            { text: "never" },
+          ])}`,
+          [],
+        );
+        await onStore(world, (store) =>
+          store.addIntent(
+            { callerScope: `${TARGET}/operator`, targetId: TARGET },
+            {
+              operationId: "op-int-after",
+              goalId: "goal-1",
+              intentId: "int-after",
+              question: `After? ${S([{ text: "ok" }])}`,
+              anchorObservationIds: [],
+              addressesDimension: null,
+            },
+          ),
+        );
+        const starting = world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.start(input(world, intentId))),
+          ),
+        );
+        await inPrompt;
+        const rows = await attemptsOf(world, intentId);
+        await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            Effect.result(supervisor.stop(rows[0]?.id ?? "", "stop it")),
+          ),
+        );
+        release();
+        expect((await starting)._tag).toBe("Failure");
+        // Both the finalizer's interrupt and the backstop's end died: the folder is freed
+        // all the same, so a Run of another intent in it is accepted.
+        const next = await until(
+          () =>
+            world.run(
+              Effect.flatMap(RunSupervisor, (supervisor) =>
+                Effect.result(supervisor.start(input(world, "int-after"))),
+              ),
+            ),
+          (result) =>
+            result._tag === "Success" ||
+            result.failure.reason !== "workspace_busy",
+          10_000,
+        );
+        expect(next._tag).toBe("Success");
       } finally {
         release();
         await world.dispose();
