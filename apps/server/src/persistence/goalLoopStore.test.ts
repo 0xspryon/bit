@@ -499,6 +499,72 @@ describe("what changed since the goal's previous round", () => {
     ]);
   });
 
+  test("a round whose main stage never started is not the previous round: what it would have hidden stays in what changed (G2 review 3 M1)", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        const worker = yield* seedRunning(store, "i-1", "att-1");
+        const openAndSettle = (roundId: string, mainStarted: boolean) =>
+          Effect.gen(function* () {
+            yield* store.openRound(HOST, {
+              goalId: "g",
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            });
+            yield* sql`INSERT INTO round_stages
+                (round_id, stage, kind, definition_id, brief, status, started_at)
+              VALUES (${roundId}, 1, 'main', 'main-agent', 'b',
+                ${mainStarted ? "done" : "skipped"},
+                ${mainStarted ? Date.now() : null})`;
+            yield* Effect.sleep("2 millis");
+            yield* store.settleRound(
+              roundId,
+              mainStarted ? "settled" : "uncertain",
+              { _tag: "supervisor" },
+            );
+          });
+        yield* openAndSettle("r1", true);
+        yield* Effect.sleep("2 millis");
+        // Round 2 opens, its main stage is skipped (its harness was down), and a worker
+        // records while it is open: no planner reads that observation in round 2.
+        yield* store.openRound(HOST, {
+          goalId: "g",
+          roundId: "r2",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+        });
+        const unseen = yield* observe(
+          store,
+          "i-1",
+          "att-1",
+          worker.writeFence,
+          "op-unseen",
+        );
+        yield* sql`INSERT INTO round_stages
+            (round_id, stage, kind, definition_id, brief, status)
+          VALUES ('r2', 1, 'main', 'main-agent', 'b', 'skipped')`;
+        yield* store.settleRound("r2", "uncertain", { _tag: "supervisor" });
+        return { unseen, changed: yield* store.whatChangedSince("g") };
+      }),
+    );
+    expect(read.changed.since?.roundId).toBe("r1");
+    expect(
+      read.changed.observations.map((each) => each.observationId),
+    ).toContain(read.unseen.observationId);
+  });
+
   test("a round from before 0021 records no briefing point and is measured from its start", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {

@@ -407,6 +407,12 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
    * (migration `0021`), else its start. Observations compare by sequence, which is exact;
    * intents and attempts by the clock, at or after the point, so one that finished in the
    * same millisecond is listed twice rather than never.
+   *
+   * **Only a round whose main stage started counts as "the previous round"** (G2 review 3
+   * M1). A round whose main stage never ran (skipped, not run, the harness down) briefed no
+   * planner, so measuring from it would condense — and leave out of every "what changed" —
+   * what no planner has read. A round with no stage rows at all (from before the planner
+   * chain) still counts, as it did.
    */
   const whatChangedSince = Effect.fn("ObservationStore.whatChangedSince")(
     function* (goalId: string, before?: string | undefined) {
@@ -421,6 +427,14 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           FROM planner_rounds
           WHERE goal_id = ${goalId} AND status <> 'running'
             AND id <> ${before ?? ""}
+            AND (
+              EXISTS (SELECT 1 FROM round_stages
+                WHERE round_stages.round_id = planner_rounds.id
+                  AND round_stages.kind = 'main'
+                  AND round_stages.started_at IS NOT NULL)
+              OR NOT EXISTS (SELECT 1 FROM round_stages
+                WHERE round_stages.round_id = planner_rounds.id)
+            )
           ORDER BY started_at DESC, id DESC LIMIT 1`,
       );
       const since = previous[0];
