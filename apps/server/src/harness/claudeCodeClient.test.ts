@@ -10538,3 +10538,58 @@ describe("a CLI that dies mid-turn is said in the thread, live and replayed (sli
     ]);
   }, 10_000);
 });
+
+describe("the system prompt bit appends (goal port slice F)", () => {
+  test("a session's text goes after Claude Code's own preset, on a new session and on a resume", async () => {
+    const SESSION = "77777777-0000-4000-8000-0000000000f1";
+    const appended = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          sessionId: SESSION,
+          multiTurn: true,
+          systemPrompt: "PERSONA-F and the protocol",
+        });
+        yield* harness.prompt(SESSION, "go");
+        const first = launched[0]?.options.systemPrompt;
+        const plain = yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          sessionId: "77777777-0000-4000-8000-0000000000f2",
+          multiTurn: true,
+        });
+        yield* harness.prompt(plain.id, "go");
+        return { first, none: launched[1]?.options.systemPrompt };
+      }),
+    );
+    expect(appended.first).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: "PERSONA-F and the protocol",
+    });
+    // Nothing given, nothing set: Claude Code's own prompt alone.
+    expect(appended.none).toBeUndefined();
+    const resumed = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          resume: SESSION,
+          multiTurn: true,
+          systemPrompt: "PERSONA-F and the protocol",
+        });
+        yield* harness.prompt(SESSION, "again");
+        return {
+          system: launched[0]?.options.systemPrompt,
+          resume: launched[0]?.options.resume,
+        };
+      }),
+    );
+    expect(resumed.resume).toBe(SESSION);
+    expect(resumed.system).toEqual(appended.first);
+  });
+});

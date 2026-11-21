@@ -2022,3 +2022,85 @@ describe("0014: one claim per critical action (goal-loop's 0012, renumbered)", (
     expect(refused._tag).toBe("Failure");
   });
 });
+
+describe("0016: agent definitions move to files (goal port slice F)", () => {
+  test("every edit the in-app editor left is copied into retired_prompt_edits, unwritten, and the editor's tables are dropped", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 16,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const opening = JSON.stringify([{ kind: "text", text: "RACE persona" }]);
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_definition_edits (
+            target_id, definition_id, role, description, opening, archived, version,
+            edited_at, edited_by
+          ) VALUES ('acme', 'worker-race', 'worker', 'Races.', ${opening}, 1, 2, 10,
+                    'operator'),
+                   ('acme', 'worker', 'worker', NULL, ${opening}, 0, 1, 11, 'operator')`;
+        yield* sql`INSERT INTO brief_edits (
+            target_id, brief_id, text, version, edited_at, edited_by
+          ) VALUES ('acme', 'worker-attempt', ${opening}, 1, 12, 'operator'),
+                   ('acme', 'planner-round', NULL, 2, 13, 'operator')`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          tables: yield* tablesOf(sql),
+          retired: yield* sql<Record<string, unknown>>`SELECT target_id, kind,
+              record_id, role, description, opening, archived, text, written_at
+            FROM retired_prompt_edits ORDER BY kind, record_id`,
+          sets: yield* sql<{ n: number }>`SELECT count(*) AS n FROM agent_sets`,
+        };
+      }),
+    );
+    expect(after.tables).not.toContain("agent_definition_edits");
+    expect(after.tables).not.toContain("brief_edits");
+    expect(after.tables).toContain("agent_sets");
+    expect(after.sets).toEqual([{ n: 0 }]);
+    expect(after.retired).toEqual([
+      {
+        target_id: "acme",
+        kind: "brief",
+        record_id: "worker-attempt",
+        role: null,
+        description: null,
+        opening: null,
+        archived: 0,
+        text: opening,
+        written_at: null,
+      },
+      {
+        target_id: "acme",
+        kind: "definition",
+        record_id: "worker",
+        role: "worker",
+        description: null,
+        opening,
+        archived: 0,
+        text: null,
+        written_at: null,
+      },
+      {
+        target_id: "acme",
+        kind: "definition",
+        record_id: "worker-race",
+        role: "worker",
+        description: "Races.",
+        opening,
+        archived: 1,
+        text: null,
+        written_at: null,
+      },
+    ]);
+  });
+});

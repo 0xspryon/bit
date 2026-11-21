@@ -2353,6 +2353,62 @@ describe("one supervisor, two harnesses", () => {
    * the goal's default worker, it still runs there; what it is sent is its own text; and
    * its credential admits exactly the worker role's tools, whatever that text claims.
    */
+  test("a worker whose file is no longer loaded is refused by name, never run as another (goal port slice F)", async () => {
+    const targetId = "target-removed-worker";
+    const recorder = emptyRecorder();
+    const { scriptFor, held } = scripts({
+      narration: [],
+      stream: "open",
+      status: "succeeded",
+    });
+    const { root, runtime, ready } = world([targetId], scriptFor, recorder);
+    await ready;
+    try {
+      const input = await runtime.runPromise(
+        draft(root, targetId, "can a coupon apply twice?").pipe(Effect.orDie),
+      );
+      await runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, targetId, (store) =>
+            Effect.gen(function* () {
+              yield* seedTestAgents(store, targetId, [
+                testWorker("worker-race", "RACE"),
+              ]);
+              const intent = yield* store.intent(input.intentId);
+              const goalId = intent?.goalId ?? "";
+              const settings = yield* store.goalSettings(goalId);
+              yield* store.saveGoalSettings(
+                goalId,
+                {
+                  ...settings.settings,
+                  defaultWorker: {
+                    ...settings.settings.defaultWorker,
+                    definitionId: "worker-race",
+                  },
+                },
+                settings.version,
+              );
+              // Its file is removed and the operator presses Refresh.
+              yield* seedTestAgents(store, targetId);
+            }),
+          ),
+        ).pipe(Effect.orDie),
+      );
+      const refused = await runtime.runPromise(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          Effect.flip(supervisor.start(input)),
+        ),
+      );
+      expect(refused.reason).toBe("definition_unavailable");
+      expect(refused.detail).toContain("No agent 'worker-race'");
+      // Nothing was opened for it.
+      expect(recorder.created).toEqual([]);
+    } finally {
+      await runtime.runPromise(releaseAll(held));
+      await runtime.dispose();
+    }
+  });
+
   test("a custom worker from the agent files runs with its persona as its system prompt, is sent only the task trigger, and gets exactly the worker's tools", async () => {
     const targetId = "target-custom-worker";
     const recorder = emptyRecorder();

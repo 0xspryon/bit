@@ -1839,3 +1839,68 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
     }
   });
 });
+
+describe("the system prompt bit appends (goal port slice F)", () => {
+  test("Pi's model reads the persona as its system prompt, on the first start and on a resume given the same text", async () => {
+    const f = await fixture();
+    const persona =
+      "PERSONA-F: you are a careful tester.\n\nYour assignment is held by bit.";
+    try {
+      const ref = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          sessionId: f.harness.newSessionId(),
+          multiTurn: true,
+          systemPrompt: persona,
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(ref.id, `one ${S([{ text: "first" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      const systemOf = () =>
+        model.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "system")
+          .map((message) => message.text)
+          .join("\n") ?? "";
+      expect(systemOf()).toContain(persona);
+      // Not a user message: the persona is never the operator's words.
+      expect(
+        model.requests
+          .at(-1)
+          ?.messages.some(
+            (message) =>
+              message.role === "user" && message.text.includes("PERSONA-F"),
+          ),
+      ).toBe(false);
+      await Effect.runPromise(f.harness.endSession(ref));
+
+      // A resume starts a new Pi process: it is given the same text again.
+      const resumed = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          resume: ref.id,
+          multiTurn: true,
+          systemPrompt: persona,
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(resumed.id, `two ${S([{ text: "second" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(resumed.id));
+      expect(systemOf()).toContain(persona);
+      expect(
+        model.requests
+          .at(-1)
+          ?.messages.some((message) => message.text.includes("first")),
+      ).toBe(true);
+    } finally {
+      await close(f);
+    }
+  }, 30_000);
+});
