@@ -414,6 +414,28 @@ export const capacityWaits = (store: Store, targetId: string, goalId: string) =>
   });
 
 /**
+ * Which of a goal's Open intents Plan automatically leaves to the operator (goal port G1, D1
+ * review L3): open, but not ones the loop would start (`dispatchableIntents`) — their chain
+ * paused them, or ran nothing, or ended with no result. Only while the goal runs with Plan
+ * automatically on; empty otherwise, where no Open intent starts by itself.
+ */
+export const pausedForOperator = (store: Store, goalId: string) =>
+  Effect.gen(function* () {
+    const paused = new Set<string>();
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.status !== "running") return paused;
+    const { settings } = yield* store.goalSettings(goalId);
+    if (!settings.planAutomatically) return paused;
+    const dispatchable = new Set(
+      (yield* store.dispatchableIntents(goalId)).map((each) => each.intentId),
+    );
+    for (const intent of yield* store.intentsForGoal(goalId))
+      if (intent.status === "open" && !dispatchable.has(intent.intentId))
+        paused.add(intent.intentId);
+    return paused;
+  });
+
+/**
  * The views of a goal's intents, in order. One read of the goal's settings and rounds, then
  * the per-intent reads.
  */

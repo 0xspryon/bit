@@ -87,6 +87,7 @@ import {
   type SettingsCheckScope,
   type HarnessInstanceView,
   type HostScopeLabel,
+  type IntentView,
   type PlanRoundView,
   type RoundNoteView,
   type ScopeEntry,
@@ -123,7 +124,7 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
-import { capacityWaits, intentViewsOf } from "./intentViews";
+import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -3444,10 +3445,16 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               params.goalId,
             );
+            // An Open intent the loop leaves to the operator says so too (goal port G1, L3).
+            const paused = yield* pausedForOperator(store, params.goalId);
             return views.map((view) => {
               const waiting =
                 view.status === "open" ? waits.get(view.intentId) : undefined;
-              return waiting === undefined ? view : { ...view, waiting };
+              const marked: IntentView =
+                waiting === undefined ? view : { ...view, waiting };
+              return view.status === "open" && paused.has(view.intentId)
+                ? { ...marked, pausedForYou: true as const }
+                : marked;
             });
           }),
         ).pipe(Effect.orDie);

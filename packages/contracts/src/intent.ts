@@ -541,6 +541,14 @@ export const IntentView = Schema.Struct({
    * one the loop would start. Only the goal's intent list carries it.
    */
   waiting: Schema.optionalKey(IntentCapacityWait),
+  /**
+   * An Open intent Plan automatically leaves to the operator (goal port G1, D1 review L3):
+   * its chain stopped or paused it — the operator stopped its worker, or its start — so the
+   * loop does not start it again; Run this intent does. Only while the goal runs with Plan
+   * automatically on, where the other Open intents start by themselves. Absent otherwise,
+   * and only the goal's intent list carries it.
+   */
+  pausedForYou: Schema.optionalKey(Schema.Literal(true)),
 });
 export type IntentView = typeof IntentView.Type;
 

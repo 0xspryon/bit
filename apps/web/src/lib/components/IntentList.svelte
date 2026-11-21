@@ -433,6 +433,11 @@
                     : "goal at capacity"}
                 </span>
               {/if}
+              {#if intent.status === "open" && intent.pausedForYou === true}
+                <!-- Stopped or paused by its chain: Plan automatically leaves it to the
+                     operator (goal port G1, D1 review L3). -->
+                <span class="auto paused">paused — Run this intent to start it</span>
+              {/if}
             </td>
             <td class="num">{intent.attempts}</td>
             <td class="actions-cell">

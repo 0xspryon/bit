@@ -436,6 +436,17 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(text(row("i-goal"))).toContain("waiting: goal at capacity");
     expect(text(row("i-plain"))).not.toContain("waiting:");
   });
+
+  test("an Open intent Plan automatically leaves to the operator says it is paused and how to start it (goal port G1, D1 review L3)", async () => {
+    await openIntents([
+      intentView({ intentId: "i-paused", status: "open", pausedForYou: true }),
+      intentView({ intentId: "i-plain", status: "open" }),
+    ]);
+    expect(text(row("i-paused"))).toContain(
+      "paused — Run this intent to start it",
+    );
+    expect(text(row("i-plain"))).not.toContain("paused");
+  });
 });
 
 describe("each attempt's own folder (goal port W1)", () => {
