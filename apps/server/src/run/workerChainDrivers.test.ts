@@ -2713,9 +2713,9 @@ describe.skipIf(!hasPi)(
           (each) => each.kind === "intent.dispatch.refused",
         );
         expect(JSON.stringify(event?.payload)).toContain("Pi test");
-        expect((event?.payload as { reason?: string }).reason).toBe(
-          "harness_not_ready",
-        );
+        expect(
+          (event?.payload as { reason?: string } | undefined)?.reason,
+        ).toBe("harness_not_ready");
         // No loop: nothing more happens until a check.
         await Bun.sleep(500);
         await announceChange(world);
