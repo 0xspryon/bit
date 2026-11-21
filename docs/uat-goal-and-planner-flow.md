@@ -1,5 +1,10 @@
 # UAT — goal and planner flow
 
+> **2026-11-21 (goal port C1):** bit no longer drives OpenCode. The harnesses are Claude Code
+> instances (`HARNESS_INSTANCES`) and Pi. Steps below that named the `opencode` instance read
+> as the Pi instance now; notes explaining why something "used to fail" on OpenCode are kept
+> as history.
+
 > **2026-11-06:** the pre-execution policy gate this document mentions was removed at the
 > operator's request, to be redone later. See the "Policy gate removed" entry in
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
@@ -380,7 +385,7 @@ not pretend to continue.
 
 ## Part H · The context meter and thinking
 
-**H.1** Run a round on **OpenCode**. Look at the top of the chat pane.
+**H.1** Run a round on **Pi**. Look at the top of the chat pane.
 → A context figure.
 `[ ] pass  [ ] fail` ______________________________________________
 
@@ -388,15 +393,15 @@ not pretend to continue.
 → A panel: session id, provider, model, limit, token totals, message counts, timestamps.
 `[ ] pass  [ ] fail` ______________________________________________
 
-**H.3** Compare the figure against what OpenCode itself reports for that session.
+**H.3** Compare the figure against what Pi itself reports for that session.
 → It is a **per-call context measure**, not a session spend total. _(If it reads 4–5× what
-you expect, that is exactly the bug this was built against: the loudest fields both drivers
-publish are cumulative spend. Measured: 65,838 against a real 13,753.)_
+you expect, that is exactly the bug this was built against: the loudest fields a driver
+publishes are cumulative spend. Measured on Claude Code: 90,784 against a real 23,179.)_
 `[ ] pass  [ ] fail` ______________________________________________
 
 **H.4** Look for the compaction mark.
-→ A tick on the bar and a panel row naming where OpenCode will summarise — about **58%** of
-the window on the default model.
+→ A tick on the bar and a panel row naming where Pi will summarise — its window less Pi's
+default reserve of 16,384 tokens.
 `[ ] pass  [ ] fail` ______________________________________________
 
 **H.5** Run a long enough session to pass that mark.
@@ -559,10 +564,12 @@ policy gate is installed in **all three** role directories, including the two wh
 is expected to act.~~
 `[ ] pass  [ ] fail` ______________________________________________
 
-> Why these matter: under OpenCode the **directory is the authority boundary**. A second
-> session in the same directory reaches the first session's MCP server under the first
-> session's token — measured, in `DECISIONS.md` §24.2, not assumed. The layout is the only
-> thing keeping a worker away from `add_intent`.
+> Why these matter: on a harness that registers MCP servers per directory (the OpenCode
+> harness bit drove until goal port C1), the **directory is the authority boundary**. A
+> second session in the same directory reached the first session's MCP server under the
+> first session's token — measured, in `DECISIONS.md` §24.2. Claude Code registers per
+> session and Pi's bit tools live in its own process, so the layout is now a second layer;
+> it still keeps a worker away from a planner's machinery.
 
 ---
 
@@ -589,10 +596,10 @@ drivers.
 
 ### True, and not defects
 
-- **Your global OpenCode config reaches these sessions.** Its config walk does not stop at
-  the git root — every ancestor up to `/` is a source (§24.3). MCP servers configured above
-  the fleet root are visible to planner and goal sessions, including any carrying
-  credentials. Nothing in this work can change that; it is your call.
+- **Your own harness configuration reaches these sessions.** Claude Code reads the
+  instance's settings and the project's; Pi its agent folder. MCP servers configured there
+  are visible to planner and goal sessions, including any carrying credentials. Nothing in
+  this work can change that; it is your call.
 - **`CLAUDE_CONFIG_DIR` is stripped by `bun run dev`.** It feeds the Claude Code policy
   gate. Pre-existing, deliberately left.
 - **Uploads keep a millisecond race** on the directory component: the goal agent — which

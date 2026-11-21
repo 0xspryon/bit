@@ -1,5 +1,9 @@
 # The chat surface, and the work queued behind it
 
+> **2026-11-21 (goal port C1): historical as to harnesses.** bit no longer drives OpenCode;
+> its harnesses are Claude Code instances (`HARNESS_INSTANCES`) and Pi. What this document
+> says about OpenCode records the design and measurements of the time, not current behaviour.
+
 > **2026-11-06:** the pre-execution policy gate this document mentions was removed at the
 > operator's request, to be redone later. See the "Policy gate removed" entry in
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
