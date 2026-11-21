@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { capacityWaits } from "../http/intentViews";
 import { multiCaseInput } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import { ObservationStore } from "./store";
@@ -150,6 +151,66 @@ describe("which open intents the loop may start", () => {
     );
     expect(read.inFlight).toEqual({ claimed: 1, running: 1, waiting: 0 });
     expect(read.running).toEqual(["g"]);
+  });
+});
+
+describe("an Open intent held only by a cap (goal port D1, W1 review N2)", () => {
+  test("says goal_at_capacity, then target_at_capacity; nothing with Plan automatically off, when paused, or for one its chain left open", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        yield* store.openGoal(HOST, {
+          operationId: "op-h",
+          goalId: "h",
+          title: "Another goal.",
+        });
+        for (const id of ["i-1", "i-2", "i-3"]) yield* add(store, id);
+        // Left open by its chain: the loop would not start it, so it says nothing.
+        yield* store.endChain({
+          intentId: "i-3",
+          heldBy: null,
+          status: "open",
+          kind: "intent.chain.paused",
+          payload: { why: "stopped by the operator" },
+        });
+        const current = yield* store.goalSettings("g");
+        const off = yield* capacityWaits(store, TARGET, "g");
+        yield* store.saveGoalSettings(
+          "g",
+          { ...current.settings, planAutomatically: true, maxConcurrent: 1 },
+          current.version,
+        );
+        const idle = yield* capacityWaits(store, TARGET, "g");
+        yield* sql`UPDATE intents SET status = 'claimed' WHERE id = 'i-1'`;
+        const goalFull = yield* capacityWaits(store, TARGET, "g");
+        // The goal has room for two; another goal's run fills the target's one place.
+        const raised = yield* store.goalSettings("g");
+        yield* store.saveGoalSettings(
+          "g",
+          { ...raised.settings, maxConcurrent: 2 },
+          raised.version,
+        );
+        yield* sql`UPDATE intents SET status = 'open' WHERE id = 'i-1'`;
+        yield* sql`INSERT INTO intents (id, target_id, goal_id, question, status, created_at)
+          SELECT 'h-1', target_id, 'h', 'Other?', 'claimed', created_at FROM intents WHERE id = 'i-1'`;
+        const targetFull = yield* capacityWaits(store, TARGET, "g");
+        yield* sql`UPDATE goals SET status = 'paused' WHERE id = 'g'`;
+        const paused = yield* capacityWaits(store, TARGET, "g");
+        return { off, idle, goalFull, targetFull, paused };
+      }),
+    );
+    expect([...read.off]).toEqual([]);
+    expect([...read.idle]).toEqual([]);
+    expect([...read.goalFull]).toEqual([["i-2", "goal_at_capacity"]]);
+    expect([...read.targetFull]).toEqual([
+      ["i-1", "target_at_capacity"],
+      ["i-2", "target_at_capacity"],
+    ]);
+    expect([...read.paused]).toEqual([]);
   });
 });
 

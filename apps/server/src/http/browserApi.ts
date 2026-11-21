@@ -123,7 +123,7 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
-import { intentViewsOf } from "./intentViews";
+import { capacityWaits, intentViewsOf } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -3418,10 +3418,21 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            return yield* intentViewsOf(
+            const views = yield* intentViewsOf(
               store,
               yield* store.intentsForGoal(params.goalId),
             );
+            // An Open intent held only by a cap says so on its row (goal port D1).
+            const waits = yield* capacityWaits(
+              store,
+              row.targetId,
+              params.goalId,
+            );
+            return views.map((view) => {
+              const waiting =
+                view.status === "open" ? waits.get(view.intentId) : undefined;
+              return waiting === undefined ? view : { ...view, waiting };
+            });
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {

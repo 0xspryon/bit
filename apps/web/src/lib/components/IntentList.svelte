@@ -425,6 +425,14 @@
                 <!-- The goal loop started it (slice 6c, automatic dispatch). -->
                 <span class="auto">started automatically</span>
               {/if}
+              {#if intent.status === "open" && intent.waiting !== undefined}
+                <!-- Plan automatically would start it; a cap holds it (goal port D1). -->
+                <span class="auto waiting">
+                  waiting: {intent.waiting === "target_at_capacity"
+                    ? "target at capacity"
+                    : "goal at capacity"}
+                </span>
+              {/if}
             </td>
             <td class="num">{intent.attempts}</td>
             <td class="actions-cell">

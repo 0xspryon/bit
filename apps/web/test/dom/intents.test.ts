@@ -417,6 +417,25 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(text(row("i-auto"))).toContain("started automatically");
     expect(text(row("i-hand"))).not.toContain("started automatically");
   });
+
+  test("an Open intent held only by a cap says which one on its row (goal port D1, W1 review N2)", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-target",
+        status: "open",
+        waiting: "target_at_capacity",
+      }),
+      intentView({
+        intentId: "i-goal",
+        status: "open",
+        waiting: "goal_at_capacity",
+      }),
+      intentView({ intentId: "i-plain", status: "open" }),
+    ]);
+    expect(text(row("i-target"))).toContain("waiting: target at capacity");
+    expect(text(row("i-goal"))).toContain("waiting: goal at capacity");
+    expect(text(row("i-plain"))).not.toContain("waiting:");
+  });
 });
 
 describe("each attempt's own folder (goal port W1)", () => {

@@ -105,21 +105,15 @@
         <p class="quiet" role="status">Reading this target's goal defaults…</p>
       {/if}
     {:else}
-      <div class="note">
-        <IconCopy width="13" height="13" />
-        <p>
-          <strong>Copied into each new goal when it is created.</strong> Changing
-          these never changes goals that already exist; a goal's Settings tab shows
-          which version it started from.
-        </p>
-      </div>
-
+      <!-- The target's own cap sits above the banner about what is copied into each new goal: it is
+           not copied (goal port D1, W1 review N1). -->
       <section class="run-limit" aria-labelledby="target-run-limit">
         <div class="about">
           <h3 id="target-run-limit">
             <label for="target-max-concurrent">Run at most (whole target)</label
             >
           </h3>
+          <p class="own">The target's own setting: not copied into goals.</p>
           <p>
             How many worker attempts of all this target's goals run at the same
             time, beside each goal's own Run at most. Each attempt works in a
@@ -165,6 +159,15 @@
           {/if}
         </div>
       </section>
+
+      <div class="note">
+        <IconCopy width="13" height="13" />
+        <p>
+          <strong>Copied into each new goal when it is created.</strong> Changing
+          these never changes goals that already exist; a goal's Settings tab shows
+          which version it started from.
+        </p>
+      </div>
 
       {#if missing.length > 0}
         <Banner tone="warning">
@@ -246,6 +249,7 @@
   }
   .head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
     gap: 24px;
@@ -254,6 +258,7 @@
   }
   .titles {
     display: flex;
+    flex: 1 1 360px;
     flex-direction: column;
     gap: 4px;
     min-width: 0;
@@ -316,6 +321,10 @@
     margin: 0;
     color: var(--text-muted);
     font: 400 12px/17px var(--font-sans);
+  }
+  .about .own {
+    color: var(--text-faint);
+    font-weight: 500;
   }
   .control {
     display: flex;

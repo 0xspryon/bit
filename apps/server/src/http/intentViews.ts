@@ -9,6 +9,7 @@
  * back into sentences, and an attempt's result is derived from its own observations.
  */
 import {
+  type IntentCapacityWait,
   deriveIntentOutcome,
   type IntentAttemptView,
   type IntentHistoryEntry,
@@ -383,6 +384,34 @@ const resultOf = (
         ? "inconclusive"
         : "negative";
 };
+
+/**
+ * Which of a goal's Open intents wait only for room under a cap (goal port D1, W1 review N2):
+ * the ones Plan automatically would start (`dispatchableIntents`), while the goal runs with it
+ * on and its own "Run at most" or the target's "Run at most (whole target)" is reached. An
+ * intent counts from its claim until its chain lets it go, as the loop counts it.
+ */
+export const capacityWaits = (store: Store, targetId: string, goalId: string) =>
+  Effect.gen(function* () {
+    const waits = new Map<string, IntentCapacityWait>();
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.status !== "running") return waits;
+    const { settings } = yield* store.goalSettings(goalId);
+    if (!settings.planAutomatically) return waits;
+    const claimed = yield* store.claimedIntents();
+    const limit = yield* store.targetRunLimit(targetId);
+    const goalBusy = claimed.filter((each) => each.goalId === goalId).length;
+    const reason: IntentCapacityWait | undefined =
+      goalBusy >= settings.maxConcurrent
+        ? "goal_at_capacity"
+        : claimed.length >= limit.maxConcurrent
+          ? "target_at_capacity"
+          : undefined;
+    if (reason === undefined) return waits;
+    for (const intent of yield* store.dispatchableIntents(goalId))
+      waits.set(intent.intentId, reason);
+    return waits;
+  });
 
 /**
  * The views of a goal's intents, in order. One read of the goal's settings and rounds, then

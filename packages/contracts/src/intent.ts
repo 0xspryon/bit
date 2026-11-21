@@ -479,6 +479,13 @@ export const IntentHistoryEntry = Schema.Struct({
 export type IntentHistoryEntry = typeof IntentHistoryEntry.Type;
 
 /** What a browser reads about one intent. */
+/** What holds an Open intent the loop would start: a cap reached (goal port D1). */
+export const IntentCapacityWait = Schema.Literals([
+  "goal_at_capacity",
+  "target_at_capacity",
+]);
+export type IntentCapacityWait = typeof IntentCapacityWait.Type;
+
 export const IntentView = Schema.Struct({
   intentId: Schema.String,
   goalId: Schema.String,
@@ -527,6 +534,13 @@ export const IntentView = Schema.Struct({
    * stopped. Overview's Recent intent changes orders by it.
    */
   statusChangedAt: EpochMillis,
+  /**
+   * Why an Open intent Plan automatically would start is not running yet (goal port D1, W1
+   * review N2): its goal's "Run at most" or the target's "Run at most (whole target)" is
+   * reached. Absent when neither holds it, when Plan automatically is off, or when it is not
+   * one the loop would start. Only the goal's intent list carries it.
+   */
+  waiting: Schema.optionalKey(IntentCapacityWait),
 });
 export type IntentView = typeof IntentView.Type;
 
