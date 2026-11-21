@@ -1113,48 +1113,65 @@ const plannerChannelsView = (
  * A goal's rounds as views: each with its number, its stages (with what each saved) and how
  * many drafts its main agent closed. `rounds` is newest first, as the store reads them.
  */
+/**
+ * How many rounds the Planner tab's list reads at a time (goal port G2, G1 review L4): the
+ * newest this many unless the request asks for more, up to {@link GOAL_ROUNDS_MAX}.
+ */
+export const GOAL_ROUNDS_PAGE = 50;
+export const GOAL_ROUNDS_MAX = 1000;
+
+/**
+ * Each round's view, with its number in the goal: its stages, drafts, steers and notes read
+ * for the whole set at once — four reads (five statements) whatever the set's size, where a
+ * read per round made the polled Planner tab linear in the goal's rounds (goal port G2, G1
+ * review L4).
+ */
 const roundViews = (
   store: ObservationStore["Service"],
   goalId: string,
-  rounds: readonly (StoredRound & { readonly intentsAdded: number })[],
+  rounds: readonly {
+    readonly round: StoredRound & { readonly intentsAdded: number };
+    readonly number: number;
+  }[],
 ) =>
   Effect.gen(function* () {
     const intents = yield* store.intentsForGoal(goalId);
-    return yield* Effect.forEach(rounds, (round, index) =>
-      Effect.gen(function* () {
-        const stages = yield* store.roundStages(round.roundId);
-        const drafts =
-          stages.length === 0 ? [] : yield* store.roundDrafts(round.roundId);
-        const steers =
-          stages.length === 0 ? [] : yield* store.roundSteers(round.roundId);
-        const notes = yield* store.roundNotes(round.roundId);
-        const view = planRoundView(round, {
-          number: rounds.length - index,
-          stages,
-          steers,
-          notes,
-          closed: intents.filter(
-            (intent) => intent.closure?.roundId === round.roundId,
-          ).length,
-        });
-        return {
-          ...view,
-          stages: view.stages.map((stage) => ({
-            ...stage,
-            drafts: drafts.filter((draft) => draft.stage === stage.stage)
-              .length,
-            suggestions: drafts.reduce(
-              (sum, draft) =>
-                sum +
-                draft.suggestions.filter(
-                  (suggestion) => suggestion.stage === stage.stage,
-                ).length,
-              0,
-            ),
-          })),
-        };
-      }),
-    );
+    const ids = rounds.map((each) => each.round.roundId);
+    const stagesOf = yield* store.roundStagesFor(ids);
+    const draftsOf = yield* store.roundDraftsFor(ids);
+    const steersOf = yield* store.roundSteersFor(ids);
+    const notesOf = yield* store.roundNotesFor(ids);
+    return rounds.map(({ round, number }) => {
+      const stages = stagesOf.get(round.roundId) ?? [];
+      const drafts =
+        stages.length === 0 ? [] : (draftsOf.get(round.roundId) ?? []);
+      const steers =
+        stages.length === 0 ? [] : (steersOf.get(round.roundId) ?? []);
+      const view = planRoundView(round, {
+        number,
+        stages,
+        steers,
+        notes: notesOf.get(round.roundId) ?? [],
+        closed: intents.filter(
+          (intent) => intent.closure?.roundId === round.roundId,
+        ).length,
+      });
+      return {
+        ...view,
+        stages: view.stages.map((stage) => ({
+          ...stage,
+          drafts: drafts.filter((draft) => draft.stage === stage.stage).length,
+          suggestions: drafts.reduce(
+            (sum, draft) =>
+              sum +
+              draft.suggestions.filter(
+                (suggestion) => suggestion.stage === stage.stage,
+              ).length,
+            0,
+          ),
+        })),
+      };
+    });
   });
 
 /**
@@ -3959,7 +3976,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * `add_intent` receipts — so a round that stopped because its budget ran out is
        * distinguishable from one that stopped because it had nothing more to say.
        */
-      goalRounds: Effect.fn(function* ({ params }) {
+      goalRounds: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const found = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
@@ -3967,12 +3984,23 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
+            // The newest page only (goal port G2, G1 review L4): this is polled while a
+            // round runs, and a goal's rounds grow with the loop.
+            const limit = Math.min(
+              GOAL_ROUNDS_MAX,
+              Math.max(1, Math.floor(query.limit ?? GOAL_ROUNDS_PAGE)),
+            );
+            const page = yield* store.roundPageForGoal(params.goalId, limit);
             return {
               rounds: yield* roundViews(
                 store,
                 params.goalId,
-                yield* store.roundsForGoal(params.goalId),
+                page.rounds.map((round, index) => ({
+                  round,
+                  number: page.total - index,
+                })),
               ),
+              total: page.total,
               // A round the loop could not start, said in the round list (goal port B1).
               loopRefusal: yield* store.pendingLoopRoundRefusal(params.goalId),
             };
@@ -3987,6 +4015,7 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         return {
           rounds: found.rounds,
+          total: found.total,
           ...(found.loopRefusal === undefined
             ? {}
             : {
@@ -4370,9 +4399,17 @@ const fleetHandlers = HttpApiBuilder.group(
         }
         yield* planner.stop(params.roundId);
         const settled = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) =>
-            roundViews(store, params.goalId, rounds),
-          ),
+          Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) => {
+            const index = rounds.findIndex(
+              (round) => round.roundId === params.roundId,
+            );
+            const round = rounds[index];
+            return round === undefined
+              ? Effect.succeed([])
+              : roundViews(store, params.goalId, [
+                  { round, number: rounds.length - index },
+                ]);
+          }),
         ).pipe(Effect.orDie);
         const found = settled.find((round) => round.roundId === params.roundId);
         if (found === undefined) {

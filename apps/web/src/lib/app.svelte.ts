@@ -426,6 +426,9 @@ const chatGoneNote = (): string =>
 /** How long a request to focus a just-started attempt waits for it to be listed. */
 export const ATTEMPT_FOCUS_MS = 10_000;
 
+/** How many planner rounds the Planner tab reads at a time (goal port G2, G1 review L4). */
+export const PLAN_ROUNDS_PAGE = 50;
+
 export class App {
   /**
    * The control plane this instance talks to.
@@ -1004,6 +1007,13 @@ export class App {
     undefined,
   );
   planRoundsGoalId = $state("");
+  /**
+   * How many of the newest rounds the list reads (goal port G2, G1 review L4): a page of
+   * {@link PLAN_ROUNDS_PAGE}, raised a page at a time by "Show older rounds", back to one
+   * page for another goal. {@link planRoundsTotal} is how many the goal has.
+   */
+  planRoundsLimit = $state(PLAN_ROUNDS_PAGE);
+  planRoundsTotal = $state(0);
   planRoundsState = $state<GoalsState>("idle");
   /** The server's own words when the rounds could not be read. */
   planRoundsDetail = $state("");
@@ -4134,11 +4144,18 @@ export class App {
       this.planRounds = [];
       this.planLoopRefusal = undefined;
       this.planRoundsGoalId = goalId;
+      this.planRoundsLimit = PLAN_ROUNDS_PAGE;
+      this.planRoundsTotal = 0;
     }
     this.planRoundsState = "loading";
     this.planRoundsDetail = "";
 
-    const call = await this.client.goalRounds(this.serverUrl, targetId, goalId);
+    const call = await this.client.goalRounds(
+      this.serverUrl,
+      targetId,
+      goalId,
+      this.planRoundsLimit,
+    );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
 
     if (call._tag === "Unreachable") {
@@ -4159,6 +4176,7 @@ export class App {
       return;
     }
     this.planRounds = call.value.rounds.map((round) => ({ ...round }));
+    this.planRoundsTotal = call.value.total ?? call.value.rounds.length;
     this.planLoopRefusal =
       call.value.loopRefusal === undefined
         ? undefined
@@ -4167,6 +4185,12 @@ export class App {
             detail: call.value.loopRefusal.detail,
           };
     this.planRoundsState = "ready";
+  }
+
+  /** One more page of older rounds on the Planner tab (goal port G2, G1 review L4). */
+  showOlderRounds() {
+    this.planRoundsLimit += PLAN_ROUNDS_PAGE;
+    void this.loadPlanRounds(this.openGoalId);
   }
 
   /**

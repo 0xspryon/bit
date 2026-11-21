@@ -2610,8 +2610,15 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       "/targets/:targetId/goals/:goalId/rounds",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
+        /**
+         * How many of the newest rounds to read (goal port G2, G1 review L4): 50 when
+         * absent, at most 1000. The list is polled while a round runs.
+         */
+        query: { limit: Schema.optional(Schema.FiniteFromString) },
         success: Schema.Struct({
           rounds: Schema.Array(PlanRoundView),
+          /** How many rounds the goal has, listed or not (goal port G2). */
+          total: Schema.optional(Schema.Int),
           /**
            * A round "Plan automatically" could not start since the goal's last round began
            * (goal port B1): bit's sentence, which names a down or removed instance. The loop

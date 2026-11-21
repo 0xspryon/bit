@@ -410,6 +410,21 @@
           </li>
         {/each}
       </ol>
+      {#if app.planRoundsTotal > rounds.length}
+        <!-- The newest page only (goal port G2, G1 review L4): older ones on request. -->
+        <p class="side-note hint older">
+          The newest {number.format(rounds.length)} of {number.format(
+            app.planRoundsTotal,
+          )} rounds.
+          <Button
+            size="sm"
+            variant="quiet"
+            onclick={() => {
+              app.showOlderRounds();
+            }}>Show older rounds</Button
+          >
+        </p>
+      {/if}
     {/if}
   </aside>
 

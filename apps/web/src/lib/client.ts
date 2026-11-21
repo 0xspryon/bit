@@ -1062,10 +1062,19 @@ export const server = {
    * The rows, which is where a disposition survives a refresh. Not the same question as
    * {@link rounds}: a row saying `running` can be one a dead process left behind.
    */
-  goalRounds: (baseUrl: string, targetId: string, goalId: string) =>
+  goalRounds: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    /** The newest this many (goal port G2): the server's page when absent. */
+    limit?: number,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.goalRounds({ params: { targetId, goalId } }),
+        api.fleet.goalRounds({
+          params: { targetId, goalId },
+          query: limit === undefined ? {} : { limit },
+        }),
       ),
     ),
 

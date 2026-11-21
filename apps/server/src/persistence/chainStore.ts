@@ -326,6 +326,41 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
             FROM round_stages WHERE round_id = ${roundId} ORDER BY stage`,
   });
 
+  /*
+   * The same reads over a page of rounds at once (goal port G2, G1 review L4): the Planner
+   * tab reads a page of rounds every few seconds while one runs, and a statement per round
+   * made that linear in the goal's rounds.
+   */
+  const selectStagesFor = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: StageRow,
+    execute: (roundIds) =>
+      sql`SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
+                 pill_thinking, status, failure, harness_session_id, harness_instance_id,
+                 provider_id, model_id, thinking, length(message) AS message_chars,
+                 given_drafts, given_suggestions, started_at, ended_at
+            FROM round_stages WHERE round_id IN ${sql.in(roundIds)}
+            ORDER BY round_id, stage`,
+  });
+
+  const selectDraftsFor = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: DraftRow,
+    execute: (roundIds) =>
+      sql`SELECT id, round_id, goal_id, stage, thesis, conditions, requests, why_new,
+                 created_at, intent_id
+            FROM round_drafts WHERE round_id IN ${sql.in(roundIds)}
+            ORDER BY round_id, stage, created_at, id`,
+  });
+
+  const selectSuggestionsFor = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({ ...SuggestionRow.fields, round_id: Schema.String }),
+    execute: (roundIds) =>
+      sql`SELECT id, draft_id, stage, text, created_at, round_id FROM draft_suggestions
+            WHERE round_id IN ${sql.in(roundIds)} ORDER BY created_at, id`,
+  });
+
   const selectStageMessage = SqlSchema.findOneOption({
     Request: Schema.Struct({ roundId: Schema.String, stage: Schema.Int }),
     Result: Schema.Struct({ message: Schema.NullOr(Schema.String) }),
@@ -429,6 +464,22 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     roundId: string,
   ): Effect.Effect<readonly StoredStage[], DatabaseError> =>
     Effect.map(query(selectStages(roundId)), (rows) => rows.map(stageOf));
+
+  /** {@link roundStages} for a page of rounds, by round id, in one statement (goal port G2). */
+  const roundStagesFor = (
+    roundIds: readonly string[],
+  ): Effect.Effect<ReadonlyMap<string, readonly StoredStage[]>, DatabaseError> =>
+    roundIds.length === 0
+      ? Effect.succeed(new Map())
+      : Effect.map(query(selectStagesFor(roundIds)), (rows) => {
+          const byRound = new Map<string, StoredStage[]>();
+          for (const row of rows) {
+            const list = byRound.get(row.round_id) ?? [];
+            list.push(stageOf(row));
+            byRound.set(row.round_id, list);
+          }
+          return byRound;
+        });
 
   /** One stage's exact message, or `undefined` before it was sent. */
   const stageMessage = (
@@ -545,6 +596,48 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
           })),
       }));
     });
+
+  /** {@link roundDrafts} for a page of rounds, by round id, in two statements (goal port G2). */
+  const roundDraftsFor = (
+    roundIds: readonly string[],
+  ): Effect.Effect<ReadonlyMap<string, readonly StoredDraft[]>, DatabaseError> =>
+    roundIds.length === 0
+      ? Effect.succeed(new Map())
+      : Effect.gen(function* () {
+          const drafts = yield* query(selectDraftsFor(roundIds));
+          const suggestions = yield* query(selectSuggestionsFor(roundIds));
+          const byDraft = new Map<string, StoredDraft["suggestions"][number][]>();
+          for (const suggestion of suggestions) {
+            const list = byDraft.get(suggestion.draft_id) ?? [];
+            list.push({
+              suggestionId: suggestion.id,
+              draftId: suggestion.draft_id,
+              stage: suggestion.stage,
+              text: suggestion.text,
+              createdAt: suggestion.created_at,
+            });
+            byDraft.set(suggestion.draft_id, list);
+          }
+          const byRound = new Map<string, StoredDraft[]>();
+          for (const row of drafts) {
+            const list = byRound.get(row.round_id) ?? [];
+            list.push({
+              draftId: row.id,
+              roundId: row.round_id,
+              goalId: row.goal_id,
+              stage: row.stage,
+              thesis: row.thesis,
+              conditions: row.conditions,
+              requests: row.requests,
+              whyNew: row.why_new,
+              createdAt: row.created_at,
+              intentId: row.intent_id,
+              suggestions: byDraft.get(row.id) ?? [],
+            });
+            byRound.set(row.round_id, list);
+          }
+          return byRound;
+        });
 
   /** The two fences, read inside the write's transaction. */
   const checkStage = (writer: StageWriter, write: string) =>
@@ -817,11 +910,13 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     insertStages,
     closeOpenStages,
     roundStages,
+    roundStagesFor,
     stageMessage,
     startStage,
     bindStageSession,
     finishStage,
     roundDrafts,
+    roundDraftsFor,
     saveDraft,
     appendSuggestion,
   };

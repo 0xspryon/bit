@@ -4820,6 +4820,51 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     return { goalId, ...ids };
   };
 
+  test("the rounds list reads the newest page, numbered within the goal, with the goal's total (goal port G2, G1 review L4)", async () => {
+    const created = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Paging the rounds" },
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    await withHunt((store) =>
+      Effect.forEach([1, 2, 3], (n) =>
+        Effect.gen(function* () {
+          const roundId = `rnd_page_${String(n)}`;
+          yield* store.openRound(
+            { callerScope: operatorScope(targetId), targetId },
+            {
+              goalId,
+              roundId,
+              budget: 1,
+              harnessInstanceId: null,
+              providerId: null,
+              modelId: null,
+              harnessSessionId: null,
+            },
+          );
+          yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
+          yield* Effect.sleep("3 millis");
+        }),
+      ),
+    );
+    const paged = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/rounds?limit=2`),
+    );
+    expect(paged.status).toBe(200);
+    expect(paged.body["total"]).toBe(3);
+    const rounds = paged.body["rounds"] as { roundId: string; number: number }[];
+    expect(rounds.map((round) => `${round.roundId}:${String(round.number)}`)).toEqual([
+      "rnd_page_3:3",
+      "rnd_page_2:2",
+    ]);
+    const all = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/rounds`),
+    );
+    expect((all.body["rounds"] as unknown[]).length).toBe(3);
+  });
+
   test("the channels read lists the question and the note; the goal counts the question and needs attention", async () => {
     const { goalId, questionId, noteId } = await seeded();
     const channels = await read(
@@ -5113,7 +5158,7 @@ describe("opening a planner round over HTTP", () => {
       await signedIn(`/targets/${targetId}/goals/${goalId}/rounds`),
     );
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ rounds: [] });
+    expect(response.body).toEqual({ rounds: [], total: 0 });
   });
 
   test("the rounds of a goal this target does not hold are a 404", async () => {

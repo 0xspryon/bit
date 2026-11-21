@@ -8114,6 +8114,54 @@ const makeStore = Effect.fnUntraced(function* () {
     );
   });
 
+  /*
+   * One page of a goal's rounds, newest first, with each round's `add_intent` count in the
+   * same statement, and how many rounds the goal has (goal port G2, G1 review L4): the
+   * Planner tab's list, read every few seconds while a round runs. `roundsForGoal` reads
+   * every round and counts per round, which the briefing's round numbering needs and a
+   * screen that shows the newest few does not.
+   */
+  const selectRoundPageForGoal = SqlSchema.findAll({
+    Request: Schema.Struct({ goalId: Schema.String, limit: Schema.Finite }),
+    Result: Schema.Struct({ ...RoundRow.fields, intents_added: Schema.Int }),
+    execute: ({ goalId, limit }) =>
+      sql.unsafe(
+        `SELECT ${roundColumns},
+           (SELECT COUNT(*) FROM command_receipts
+             WHERE command_receipts.caller_scope =
+                     planner_rounds.target_id || '${ROUND_SCOPE_SEGMENT}' || planner_rounds.id
+               AND command_receipts.operation = 'add_intent') AS intents_added
+         FROM planner_rounds
+         WHERE goal_id = ?
+         ORDER BY started_at DESC, id DESC
+         LIMIT ?`,
+        [goalId, limit],
+      ),
+  });
+  const countRoundsForGoal = SqlSchema.findOne({
+    Request: Schema.String,
+    Result: Schema.Struct({ total: Schema.Int }),
+    execute: (goalId) =>
+      sql`SELECT COUNT(*) AS total FROM planner_rounds WHERE goal_id = ${goalId}`,
+  });
+  const roundPageForGoal = Effect.fn("ObservationStore.roundPageForGoal")(
+    function* (goalId: string, limit: number) {
+      const rows = yield* selectRoundPageForGoal({ goalId, limit }).pipe(
+        Effect.mapError(lift("planner_rounds", goalId)),
+      );
+      const counted = yield* countRoundsForGoal(goalId).pipe(
+        Effect.mapError(lift("planner_rounds", goalId)),
+      );
+      return {
+        rounds: rows.map((row) => ({
+          ...toStoredRound(row),
+          intentsAdded: row.intents_added,
+        })),
+        total: counted.total,
+      };
+    },
+  );
+
   /* ── The goal agent's sessions (goal-loop slice 6a: several per goal) ───── */
 
   /**
@@ -9451,6 +9499,32 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     return rows.map(toStoredSteer);
   });
+
+  /** {@link roundSteers} for a page of rounds, by round id, in one statement (goal port G2). */
+  const selectSteersOfRounds = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: RoundSteerRow,
+    execute: (roundIds) =>
+      sql`SELECT message_id, round_id, goal_id, target_id, caller_scope, operation_id,
+            directive, urgency, state, reason, queued_at, settled_at
+          FROM round_steers WHERE round_id IN ${sql.in(roundIds)}
+          ORDER BY queued_at, message_id`,
+  });
+  const roundSteersFor = Effect.fn("ObservationStore.roundSteersFor")(
+    function* (roundIds: readonly string[]) {
+      const byRound = new Map<string, StoredSteer[]>();
+      if (roundIds.length === 0) return byRound;
+      const rows = yield* selectSteersOfRounds(roundIds).pipe(
+        Effect.mapError(lift("round_steers", roundIds.join(","))),
+      );
+      for (const row of rows) {
+        const list = byRound.get(row.round_id) ?? [];
+        list.push(toStoredSteer(row));
+        byRound.set(row.round_id, list);
+      }
+      return byRound as ReadonlyMap<string, readonly StoredSteer[]>;
+    },
+  );
 
   /** The goal's most recent queued steers (up to 50), newest first. */
   const goalSteers = Effect.fn("ObservationStore.goalSteers")(function* (
@@ -11052,6 +11126,11 @@ const makeStore = Effect.fnUntraced(function* () {
     ...goalSettingsOperations,
     ...agentSetOperations,
     roundStages: chainOperations.roundStages,
+    roundStagesFor: chainOperations.roundStagesFor,
+    roundDraftsFor: chainOperations.roundDraftsFor,
+    roundNotesFor: channelOperations.roundNotesFor,
+    roundSteersFor,
+    roundPageForGoal,
     stageMessage: chainOperations.stageMessage,
     startStage: chainOperations.startStage,
     bindStageSession: chainOperations.bindStageSession,
@@ -12259,6 +12338,29 @@ export class ObservationStore extends Context.Service<
         goalId: string,
       ) => Effect.Effect<
         readonly (StoredRound & { readonly intentsAdded: number })[],
+        DatabaseError | StoredRowError
+      >;
+      /**
+       * The newest `limit` rounds of one goal with their `add_intent` counts, in one
+       * statement, and how many rounds the goal has (goal port G2, G1 review L4).
+       */
+      readonly roundPageForGoal: (
+        goalId: string,
+        limit: number,
+      ) => Effect.Effect<
+        {
+          readonly rounds: readonly (StoredRound & {
+            readonly intentsAdded: number;
+          })[];
+          readonly total: number;
+        },
+        DatabaseError | StoredRowError
+      >;
+      /** Every steer of a page of rounds, by round id, oldest first (goal port G2). */
+      readonly roundSteersFor: (
+        roundIds: readonly string[],
+      ) => Effect.Effect<
+        ReadonlyMap<string, readonly StoredSteer[]>,
         DatabaseError | StoredRowError
       >;
     }

@@ -313,6 +313,29 @@ describe("the round list says what started each round (slice 6c, goal port B1)",
   });
 });
 
+describe("the round list reads a page at a time (goal port G2, G1 review L4)", () => {
+  test("a goal with more rounds than the page says how many it shows, and Show older rounds reads one more page", async () => {
+    const { app, fake } = await openPlanner();
+    const limits: (number | undefined)[] = [];
+    fake.onGoalRounds = (_b, _t, _g, limit) => {
+      limits.push(limit);
+      return ok({
+        rounds: [planRoundView({ roundId: "rnd_60", number: 60 })],
+        total: 60,
+      });
+    };
+    await app.loadPlanRounds("goal_1");
+    await settle();
+    expect(limits.at(-1)).toBe(50);
+    expect(text(document.querySelector(".older") ?? undefined)).toContain(
+      "The newest 1 of 60 rounds.",
+    );
+    click(button("Show older rounds"));
+    await settle();
+    expect(limits.at(-1)).toBe(100);
+  });
+});
+
 describe("the Planner tab (A9 H3, H3b)", () => {
   test("rounds on the left with a strip per stage and where each stands; Plan next names the chain", async () => {
     await openPlanner();

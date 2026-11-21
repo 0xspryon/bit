@@ -356,6 +356,77 @@ describe("stage sessions on a long-running goal (goal port G1, D1 review M2)", (
   });
 });
 
+describe("the Planner tab's rounds on a long-running goal (goal port G2, G1 review L4)", () => {
+  test("a page of the newest 50 of 4,000 rounds, with their add_intent counts, the total and every per-round read batched, reads in well under a second", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+          INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence,
+            budget, started_at)
+          SELECT printf('r%05d', i), 'g', ${TARGET}, 'settled', 0, 1, i FROM n`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+            status, harness_session_id, started_at)
+          SELECT id, 1, 'main', 'main', 'b', 'done', 'ses_' || id, started_at
+          FROM planner_rounds`;
+        yield* sql`INSERT INTO round_drafts (id, round_id, goal_id, target_id, stage,
+            thesis, conditions, requests, why_new, created_at)
+          SELECT 'd_' || id, id, 'g', ${TARGET}, 1, 't', 'c', 'r', 'w', started_at
+          FROM planner_rounds`;
+        // The newest round promoted two intents: two add_intent receipts in its scope.
+        for (const n of [1, 2])
+          yield* sql`INSERT INTO command_receipts (key, caller_scope, operation,
+              operation_id, request_hash, result, created_at)
+            VALUES (${`k-${String(n)}`}, ${`${TARGET}/round/r04000`}, 'add_intent',
+              ${`op-${String(n)}`}, 'h', '{}', 1)`;
+        // A steer for the newest round, and a note the round before it took and resolved.
+        yield* sql`INSERT INTO round_steers (message_id, round_id, goal_id, target_id,
+            caller_scope, operation_id, directive, urgency, queued_at)
+          VALUES ('m-1', 'r04000', 'g', ${TARGET}, 's', 'op-s', 'Look at refunds.',
+            'queued', 5)`;
+        yield* sql`INSERT INTO planner_notes (id, goal_id, target_id, number, caller_scope,
+            operation_id, text, sent_at, state, outcome_reason, resolved_round_id,
+            resolved_at)
+          VALUES ('n-1', 'g', ${TARGET}, 1, 's', 'op-n', 'Try refunds.', 4, 'declined',
+            'covered', 'r03999', 6)`;
+        yield* sql`INSERT INTO round_notes (round_id, note_id) VALUES ('r03999', 'n-1')`;
+        // The next round took it too, before it was resolved elsewhere: not resolved there.
+        yield* sql`INSERT INTO round_notes (round_id, note_id) VALUES ('r04000', 'n-1')`;
+        const began = performance.now();
+        const page = yield* store.roundPageForGoal("g", 50);
+        const ids = page.rounds.map((round) => round.roundId);
+        const stages = yield* store.roundStagesFor(ids);
+        const drafts = yield* store.roundDraftsFor(ids);
+        const steers = yield* store.roundSteersFor(ids);
+        const notes = yield* store.roundNotesFor(ids);
+        const elapsed = performance.now() - began;
+        return { page, stages, drafts, steers, notes, elapsed };
+      }),
+    );
+    // Before: ~5 statements per round over every round, 0.45 s at 4,000 (G1 review L4).
+    expect(read.elapsed).toBeLessThan(150);
+    expect(read.page.total).toBe(4000);
+    expect(read.page.rounds).toHaveLength(50);
+    expect(read.page.rounds[0]?.roundId).toBe("r04000");
+    expect(read.page.rounds[0]?.intentsAdded).toBe(2);
+    expect(read.page.rounds[1]?.intentsAdded).toBe(0);
+    expect(read.page.rounds.at(-1)?.roundId).toBe("r03951");
+    expect(read.stages.size).toBe(50);
+    expect(read.stages.get("r04000")?.map((stage) => stage.stage)).toEqual([1]);
+    expect(read.drafts.get("r03951")?.map((draft) => draft.draftId)).toEqual([
+      "d_r03951",
+    ]);
+    expect([...read.steers.keys()]).toEqual(["r04000"]);
+    expect(read.steers.get("r04000")?.map((steer) => steer.directive)).toEqual([
+      "Look at refunds.",
+    ]);
+    expect([...read.notes.keys()].sort()).toEqual(["r03999", "r04000"]);
+    expect(read.notes.get("r03999")?.[0]?.resolvedHere).toBe(true);
+    expect(read.notes.get("r04000")?.[0]?.resolvedHere).toBe(false);
+  });
+});
+
 describe("nothing new, and Completed · Not met", () => {
   test("two nothing-new rounds in a row finish the goal as not met, by the planner, with the round", async () => {
     const read = await withStore(newDatabasePath(), (store) =>

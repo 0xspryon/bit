@@ -1295,6 +1295,7 @@ export class FakeServer implements ServerClient {
     baseUrl: string,
     targetId: string,
     goalId: string,
+    limit?: number,
   ) => Answer<"goalRounds"> = () => ok({ rounds: [] });
 
   /** Nothing in flight by default, for the reason `onRuns` answers with nothing. */
@@ -1988,9 +1989,14 @@ export class FakeServer implements ServerClient {
   plan = (...args: Parameters<ServerClient["plan"]>) =>
     this.record("plan", args, () => this.onPlan(...args));
 
-  goalRounds = (baseUrl: string, targetId: string, goalId: string) =>
-    this.record("goalRounds", [baseUrl, targetId, goalId], () =>
-      this.onGoalRounds(baseUrl, targetId, goalId),
+  goalRounds = (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    limit?: number,
+  ) =>
+    this.record("goalRounds", [baseUrl, targetId, goalId, limit], () =>
+      this.onGoalRounds(baseUrl, targetId, goalId, limit),
     );
 
   rounds = (baseUrl: string) =>

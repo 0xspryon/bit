@@ -1081,6 +1081,24 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY n.number`,
   });
 
+  /** {@link RoundNoteRows} over a page of rounds (goal port G2, G1 review L4). */
+  const RoundNoteRowsFor = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({
+      round_id: Schema.String,
+      note_id: Schema.String,
+      number: Schema.Int,
+      state: Schema.Literals(["waiting", "adopted", "declined"]),
+      resolved_round_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (roundIds) =>
+      sql`SELECT rn.round_id AS round_id, n.id AS note_id, n.number AS number,
+                 n.state AS state, n.resolved_round_id AS resolved_round_id
+            FROM round_notes AS rn JOIN planner_notes AS n ON n.id = rn.note_id
+           WHERE rn.round_id IN ${sql.in(roundIds)}
+           ORDER BY n.number`,
+  });
+
   /** The notes a round took that are still waiting: what blocks its disposition. */
   const unresolvedRoundNotes = (roundId: string) =>
     Effect.map(inTx(RoundNoteRows(roundId)), (rows) =>
@@ -1105,6 +1123,27 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
         resolvedHere: row.resolved_round_id === roundId,
       })),
     );
+
+  /** {@link roundNotes} for a page of rounds, by round id, in one statement (goal port G2). */
+  const roundNotesFor = (
+    roundIds: readonly string[],
+  ): Effect.Effect<ReadonlyMap<string, readonly RoundNoteView[]>, DatabaseError> =>
+    roundIds.length === 0
+      ? Effect.succeed(new Map())
+      : Effect.map(query(RoundNoteRowsFor(roundIds)), (rows) => {
+          const byRound = new Map<string, RoundNoteView[]>();
+          for (const row of rows) {
+            const list = byRound.get(row.round_id) ?? [];
+            list.push({
+              noteId: row.note_id,
+              number: row.number,
+              state: row.state,
+              resolvedHere: row.resolved_round_id === row.round_id,
+            });
+            byRound.set(row.round_id, list);
+          }
+          return byRound;
+        });
 
   const InRound = SqlSchema.findOneOption({
     Request: Schema.Struct({ roundId: Schema.String, noteId: Schema.String }),
@@ -1254,6 +1293,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     takeNotes,
     unresolvedRoundNotes,
     roundNotes,
+    roundNotesFor,
     resolveNote,
   };
 });
