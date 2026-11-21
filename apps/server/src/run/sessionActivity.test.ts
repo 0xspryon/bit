@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { HarnessNarration } from "../harness/agentHarness";
-import { claudeCodeToolName, openCodeToolName } from "@bit/contracts";
+import { claudeCodeToolName } from "@bit/contracts";
 
 import {
   ACTIVITY_FAILURE_MAX,
@@ -117,10 +117,7 @@ describe("a tool's name on the list (A7 U8b review)", () => {
     expect(listedToolName(claudeCodeToolName("playwright", "click"))).toBe(
       "click",
     );
-    expect(listedToolName(openCodeToolName("bit-imp_4f2a", "read_scope"))).toBe(
-      "read_scope",
-    );
-    // A dotted name that is not bit's server keeps its dot: no guessing.
+    // A dotted name keeps its dot: no guessing.
     expect(listedToolName("files.read")).toBe("files.read");
     expect(listedToolName("Bash")).toBe("Bash");
     expect(

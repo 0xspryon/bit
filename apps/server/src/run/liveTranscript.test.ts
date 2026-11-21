@@ -31,7 +31,6 @@ import {
   claudeCodeToolName,
   LiveFrame,
   LiveItem as LiveItemSchema,
-  openCodeToolName,
   type LiveItem,
   type RecordedEvent,
 } from "@bit/contracts";
@@ -889,7 +888,7 @@ const projectedItem = (entry: RunNarration): LiveItem | undefined => {
 };
 
 describe("projecting live activity", () => {
-  test("a tool of ours is reduced to its bare name, on both drivers' forms", () => {
+  test("a tool of ours is reduced to its bare name, in Claude Code's form", () => {
     /*
      * The bug this is the regression test for: the planner chat's merge rule is keyed on
      * `add_intent`, and against a real round it matched nothing — a planner's tools arrive
@@ -898,17 +897,12 @@ describe("projecting live activity", () => {
      * was unreachable.
      *
      * The reduction is done here, where the registration's own name is derivable from the
-     * narration's subject, rather than guessed at in a browser from a separator. Both wire
-     * forms below are recorded: Claude Code's was read out of a live round's DOM, and
-     * OpenCode's `<server>.<tool>` from the harness's own refusal message in DECISIONS.md
-     * §24.2 Q1.
+     * narration's subject, rather than guessed at in a browser from a separator. The wire
+     * form below was read out of a live round's DOM.
      */
     const roundId = "rnd_live";
     const server = bitMcpServerName(roundId);
-    for (const wire of [
-      claudeCodeToolName(server, "add_intent"),
-      openCodeToolName(server, "add_intent"),
-    ]) {
+    for (const wire of [claudeCodeToolName(server, "add_intent")]) {
       const item = projectedItem(
         narration(
           {
@@ -929,8 +923,7 @@ describe("projecting live activity", () => {
 
   test("a harness's own tool is left alone, and another round's prefix is not stripped", () => {
     // Only the prefix *this* application chose is removed. Taking "the segment after the
-    // last separator" would have worked for both forms above and would also have renamed a
-    // harness's own dotted tool, which is a misattribution a reader cannot see.
+    // last separator" would also have renamed a harness's own dotted tool, which is a misattribution a reader cannot see.
     const own = projectedItem(
       narration(
         { _tag: "toolCall", callId: "c1", tool: "bash", input: "{}" },
@@ -998,7 +991,10 @@ describe("projecting live activity", () => {
         {
           _tag: "toolCall",
           callId: "c1",
-          tool: openCodeToolName(bitMcpServerName(importId), "add_scope_entry"),
+          tool: claudeCodeToolName(
+            bitMcpServerName(importId),
+            "add_scope_entry",
+          ),
           input: "{}",
         },
         { subject: { _tag: "import", importId } },

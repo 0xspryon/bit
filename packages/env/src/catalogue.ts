@@ -99,7 +99,7 @@ const continuation = { kind: "continuation" } as const satisfies EnvType;
 const MiB = 1024 * 1024;
 
 /** `HARNESS`'s accepted entries: each driver this build has, and `0` for none. */
-export const HARNESS_CHOICES = ["opencode", "claude-code", "0"] as const;
+export const HARNESS_CHOICES = ["claude-code", "0"] as const;
 export type HarnessChoice = (typeof HARNESS_CHOICES)[number];
 
 /** `CONTINUATION`'s reading: `unset` stores nothing and the stored setting decides. */
@@ -108,25 +108,19 @@ export type ContinuationSetting = "unset" | "on" | "off";
 /**
  * The server password an operator may set.
  *
- * Named after this application rather than after the harness, because
- * `OPENCODE_PASSWORD` is a *different* secret that `harness/openCodeServer.ts` mints and
- * hands to the child it spawns. Two passwords in one process is already a thing to be
- * careful about, and one name covering both would be the way they got confused.
+ * Named after this application rather than after a harness: it guards bit's own browser API
+ * and nothing else.
  *
  * **Read and removed from this process's environment**, and the removal is the point, not
  * a tidy-up. This server spawns an agent that runs model-chosen shell commands, and a
  * child inherits its parent's environment — so a password left in `process.env` is a
  * password the worker can read out of its own environment with `env`, and from there
- * present to our own browser API. OpenCode guards the same hazard the same way
- * (`cli/src/env.ts` filters its two password variables out of the environment it hands a
- * session, and `cli/src/server-process.ts` deletes one from its own), which is where this
- * approach comes from.
+ * present to our own browser API.
  *
  * Deleting at load rather than scrubbing at each spawn site is deliberate: a list of spawn
- * sites to remember is a list somebody will fail to add to. The two that start an agent
- * today scrub as well — `openCodeServer.ts` hands its child an allowlist
- * (`HARNESS_ENVIRONMENT_ALLOWLIST`), and the Claude Code CLI gets its environment less
- * every `bitOnly` name here (`harness/agentEnvironment.ts`), this one among them — but the
+ * sites to remember is a list somebody will fail to add to. The spawn sites that start an
+ * agent today scrub as well — the Claude Code CLI and Pi get their environment less every
+ * `bitOnly` name here (`harness/agentEnvironment.ts`), this one among them — but the
  * deletion is what covers whichever spawn site is added next.
  *
  * **With one Bun-shaped exception, measured on Bun 1.4.3 (goal-loop slice 1's live
@@ -197,8 +191,7 @@ const HUNT_ROOT = entry<string, true>({
 });
 
 /**
- * The only directory the browser's folder picker may look inside, and where
- * `opencode serve` is started.
+ * The only directory the browser's folder picker may look inside.
  *
  * The default is the operator's home directory, because that is where the folders a local
  * single-operator tool is pointed at actually live — and the working directory if there is
@@ -212,8 +205,7 @@ const WORKSPACE_ROOT = entry<string, true>({
     compute: ({ cwd, home }) => home ?? cwd,
     shown: "$HOME (the working directory if HOME is unset)",
   },
-  description:
-    "The folder picker's root, and the directory opencode serve starts in.",
+  description: "The folder picker's root.",
   secret: false,
   bitOnly: true,
 });
@@ -246,7 +238,7 @@ const HARNESS = entry<readonly HarnessChoice[], false>({
   type: { kind: "enumList", choices: HARNESS_CHOICES },
   default: undefined,
   description:
-    "Harnesses to drive, comma-separated in preference order (opencode, claude-code; 0 for none). Unset: all.",
+    "Harnesses to drive, comma-separated in preference order (claude-code; 0 for none). Unset: all.",
   secret: false,
   bitOnly: true,
   // The instance file names the harnesses then, so this one is not read: a typo in a
@@ -521,7 +513,7 @@ export const ENV_NAMES: readonly string[] = ENTRIES.map((entry) => entry.name);
  * The names a harness child must never be handed.
  *
  * `apps/server/src/harness/agentEnvironment.ts` scrubs exactly these from a Claude Code
- * CLI's environment, and OpenCode's allowlist is tested to name none of them.
+ * CLI's and a Pi process's environment.
  */
 export const BIT_ONLY_NAMES: readonly string[] = ENTRIES.filter(
   (entry) => entry.bitOnly,

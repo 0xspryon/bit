@@ -38,8 +38,8 @@
  * design brief specifies was unreachable against a real server. A fresh fleet now has no
  * targets until an operator creates one.
  *
- * **This process can start runs.** It owns an `opencode serve` and a client over it, and
- * `run/supervisor.ts` turns a request into a detached run: the request returns an attempt
+ * **This process can start runs.** It drives the configured harness instances (Claude
+ * Code over the Agent SDK, Pi over RPC, `harness/resolver.ts`), and `run/supervisor.ts` turns a request into a detached run: the request returns an attempt
  * id as soon as the prompt is accepted, and a fiber in this process's scope owns the rest.
  * A harness that will not start is **not** fatal — see `harness` below — because a server
  * that would not boot without one could not be used to look at what earlier runs recorded.
@@ -111,7 +111,6 @@ import {
 } from "./harness/claudeCodeClient";
 import {
   CLAUDE_CODE_DRIVER,
-  OPENCODE_DRIVER,
   PI_DRIVER,
   defaultInstanceIdForDriver,
   type InstanceId,
@@ -124,11 +123,6 @@ import {
   type InstanceConfig,
   type PiInstanceConfig,
 } from "./harness/instanceConfig";
-import {
-  OPENCODE_DEFAULT_MODEL,
-  openCodeHarness,
-} from "./harness/openCodeClient";
-import { OpenCodeServer } from "./harness/openCodeServer";
 import {
   learnedModelNamesFile,
   readLearnedModelNames,
@@ -227,7 +221,7 @@ const SETTINGS = settingsOrExit(ALL_KEYS);
  * harness resolution and the startup reconciliation — so for that whole window there was
  * no handler of ours and a signal was answered by the platform's default, which
  * terminates the process without running a single finalizer in this file. Measured, that
- * is survivable today: a `SIGINT` during boot leaves no `opencode serve` behind, because
+ * is survivable today: a `SIGINT` during boot leaves no harness child behind, because
  * the child dies with the process that spawned it. What it is not is *this file's*
  * shutdown path. Arming here means one mechanism answers a stop at every moment of the
  * process's life — the scope unwinds, the listener closes, the harness child is killed by
@@ -330,18 +324,16 @@ const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
 const PI_SCOPES = piScopePrefix(serverScopeId(HUNT_ROOT));
 
 /**
- * Ends `opencode serve` processes a previous run of this process left behind.
+ * Ends harness processes a previous run of this process left behind: the Pi processes it
+ * recorded, and the systemd scopes its Pi sessions ran in.
  *
  * It exists because of one measured fact: `bun --watch` restarts us *in place*, reusing
  * the pid, and tears the old JavaScript context down in the same tick as the `SIGTERM` it
  * sends itself. The handler's synchronous body runs and then nothing asynchronous ever
- * does — no timer, no microtask — so the scope finalizer that owns the harness child never
- * gets a turn, and every edit under `apps/server/src` used to leave a live
- * `opencode serve` behind. They accumulated until a fresh one could not answer
- * `/api/info` inside its readiness bound, at which point the model picker degraded to a
- * single entry: a symptom nowhere near its cause. The reasoning, the measurement and the
- * identity check that keeps this from being worse than the leak are on
- * `harness/ownedProcesses.ts`.
+ * does — no timer, no microtask — so the scope finalizer that owns a harness child never
+ * gets a turn, and an edit under `apps/server/src` could leave a live child behind. The
+ * reasoning, the measurement and the identity check that keeps this from being worse than
+ * the leak are on `harness/ownedProcesses.ts`.
  *
  * **Before anything of ours is spawned**, because the record is scoped to the installation
  * rather than to a process: a sweep running after the harness layer was built would find
@@ -552,77 +544,13 @@ const INSTANCE_CONFIG = ((): readonly InstanceConfig[] | undefined => {
 })();
 
 /**
- * The OpenCode harness: an `opencode serve` this process owns, and a client over it.
- *
- * Spawned with `WORKSPACE_ROOT` as its working directory rather than the fleet root,
- * because the fleet root holds what we recorded and the harness should be nowhere near it
- * by default. Which directory a *run* happens in is a per-session decision — the
- * engagement's own folder, from the target's registry row — so this only sets where the
- * server process itself starts and where it discovers its configuration.
- *
- * The server runs as the user and so reads the user's own stored provider credentials; we
- * never read, copy or pass those (DECISIONS.md §12).
- *
- * At most one per process (`instanceConfig.ts` refuses a second): it is one child process.
- */
-const openCodeCandidate = (
-  config: {
-    readonly instanceId: InstanceId;
-    readonly displayName: string;
-    readonly defaultModel: string | undefined;
-  } = {
-    instanceId: defaultInstanceIdForDriver(OPENCODE_DRIVER),
-    displayName: "OpenCode",
-    defaultModel: undefined,
-  },
-): HarnessCandidate => {
-  const defaultModel = config.defaultModel ?? OPENCODE_DEFAULT_MODEL;
-  return {
-    driver: OPENCODE_DRIVER,
-    displayName: config.displayName,
-    layer: Layer.suspend(() =>
-      openCodeHarness({
-        instanceId: config.instanceId,
-        displayName: config.displayName,
-        defaultModel,
-      }).pipe(
-        Layer.provide(
-          OpenCodeServer.layer({
-            cwd: WORKSPACE_ROOT,
-            recordDirectory: OWNED_PROCESSES,
-          }),
-        ),
-      ),
-    ),
-    setup:
-      "Install `opencode` and make sure it is on this server's PATH, then log into a provider with `opencode auth login`.",
-    placeholder: {
-      instanceId: config.instanceId,
-      driver: OPENCODE_DRIVER,
-      displayName: config.displayName,
-      version: "unknown",
-      // The one place `installed: false` is ever reported: the harness did not come up, so
-      // this process is not holding one. Everything that *does* come up reports `true`.
-      installed: false,
-      auth: "unknown",
-      defaultModel,
-      // One entry and no option descriptors: a harness that never came up reported no
-      // catalogue, so there is nothing it can be asked about either.
-      models: [{ id: defaultModel }],
-    },
-  };
-};
-
-/**
  * One Claude Code instance, over the Claude Agent SDK.
  *
  * **No process of ours, and no `cwd` here.** The SDK spawns and owns the CLI per session,
- * and the directory is a per-session argument, so this layer has nothing of
- * `OpenCodeServer`'s shape to set up — which is exactly the asymmetry
- * `harness/agentHarness.ts` refuses to put on the interface. The stock instance reads the
- * user's own Claude Code login, the same way `opencode serve` reads theirs; a configured
- * one reads the login or provider settings in its own config folder, which bit passes as a
- * path and never opens.
+ * and the directory is a per-session argument, so this layer has no long-lived process to
+ * set up. The stock instance reads the user's own Claude Code login; a configured one reads
+ * the login or provider settings in its own config folder, which bit passes as a path and
+ * never opens.
  *
  * Any number per process: each is its own layer, so the resolver builds each once.
  */
@@ -751,17 +679,12 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
  * Without `HARNESS_INSTANCES`, these are the stock instances, one per driver, as `HARNESS`
  * selects them. With it, the file's entries in its order.
  */
-const CANDIDATES: readonly HarnessCandidate[] = [
-  openCodeCandidate(),
-  claudeCodeCandidate(),
-];
+const CANDIDATES: readonly HarnessCandidate[] = [claudeCodeCandidate()];
 
 const candidateOf = (config: InstanceConfig): HarnessCandidate =>
   config.driver === "claude-code"
     ? claudeCodeCandidate({ ...config, instanceId: config.id })
-    : config.driver === "pi"
-      ? piCandidate(config)
-      : openCodeCandidate({ ...config, instanceId: config.id });
+    : piCandidate(config);
 
 /** The candidates the file, or else `HARNESS`, asked for, in the order it asked for them. */
 const configured: readonly HarnessCandidate[] =
@@ -826,7 +749,7 @@ const withoutHarness = Layer.mergeAll(
  * The resolver, the supervisor and the recovery adapter.
  *
  * **A harness that will not start is not fatal — now per instance rather than per
- * process.** `opencode` may be missing, the wrong version or unauthenticated, and the
+ * process.** `pi` may be missing, the wrong version or unauthenticated, and the
  * Claude Agent SDK may not start; on any of those this process still has a job: serving the browser the evidence earlier runs
  * recorded, sweeping the fleet, and reconciling attempts a previous process left unsettled.
  * Refusing to boot would make a missing agent into an inability to read what the agent
@@ -915,7 +838,7 @@ const agent =
         ScopeImporter.layer,
       ).pipe(
         // One resolver for the process, provided to all three: a second would be a second
-        // set of built harnesses, which for OpenCode means a second child process.
+        // set of built harnesses, each reading its catalogue again.
         Layer.provideMerge(harnessResolverLayer(configured)),
         Layer.provide(targetStores),
         Layer.provide(fleet),
@@ -1049,8 +972,8 @@ const endpoint = Layer.unwrap(
         // Read out of *this* graph's context and reduced by `plannerHarnessesOf`, which is
         // where the "no credential material reaches a planner" claim lives. Handing the
         // resolver over instead would put a `HarnessResolver` requirement inside the
-        // router's own memo map, and that memo map builds what it is given — which for
-        // OpenCode means a second `opencode serve` child process.
+        // router's own memo map, and that memo map builds what it is given — a second set
+        // of built harnesses.
         harnesses: PlannerHarnesses.listing(
           plannerHarnessesOf(Context.get(shared, HarnessResolver).instances),
         ),
@@ -1750,7 +1673,7 @@ if (Exit.isFailure(booted)) {
  *
  * **The scope is already released by the time this runs** — the listener is closed, the
  * harness child is killed, the databases are shut. Measured after a `SIGINT` under
- * `bun --watch`: the health route refuses the connection and the `opencode serve` child is
+ * `bun --watch`: the health route refuses the connection and the harness child is
  * gone, while the process itself is still there, indefinitely. So this is not a way of
  * skipping cleanup; cleanup has already happened and nobody has left.
  *

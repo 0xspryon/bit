@@ -59,18 +59,6 @@ export const isDerivedMessageId = (value: string): boolean =>
   value.length === MESSAGE_ID_HEX && /^[0-9a-f]+$/.test(value);
 
 /**
- * The same id in OpenCode's message-id space.
- *
- * `msg_` plus the hex. The brand's only check is that prefix, so this is valid for any
- * value and the mapping is total — an id that is not in the derived shape is still
- * prefixed rather than replaced, because the client's own dedupe is keyed on the
- * application value and silently substituting a different id here would make the two
- * disagree.
- */
-export const openCodeMessageId = (messageId: string): string =>
-  `msg_${messageId}`;
-
-/**
  * The same id as a syntactically valid UUID, for the Claude Agent SDK.
  *
  * **Version 8 — "custom" — with the RFC variant bits set**, because that is what a UUID

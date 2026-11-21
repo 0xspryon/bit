@@ -46,7 +46,7 @@ const ASK = {
 };
 
 describe("a question tool's input", () => {
-  test("Claude Code's keys are the question's text; OpenCode's are q0…qN; kinds from the options and the multi flag", () => {
+  test("Claude Code's keys are the question's text; kinds from the options and the multi flag", () => {
     const cc = questionFieldsOfInput("claude-code", ASK);
     expect(cc?.map((field) => `${field.key}|${field.kind}`)).toEqual([
       "Which colour?|one",
@@ -56,22 +56,16 @@ describe("a question tool's input", () => {
     expect(cc?.[0].options[1]?.description).toBeNull();
     expect(cc?.[2]?.header).toBeNull();
     expect(cc?.every((field) => field.custom && !field.required)).toBe(true);
-    const oc = questionFieldsOfInput("opencode", ASK);
-    expect(oc?.map((field) => `${field.key}|${field.kind}`)).toEqual([
-      "q0|one",
-      "q1|any",
-      "q2|text",
-    ]);
   });
 
-  test("bit's Pi tool takes Claude Code's shape and OpenCode's keys, so same-worded questions stay apart", () => {
+  test("bit's Pi tool takes Claude Code's shape keyed by position, so same-worded questions stay apart", () => {
     const pi = questionFieldsOfInput("pi", ASK);
     expect(pi?.map((field) => `${field.key}|${field.kind}`)).toEqual([
       "q0|one",
       "q1|any",
       "q2|text",
     ]);
-    // `multiple` is OpenCode's flag, not this tool's.
+    // `multiple` is not this tool's flag: only `multiSelect` makes a choose-any.
     expect(
       questionFieldsOfInput("pi", {
         questions: [
@@ -92,7 +86,7 @@ describe("a question tool's input", () => {
       questionFieldsOfInput("claude-code", { questions: [] }),
     ).toBeUndefined();
     expect(
-      questionFieldsOfInput("opencode", { questions: [{ question: " " }] }),
+      questionFieldsOfInput("pi", { questions: [{ question: " " }] }),
     ).toBeUndefined();
     // Two identical questions would share one answer on Claude Code; the second is dropped.
     expect(
@@ -179,12 +173,11 @@ describe("the question a transcript ends on (the `message` fallback's source)", 
     ).toBeUndefined();
   });
 
-  test("an operator message after it moves the conversation past it; OpenCode's tool is read too, others are not", () => {
+  test("an operator message after it moves the conversation past it; other tools are not questions", () => {
     expect(unansweredQuestion([call(), operator()])).toBeUndefined();
-    expect(
-      unansweredQuestion([call("question", "call_1")])?.fields[0].key,
-    ).toBe("q0");
     expect(unansweredQuestion([call("Bash")])).toBeUndefined();
+    // A tool merely named `question` is no harness's question tool now.
+    expect(unansweredQuestion([call("question", "call_1")])).toBeUndefined();
   });
 
   test("bit's Pi tool is read too: a Stop's withdrawal is unanswered, its dismissal is not", () => {
@@ -376,7 +369,7 @@ describe("a narrated question on the live stream and the sessions list", () => {
     record({ _tag: "connection", state: "reconnecting", reason: "socket" });
     expect(store.waiting(subject)?.questionId).toBe("toolu_9");
     // Lost: the harness cannot be answered through, so it no longer counts in Needs you
-    // (an OpenCode process killed for good never says `restored`)…
+    // (a harness process killed for good never says `restored`)…
     record({ _tag: "connection", state: "lost", reason: "socket" });
     expect(store.waiting(subject)).toBeUndefined();
     // …and if it does come back, the driver's re-listing brings a still-real one back.

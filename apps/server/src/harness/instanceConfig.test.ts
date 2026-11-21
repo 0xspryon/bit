@@ -44,7 +44,7 @@ const GOOD = {
       defaultModel: "sonnet",
       maxRetries: 1,
     },
-    { id: "opencode", driver: "opencode" },
+    { id: "pi", driver: "pi" },
   ],
 };
 
@@ -56,12 +56,12 @@ describe("a good file", () => {
     expect(result.instances.map((each) => String(each.id))).toEqual([
       "claude-code",
       "cc-zai",
-      "opencode",
+      "pi",
     ]);
-    const [stock, zai, openCode] = result.instances;
+    const [stock, zai, pi] = result.instances;
     // The stock id reads as the driver's own name, as it did before the file existed.
     expect(stock?.displayName).toBe("Claude Code");
-    expect(openCode?.displayName).toBe("OpenCode");
+    expect(pi?.displayName).toBe("Pi");
     expect(zai).toEqual({
       driver: "claude-code",
       id: zai?.id as never,
@@ -184,7 +184,7 @@ describe("each bad field is named", () => {
     ],
     [{ instances: [{ id: "x" }] }, "instances[0].driver: missing"],
     [
-      { instances: [{ id: "oc", driver: "opencode", configDir: ZAI }] },
+      { instances: [{ id: "p", driver: "pi", configDir: ZAI }] },
       "instances[0].configDir: Expected no excess property",
     ],
   ])("%j", (value, expected) => {
@@ -219,15 +219,19 @@ describe("each bad field is named", () => {
     );
   });
 
-  test("a second OpenCode instance", () => {
+  test("an OpenCode entry left in the file stops startup by name: the driver was removed (goal port C1)", () => {
+    // Refused rather than skipped: silently dropping an instance the operator listed would
+    // move every run that named it onto whichever instance is first.
     expect(
       refusal({
         instances: [
-          { id: "oc", driver: "opencode" },
-          { id: "oc2", driver: "opencode" },
+          { id: "claude-code", driver: "claude-code" },
+          { id: "opencode", driver: "opencode" },
         ],
       }),
-    ).toContain("instances[1].driver: only one opencode instance");
+    ).toContain(
+      "instances[1].driver: 'opencode' is not a driver this build has (it has claude-code, pi)",
+    );
   });
 });
 

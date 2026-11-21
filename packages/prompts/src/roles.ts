@@ -126,7 +126,7 @@ export const ROLE_CALLER = {
 export type RolePermissions = "full" | "preapproved";
 
 /** The harness drivers the map names; the same spellings as an instance's `driver`. */
-export type PermissionDriver = "claude-code" | "pi" | "opencode";
+export type PermissionDriver = "claude-code" | "pi";
 
 /**
  * Each role's {@link RolePermissions} on each driver. Pinned by a test: change it on purpose.
@@ -143,8 +143,6 @@ export type PermissionDriver = "claude-code" | "pi" | "opencode";
  * - **Pi** has no permission gate (D5): its bash, edit and write tools always run, for every
  *   role. The map says so rather than pretending a challenger or the importer is limited
  *   there; its bit tools are still only the role's (the extension's credential).
- * - **OpenCode**: bit writes no `permission` config, so every role runs whatever the
- *   operator's `opencode.json` allows (by default, everything).
  */
 export const ROLE_PERMISSIONS = {
   "claude-code": {
@@ -161,13 +159,6 @@ export const ROLE_PERMISSIONS = {
     worker: "full",
     challenger: "full",
   },
-  opencode: {
-    importer: "full",
-    goal: "full",
-    main: "full",
-    worker: "full",
-    challenger: "full",
-  },
 } as const satisfies Record<
   PermissionDriver,
   Record<PromptRole, RolePermissions>
@@ -175,8 +166,8 @@ export const ROLE_PERMISSIONS = {
 
 /**
  * What a role's session is handed at `createSession`: its Claude Code entry, since Claude
- * Code is the only driver with a permission mode for bit to set. Pi and OpenCode ignore it;
- * what they run with is their own row of {@link ROLE_PERMISSIONS}.
+ * Code is the only driver with a permission mode for bit to set. Pi ignores it; what it runs
+ * with is its own row of {@link ROLE_PERMISSIONS}.
  */
 export const sessionPermissions = (role: PromptRole): RolePermissions =>
   ROLE_PERMISSIONS["claude-code"][role];

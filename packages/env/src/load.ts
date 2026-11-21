@@ -259,8 +259,8 @@ export const ignoredSettings = (
 };
 
 /**
- * {@link expectedOf}, plus the entries of a list that are not choices: "'opencod' is not
- * one" says which part of `HARNESS=opencode,opencod` to fix.
+ * {@link expectedOf}, plus the entries of a list that are not choices: "'claude-cod' is not
+ * one" says which part of `HARNESS=claude-code,claude-cod` to fix.
  */
 const expectedFor = (
   entry: EnvEntry<unknown>,

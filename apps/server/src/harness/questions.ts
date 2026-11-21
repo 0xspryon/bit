@@ -23,19 +23,14 @@ import type { HarnessQuestion } from "./agentHarness";
  * What an agent is told when the operator dismisses its questions without answering.
  *
  * Claude Code shows it as the tool's error (`PreToolUse:AskUserQuestion hook error: …`,
- * measured on 2.1.310); OpenCode as the `question` tool's failure, because a form cancelled
- * **with a message** is "ordinary model-facing feedback: the model continues instead of the
- * step ending" (`core/src/tool/plugin/question.ts` at 2.2.5), where one cancelled without
- * one ends the step. A replay also recognises a dismissal by it.
+ * measured on 2.1.310); Pi as the result of bit's `ask_user_question` tool. A replay also
+ * recognises a dismissal by it.
  */
 export const QUESTION_DISMISSED_MESSAGE =
   "The operator dismissed these questions without answering them. Carry on without the answers, or ask in your reply instead.";
 
 /** Claude Code's question tool. */
 export const CLAUDE_CODE_QUESTION_TOOL = QUESTION_TOOL_NAMES.claudeCode;
-
-/** OpenCode's question tool, whose request is a form (`metadata.kind: "question"`). */
-export const OPENCODE_QUESTION_TOOL = QUESTION_TOOL_NAMES.openCode;
 
 /**
  * bit's question tool for Pi, which has none of its own (harness-instances slice 3): offered
@@ -45,7 +40,7 @@ export const OPENCODE_QUESTION_TOOL = QUESTION_TOOL_NAMES.openCode;
 export const PI_QUESTION_TOOL = QUESTION_TOOL_NAMES.pi;
 
 /** Which harness's question tool shape a call is read with. */
-export type QuestionTool = "claude-code" | "opencode" | "pi";
+export type QuestionTool = "claude-code" | "pi";
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
@@ -73,14 +68,11 @@ const nonEmpty = (
  * The questions of one question tool call's input, or `undefined` when it holds none.
  *
  * Both tools take `{ questions: [{ question, header, options: [{ label, description }] }] }`
- * and say "choose any" differently — Claude Code's `multiSelect`, OpenCode's `multiple`. The
- * keys an answer goes back under differ too: Claude Code keys answers by the question's
- * text, OpenCode's form by field position (`q0`, `q1`, …, `toField` in its question tool).
- * Neither has a required flag on the tool, and both always take a written answer.
- *
- * bit's Pi tool takes Claude Code's shape (`multiSelect`) and is keyed by position, as
- * OpenCode is: bit chooses the keys, and position keeps two questions of the same words
- * apart.
+ * and say "choose any" as `multiSelect` (bit's Pi tool takes Claude Code's shape). The keys
+ * an answer goes back under differ: Claude Code keys answers by the question's text, bit's
+ * Pi tool by position (`q0`, `q1`, …): bit chooses the keys, and position keeps two
+ * questions of the same words apart. Neither has a required flag on the tool, and both
+ * always take a written answer.
  */
 export const questionFieldsOfInput = (
   tool: QuestionTool,
@@ -103,10 +95,7 @@ export const questionFieldsOfInput = (
       if (seen.has(key)) return [];
       seen.add(key);
       const options = optionsOf(record.options);
-      const many =
-        tool === "opencode"
-          ? record.multiple === true
-          : record.multiSelect === true;
+      const many = record.multiSelect === true;
       const kind: QuestionKind =
         options.length === 0 ? "text" : many ? "any" : "one";
       return [
@@ -129,11 +118,9 @@ export const questionFieldsOfInput = (
 const questionToolOf = (tool: string | null): QuestionTool | undefined =>
   tool === CLAUDE_CODE_QUESTION_TOOL
     ? "claude-code"
-    : tool === OPENCODE_QUESTION_TOOL
-      ? "opencode"
-      : tool === PI_QUESTION_TOOL
-        ? "pi"
-        : undefined;
+    : tool === PI_QUESTION_TOOL
+      ? "pi"
+      : undefined;
 
 /**
  * The question a transcript ends on without an answer, or `undefined` (A7-Q).

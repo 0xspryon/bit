@@ -22,8 +22,7 @@
  *   edit to this file.
  * - **Every other named read** in the server's and the web app's own code is listed in
  *   {@link KEPT_READS} with its reason. Tests are exempt from that list (a suite's own
- *   environment is the suite's business — `openCodeServer.test.ts` sets
- *   `ANTHROPIC_API_KEY` to prove it is *not* inherited) but not from the rule above.
+ *   environment is the suite's business) but not from the rule above.
  * - **No indirect read** (`process.env[someConstant]`) in the server's or the web app's own
  *   code, because the enumeration cannot see one: `BIT_PASSWORD` was read that way, and the
  *   test this replaced had to assert it by name for that reason.
@@ -55,10 +54,6 @@ import {
 } from "@bit/env";
 
 import { BIT_ENVIRONMENT, agentEnvironment } from "./harness/agentEnvironment";
-import {
-  HARNESS_ENVIRONMENT_ALLOWLIST,
-  serverEnvironment,
-} from "./harness/openCodeServer";
 import { piEnvironment } from "./harness/piClient";
 import { KNOWN_DRIVERS } from "./run/model";
 
@@ -191,10 +186,6 @@ const callArguments = (text: string, callee: string): readonly string[] => {
  * list, which looks exactly like forgetting.
  */
 const KEPT_READS: Readonly<Record<string, string>> = {
-  SETTLE_MS:
-    "spike/mcpIsolationProof.ts only: a hand-run proof's timing knob, never read by the server bun run dev starts",
-  B_FIRST:
-    "spike/mcpIsolationProof.ts only: a hand-run proof's ordering knob, never read by the server bun run dev starts",
   BIT_SPIKE_ZAI_CONFIG:
     "spike/ccInstancesProbe.ts only: a hand-run probe's z.ai config folder, never read by the server bun run dev starts",
   BIT_MCP_TOKEN:
@@ -250,7 +241,9 @@ describe("the catalogue is the only list of bit's variables", () => {
     ]);
     // A spike still reads by name, so the patterns are seen to match real source.
     expect(
-      all.some((source) => namedReads(source.text).includes("SETTLE_MS")),
+      all.some((source) =>
+        namedReads(source.text).includes("BIT_SPIKE_ZAI_CONFIG"),
+      ),
     ).toBe(true);
   });
 
@@ -320,7 +313,7 @@ describe("the catalogue is the only list of bit's variables", () => {
           args,
         })),
       );
-    // Not vacuous: `openCodeServer.ts` and `ownedProcesses.ts` both spawn this way.
+    // Not vacuous: `claudeHistory.ts` and `ownedProcesses.ts` both spawn this way.
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(
       calls
@@ -408,17 +401,5 @@ describe("an agent is not handed bit's own settings (final review, 2026-11-06)",
     expect("PI_CODING_AGENT_DIR" in piEnvironment(inherited(), undefined)).toBe(
       false,
     );
-  });
-
-  test("the OpenCode server's environment holds none of the catalogue's names", () => {
-    const environment = serverEnvironment(inherited(), "ours");
-    expect(ENV_NAMES.filter((name) => name in environment)).toEqual([]);
-    expect(environment["HOME"]).toBe("/home/operator");
-  });
-
-  test("OpenCode's allowlist, which is the operator's variables, names none of bit's", () => {
-    expect(
-      HARNESS_ENVIRONMENT_ALLOWLIST.filter((name) => ENV_NAMES.includes(name)),
-    ).toEqual([]);
   });
 });

@@ -16,8 +16,6 @@
     "@bit/prompts": "workspace:*",
     "@bit/env": "workspace:*",
     "@effect/sql-sqlite-bun": "4.0.6",
-    "@opencode/client": "2.2.5",
-    "@opencode/schema": "2.2.5",
     "effect": "4.0.6"
   },
   "devDependencies": {

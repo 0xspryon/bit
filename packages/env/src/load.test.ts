@@ -108,7 +108,7 @@ describe("a set variable is read as its type", () => {
       HUNT_ROOT: " /data/fleet ",
       WORKSPACE_ROOT: "/data/work",
       PORT: "3100",
-      HARNESS: "claude-code, opencode,claude-code",
+      HARNESS: "claude-code, 0,claude-code",
       RECONCILE_ON_START: "0",
       CONTINUATION: "on",
       CONTINUE_ON_START: "off",
@@ -123,7 +123,7 @@ describe("a set variable is read as its type", () => {
     expect(settings.huntRoot).toBe("/data/fleet");
     expect(settings.workspaceRoot).toBe("/data/work");
     expect(settings.port).toBe(3100);
-    expect(settings.harness).toEqual(["claude-code", "opencode"]);
+    expect(settings.harness).toEqual(["claude-code", "0"]);
     expect(settings.reconcileOnStart).toBe(false);
     expect(settings.continuation).toBe("on");
     expect(settings.continueOnStart).toBe(false);
@@ -143,7 +143,7 @@ describe("a set variable is read as its type", () => {
 
   test("HARNESS=0 is a choice, and so is one driver", () => {
     expect(load({ HARNESS: "0" }).harness).toEqual(["0"]);
-    expect(load({ HARNESS: "opencode" }).harness).toEqual(["opencode"]);
+    expect(load({ HARNESS: "claude-code" }).harness).toEqual(["claude-code"]);
   });
 
   test("only the entries asked for are read", () => {
@@ -237,8 +237,16 @@ describe("a malformed variable stops startup", () => {
   });
 
   test("a list names the entries that are not choices", () => {
-    expect(refusal({ HARNESS: "opencode,opencod" }).message).toContain(
-      "HARNESS='opencode,opencod': expected a comma-separated list of opencode, claude-code, 0 ('opencod' is not). Fix the value, or unset it to allow every harness.",
+    expect(refusal({ HARNESS: "claude-code,claude-cod" }).message).toContain(
+      "HARNESS='claude-code,claude-cod': expected a comma-separated list of claude-code, 0 ('claude-cod' is not). Fix the value, or unset it to allow every harness.",
+    );
+  });
+
+  test("a driver this build no longer has is refused by name, not dropped", () => {
+    // OpenCode was removed (goal port C1). A deployment still naming it stops at startup
+    // with the sentence, rather than quietly running on whatever is left.
+    expect(refusal({ HARNESS: "opencode" }).message).toContain(
+      "HARNESS='opencode': expected a comma-separated list of claude-code, 0 ('opencode' is not).",
     );
   });
 

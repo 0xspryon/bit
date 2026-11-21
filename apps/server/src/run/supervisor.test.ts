@@ -70,8 +70,8 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { newClaudeCodeSessionId } from "../harness/claudeCodeClient";
+import { newPiSessionId } from "../harness/piClient";
 import { HarnessTransportError } from "../harness/errors";
-import { newOpenCodeSessionId } from "../harness/openCodeClient";
 import {
   DriverKind,
   defaultInstanceIdForDriver,
@@ -2278,9 +2278,10 @@ describe("one supervisor, two harnesses", () => {
 
   const harnesses = [
     {
-      driver: "opencode",
-      newSessionId: newOpenCodeSessionId,
-      sessionShape: /^ses_/,
+      driver: "pi",
+      newSessionId: newPiSessionId,
+      sessionShape:
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     },
     {
       driver: "claude-code",
@@ -2421,7 +2422,7 @@ describe("one supervisor, two harnesses", () => {
       targetId,
       scriptFor,
       recorder,
-      { newSessionId: newOpenCodeSessionId },
+      { newSessionId: newClaudeCodeSessionId },
     );
     await ready;
     const ownText =
@@ -2543,7 +2544,7 @@ describe("one supervisor, two harnesses", () => {
       scriptFor,
       recorder,
       {
-        newSessionId: newOpenCodeSessionId,
+        newSessionId: newClaudeCodeSessionId,
       },
     );
     await ready;
@@ -2636,7 +2637,7 @@ describe("one supervisor, two harnesses", () => {
       "target-one",
       scriptFor,
       recorder,
-      { newSessionId: newOpenCodeSessionId },
+      { newSessionId: newClaudeCodeSessionId },
     );
     await ready;
     try {

@@ -4,7 +4,7 @@
  * There used to be a `WORKER_MODEL` constant here: one provider-and-model pair, pinned,
  * because there was one harness and no picker. Both halves of that have moved. The model a
  * run gets when it names none belongs to the **instance** — `HarnessInstance.defaultModel`
- * — because `openai/gpt-5.6-sol` is not a thing Claude Code could run and a single
+ * — because `openai/gpt-5.6-luna` is not a thing Claude Code could run and a single
  * constant would have had to be wrong for one of them. What is left here is the smaller
  * question that is genuinely the deployment's: *which harnesses*.
  *
@@ -19,17 +19,13 @@
  * configure", and the resolver answers "which of those came up and which one does this run
  * get".
  */
-import {
-  CLAUDE_CODE_DRIVER,
-  OPENCODE_DRIVER,
-  type DriverKind,
-} from "../harness/identity";
+import { CLAUDE_CODE_DRIVER, type DriverKind } from "../harness/identity";
 
-/** The slugs {@link harnessSelection} accepts, in the order a server tries them. */
-export const KNOWN_DRIVERS: readonly DriverKind[] = [
-  OPENCODE_DRIVER,
-  CLAUDE_CODE_DRIVER,
-];
+/**
+ * The slugs {@link harnessSelection} accepts, in the order a server tries them. Pi is not
+ * here: a Pi instance comes only from the instance file (`main.ts`, `piCandidate`).
+ */
+export const KNOWN_DRIVERS: readonly DriverKind[] = [CLAUDE_CODE_DRIVER];
 
 /** What `HARNESS` asked for. */
 export interface HarnessSelection {
@@ -37,8 +33,8 @@ export interface HarnessSelection {
    * The drivers to configure, in preference order.
    *
    * Order is load-bearing: the resolver's default instance is the first *ready* one, so
-   * `HARNESS=claude-code,opencode` is how an operator says which harness an unqualified
-   * run should land on.
+   * the list's order is how an operator says which harness an unqualified run should land
+   * on (the instance file orders its entries the same way).
    */
   readonly drivers: readonly DriverKind[];
   /**
@@ -63,19 +59,13 @@ export interface HarnessSelection {
  * until they read the evidence. A test keeps that list equal to {@link KNOWN_DRIVERS} and
  * `0`.
  *
- * - **unset** → **every driver this build has**, which is the one deliberate change to
- *   slice B's reading of this variable. A picker over a single instance is not a picker,
- *   and the cost of configuring both is now bounded rather than fatal: a harness that will
- *   not start stays visible in the picker with its reason
- *   (`harness/resolver.ts`), so an installation with only one of the two installed behaves
- *   exactly as it did before except that the other is listed and says why it is not usable.
- *   An operator who wants only one — to avoid spawning an `opencode serve` they will not
- *   use, say — names it, which is what this variable was always for.
+ * - **unset** → **every driver this build has** (today: Claude Code). A harness that will
+ *   not start stays visible in the picker with its reason (`harness/resolver.ts`).
  * - **`0`** → no harness. Kept exactly as it was: the server boots, serves, sweeps and
  *   reconciles, and refuses every start by name.
  * - **a list of driver slugs** → those harnesses, in that order, deduplicated. A single
- *   slug is the one-element case, so every slice-B deployment that set `HARNESS=opencode`
- *   or `HARNESS=claude-code` gets exactly what it got before.
+ *   slug is the one-element case, so a deployment that set `HARNESS=claude-code` gets
+ *   exactly what it got before.
  * - **anything unrecognised** → kept in {@link HarnessSelection.unknown} and reported. The
  *   loader refuses such a value first, so from `main.ts` this is unreachable; it stays so
  *   that a caller handing in a list from somewhere else is still told rather than ignored.

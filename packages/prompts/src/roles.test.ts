@@ -19,23 +19,18 @@ describe("each role's permissions, per harness", () => {
     });
   });
 
-  test("on Pi, which has no permission gate, every role is full access, and so on OpenCode, which bit gives no permission config", () => {
-    for (const driver of ["pi", "opencode"] as const)
-      expect(ROLE_PERMISSIONS[driver]).toEqual({
-        importer: "full",
-        goal: "full",
-        main: "full",
-        worker: "full",
-        challenger: "full",
-      });
+  test("on Pi, which has no permission gate, every role is full access", () => {
+    expect(ROLE_PERMISSIONS.pi).toEqual({
+      importer: "full",
+      goal: "full",
+      main: "full",
+      worker: "full",
+      challenger: "full",
+    });
   });
 
-  test("every role in the list has an entry on every driver, and there are exactly three drivers", () => {
-    expect(Object.keys(ROLE_PERMISSIONS).sort()).toEqual([
-      "claude-code",
-      "opencode",
-      "pi",
-    ]);
+  test("every role in the list has an entry on every driver, and there are exactly two drivers", () => {
+    expect(Object.keys(ROLE_PERMISSIONS).sort()).toEqual(["claude-code", "pi"]);
     for (const row of Object.values(ROLE_PERMISSIONS))
       expect(Object.keys(row).sort()).toEqual(
         ROLES.map((role) => role.id).sort(),
@@ -55,7 +50,10 @@ describe("each role's permissions, per harness", () => {
     expect(runsWithFullAccess("worker", "claude-code")).toBe(true);
     expect(runsWithFullAccess("challenger", "pi")).toBe(true);
     expect(runsWithFullAccess("importer", "pi")).toBe(true);
-    expect(runsWithFullAccess("importer", "opencode")).toBe(true);
+    // A driver this build no longer has (OpenCode, removed in goal port C1) is read as
+    // Claude Code's row, as any unknown driver is: an old OpenCode importer row is not
+    // marked full access.
+    expect(runsWithFullAccess("importer", "opencode")).toBe(false);
     expect(runsWithFullAccess("challenger", undefined)).toBe(false);
     expect(runsWithFullAccess("goal", undefined)).toBe(true);
     expect(runsWithFullAccess("challenger", "toString")).toBe(false);

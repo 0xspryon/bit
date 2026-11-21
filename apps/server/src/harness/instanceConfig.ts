@@ -30,7 +30,6 @@
  *     "models": [ { "id": "opus", "label": "GLM-5.3", "reportedAs": "glm-5.3" },
  *                 { "id": "sonnet", "label": "GLM-5.3 Flash", "reportedAs": "glm-5.3-flash" } ],
  *     "defaultModel": "sonnet", "maxRetries": 1 },
- *   { "id": "opencode", "driver": "opencode" },
  *   { "id": "pi-zai", "driver": "pi", "displayName": "Pi · z.ai",
  *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] }
  * ] }
@@ -84,7 +83,6 @@ import { Schema } from "effect";
 import {
   CLAUDE_CODE_DRIVER,
   InstanceId,
-  OPENCODE_DRIVER,
   PI_DRIVER,
   type DriverKind,
 } from "./identity";
@@ -113,13 +111,6 @@ const ClaudeCodeEntry = Schema.Struct({
   maxRetries: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
-});
-
-const OpenCodeEntry = Schema.Struct({
-  id: InstanceId,
-  driver: Schema.Literal("opencode"),
-  displayName: Schema.optionalKey(Trimmed),
-  defaultModel: Schema.optionalKey(Trimmed),
 });
 
 /** A Pi model: `provider/model`, as Pi's `--model` takes it. */
@@ -168,14 +159,6 @@ export interface ClaudeCodeInstanceConfig {
   readonly maxRetries: number | undefined;
 }
 
-/** An OpenCode instance, as configured. At most one: it is one `opencode serve`. */
-export interface OpenCodeInstanceConfig {
-  readonly driver: "opencode";
-  readonly id: InstanceId;
-  readonly displayName: string;
-  readonly defaultModel: string | undefined;
-}
-
 /** A Pi instance, as configured. Any number: each session is its own process. */
 export interface PiInstanceConfig {
   readonly driver: "pi";
@@ -189,8 +172,7 @@ export interface PiInstanceConfig {
   readonly memoryMax: string | undefined;
 }
 
-export type InstanceConfig =
-  ClaudeCodeInstanceConfig | OpenCodeInstanceConfig | PiInstanceConfig;
+export type InstanceConfig = ClaudeCodeInstanceConfig | PiInstanceConfig;
 
 /**
  * The models of a Claude Code instance with its own config folder that name no
@@ -248,7 +230,6 @@ const liveFolderCheck: FolderCheck = (path) => {
 
 const DRIVER_NAMES: ReadonlyMap<string, string> = new Map([
   [CLAUDE_CODE_DRIVER, "Claude Code"],
-  [OPENCODE_DRIVER, "OpenCode"],
   [PI_DRIVER, "Pi"],
 ]);
 
@@ -275,7 +256,6 @@ const schemaSentence = (prefix: string, error: unknown): string => {
 
 const decodeFile = Schema.decodeUnknownSync(InstancesFile);
 const decodeClaudeCode = Schema.decodeUnknownSync(ClaudeCodeEntry);
-const decodeOpenCode = Schema.decodeUnknownSync(OpenCodeEntry);
 const decodePi = Schema.decodeUnknownSync(PiEntry);
 const STRICT = { onExcessProperty: "error" } as const;
 
@@ -368,25 +348,6 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         maxRetries: entry.maxRetries,
-      });
-    } else if (driver === OPENCODE_DRIVER) {
-      let entry: typeof OpenCodeEntry.Type;
-      try {
-        entry = decodeOpenCode(raw, STRICT);
-      } catch (error) {
-        return invalid(schemaSentence(at, error));
-      }
-      if (instances.some((each) => each.driver === "opencode")) {
-        return invalid(
-          `${at}.driver: only one opencode instance can be configured, since it is one 'opencode serve' this server owns`,
-        );
-      }
-      instances.push({
-        driver: "opencode",
-        id: entry.id,
-        displayName:
-          entry.displayName ?? defaultDisplayName(entry.id, entry.driver),
-        defaultModel: entry.defaultModel,
       });
     } else if (driver === PI_DRIVER) {
       let entry: typeof PiEntry.Type;

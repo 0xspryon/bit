@@ -39,7 +39,7 @@ import { HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
 import {
   defaultInstanceIdForDriver,
-  OPENCODE_DRIVER,
+  CLAUDE_CODE_DRIVER,
 } from "../harness/identity";
 import { HarnessTransportError } from "../harness/errors";
 import { McpCredentials } from "../mcp/credentials";
@@ -101,7 +101,7 @@ const seed = (
     question: "Probe the per-client limiter on POST /login.",
     attemptId,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -952,7 +952,7 @@ describe("replacement work", () => {
     targetId: TARGET,
     intentId: INTENT,
     workerId: "worker-1",
-    harnessInstanceId: "opencode",
+    harnessInstanceId: "claude-code",
     providerId: "openai",
     modelId: "gpt-5.6-sol",
     modelOptions: null,
@@ -1135,7 +1135,7 @@ describe("replacement work", () => {
           question: "A different question.",
           attemptId: "other-attempt",
           workerId: "worker-9",
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           modelOptions: null,
@@ -1311,10 +1311,10 @@ describe("recovery state survives a restart", () => {
  * The instance the seeded rows in this file name.
  *
  * The adapter refuses to ask about an attempt that ran on another instance, so a stub that
- * claimed to be `stub` while the rows said `opencode` would exercise that branch on every
+ * claimed to be `stub` while the rows said `claude-code` would exercise that branch on every
  * assertion instead of the mapping these tests are about.
  */
-const OPENCODE_INSTANCE = defaultInstanceIdForDriver(OPENCODE_DRIVER);
+const ROW_INSTANCE = defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER);
 
 describe("the live harness adapter's own mapping", () => {
   /** A client that answers one way, so the adapter's branches are the thing under test. */
@@ -1326,7 +1326,7 @@ describe("the live harness adapter's own mapping", () => {
       // Only `sessionStatus` is scripted: what is under test is the adapter's mapping of
       // one answer, and every other member answering dully is what makes that legible.
       stubHarness({
-        instance: { ...STUB_INSTANCE, instanceId: OPENCODE_INSTANCE },
+        instance: { ...STUB_INSTANCE, instanceId: ROW_INSTANCE },
         sessionStatus: () => answer,
       }),
     );
@@ -1337,7 +1337,7 @@ describe("the live harness adapter's own mapping", () => {
     Effect.runPromise(
       Effect.scoped(
         Effect.flatMap(HarnessSessionStatus, (harness) =>
-          harness.of("ses_old", "opencode"),
+          harness.of("ses_old", "claude-code"),
         ).pipe(
           Effect.provide(
             HarnessSessionStatus.layer.pipe(
@@ -1649,7 +1649,7 @@ describe("a planner round a process left running", () => {
       goalId: "goal-1",
       roundId,
       budget: 5,
-      harnessInstanceId: "opencode",
+      harnessInstanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       harnessSessionId,
@@ -2011,7 +2011,7 @@ describe("a restart leaves nothing reading as running", () => {
    * The whole recovery path over one real database file, with the drivers' own mapping in
    * the loop.
    *
-   * `HarnessResolver.single` because the rows name `opencode` and one configured instance
+   * `HarnessResolver.single` because the rows name `claude-code` and one configured instance
    * is what makes the mapping — rather than the foreign-instance branch — the thing under
    * test; that branch has its own coverage in `harness/resolver.test.ts`.
    */
@@ -2040,7 +2040,8 @@ describe("a restart leaves nothing reading as running", () => {
                     stubHarness({
                       instance: {
                         ...STUB_INSTANCE,
-                        instanceId: defaultInstanceIdForDriver(OPENCODE_DRIVER),
+                        instanceId:
+                          defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER),
                       },
                       sessionStatus: () => Effect.succeed(status),
                     }),
@@ -2095,7 +2096,7 @@ describe("a restart leaves nothing reading as running", () => {
           goalId: "goal-1",
           roundId: "rnd-1",
           budget: 5,
-          harnessInstanceId: "opencode",
+          harnessInstanceId: "claude-code",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
           harnessSessionId: "ses_round_abandoned",
@@ -2113,7 +2114,7 @@ describe("a restart leaves nothing reading as running", () => {
             goalId: "goal-1",
             roundId: "rnd-2",
             budget: 5,
-            harnessInstanceId: "opencode",
+            harnessInstanceId: "claude-code",
             providerId: "openai",
             modelId: "gpt-5.6-sol",
             harnessSessionId: "ses_round_2",
@@ -2229,7 +2230,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
       {
         definitionId: "challenger",
         brief: "Narrow it.",
-        pill: { harness: "opencode", model: "m", thinking: null },
+        pill: { harness: "claude-code", model: "m", thinking: null },
       },
       {
         definitionId: "main-agent",
@@ -2242,7 +2243,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
     endAsNotMetAfter: 2,
     defaultWorker: {
       definitionId: "worker",
-      pill: { harness: "opencode", model: "m", thinking: null },
+      pill: { harness: "claude-code", model: "m", thinking: null },
     },
   };
   const goalAgent = (goalId: string) => ({
@@ -2308,7 +2309,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
         yield* openChainRound(store, "goal-1", "rnd-chain");
         yield* store.startStage("rnd-chain", 1, {
           harnessSessionId: "ses_stage_1",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "p",
           modelId: "m",
           thinking: null,
@@ -2364,7 +2365,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
         yield* openChainRound(store, "goal-1", "rnd-killed");
         yield* store.startStage("rnd-killed", 1, {
           harnessSessionId: "ses_stage_k",
-          instanceId: "opencode",
+          instanceId: "claude-code",
           providerId: "p",
           modelId: "m",
           thinking: null,
@@ -2383,7 +2384,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
             yield* openChainRound(store, "goal-1", roundId);
             yield* store.startStage(roundId, 1, {
               harnessSessionId: "ses_stage_k2",
-              instanceId: "opencode",
+              instanceId: "claude-code",
               providerId: "p",
               modelId: "m",
               thinking: null,

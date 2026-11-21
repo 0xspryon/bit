@@ -7,21 +7,21 @@
  * slice C's picker and the later quota work both have to read it, and a shape chosen here
  * for one slice's convenience is a shape they would both have to undo.
  *
- * - **Driver** — *what kind of harness is this?* `opencode`, `claude-code`. It names an
+ * - **Driver** — *what kind of harness is this?* `claude-code`, `pi`. It names an
  *   implementation of the agent-harness seam.
  * - **Instance** — *which configured one?* One account, one login, one configuration of a
  *   driver. **This is the identity everything routes by.** A stock instance uses the
  *   driver's own slug as its id ({@link defaultInstanceIdForDriver}), which is why a
- *   single-instance installation reads as `opencode` or `claude-code` in both positions
+ *   single-instance installation reads as `claude-code` in both positions
  *   and nothing has to know the difference yet.
  * - **Model** — chosen *within* an instance, and meaningful only there. A bare string,
- *   deliberately: `gpt-5.6-sol` is a name OpenCode's catalogue gives, `claude-sonnet-4-5`
+ *   deliberately: `openai/gpt-5.6-luna` is a name Pi's catalogue gives, `claude-sonnet-4-5`
  *   is one Claude Code's does, and neither is resolvable without knowing which instance
  *   was asked.
  *
  * ## Why the driver is an open branded slug and not a literal union
  *
- * A union of `"opencode" | "claude-code"` would make adding a third harness a type change
+ * A union of `"claude-code" | "pi"` would make adding a third harness a type change
  * in this file, in the persistence layer, in the contract and in every exhaustive `switch`
  * the compiler then demanded — and the whole point of this slice is that adding a harness
  * should be one new module providing {@link AgentHarness}. So it is a validated slug with
@@ -73,9 +73,6 @@ export type DriverKind = typeof DriverKind.Type;
 /** One configured account or configuration of a driver. The routing key. */
 export const InstanceId = slug.pipe(Schema.brand("HarnessInstanceId"));
 export type InstanceId = typeof InstanceId.Type;
-
-/** `opencode serve` plus a client over it (`harness/openCodeClient.ts`). */
-export const OPENCODE_DRIVER: DriverKind = DriverKind.make("opencode");
 
 /** The Claude Agent SDK (`harness/claudeCodeClient.ts`). */
 export const CLAUDE_CODE_DRIVER: DriverKind = DriverKind.make("claude-code");

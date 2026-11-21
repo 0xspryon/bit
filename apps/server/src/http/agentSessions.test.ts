@@ -718,15 +718,13 @@ describe("a page of the list", () => {
 });
 
 describe("the full-access mark (slice 6b, goal port P8)", () => {
-  test("Claude Code marks the roles the map makes full; Pi and OpenCode mark every session; an unconfigured instance falls back to Claude Code's row", () => {
+  test("Claude Code marks the roles the map makes full; Pi marks every session; an unconfigured instance (a removed OpenCode one too) falls back to Claude Code's row", () => {
     const driverOf = (id: string) =>
       id === "claude-code"
         ? "claude-code"
-        : id === "opencode"
-          ? "opencode"
-          : id === "pi-main"
-            ? "pi"
-            : undefined;
+        : id === "pi-main"
+          ? "pi"
+          : undefined;
     const rows = unionAgentSessions(
       sources({
         driverOf,
@@ -770,7 +768,8 @@ describe("the full-access mark (slice 6b, goal port P8)", () => {
     expect(rows.map((r) => [r.kind, r.subjectId, r.fullAccess])).toEqual([
       ["goal", "goal_1", true],
       ["importer", "cc", false],
-      ["importer", "oc", true],
+      // Recorded on OpenCode before it was removed (goal port C1): no instance now.
+      ["importer", "oc", false],
       ["importer", "pi", true],
       ["importer", "gone", false],
       ["worker", "w-cc", true],

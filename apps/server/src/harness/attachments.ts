@@ -194,24 +194,6 @@ export const withAttachmentLines = (
   );
 };
 
-/** The most OpenCode reads inline: its `MAX_ATTACHMENT_BYTES`. A larger file is path-only. */
-export const OPENCODE_INLINE_MAX_BYTES = 20 * 1024 * 1024;
-
-/**
- * Whether OpenCode is given this file as a file part, beside its path line: an image or a
- * PDF, which the model cannot see without one.
- *
- * **Not `text/plain`** (U13 review 3). OpenCode writes a text file part into the model's
- * message as text, after the message's own (`to-llm-message.ts`'s `textAttachment`:
- * `Attached file: <name>`, a blank line, the contents), where a text file's words read as
- * the end of the operator's message. As a path, the agent reads it with its own tools, where
- * its contents are a tool's output — which is how Claude Code has always had it. The cost
- * is one read per text file.
- */
-export const inlinesOnOpenCode = (attachment: MessageAttachment): boolean =>
-  attachment.bytes <= OPENCODE_INLINE_MAX_BYTES &&
-  (attachment.kind === "image" || attachment.mimeType === "application/pdf");
-
 /**
  * Where a replay may find the files a message carried: the session's own `uploads/` folder,
  * named by the caller from its own record of where the session runs — never read out of

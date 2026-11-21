@@ -17,7 +17,6 @@ import {
   claudeCodeMessageId,
   derivedMessageId,
   isDerivedMessageId,
-  openCodeMessageId,
 } from "./messageId";
 
 const SCOPE = "alpha/goal/goal_1";
@@ -52,16 +51,6 @@ describe("deriving a steer's message id", () => {
 });
 
 describe("the same id in each driver's own space", () => {
-  test("OpenCode gets the `msg_` prefix its brand checks for", () => {
-    // `@opencode/schema`'s `SessionMessage.ID` is `Schema.isStartingWith("msg_")`, so this
-    // is the whole of what it requires — and the mapping is total, so an id that is not in
-    // the derived shape is still prefixed rather than replaced.
-    expect(openCodeMessageId(derivedMessageId(SCOPE, "op-1"))).toMatch(
-      /^msg_[0-9a-f]{32}$/,
-    );
-    expect(openCodeMessageId("anything")).toBe("msg_anything");
-  });
-
   test("Claude Code gets a syntactically valid UUID, and the same one every time", () => {
     const id = derivedMessageId(SCOPE, "op-1");
     const uuid = claudeCodeMessageId(id);

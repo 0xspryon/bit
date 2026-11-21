@@ -7,9 +7,8 @@
  * - **Claude Code** — the model's `AskUserQuestion` tool. At most four questions with two to
  *   four options each, a choose-one or choose-any list, a written answer always allowed, no
  *   required flag, and **answers keyed by the question's text**.
- * - **OpenCode 2.2.5** — a *form* (`metadata.kind: "question"`) its `question` tool opens,
- *   one field per question keyed `q0…qN`: a `string` field (choose one) or a `multiselect`
- *   (choose any), each with `custom: true`. Forms are held in the OpenCode server's memory.
+ * - **Pi** — bit's own `ask_user_question` tool (Pi has none), in Claude Code's input shape,
+ *   answered through Pi's extension-UI channel, one field per question keyed `q0…qN`.
  *
  * The field is what the dock draws, the key is what the answer goes back under. Nothing here
  * is a promise that the harness will accept an answer: {@link QuestionAnswerability} is.
@@ -22,14 +21,12 @@ const EpochMillis = Schema.Finite;
 
 /**
  * The tools a harness asks the operator with, by harness: Claude Code's own
- * `AskUserQuestion`, OpenCode's own `question`, and bit's `ask_user_question` for Pi, which
- * has none (`piBitTools.extension.ts`). One list, so the server's replay and the web's
+ * `AskUserQuestion`, and bit's `ask_user_question` for Pi, which has none (`piBitTools.extension.ts`). One list, so the server's replay and the web's
  * thread name the same calls questions. bit's MCP tools are namespaced on every harness
  * (`mcp__bit…`, `bit_…`), so none of these names can be one of them.
  */
 export const QUESTION_TOOL_NAMES = {
   claudeCode: "AskUserQuestion",
-  openCode: "question",
   pi: "ask_user_question",
 } as const;
 
@@ -51,11 +48,11 @@ export type QuestionOption = typeof QuestionOption.Type;
 /** One question of a {@link PendingQuestion}. All of its text is the agent's: plain text, never markup. */
 export const QuestionField = Schema.Struct({
   /**
-   * What the answer goes back under: Claude Code's question text, OpenCode's field key
-   * (`q0`). Unique within its question.
+   * What the answer goes back under: Claude Code's question text, the field's position on
+   * Pi (`q0`). Unique within its question.
    */
   key: Schema.String,
-  /** A short label for the question (Claude Code's `header`, OpenCode's field `title`), or null. */
+  /** A short label for the question (the tool's `header`), or null. */
   header: Schema.NullOr(Schema.String),
   /** The question itself. */
   question: Schema.String,
@@ -68,8 +65,8 @@ export const QuestionField = Schema.Struct({
    */
   custom: Schema.Boolean,
   /**
-   * Whether it must be answered before the set can be sent. Claude Code has no such flag
-   * (false: any question may be skipped); an OpenCode form field says so itself.
+   * Whether it must be answered before the set can be sent. Neither harness's tool has
+   * such a flag (false: any question may be skipped).
    */
   required: Schema.Boolean,
 });
@@ -101,8 +98,8 @@ export type QuestionAnswerability = typeof QuestionAnswerability.Type;
  */
 export const PendingQuestion = Schema.Struct({
   /**
-   * The harness's own id for the request: Claude Code's tool-use id (`toolu_…`), OpenCode's
-   * form id (`frm_…`). A question read back from a transcript, whose native request is gone,
+   * The harness's own id for the request: Claude Code's tool-use id (`toolu_…`), Pi's tool
+   * call id. A question read back from a transcript, whose native request is gone,
    * is named by its tool call instead (`call:<id>`).
    */
   questionId: Schema.String,
