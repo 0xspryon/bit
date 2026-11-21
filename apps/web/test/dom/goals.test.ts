@@ -1396,6 +1396,13 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     ) as HTMLInputElement | null;
     expect(input?.value).toBe("1");
     expect(text()).toContain("Run at most (whole target)");
+    // Not under the banner about what is copied into each new goal: it is not copied
+    // (goal port D1, W1 review N1).
+    const page = text();
+    expect(page.indexOf("Run at most (whole target)")).toBeLessThan(
+      page.indexOf("Copied into each new goal when it is created."),
+    );
+    expect(page).toContain("The target's own setting: not copied into goals.");
     const saveCap = () => button("Save cap") as HTMLButtonElement;
     expect(saveCap().disabled).toBe(true);
     if (input === null) throw new Error("no cap input");

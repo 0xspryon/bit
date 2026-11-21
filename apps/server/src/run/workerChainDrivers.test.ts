@@ -91,6 +91,7 @@ import { multiCaseInput } from "../persistence/fixtures";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
+import { WorkerActivity } from "./workerActivity";
 import { RunSupervisor, WorkerEndpoints, type RunInput } from "./supervisor";
 import { LoopSignals } from "./steering";
 import { renderTranscript } from "./workerChain";
@@ -762,6 +763,8 @@ const newWorld = async (options: {
   ).pipe(
     // The goal loop's signals (goal port B1): the one hub the run supervisor publishes to.
     Layer.provideMerge(LoopSignals.layer),
+    // What "Running now" reads (goal port D1): the supervisor records each tool call here.
+    Layer.provideMerge(WorkerActivity.layer),
     Layer.provideMerge(stores),
     Layer.provideMerge(McpCredentials.layer),
     Layer.provideMerge(RunNarrations.layer),
@@ -818,6 +821,8 @@ const newWorld = async (options: {
       | RunSupervisor
       | GoalLoop
       | LoopSignals
+      | WorkerActivity
+      | RunNarrations
     >,
   ) => runtime.runPromise(effect);
   const dispose = async () => {
@@ -2378,6 +2383,62 @@ describe.skipIf(!hasPi)(
         .slice(from)
         .filter((call) => call.attemptId === attemptId)
         .map((call) => `${call.name ?? "?"}${call.refused ? ":refused" : ""}`);
+
+    test("on Pi: bit's tools arrive as bit_<tool>, and Running now and the activity line name them bare (goal port D1, C1 review lead)", async () => {
+      const world = await newWorld({});
+      try {
+        const intentId = await seed(
+          world,
+          `Is the cart bound? ${S([
+            { tool: "bit_read_task", args: {} },
+            { tool: "bash", args: { command: "sleep 4" } },
+            { text: FINAL },
+          ])}`,
+          [],
+        );
+        const from = toolCalls.length;
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        await until(
+          async () => callsOf(from, started.attemptId),
+          (calls) => calls.includes("read_task"),
+        );
+        // In its sleep: the bash call has been narrated after read_task.
+        const actions = await until(
+          async () =>
+            (
+              await world.run(
+                Effect.flatMap(WorkerActivity, (activity) =>
+                  activity.of(started.attemptId),
+                ),
+              )
+            )?.lastActions ?? [],
+          (each) => each.some((line) => line.startsWith("bash:")),
+        );
+        expect(actions[0]).toStartWith("read_task:");
+        expect(actions.some((line) => line.startsWith("bit_"))).toBe(false);
+        const summary = await world.run(
+          Effect.flatMap(RunNarrations, (narrations) =>
+            narrations.activity({
+              _tag: "attempt",
+              attemptId: started.attemptId,
+            }),
+          ),
+        );
+        expect(summary?.lastTool).toBe("bash");
+        expect(summary?.calls).toBeGreaterThanOrEqual(2);
+        await until(
+          () => attemptsOf(world, intentId),
+          (rows) => rows[0]?.status !== "running",
+          60_000,
+        );
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
 
     test("on Pi: the write after the change is refused, the worker reads revision 2 and records, and its own final reply ends the attempt: no notice, no extra turn", async () => {
       const world = await newWorld({ gateWrites: true });
