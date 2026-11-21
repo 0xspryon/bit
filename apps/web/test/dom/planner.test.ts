@@ -306,7 +306,7 @@ describe("the round list says what started each round (slice 6c, goal port B1)",
         .querySelectorAll(".rounds .round")[2]
         ?.querySelector(".round-trigger"),
     ).toBeNull();
-    const refusal = text(document.querySelector(".loop-refusal"));
+    const refusal = text(document.querySelector(".loop-refusal") ?? undefined);
     expect(refusal).toContain("Plan automatically could not start a round");
     expect(refusal).toContain("'cc-work' is not ready");
     expect(refusal).toContain("tries again on its next check");
