@@ -6,7 +6,8 @@
  * user's message**: `SCRIPT:[…]` on one line, a JSON list of steps. The newest user message
  * that carries a script is the one followed; the step taken is the number of assistant
  * messages since it, so a tool call's result brings the next step. A message without a
- * script — a steer that only says something, say — keeps the previous script going.
+ * script — a steer that only says something, say — keeps the previous script going. A task
+ * re-read through `bit_read_task` that carries the same script continues it (slice F fix 1).
  *
  * Steps:
  *
@@ -152,6 +153,22 @@ export const startFakeModel = (): FakeModel => {
           start = index;
           scripted = found;
           break;
+        }
+      }
+      /*
+       * A re-read of an unchanged task (slice F fix 1): a tool result carrying the same script
+       * as an earlier one continues that script rather than restarting it, so a script can
+       * call `bit_read_task` again — after a gate refusal — and go on to its next step. Back
+       * to the earliest such result, never past a user message that carries a script.
+       */
+      if (start >= 0 && messages[start]?.role === "tool") {
+        for (let index = start - 1; index >= 0; index--) {
+          const message = messages[index];
+          if (message === undefined) continue;
+          const found = scriptIn(message);
+          if (found === undefined) continue;
+          if (message.role !== "tool" || found !== scripted) break;
+          start = index;
         }
       }
       const offered = (body.tools ?? []).map((tool) => tool.function?.name);

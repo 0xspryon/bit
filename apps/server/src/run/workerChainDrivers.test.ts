@@ -148,6 +148,17 @@ let grantOf:
   | undefined;
 /** The world in use's `bit_read_task` for an attempt (goal port slice F). */
 let taskOf: ((attemptId: string) => Promise<unknown>) | undefined;
+/**
+ * The world in use's write gate for an attempt, when it gates writes (slice F fix 1): the
+ * refusal's words, or `undefined` when the write may run. Unset, every write is a plain "ok".
+ */
+let gateOf: ((attemptId: string) => Promise<string | undefined>) | undefined;
+/** Every bit tool call the endpoint answered, in order, and whether the gate refused it. */
+const toolCalls: {
+  readonly attemptId: string | undefined;
+  readonly name: string | undefined;
+  readonly refused: boolean;
+}[] = [];
 /** Every task registered, as it read when its session was opened (goal port slice F). */
 const registeredTasks = new Map<string, Readonly<Record<string, unknown>>>();
 /** The process's task registry, recording each session's task as it registers. */
@@ -205,18 +216,28 @@ beforeAll(async () => {
         readonly params?: { readonly name?: string };
       };
       // A tool call: `read_task` answers the attempt's task from the world's registry, as
-      // bit's worker endpoint does (goal port slice F); any other call is a plain "ok".
+      // bit's worker endpoint does (goal port slice F); `record_observation` goes through
+      // the world's gate when it has one (slice F fix 1); any other call is a plain "ok".
       if (body.method === "tools/call") {
+        const name = body.params?.name;
+        const refusal =
+          name === "record_observation" && attemptId !== undefined
+            ? await gateOf?.(attemptId)
+            : undefined;
         const result =
-          body.params?.name === "read_task" && attemptId !== undefined
+          name === "read_task" && attemptId !== undefined
             ? await (taskOf?.(attemptId) ?? Promise.resolve({}))
-            : { ok: true };
+            : refusal !== undefined
+              ? { reason: "task_unread", detail: refusal }
+              : { ok: true };
+        toolCalls.push({ attemptId, name, refused: refusal !== undefined });
         return Response.json({
           jsonrpc: "2.0",
           id: body.id ?? 1,
           result: {
             content: [{ type: "text", text: JSON.stringify(result) }],
             structuredContent: result,
+            ...(refusal === undefined ? {} : { isError: true }),
           },
         });
       }
@@ -261,11 +282,25 @@ interface SentToCli {
 }
 
 /**
+ * What a scripted Claude Code "model" does with one message before it replies (slice F fix
+ * 1): it may call bit's tools over the MCP server the session was handed, as the CLI would
+ * on the model's behalf, and say what its reply is. `undefined` keeps the usual reply.
+ */
+type CliAct = (input: {
+  readonly sessionId: string;
+  readonly content: string;
+  readonly call: (
+    name: string,
+    args?: Record<string, unknown>,
+  ) => Promise<{ readonly isError: boolean; readonly text: string }>;
+}) => Promise<string | undefined>;
+
+/**
  * An SDK for the real Claude Code driver that records every message the CLI was sent with
  * its `priority`, and answers each with a reply and a result; a message `hang` picks gets no
  * result, as a turn still running does. `interrupt` ends the running turn `interrupted`.
  */
-const recordingSdk = (hang: (content: string) => boolean) => {
+const recordingSdk = (hang: (content: string) => boolean, act?: CliAct) => {
   const sent: SentToCli[] = [];
   /** What each query appended to the system prompt, in order (goal port slice F). */
   const systemPrompts: string[] = [];
@@ -403,14 +438,51 @@ const recordingSdk = (hang: (content: string) => boolean) => {
               running = true;
               continue;
             }
-            store(sessionId, "assistant", [
-              { type: "text", text: "I looked at the route." },
-            ]);
+            // A scripted turn: its tool calls go to bit's endpoint while the turn runs, and
+            // a message queued meanwhile waits for the turn's end, as the CLI's does.
+            const reply =
+              (act === undefined
+                ? undefined
+                : await act({
+                    sessionId,
+                    content: next.content,
+                    call: async (name, args = {}) => {
+                      const server = servers.find(
+                        (each) => each.sessionId === sessionId,
+                      );
+                      if (server === undefined)
+                        throw new Error("no MCP server set on this session");
+                      const response = await fetch(server.url, {
+                        method: "POST",
+                        headers: {
+                          "content-type": "application/json",
+                          authorization: server.authorization,
+                        },
+                        body: JSON.stringify({
+                          jsonrpc: "2.0",
+                          id: 1,
+                          method: "tools/call",
+                          params: { name, arguments: args },
+                        }),
+                      });
+                      const answer = (await response.json()) as {
+                        readonly result?: {
+                          readonly isError?: boolean;
+                          readonly content?: readonly { text?: string }[];
+                        };
+                      };
+                      return {
+                        isError: answer.result?.isError === true,
+                        text: answer.result?.content?.[0]?.text ?? "",
+                      };
+                    },
+                  })) ?? "I looked at the route.";
+            store(sessionId, "assistant", [{ type: "text", text: reply }]);
             yield {
               type: "assistant",
               message: {
                 role: "assistant",
-                content: [{ type: "text", text: "I looked at the route." }],
+                content: [{ type: "text", text: reply }],
               },
               parent_tool_use_id: null,
               session_id: sessionId,
@@ -424,7 +496,7 @@ const recordingSdk = (hang: (content: string) => boolean) => {
       return query;
     },
   };
-  return { sdk, sent, queries, servers, systemPrompts };
+  return { sdk, sent, queries, servers, systemPrompts, transcripts };
 };
 
 /* ── The world ───────────────────────────────────────────────────────────────── */
@@ -435,6 +507,10 @@ const recordingSdk = (hang: (content: string) => boolean) => {
  */
 const newWorld = async (options: {
   readonly ccHangs?: (content: string) => boolean;
+  /** What the scripted Claude Code "model" does with a message (slice F fix 1). */
+  readonly ccAct?: CliAct;
+  /** The endpoint's `record_observation` goes through this world's gate (slice F fix 1). */
+  readonly gateWrites?: boolean;
   /** Pi is configured but would not start: listed, and every run on it refused. */
   readonly piDown?: boolean;
   /**
@@ -543,7 +619,7 @@ const newWorld = async (options: {
     };
   };
   const pi = parked(realPi, "pi");
-  const cli = recordingSdk(options.ccHangs ?? (() => false));
+  const cli = recordingSdk(options.ccHangs ?? (() => false), options.ccAct);
   const ccContext = await Effect.runPromise(
     Layer.buildWithScope(
       claudeCodeHarness({
@@ -612,6 +688,19 @@ const newWorld = async (options: {
         tasks.read(`attempt:${attemptId}`),
       ).pipe(Effect.orElseSucceed(() => ({}))),
     );
+  gateOf =
+    options.gateWrites === true
+      ? (attemptId) =>
+          runtime.runPromise(
+            Effect.map(
+              Effect.flatMap(SessionTasks, (tasks) =>
+                tasks.gated(`attempt:${attemptId}`, Effect.void),
+              ),
+              (outcome) =>
+                outcome._tag === "refused" ? outcome.detail : undefined,
+            ),
+          )
+      : undefined;
   const workspace = join(base, "work");
   mkdirSync(workspace, { recursive: true });
   const run = <A, E>(
@@ -625,7 +714,7 @@ const newWorld = async (options: {
     await runtime.dispose();
     await Effect.runPromise(Scope.close(harnessScope, Exit.void));
   };
-  return { base, records, run, workspace, cli, dispose };
+  return { base, records, run, workspace, cli, dispose, pi, cc };
 };
 
 type World = Awaited<ReturnType<typeof newWorld>>;
@@ -2107,6 +2196,201 @@ describe.skipIf(!hasPi)(
           (row) => row?.status !== "claimed",
         );
       } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+  },
+);
+
+/* ── A task that changes while its worker runs (slice F fix 1, F review M1) ──────── */
+
+describe.skipIf(!hasPi)(
+  "a task that changes while its worker runs (slice F fix 1, F review M1)",
+  () => {
+    const FINAL = "WORKER-FINAL: a coupon applies once.";
+    /** What a "revision N is out" message says; none may reach a running worker. */
+    const NOTICE = "of your task is out";
+
+    /** The operator adds an intent beside the worker's: a new revision of its task. */
+    const addNeighbour = (world: World) =>
+      onStore(world, (store) =>
+        store.addIntent(
+          { callerScope: `${TARGET}/operator`, targetId: TARGET },
+          {
+            operationId: "op-int-neighbour",
+            goalId: "goal-1",
+            intentId: "int-neighbour",
+            question: "Does a refund restore the coupon?",
+            anchorObservationIds: [],
+            addressesDimension: null,
+          },
+        ),
+      );
+
+    /** The goal's default worker runs on `harness`. */
+    const workerOn = (world: World, harness: string) =>
+      onStore(world, (store) =>
+        Effect.gen(function* () {
+          const settings = yield* store.goalSettings("goal-1");
+          yield* store.saveGoalSettings(
+            "goal-1",
+            {
+              ...settings.settings,
+              defaultWorker: {
+                definitionId: "worker",
+                pill: { harness, model: null, thinking: null },
+              },
+            },
+            settings.version,
+          );
+        }),
+      );
+
+    /** The bit tool calls one attempt made, `:refused` where the gate refused one. */
+    const callsOf = (from: number, attemptId: string) =>
+      toolCalls
+        .slice(from)
+        .filter((call) => call.attemptId === attemptId)
+        .map((call) => `${call.name ?? "?"}${call.refused ? ":refused" : ""}`);
+
+    test("on Pi: the write after the change is refused, the worker reads revision 2 and records, and its own final reply ends the attempt: no notice, no extra turn", async () => {
+      const world = await newWorld({ gateWrites: true });
+      try {
+        const marker = `pi-m1-${randomBytes(3).toString("hex")}`;
+        const intentId = await seed(
+          world,
+          `Can a coupon apply twice (${marker})? ${S([
+            { tool: "bash", args: { command: "sleep 3" } },
+            { tool: "bit_record_observation", args: {} },
+            { tool: "bit_read_task", args: {} },
+            { tool: "bit_record_observation", args: {} },
+            { text: FINAL },
+          ])}`,
+          [],
+        );
+        const from = toolCalls.length;
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        // It has read revision 1 and is in its three-second sleep, mid-turn: longer than
+        // the old watcher's two seconds, so a queued notice would have been sent by now.
+        await until(
+          async () => callsOf(from, started.attemptId),
+          (calls) => calls.includes("read_task"),
+        );
+        await addNeighbour(world);
+        await until(
+          () => attemptsOf(world, intentId),
+          (rows) => rows[0]?.status !== "running",
+          60_000,
+        );
+        expect(callsOf(from, started.attemptId)).toEqual([
+          "read_task",
+          "record_observation:refused",
+          "read_task",
+          "record_observation",
+        ]);
+        const mine = model.requests.filter((request) =>
+          request.messages.some((message) => message.text.includes(marker)),
+        );
+        expect(
+          mine.some((request) =>
+            request.messages.some((message) => message.text.includes(NOTICE)),
+          ),
+        ).toBe(false);
+        // Nothing was asked of the model after its final reply.
+        expect(
+          mine.some((request) =>
+            request.messages.some(
+              (message) =>
+                message.role === "assistant" && message.text.includes(FINAL),
+            ),
+          ),
+        ).toBe(false);
+        const transcript = await Effect.runPromise(
+          world.pi.messages(started.harnessSessionId),
+        );
+        const replies = transcript.filter(
+          (entry) => entry.type === "assistant" && entry.text.trim() !== "",
+        );
+        expect(replies.at(-1)?.text).toBe(FINAL);
+        expect(
+          transcript.some(
+            (entry) => entry.type === "user" && entry.text.includes(NOTICE),
+          ),
+        ).toBe(false);
+      } finally {
+        await world.dispose();
+      }
+    }, 90_000);
+
+    test("on Claude Code: the write after the change is refused, the worker reads revision 2 and records, and its own final reply ends the attempt: no notice, no extra turn", async () => {
+      let readSeen: () => void = () => undefined;
+      const read = new Promise<void>((resolve) => {
+        readSeen = resolve;
+      });
+      let release: () => void = () => undefined;
+      const changed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let acted = false;
+      const world = await newWorld({
+        gateWrites: true,
+        // The worker's one turn: read, then wait while the task changes, then the write the
+        // gate refuses, the re-read, the write, and its final reply. Only the first message:
+        // a notice queued behind it would be a second turn with the usual reply.
+        ccAct: async ({ content, call }) => {
+          if (acted || !content.includes("bit_read_task")) return undefined;
+          acted = true;
+          await call("read_task");
+          readSeen();
+          await changed;
+          await call("record_observation");
+          await call("read_task");
+          await call("record_observation");
+          return FINAL;
+        },
+      });
+      try {
+        const intentId = await seed(world, "Can a coupon apply twice?", []);
+        await workerOn(world, CC);
+        const from = toolCalls.length;
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (supervisor) =>
+            supervisor.start(input(world, intentId)),
+          ),
+        );
+        await read;
+        await addNeighbour(world);
+        // Mid-turn for longer than the old watcher's two seconds.
+        await Bun.sleep(2_500);
+        release();
+        await until(
+          () => attemptsOf(world, intentId),
+          (rows) => rows[0]?.status !== "running",
+          60_000,
+        );
+        expect(callsOf(from, started.attemptId)).toEqual([
+          "read_task",
+          "record_observation:refused",
+          "read_task",
+          "record_observation",
+        ]);
+        const sent = world.cli.sent.filter(
+          (each) => each.sessionId === started.harnessSessionId,
+        );
+        // The trigger was the only message: no notice was queued into the running turn.
+        expect(sent).toHaveLength(1);
+        expect(sent.some((each) => each.content.includes(NOTICE))).toBe(false);
+        const replies = (
+          world.cli.transcripts.get(started.harnessSessionId) ?? []
+        ).filter((entry) => entry.type === "assistant");
+        expect(replies).toHaveLength(1);
+        expect(JSON.stringify(replies.at(-1)?.message)).toContain(FINAL);
+      } finally {
+        release();
         await world.dispose();
       }
     }, 90_000);

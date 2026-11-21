@@ -1164,7 +1164,8 @@ const make = Effect.fnUntraced(function* (options?: {
         narrateStage(harness, roundId, input.targetId, session.id, report),
       );
 
-      // Its task, held for `bit_read_task` while this stage's scope lasts (slice F).
+      // Its task, held for `bit_read_task` while this stage's scope lasts (slice F). A new
+      // revision is told by the gate's refusal alone (`agent/sessionTasks.ts`, fix 1 M1).
       if (tasks !== undefined) {
         const key =
           plan.kind === "main"
@@ -1182,12 +1183,6 @@ const make = Effect.fnUntraced(function* (options?: {
               stage: plan.stage,
               briefing,
             }),
-            deliver: (text) =>
-              harness.prompt(session.id, text, {
-                _tag: "steer",
-                urgency: "queued",
-                messageId: `rev_${crypto.randomUUID()}`,
-              }),
           }),
           () => tasks.unregister(key),
         );

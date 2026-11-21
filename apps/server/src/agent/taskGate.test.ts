@@ -6,8 +6,8 @@
  * In order: the worker is offered `read_task`; a write before it is refused, naming the
  * revision; `read_task` answers the intent, its neighbours and the brief bit used to send as
  * the first message; the write then lands; an intent the operator adds beside it is a new
- * revision, which the worker is told as a queued message of bit's, and its next write is
- * refused until it reads the task again.
+ * revision, which nothing is queued into the worker to say (fix 1, F review M1): its next
+ * write is refused, naming the revision, until it reads the task again.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -277,7 +277,8 @@ describe("a worker's task, through the MCP route (goal port slice F)", () => {
     expect(landed.isError).toBe(false);
   });
 
-  test("an intent added beside it is revision 2: the worker is told, and its next write waits for its read", async () => {
+  test("an intent added beside it is revision 2: nothing is sent to the worker, and its next write waits for its read", async () => {
+    const sentBefore = seen.prompts.length;
     await runtime.runPromise(
       Effect.flatMap(TargetStores, (resolver) =>
         withTargetStore(resolver, TARGET, (store) =>
@@ -295,8 +296,6 @@ describe("a worker's task, through the MCP route (goal port slice F)", () => {
         ),
       ).pipe(Effect.orDie),
     );
-    await runtime.runPromise(Effect.flatMap(Tasks, (each) => each.watchOnce));
-    expect(seen.prompts).toContain(taskRevisionMessage(2));
     const refused = await observe();
     expect(refused.data["reason"]).toBe("task_unread");
     expect(String(refused.data["detail"])).toContain("revision 2");
@@ -310,6 +309,10 @@ describe("a worker's task, through the MCP route (goal port slice F)", () => {
       ).neighbours.map((each) => each.id),
     ).toEqual(["intent-2"]);
     expect((await observe()).isError).toBe(false);
+    // Told by the refusal alone: no "revision N is out" was queued into the running worker,
+    // where it would have started a turn after its final answer.
+    expect(seen.prompts.slice(sentBefore)).toEqual([]);
+    expect(seen.prompts).not.toContain(taskRevisionMessage(2));
     void attemptId;
   });
 });

@@ -22,7 +22,10 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
-import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import {
+  seedEveryTargetsTestAgents,
+  seedTestAgents,
+} from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -52,7 +55,10 @@ import {
   Stream,
 } from "effect";
 
-import type { ModelOptionSelection } from "@bit/contracts";
+import {
+  GOAL_AGENT_DEFINITION_ID,
+  type ModelOptionSelection,
+} from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -96,8 +102,11 @@ import {
   builtInBrief,
   goalResumeMessage,
   splitBitMessage,
+  bitMessagePieces,
+  taskRevisionMessage,
   TASK_POINTER,
 } from "@bit/prompts";
+import { SessionTasks } from "../agent/sessionTasks";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
 import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
 
@@ -421,6 +430,11 @@ const world = (options?: {
   readonly events?: Queue.Queue<HarnessNarration> | undefined;
   readonly steerIds?: string[] | undefined;
   readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+  /**
+   * A task registry in each process, as `main.ts` wires one (slice F fix 1): the goal
+   * agent's task, its gate and the notice a message carries. Without it, no registry.
+   */
+  readonly tasks?: boolean | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -458,6 +472,9 @@ const world = (options?: {
     const scripted = settings.harness ?? fakeHarness(recorder, mint, settings);
     const instances = settings.instances ?? "scripted";
     const credentials = McpCredentials.layer;
+    // One registry per process: a restart starts with none of the last one's tasks.
+    const taskRegistry =
+      options?.tasks === true ? SessionTasks.layer : SessionTasks.none;
     const layer = Layer.mergeAll(
       fleet,
       stores,
@@ -531,7 +548,10 @@ const world = (options?: {
         ),
       ),
     );
-    return { runtime: ManagedRuntime.make(layer), recorder };
+    return {
+      runtime: ManagedRuntime.make(Layer.provideMerge(layer, taskRegistry)),
+      recorder,
+    };
   };
 
   const first = make();
@@ -983,12 +1003,41 @@ describe("a reopen says why the session went (goal port slice F, P8 review F1)",
     return { ...process, ready };
   };
 
-  for (const [failure, says, note] of [
-    [
-      "not_found",
+  test("a message that finds the session's process gone reopens it and is delivered, with what happened and what bit's record shows running (slice F fix 1)", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    const before = await sending(first.runtime, "what is happening?");
+    await runningRound(first.runtime, "rnd_live");
+
+    // The session's process ends while this server keeps running: the next message finds
+    // it gone, and opens it again rather than being refused.
+    steerFails.now = "not_found";
+    const after = await sending(first.runtime, "hello?");
+    delete steerFails.now;
+    expect(after.conversation).toBe("resumed");
+    expect(after.harnessSessionId).toBe(before.harnessSessionId);
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(first.recorder.prompts.at(-1)?.delivery).toBe("open");
+    expect(prompt).toContain(
       "The harness process that ran your session\nended on its own",
+    );
+    expect(prompt).toContain("- planner round rnd_live");
+    expect(prompt).not.toContain(
+      "Nothing of this goal's work is still running",
+    );
+    expect(operatorTextOf(prompt)).toBe("hello?");
+    expect(after.note).toContain(
       "The harness process that ran this conversation ended on its own",
-    ],
+    );
+    // Once: the message went in the reopen, not also into the gone session.
+    expect(
+      first.recorder.prompts.filter((each) => each.text.includes("hello?")),
+    ).toHaveLength(1);
+    await first.runtime.dispose();
+  });
+
+  for (const [failure, says, note] of [
     [
       "refused",
       "bit closed your earlier session because the\nharness did not take a message into it in time",
@@ -1040,16 +1089,155 @@ describe("a reopen says why the session went (goal port slice F, P8 review F1)",
     await first.ready;
     await sending(first.runtime, "what is happening?");
     steerFails.now = "not_found";
-    await first.runtime.runPromise(
-      Effect.flatMap(GoalConversations, (conversations) =>
-        conversations.send({ targetId: TARGET, goalId: GOAL, text: "hello?" }),
-      ).pipe(Effect.result),
-    );
+    await sending(first.runtime, "hello?");
     delete steerFails.now;
-    await sending(first.runtime, "are you back?");
     const prompt = first.recorder.prompts.at(-1)?.text ?? "";
     expect(prompt).toContain("bit's record shows none of it\nrunning now");
     await first.runtime.dispose();
+  });
+
+  test("a worker attempt still running is listed in the reopen, by attempt, intent and worker (fix 1, F review L4)", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const first = resumingProcess(steerFails);
+    await first.ready;
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Determine whether the login limiter can be bypassed.",
+            intentId: "int_running",
+            question: "Does the limiter count per account?",
+            attemptId: "att_running",
+            workerId: "worker-1",
+            harnessInstanceId: "stub",
+            providerId: "stub",
+            modelId: "stub-1",
+            modelOptions: null,
+            harnessSessionId: "ses_worker_running",
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    steerFails.now = "not_found";
+    await sending(first.runtime, "hello?");
+    delete steerFails.now;
+    const prompt = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(prompt).toContain(
+      "- worker attempt att_running on intent int_running (worker)",
+    );
+    expect(prompt).not.toContain("bit's record shows none of it");
+    await first.runtime.dispose();
+  });
+});
+
+describe("a goal agent's task and its revisions (slice F fix 1)", () => {
+  const tasksOf = (runtime: ChatRuntime) =>
+    runtime.runPromise(Effect.map(SessionTasks, (tasks) => tasks));
+
+  const pause = (runtime: ChatRuntime, paused: boolean) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.setGoalPaused(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            GOAL,
+            paused,
+          ),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  test("its task is held before its opening prompt is sent: a write in that window is refused, never run (F review L5)", async () => {
+    const openGate = Deferred.makeUnsafe<void>();
+    const openEntered = Deferred.makeUnsafe<void>();
+    const { first, ready } = world({
+      tasks: true,
+      openPromptGate: openGate,
+      openPromptEntered: openEntered,
+    });
+    await ready;
+    const ran: string[] = [];
+    const during = await first.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const tasks = yield* SessionTasks;
+        const sent = yield* Effect.forkChild(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "hi" }),
+        );
+        // Parked inside the opening prompt: the session exists and was not yet answered.
+        yield* Deferred.await(openEntered);
+        const write = yield* tasks.gated(
+          `goal:${GOAL}`,
+          Effect.sync(() => {
+            ran.push("early");
+          }),
+        );
+        yield* Deferred.succeed(openGate, undefined);
+        yield* Fiber.join(sent);
+        return write;
+      }).pipe(Effect.orDie),
+    );
+    expect(during._tag).toBe("refused");
+    expect(ran).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("a goal change is never sent on its own; the next message carries the notice ahead of the operator's words, once, and none once it read it (F review M1)", async () => {
+    const { first, make, ready } = world({ tasks: true });
+    await ready;
+    const opened = await sending(first.runtime, "what is happening?");
+    const tasks = await tasksOf(first.runtime);
+    const key = `goal:${opened.goalSessionId}`;
+    await Effect.runPromise(tasks.read(key));
+
+    // The operator pauses the goal while its agent is idle: nothing is sent to it.
+    await pause(first.runtime, true);
+    expect(first.recorder.prompts).toHaveLength(1);
+
+    await sending(first.runtime, "carry on when you can");
+    const carried = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(carried.startsWith(taskRevisionMessage(2))).toBe(true);
+    expect(carried.endsWith("\n\ncarry on when you can")).toBe(true);
+    // The replay draws bit's notice as bit's and the words as the operator's.
+    expect(bitMessagePieces(carried)).toEqual([
+      {
+        kind: "bit",
+        messageKind: "task-revision",
+        framing: splitBitMessage(taskRevisionMessage(2))?.framing ?? "?",
+      },
+      { kind: "other", text: "carry on when you can" },
+    ]);
+
+    // Told once: the next message, still unread, carries nothing more.
+    await sending(first.runtime, "and another thing");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("and another thing");
+
+    // Read, then changed again and read before the next message: nothing to carry.
+    await Effect.runPromise(tasks.read(key));
+    await pause(first.runtime, false);
+    await Effect.runPromise(tasks.read(key));
+    await sending(first.runtime, "status?");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("status?");
+    expect(
+      first.recorder.prompts.filter((each) =>
+        each.text.includes("of your task is out"),
+      ),
+    ).toHaveLength(1);
+    await first.runtime.dispose();
+
+    // A reload draws the notice as bit's own line and the words as the operator's.
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit told the goal agent its task has changed since it last read it (revision 2).",
+      "turn.operator|You|carry on when you can",
+    ]);
+    await reloaded.runtime.dispose();
   });
 });
 
@@ -1157,6 +1345,45 @@ describe("a restart with a goal conversation live", () => {
     );
     expect(recorded?.harnessSessionId).toBe(before.harnessSessionId);
 
+    await second.runtime.dispose();
+  });
+
+  test("a resumed session keeps the system prompt it was opened with, though the goal agent's file changed and was refreshed since (fix 1, F review L4)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    const opened = first.recorder.created[0]?.systemPrompt ?? "";
+    expect(opened).toContain("You are the operator's partner on one goal");
+    // The operator edits the goal agent's file and refreshes: today's persona differs.
+    await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          seedTestAgents(store, TARGET, [
+            {
+              name: GOAL_AGENT_DEFINITION_ID,
+              role: "goal",
+              description: "today's goal agent",
+              persona: "TODAYS-PERSONA-7781: a different partner.",
+            },
+          ]),
+        ),
+      ).pipe(Effect.orDie),
+    );
+    await first.runtime.dispose();
+
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const after = await sending(second.runtime, "are you still there?");
+    expect(after.conversation).toBe("resumed");
+    expect(second.recorder.created[0]?.systemPrompt).toBe(opened);
+    expect(second.recorder.created[0]?.systemPrompt).not.toContain(
+      "TODAYS-PERSONA-7781",
+    );
     await second.runtime.dispose();
   });
 
@@ -3391,7 +3618,7 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
     }
   };
 
-  test("on Claude Code, a CLI that died: the reopen says its process ended and the server kept running", async () => {
+  test("on Claude Code, a CLI that died: the next message reopens it and is delivered, saying its process ended and the server kept running (slice F fix 1)", async () => {
     await onClaudeCode(
       { die: (content) => JSON.stringify(content).includes("die now") },
       async ({ harness, sent }) => {
@@ -3399,20 +3626,19 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         await ready;
         const one = await sending(first.runtime, "first words");
         await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
-        // The CLI dies on this message; the next one finds no session and lets it go.
+        // The CLI dies on this message; its stream ends, and the driver lets it go.
         await sending(first.runtime, "die now");
-        expect(
-          await eventually(
-            async () =>
-              (await trying(first.runtime, "hello?"))._tag === "Failure",
-          ),
-        ).toBe(true);
-        const after = await sending(first.runtime, "are you back?");
+        await Effect.runPromise(
+          Effect.result(harness.waitForIdle(one.harnessSessionId)),
+        );
+        // The next message finds no session, and opens it again with itself.
+        const after = await sending(first.runtime, "hello?");
         expect(after.conversation).toBe("resumed");
         expect(after.harnessSessionId).toBe(one.harnessSessionId);
         await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
         const text = lastSent(sent);
         expect(text).toContain(EXITED.replaceAll("\n", "\\n"));
+        expect(text).toContain("hello?");
         expect(text).not.toContain("Nothing of this goal");
         expect(after.note).toContain("ended on its own");
         await first.runtime.dispose();
@@ -3527,26 +3753,34 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
   const piWorld = (harness: AgentHarness["Service"], goalMcp: string) =>
     world({ harness, goalMcp });
 
+  /** Whether a pid is a live (not zombie) process. */
+  const processAlive = (pid: number): boolean => {
+    try {
+      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+      return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+    } catch {
+      return false;
+    }
+  };
+
   test.skipIf(!hasPi)(
-    "on Pi, a process SIGKILLed while the server runs: the reopen says its process ended and what is running",
+    "on Pi, a process SIGKILLed while the server runs: the next message reopens it and is delivered, saying its process ended and what is running",
     async () => {
       await onPi(async ({ harness, model, pid, goalMcp }) => {
         const { first, ready } = piWorld(harness, goalMcp);
         await ready;
         const one = await sending(first.runtime, "first words");
         await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
-        process.kill(pid(), "SIGKILL");
-        expect(
-          await eventually(
-            async () =>
-              (await trying(first.runtime, "hello?"))._tag === "Failure",
-            10_000,
-          ),
-        ).toBe(true);
-        const after = await sending(first.runtime, "are you back?");
+        const killed = pid();
+        process.kill(killed, "SIGKILL");
+        expect(await eventually(async () => !processAlive(killed))).toBe(true);
+        // The first message after the death reopens the session and is delivered
+        // (slice F fix 1): the operator does not have to send it twice.
+        const after = await sending(first.runtime, "hello?");
         expect(after.conversation).toBe("resumed");
         await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
         const text = lastUserText(model);
+        expect(text).toContain("hello?");
         expect(text).toContain(EXITED);
         expect(text).toContain("bit's record shows none of it");
         expect(text).not.toContain("Nothing of this goal");

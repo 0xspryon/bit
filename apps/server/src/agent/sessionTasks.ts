@@ -3,23 +3,34 @@
  * slice F).
  *
  * A session whose task bit holds — a worker, a challenger stage, a round's main agent, a
- * goal-agent session — is registered here when its credential is minted, with a `read` that
- * builds its task from bit's state now. `bit_read_task` answers that task and a **revision**:
- * a number that moves when the task changes in a way that matters to the session, decided by
- * the task's **fingerprint** — the part of it the session's work depends on, which the
- * caller defines (`TaskContent.fingerprint`).
+ * goal-agent session — is registered here before its first prompt is sent, with a `read`
+ * that builds its task from bit's state now. `bit_read_task` answers that task and a
+ * **revision**: a number that moves when the task changes in a way that matters to the
+ * session, decided by the task's **fingerprint** — the part of it the session's work depends
+ * on, which the caller defines (`TaskContent.fingerprint`).
  *
  * **The gate.** A gated tool runs only when the session has read the current revision. Every
- * gated call re-reads the task, so a change the watcher has not seen yet still closes it.
+ * gated call re-reads the task, so a change is seen the moment it matters — at the session's
+ * next write — and refused with a sentence that names the revision to read.
  * **A session's own writes do not close its gate**: a gated write that ran on an open gate
  * takes the fingerprint after it as read, so a main agent adding intents is not told its own
  * graph changed. (A change by someone else landing inside that same write is taken with it —
  * the one window this leaves open, and the next change reopens the question.)
  *
- * **The watcher.** Every {@link WATCH_EVERY}, each session whose gate is open has its task
- * fingerprinted; one that moved gets the next revision and a short tagged "revision N is
- * out" message through the `deliver` it registered. A session whose gate is already closed
- * is not polled: it has a message waiting, and its next read takes in whatever came since.
+ * **"Revision N is out" never starts a turn of its own** (slice F fix 1, F review M1). It
+ * used to be queued into the session as soon as a watcher saw the change; a session in the
+ * middle of a turn met the gate's refusal first, re-read, finished — and then took the stale
+ * queued notice as one more turn, so its last reply became a no-op line. Now:
+ *
+ * - a session **mid-turn** is told nothing: the gate refuses its next write and names the
+ *   revision, which is what actually informs it;
+ * - a session that has gone **idle** is woken by nothing: a worker or a planner stage that is
+ *   idle has finished (its attempt or stage ends with its turn), and an idle goal agent is
+ *   waiting for the operator, so bit expects no work of either until something is sent;
+ * - the notice goes only **with a message bit is sending that session anyway** — the
+ *   operator's next word to a goal agent, bit's own note to it — and only while the session
+ *   has not read the revision ({@link SessionTasks.noticeFor}). A revision it already read,
+ *   or was already told of, is dropped.
  *
  * Memory only, as credentials are: a restart mints new credentials, registers again, and
  * every gate starts closed — the resume note tells the agent to read its task.
@@ -27,12 +38,9 @@
 import { createHash } from "node:crypto";
 
 import { taskRevisionMessage, taskUnreadRefusal } from "@bit/prompts";
-import { Context, Duration, Effect, Layer, Schedule } from "effect";
+import { Context, Effect, Layer } from "effect";
 
 import type { CallerContext } from "../persistence/store";
-
-/** How often the watcher looks at the open gates. */
-export const WATCH_EVERY = Duration.seconds(2);
 
 /** What a task read answers, before bit adds the revision. */
 export interface TaskContent {
@@ -48,9 +56,6 @@ export interface TaskSession {
   readonly key: string;
   readonly role: "worker" | "challenger" | "main" | "goal";
   readonly read: Effect.Effect<TaskContent, unknown>;
-  /** How a "revision N is out" message reaches it; absent, no message is sent. */
-  readonly deliver?:
-    ((text: string) => Effect.Effect<void, unknown>) | undefined;
 }
 
 interface State {
@@ -60,6 +65,8 @@ interface State {
   fingerprint: string | undefined;
   /** The revision the session last read; `undefined` before it read any. */
   readRevision: number | undefined;
+  /** The last revision a message bit sent it carried the notice of; `undefined`, none. */
+  toldRevision: number | undefined;
 }
 
 /** The registry's key for a caller: one per session. */
@@ -115,135 +122,117 @@ export class SessionTasks extends Context.Service<
       E,
       R
     >;
-    /** The watcher's one pass, exposed for tests. */
-    readonly watchOnce: Effect.Effect<void>;
+    /**
+     * The "revision N is out" notice for a message bit is about to send this session, or
+     * `undefined` when there is none to carry (this module's header): the session has read
+     * an earlier revision, not the current one, and no message bit sent it since the change
+     * carried the notice. Re-reads the task first, so a change not yet seen counts. Taking
+     * the notice marks it told: the caller puts it in the message it sends.
+     */
+    readonly noticeFor: (key: string) => Effect.Effect<string | undefined>;
   }
 >()("bit/agent/SessionTasks") {
-  /** The registry, and its watcher in the layer's scope. */
-  static readonly layer = Layer.effect(
-    SessionTasks,
-    Effect.gen(function* () {
-      const states = new Map<string, State>();
+  /** The registry. */
+  static readonly layer = Layer.sync(SessionTasks, () => {
+    const states = new Map<string, State>();
 
-      const contentOf = (state: State) =>
-        Effect.mapError(state.session.read, (cause): TaskUnavailable => ({
-          _tag: "TaskUnavailable",
-          detail: `bit could not read this session's task: ${cause instanceof Error ? cause.message : String((cause as { message?: unknown }).message ?? cause)}`,
-        }));
+    const contentOf = (state: State) =>
+      Effect.mapError(state.session.read, (cause): TaskUnavailable => ({
+        _tag: "TaskUnavailable",
+        detail: `bit could not read this session's task: ${cause instanceof Error ? cause.message : String((cause as { message?: unknown }).message ?? cause)}`,
+      }));
 
-      /** Takes in a fingerprint: a new one is the next revision. */
-      const observe = (state: State, fingerprint: string): boolean => {
-        if (state.fingerprint === undefined) {
-          state.fingerprint = fingerprint;
-          return false;
-        }
-        if (state.fingerprint === fingerprint) return false;
+    /** Takes in a fingerprint: a new one is the next revision. */
+    const observe = (state: State, fingerprint: string): boolean => {
+      if (state.fingerprint === undefined) {
         state.fingerprint = fingerprint;
-        state.revision += 1;
-        return true;
-      };
+        return false;
+      }
+      if (state.fingerprint === fingerprint) return false;
+      state.fingerprint = fingerprint;
+      state.revision += 1;
+      return true;
+    };
 
-      const read = (key: string) =>
-        Effect.gen(function* () {
-          const state = states.get(key);
-          if (state === undefined)
-            return yield* Effect.fail<TaskUnavailable>({
-              _tag: "TaskUnavailable",
-              detail:
-                "bit holds no task for this session: it has ended, or it was opened before tasks were held",
-            });
-          const content = yield* contentOf(state);
-          observe(state, content.fingerprint);
-          state.readRevision = state.revision;
-          return { revision: state.revision, task: content.task };
-        });
-
-      const gated = <A, E, R>(key: string, write: Effect.Effect<A, E, R>) =>
-        Effect.gen(function* () {
-          const state = states.get(key);
-          if (state === undefined)
-            return { _tag: "ran" as const, value: yield* write };
-          const before = yield* Effect.result(contentOf(state));
-          if (before._tag === "Success")
-            observe(state, before.success.fingerprint);
-          if (state.readRevision !== state.revision)
-            return {
-              _tag: "refused" as const,
-              detail: taskUnreadRefusal(state.revision),
-            };
-          const value = yield* write;
-          // Its own write: the task after it is what it has read (this module's header).
-          const after = yield* Effect.result(contentOf(state));
-          if (
-            after._tag === "Success" &&
-            state.readRevision === state.revision
-          ) {
-            state.fingerprint = after.success.fingerprint;
-          }
-          return { _tag: "ran" as const, value };
-        });
-
-      const watchOnce = Effect.suspend(() =>
-        Effect.forEach(
-          [...states.values()],
-          (state) =>
-            state.readRevision !== state.revision ||
-            state.session.deliver === undefined
-              ? Effect.void
-              : Effect.gen(function* () {
-                  const content = yield* Effect.result(contentOf(state));
-                  if (content._tag === "Failure") return;
-                  // Still the registered session, and still open: a read or a close may
-                  // have happened while the task was being read.
-                  if (states.get(state.session.key) !== state) return;
-                  if (state.readRevision !== state.revision) return;
-                  if (!observe(state, content.success.fingerprint)) return;
-                  yield* Effect.logInfo(
-                    "a session's task has a new revision; it is told and its write tools wait for its read",
-                    { key: state.session.key, revision: state.revision },
-                  );
-                  const deliver = state.session.deliver;
-                  if (deliver !== undefined)
-                    yield* deliver(taskRevisionMessage(state.revision)).pipe(
-                      Effect.catchCause((cause) =>
-                        Effect.logWarning(
-                          "a task's new revision could not be told to its session; its gate stays closed",
-                          { key: state.session.key, cause },
-                        ),
-                      ),
-                    );
-                }),
-          { discard: true },
-        ),
-      );
-
-      yield* Effect.forkScoped(
-        Effect.repeat(
-          Effect.suspend(() => watchOnce),
-          Schedule.spaced(WATCH_EVERY),
-        ),
-      );
-
-      return SessionTasks.of({
-        register: (session) =>
-          Effect.sync(() => {
-            states.set(session.key, {
-              session,
-              revision: 1,
-              fingerprint: undefined,
-              readRevision: undefined,
-            });
-          }),
-        unregister: (key) =>
-          Effect.sync(() => {
-            states.delete(key);
-          }),
-        read,
-        gated,
-        watchOnce: Effect.suspend(() => watchOnce),
+    const read = (key: string) =>
+      Effect.gen(function* () {
+        const state = states.get(key);
+        if (state === undefined)
+          return yield* Effect.fail<TaskUnavailable>({
+            _tag: "TaskUnavailable",
+            detail:
+              "bit holds no task for this session: it has ended, or it was opened before tasks were held",
+          });
+        const content = yield* contentOf(state);
+        observe(state, content.fingerprint);
+        state.readRevision = state.revision;
+        return { revision: state.revision, task: content.task };
       });
-    }),
-  );
+
+    const gated = <A, E, R>(key: string, write: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const state = states.get(key);
+        if (state === undefined)
+          return { _tag: "ran" as const, value: yield* write };
+        const before = yield* Effect.result(contentOf(state));
+        if (before._tag === "Success")
+          observe(state, before.success.fingerprint);
+        if (state.readRevision !== state.revision)
+          return {
+            _tag: "refused" as const,
+            detail: taskUnreadRefusal(state.revision),
+          };
+        const value = yield* write;
+        // Its own write: the task after it is what it has read (this module's header).
+        const after = yield* Effect.result(contentOf(state));
+        if (after._tag === "Success" && state.readRevision === state.revision) {
+          state.fingerprint = after.success.fingerprint;
+        }
+        return { _tag: "ran" as const, value };
+      });
+
+    const noticeFor = (key: string) =>
+      Effect.gen(function* () {
+        const state = states.get(key);
+        if (state === undefined) return undefined;
+        const content = yield* Effect.result(contentOf(state));
+        if (states.get(key) !== state) return undefined;
+        if (content._tag === "Success")
+          observe(state, content.success.fingerprint);
+        if (
+          state.readRevision === undefined ||
+          state.readRevision >= state.revision ||
+          state.toldRevision === state.revision
+        )
+          return undefined;
+        state.toldRevision = state.revision;
+        yield* Effect.logInfo(
+          "a session's task has a new revision it has not read; the message bit is sending it carries the notice",
+          { key, revision: state.revision },
+        );
+        return taskRevisionMessage(state.revision);
+      });
+
+    return SessionTasks.of({
+      register: (session) =>
+        Effect.sync(() => {
+          states.set(session.key, {
+            session,
+            revision: 1,
+            fingerprint: undefined,
+            readRevision: undefined,
+            toldRevision: undefined,
+          });
+        }),
+      unregister: (key) =>
+        Effect.sync(() => {
+          states.delete(key);
+        }),
+      read,
+      gated,
+      noticeFor,
+    });
+  });
 
   /** No sessions: every key is ungated and has no task. For tests and servers without one. */
   static readonly none = Layer.succeed(
@@ -258,7 +247,7 @@ export class SessionTasks extends Context.Service<
         }),
       gated: (_key, write) =>
         Effect.map(write, (value) => ({ _tag: "ran" as const, value })),
-      watchOnce: Effect.void,
+      noticeFor: () => Effect.succeed(undefined),
     }),
   );
 }

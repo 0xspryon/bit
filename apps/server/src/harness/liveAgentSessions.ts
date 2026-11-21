@@ -450,7 +450,7 @@ export type ModelSwitchApplied = "live" | "recorded";
  * is gone or going; OpenCode's `session.switchModel` 404 carries no tag, so the status is
  * the test, as every other not-found reader on the seam already does.
  */
-const foundNoSession = (failure: HarnessFailure): boolean =>
+export const foundNoSession = (failure: HarnessFailure): boolean =>
   failure._tag === "HarnessTransportError" &&
   (failure.tag === SESSION_NOT_FOUND_TAG || failure.status === 404);
 

@@ -1391,7 +1391,9 @@ const make = Effect.fnUntraced(function* (options?: {
     });
     /*
      * Its task, held for `bit_read_task` while this scope lasts, with the gate on its write
-     * tools (goal port slice F). A new revision reaches the worker as a queued steer.
+     * tools (goal port slice F). A new revision is told by the gate's refusal alone: nothing
+     * is queued into the running worker, which would wake it after its final answer
+     * (`agent/sessionTasks.ts`, fix 1 M1).
      */
     if (tasks !== undefined && input.briefing !== undefined) {
       const key = `attempt:${ids.attemptId}`;
@@ -1409,12 +1411,6 @@ const make = Effect.fnUntraced(function* (options?: {
               }),
             ),
           ),
-          deliver: (text) =>
-            harness.prompt(session.id, text, {
-              _tag: "steer",
-              urgency: "queued",
-              messageId: `rev_${crypto.randomUUID()}`,
-            }),
         }),
         () => tasks.unregister(key),
       );

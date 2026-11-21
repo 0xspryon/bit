@@ -1,6 +1,7 @@
 /**
  * The task registry (goal port slice F): revisions, the gate on a session's write tools, a
- * session's own writes, and the watcher's "revision N is out".
+ * session's own writes, and the "revision N is out" notice — which only rides with a message
+ * bit is sending anyway, never on its own (fix 1, F review M1).
  */
 import { describe, expect, test } from "bun:test";
 
@@ -9,10 +10,9 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 
 import { SessionTasks, type TaskSession } from "./sessionTasks";
 
-/** A session whose task is whatever `state.value` says, and what it was told. */
+/** A session whose task is whatever `state.value` says. */
 const scripted = (key = "attempt:a1") => {
   const state = { value: "v1", reads: 0 };
-  const told: string[] = [];
   const session: TaskSession = {
     key,
     role: "worker",
@@ -20,12 +20,8 @@ const scripted = (key = "attempt:a1") => {
       state.reads += 1;
       return { task: { value: state.value }, fingerprint: state.value };
     }),
-    deliver: (text) =>
-      Effect.sync(() => {
-        told.push(text);
-      }),
   };
-  return { state, told, session };
+  return { state, session };
 };
 
 const withTasks = async <A>(
@@ -133,40 +129,84 @@ describe("the gate", () => {
   });
 });
 
-describe("the watcher", () => {
-  test("tells a session once that revision N is out, then leaves it until it reads", async () => {
-    const { session, state, told } = scripted();
-    await withTasks((tasks) =>
+describe("the notice a message carries (fix 1, F review M1)", () => {
+  test("none before the session read anything, none while it has read the current revision", async () => {
+    const { session, state } = scripted("goal:g1");
+    const notices = await withTasks((tasks) =>
       Effect.gen(function* () {
         yield* tasks.register(session);
-        // Nothing is said to a session that has not read its task yet.
+        // Its opening already tells it to read its task: no notice before the first read,
+        // even when the task moved.
         state.value = "v0";
-        yield* tasks.watchOnce;
+        const unread = yield* tasks.noticeFor(session.key);
         yield* tasks.read(session.key);
-        yield* tasks.watchOnce;
-        state.value = "v2";
-        yield* tasks.watchOnce;
-        state.value = "v3";
-        yield* tasks.watchOnce;
-        yield* tasks.watchOnce;
-        const read = yield* tasks.read(session.key);
-        expect(read.revision).toBe(3);
+        const current = yield* tasks.noticeFor(session.key);
+        return { unread, current };
       }),
     );
-    expect(told).toEqual([taskRevisionMessage(2)]);
+    expect(notices).toEqual({ unread: undefined, current: undefined });
   });
 
-  test("an unregistered session is told nothing", async () => {
-    const { session, state, told } = scripted();
-    await withTasks((tasks) =>
+  test("a revision it has not read goes with the next message bit sends, once; the gate stays closed until it reads", async () => {
+    const { session, state } = scripted("goal:g1");
+    const log: string[] = [];
+    const outcome = await withTasks((tasks) =>
+      Effect.gen(function* () {
+        yield* tasks.register(session);
+        yield* tasks.read(session.key);
+        // Changed while the session is idle: nothing is sent, nothing is queued.
+        state.value = "v2";
+        const first = yield* tasks.noticeFor(session.key);
+        const second = yield* tasks.noticeFor(session.key);
+        const refused = yield* tasks.gated(session.key, write(log, "stale"));
+        // Moved again before it read: the next message carries the new revision.
+        state.value = "v3";
+        const third = yield* tasks.noticeFor(session.key);
+        const read = yield* tasks.read(session.key);
+        const afterRead = yield* tasks.noticeFor(session.key);
+        return { first, second, refused, third, read, afterRead };
+      }),
+    );
+    expect(outcome.first).toBe(taskRevisionMessage(2));
+    expect(outcome.second).toBeUndefined();
+    expect(outcome.refused).toEqual({
+      _tag: "refused",
+      detail: taskUnreadRefusal(2),
+    });
+    expect(outcome.third).toBe(taskRevisionMessage(3));
+    expect(outcome.read.revision).toBe(3);
+    expect(outcome.afterRead).toBeUndefined();
+    expect(log).toEqual([]);
+  });
+
+  test("a revision the session read through its refusal is dropped: the next message carries nothing", async () => {
+    const { session, state } = scripted("goal:g1");
+    const notice = await withTasks((tasks) =>
+      Effect.gen(function* () {
+        yield* tasks.register(session);
+        yield* tasks.read(session.key);
+        state.value = "v2";
+        // Mid-turn: its write is refused, it reads, its write lands.
+        yield* tasks.gated(session.key, Effect.void);
+        yield* tasks.read(session.key);
+        yield* tasks.gated(session.key, Effect.void);
+        return yield* tasks.noticeFor(session.key);
+      }),
+    );
+    expect(notice).toBeUndefined();
+  });
+
+  test("an unregistered session has no notice", async () => {
+    const { session, state } = scripted();
+    const notice = await withTasks((tasks) =>
       Effect.gen(function* () {
         yield* tasks.register(session);
         yield* tasks.read(session.key);
         yield* tasks.unregister(session.key);
         state.value = "v2";
-        yield* tasks.watchOnce;
+        return yield* tasks.noticeFor(session.key);
       }),
     );
-    expect(told).toEqual([]);
+    expect(notice).toBeUndefined();
   });
 });

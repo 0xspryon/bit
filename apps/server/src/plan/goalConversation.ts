@@ -105,6 +105,7 @@ import type { AgentHarness, HarnessFailure } from "../harness/agentHarness";
 import type { QuestionNotPending } from "../harness/errors";
 import { pendingQuestionView } from "../harness/questions";
 import {
+  foundNoSession,
   makeLiveAgentSessions,
   newDeliveryId,
   type LiveAgentSession,
@@ -867,12 +868,41 @@ const make = Effect.fnUntraced(function* () {
       Effect.catchCause(() => Effect.void),
     );
 
-  const deliverInto = Effect.fnUntraced(function* (
+  /**
+   * Its task, held for `bit_read_task` while the session is (goal port slice F): its goal and
+   * the goal's intents, with a new revision when the goal is reworded or its status moves.
+   * Registered before the opening prompt is sent (fix 1, F review L5), so the gate is closed
+   * from the session's first moment rather than open until the opening was accepted.
+   */
+  const registerTask = (entry: LiveConversation, targetName: string) =>
+    tasks === undefined
+      ? Effect.void
+      : tasks.register({
+          key: `goal:${entry.id}`,
+          role: "goal",
+          read: stores.open(entry.targetId).pipe(
+            Effect.flatMap((store) =>
+              goalAgentTask(store, {
+                goalId: entry.meta.goalId,
+                targetName,
+              }),
+            ),
+            Effect.scoped,
+          ),
+        });
+
+  /**
+   * One message into a live session. A session whose harness process has ended (the driver
+   * answers not-found) is let go by the spine and answered `gone` rather than refused, so
+   * the operator's send can open it again with this same message (fix 1, F review
+   * pre-existing: the operator no longer has to send it twice).
+   */
+  const deliverOrGone = Effect.fnUntraced(function* (
     entry: LiveConversation,
     text: string,
     urgency: SteerUrgency,
-    uploads?: readonly ReadUpload[],
-    onTaken?: Effect.Effect<void>,
+    uploads: readonly ReadUpload[] | undefined,
+    onTaken: Effect.Effect<void> | undefined,
   ) {
     /*
      * The waiter is in place before the harness is asked, under an id minted here, so a
@@ -882,19 +912,39 @@ const make = Effect.fnUntraced(function* () {
     if (messageId !== undefined && onTaken !== undefined)
       takenWaiters.set(messageId, { goalSessionId: entry.id, run: onTaken });
     /*
+     * A new revision of its task it has not read goes with this message, ahead of it, in
+     * its own tag — never as a message of its own, which would start a turn with nothing to
+     * do (`agent/sessionTasks.ts`, fix 1 M1).
+     */
+    const notice =
+      tasks === undefined
+        ? undefined
+        : yield* tasks.noticeFor(`goal:${entry.id}`);
+    /*
      * The operator's words, verbatim. The files this message carried are the spine's to
      * store and the driver's to name, in the marked block after the words
      * (`harness/attachments.ts`); nothing re-lists earlier files (U13).
      */
     const accepted = yield* Effect.result(
-      sessions.deliver(entry, text, urgency, uploads, messageId),
+      sessions.deliver(
+        entry,
+        notice === undefined ? text : `${notice}\n\n${text}`,
+        urgency,
+        uploads,
+        messageId,
+      ),
     );
     if (accepted._tag === "Failure") {
       if (messageId !== undefined) takenWaiters.delete(messageId);
+      if (
+        accepted.failure._tag !== "UploadWriteFailed" &&
+        foundNoSession(accepted.failure)
+      )
+        return { _tag: "gone" as const, failure: accepted.failure };
       return yield* refuse(accepted.failure);
     }
     yield* touch(entry.targetId, entry.id);
-    return {
+    const delivered: GoalTurnAccepted = {
       targetId: entry.targetId,
       goalId: entry.meta.goalId,
       goalSessionId: entry.id,
@@ -909,8 +959,24 @@ const make = Effect.fnUntraced(function* () {
       ...(accepted.success.attachments.length === 0
         ? {}
         : { attachments: accepted.success.attachments.map(attachmentView) }),
-    } satisfies GoalTurnAccepted;
+    };
+    return { _tag: "delivered" as const, delivered };
   });
+
+  const deliverInto = (
+    entry: LiveConversation,
+    text: string,
+    urgency: SteerUrgency,
+    uploads?: readonly ReadUpload[],
+    onTaken?: Effect.Effect<void>,
+  ) =>
+    Effect.flatMap(
+      deliverOrGone(entry, text, urgency, uploads, onTaken),
+      (outcome) =>
+        outcome._tag === "delivered"
+          ? Effect.succeed(outcome.delivered)
+          : Effect.fail(refuse(outcome.failure)),
+    );
 
   /**
    * Publishes one session's narration under its goal, for as long as the session lives.
@@ -1209,12 +1275,19 @@ const make = Effect.fnUntraced(function* () {
 
     const existing = sessions.ready(goalSessionId);
     if (existing !== undefined) {
-      return yield* deliverInto(
+      const outcome = yield* deliverOrGone(
         existing,
         input.text,
         input.urgency ?? "queued",
         input.uploads,
         input.onTaken,
+      );
+      if (outcome._tag === "delivered") return outcome.delivered;
+      // Its harness process had ended: the spine let the session go as `process_gone`, and
+      // this message reopens it below, with the reopen's words about what happened.
+      yield* Effect.logInfo(
+        "a goal-agent session's process had ended; the message that found it gone reopens it",
+        { goalId: input.goalId, goalSessionId },
       );
     }
 
@@ -1573,7 +1646,10 @@ const make = Effect.fnUntraced(function* () {
            * names another.
            */
           beforePrompt: (entry: LiveConversation) =>
-            recordRow(entry, options, systemPrompt),
+            Effect.andThen(
+              recordRow(entry, options, systemPrompt),
+              registerTask(entry, goalTargetName),
+            ),
           systemPrompt,
           // The message's files, stored by the spine in the checked directory (A6 F9).
           ...(input.uploads === undefined ? {} : { uploads: input.uploads }),
@@ -1623,31 +1699,6 @@ const make = Effect.fnUntraced(function* () {
       opened: (entry) =>
         Effect.gen(function* () {
           const carriedOn = resumed?._tag === "resume";
-          /*
-           * Its task, held for `bit_read_task` while the session is (goal port slice F): its
-           * goal and the goal's intents. A new revision — the goal reworded or its status
-           * moved — reaches it as a queued message of bit's.
-           */
-          if (tasks !== undefined)
-            yield* tasks.register({
-              key: `goal:${entry.id}`,
-              role: "goal",
-              read: stores.open(entry.targetId).pipe(
-                Effect.flatMap((store) =>
-                  goalAgentTask(store, {
-                    goalId: entry.meta.goalId,
-                    targetName: goalTargetName,
-                  }),
-                ),
-                Effect.scoped,
-              ),
-              deliver: (text) => {
-                const live = sessions.ready(entry.id);
-                return live === undefined
-                  ? Effect.void
-                  : Effect.asVoid(sessions.deliver(live, text, "queued"));
-              },
-            });
           // The resume note reached the session: what it named is told (fix 4, L1).
           if (namedInResume.length > 0)
             yield* stores.open(input.targetId).pipe(

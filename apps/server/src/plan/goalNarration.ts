@@ -491,7 +491,9 @@ const bitAndOperatorEntries = (
         ? answerBriefLine(id === undefined ? undefined : questions?.get(id))
         : piece.messageKind === "critical-action-answer"
           ? criticalAnswerLine(piece.framing)
-          : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+          : piece.messageKind === "task-revision"
+            ? taskRevisionLine(piece.framing)
+            : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -500,6 +502,17 @@ const bitAndOperatorEntries = (
   if (last !== undefined && entry.parts.length > 0)
     out[out.length - 1] = { ...last, parts: entry.parts };
   return out;
+};
+
+/**
+ * What a goal chat shows for the task notice bit sent ahead of a message (slice F fix 1): the
+ * goal changed since its agent last read its task, and bit said so with the next message.
+ */
+const taskRevisionLine = (framing: string): string => {
+  const revision = /^Revision (\d+) /.exec(framing.trim())?.[1];
+  return revision === undefined
+    ? "bit told the goal agent its task has changed since it last read it."
+    : `bit told the goal agent its task has changed since it last read it (revision ${revision}).`;
 };
 
 /**
