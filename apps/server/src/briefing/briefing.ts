@@ -558,8 +558,19 @@ export const renderOpenQuestions = (
      * observations themselves stay in the briefing above, in full.
      */
     readonly foldAddressedWithEvidence?: boolean;
+    /**
+     * The goal briefing's wording for an observation not printed in full (goal port G2):
+     * it is named and condensed, one `read_observation` away, not omitted.
+     */
+    readonly condensed?: boolean;
   } = {},
 ): readonly string[] => {
+  const notIncluded = (observationId: string, raised: boolean): string =>
+    options.condensed === true
+      ? ` \u2014 condensed: read_observation(${observationId}) returns its record`
+      : raised
+        ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
+        : " \u2014 omitted from this briefing";
   if (questions.length === 0) {
     return [`## Open questions carried forward`, ``, `- none recorded`];
   }
@@ -595,7 +606,7 @@ export const renderOpenQuestions = (
           `- [${question.address}] addressed with evidence by ${question.addressedBy
             .map(
               (addresser) =>
-                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : " \u2014 omitted from this briefing"}`,
+                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
             )
             .join(", ")}`,
         );
@@ -607,12 +618,12 @@ export const renderOpenQuestions = (
         ``,
         `- [${question.address}] ${question.dimension}`,
         `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})` +
-          `${raised.includedInBriefing ? "" : " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"}`,
+          `${raised.includedInBriefing ? "" : notIncluded(raised.observationId, true)}`,
       );
       for (const addresser of question.addressedBy) {
         lines.push(
           `  addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})` +
-            `${addresser.includedInBriefing ? "" : " \u2014 omitted from this briefing"}`,
+            `${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
         );
       }
       // Printed under both `scheduled` and `uninvestigated`, because the same fact means

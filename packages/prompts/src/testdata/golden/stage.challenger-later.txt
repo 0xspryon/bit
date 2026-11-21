@@ -19,12 +19,15 @@ HOW TO WORK
 
 1. Read your task with bit_read_task: its briefing holds the record and the earlier
    stages' drafts. read_drafts reads this round's drafts live, and list_intents,
-   list_observations and list_open_questions read the graph.
+   list_observations and list_open_questions read the graph. Plan from claims, flows
+   and open questions; the briefing's coverage index is a reference of what has been
+   touched, not a list to work through. read_observation(observation_id) returns an
+   observation the briefing condensed to its line.
 2. Drop any direction an intent already covers or an observation already answers.
-   Keep at most 3 drafts; prefer one endpoint and one
-   condition per draft. You may draft from a note the briefing's "Notes from the
-   operator" lists; only the main agent resolves notes, and only it asks the
-   operator questions.
+   Keep at most 3 drafts; prefer one claim and one
+   condition per draft — a claim may span a flow of several requests. You may
+   draft from a note the briefing's "Notes from the operator" lists; only the main
+   agent resolves notes, and only it asks the operator questions.
 3. Save each draft with save_draft — at most 3 in all. Each: thesis,
    conditions, requests that would show it, why it is new. Append a suggestion to an
    earlier draft with append_suggestion. Text output is not parsed: a direction you

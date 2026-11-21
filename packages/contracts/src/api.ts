@@ -1145,15 +1145,12 @@ export class ScopeRefused extends Schema.TaggedError<ScopeRefused>()(
 export const GoalBriefingView = Schema.Struct({
   targetId: Schema.String,
   goalId: Schema.String,
-  /** The exact text a planner round receives. */
-  rendered: Schema.String,
   /**
-   * What changed under the goal since its previous round — intents that reached an outcome,
-   * attempts that ended, observations recorded, each with its id — as the next round's task
-   * carries it after its opening (goal-loop slice 6c §6, goal port D1). Absent from an older
-   * server.
+   * The text a planner round receives, built by the same renderer (goal port G2): what
+   * changed since the previous round sits in it, where a round's own opening sits — only
+   * the round's "why it started" line is the round's, decided when it starts.
    */
-  whatChanged: Schema.optionalKey(Schema.String),
+  rendered: Schema.String,
   /** Its length in characters. An approximation of cost: see the server's module note. */
   sizeChars: Schema.Int,
   /** The ceiling in force, from `GOAL_BRIEFING_MAX_CHARS`. Over it, this is a refusal. */
@@ -1162,15 +1159,13 @@ export const GoalBriefingView = Schema.Struct({
   preparedAtSequence: Schema.Number,
   /** How many intents the text carries. */
   intentCount: Schema.Int,
-  /** How many observations it carries, which is every one the goal holds. */
+  /** How many observations it names, which is every one the goal holds. */
   observationCount: Schema.Int,
   /**
-   * Always empty, and on the wire for that reason: an empty list is the checkable form of
-   * "nothing was dropped", where an absent field would make completeness unfalsifiable.
+   * The observations named but condensed to their line, not printed in full (goal port
+   * G2): `read_observation` returns each to a planner. Every other one is in Records.
    */
-  omittedObservationIds: Schema.Array(Schema.String),
-  /** Always false, kept for the same reason. */
-  truncated: Schema.Boolean,
+  condensedObservationIds: Schema.Array(Schema.String),
 });
 export type GoalBriefingView = typeof GoalBriefingView.Type;
 

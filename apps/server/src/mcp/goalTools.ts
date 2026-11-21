@@ -20,6 +20,7 @@
  * | `list_intents` | no |
  * | `list_attempts` | no |
  * | `list_observations` | no |
+ * | `read_observation` | no — one observation of the goal in full (goal port G2) |
  * | `list_open_questions` | no |
  *
  * **There is no `add_intent` here and there is no `record_observation`.** That is this
@@ -70,8 +71,11 @@ import { McpInvocation } from "./invocation";
 import {
   PlannerObservationWire,
   PlannerQuestionWire,
+  ReadObservationArgs,
+  ReadObservationOutcome,
   observationWire,
   questionWire,
+  readGoalObservation,
 } from "./plannerTools";
 import { openQuestionsOf } from "../briefing/briefing";
 import {
@@ -621,15 +625,16 @@ export const GoalBriefingOutcome = Schema.Struct({
 
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
   description: [
-    "The whole record of this goal, rendered exactly as a planner round is given it:",
-    "every intent, every observation under all of them, in full, with nothing omitted.",
+    "This goal's record, rendered exactly as a planner round is given it: every intent and",
+    "every observation named, the full records a round needs, and a coverage index of what",
+    "has been touched. read_observation returns an observation it condensed to its line.",
     "",
     "Read it before you steer. It is the only way to say something to the planner that",
     "takes account of what has already been established — and it is what the planner",
     "will have in front of it when your directive arrives, so a directive that",
     "contradicts it will read to the planner exactly as it reads to you now.",
     "",
-    "It is LARGE for a goal with history: this is the complete record and not a summary.",
+    "It is LARGE for a goal with history: every observation is named in it, not summarised.",
     "Read it once and work from it rather than calling this between every message.",
     "",
     "It also lists your directives that were QUEUED for a round's main agent and what",
@@ -764,6 +769,24 @@ export const ListObservations = Tool.make("list_observations", {
   ].join("\n"),
   parameters: Tool.EmptyParams,
   success: ListObservationsOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/**
+ * One observation of this goal in full (goal port G2): what the briefing condensed to its
+ * line, on request. The planner stages' tool with the goal agent's refusal.
+ */
+export const ReadObservation = Tool.make("read_observation", {
+  description: [
+    "One observation of this goal in full: its claim, outcome, the assets it linked,",
+    "every case with its actors and ordered actions, the worker's interpretation and its",
+    "limitations — exactly as the briefing's Records prints one. The briefing condenses",
+    "some observations to their line; read one here before you quote it to the operator.",
+    "Only this goal's observations can be read.",
+  ].join("\n"),
+  parameters: ReadObservationArgs,
+  success: ReadObservationOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -965,6 +988,7 @@ export const GoalToolkit = roleToolkit("goal", {
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
   list_observations: ListObservations,
+  read_observation: ReadObservation,
   list_open_questions: ListOpenQuestions,
 });
 
@@ -1872,6 +1896,22 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 )
                 .map(observationWire),
             };
+          }),
+
+          read_observation: Effect.fn("read_observation")(function* (input) {
+            const caller = yield* goalCaller();
+            const found = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                readGoalObservation(store, caller.goalId, input.observation_id),
+            );
+            if (found === undefined)
+              return yield* refused(
+                "invalid",
+                `'${input.observation_id}' is not an observation of goal ${caller.goalId}; nothing was read. get_goal_briefing and list_observations name this goal's observations.`,
+              );
+            return found;
           }),
 
           list_open_questions: Effect.fn("list_open_questions")(function* () {

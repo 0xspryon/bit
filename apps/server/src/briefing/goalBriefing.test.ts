@@ -24,7 +24,7 @@ import {
   operatorScope,
   type AttemptCaller,
 } from "../persistence/store";
-import { PREPARATION_HEADING, buildBriefing, stablePrefixOf } from "./briefing";
+import { PREPARATION_HEADING } from "./briefing";
 import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
@@ -140,8 +140,8 @@ describe("buildGoalBriefing", () => {
 
     expect(prepared.briefing.observations).toEqual([]);
     expect(prepared.briefing.intents).toEqual([]);
-    expect(prepared.briefing.omittedObservationIds).toEqual([]);
-    expect(prepared.briefing.truncated).toBe(false);
+    expect(prepared.briefing.index).toEqual([]);
+    expect(prepared.briefing.condensedObservationIds).toEqual([]);
     // The objective is the goal's own title, printed above anything that moves.
     expect(prepared.rendered).toContain(OBJECTIVE);
     expect(prepared.rendered).toContain(
@@ -171,10 +171,10 @@ describe("buildGoalBriefing", () => {
     expect(prepared.rendered).toContain(
       "Nothing has been recorded under this goal yet",
     );
-    expect(prepared.rendered).toContain("the intents listed below");
+    expect(prepared.rendered).toContain("the intents listed above");
   });
 
-  test("nothing is dropped: every observation of every intent is rendered in full", async () => {
+  test("nothing is dropped: every observation of every intent is named, and one that links no asset is in full under Records", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {
         const first = yield* seedIntent(
@@ -208,15 +208,19 @@ describe("buildGoalBriefing", () => {
     );
 
     expect(prepared.briefing.observations).toHaveLength(9);
-    expect(prepared.briefing.omittedObservationIds).toEqual([]);
-    expect(prepared.briefing.truncated).toBe(false);
+    expect(prepared.briefing.index).toHaveLength(9);
+    expect(prepared.briefing.condensedObservationIds).toEqual([]);
     // Each one in full, not as an id: the claim and the per-case detail are both there.
     for (const observation of prepared.briefing.observations) {
       expect(prepared.rendered).toContain(observation.observationId);
       expect(prepared.rendered).toContain(observation.testedClaim);
     }
-    expect(prepared.rendered).toContain("Observations above: 9. Omitted: 0.");
-    expect(prepared.rendered).toContain("Truncated: no.");
+    expect(prepared.rendered).toContain(
+      "Observations named: 9. In full under Records: 9. Condensed to their line: 0.",
+    );
+    expect(prepared.rendered).toContain(
+      "## Records (9 of 9 observations in full)",
+    );
     // Every case's interior still reaches the page, through the shared observation body.
     expect(prepared.rendered).toContain("case case-rotate:");
     expect(prepared.rendered).toContain("account=none (unauthenticated)");
@@ -260,12 +264,14 @@ describe("buildGoalBriefing", () => {
         (observation) => observation.provenance.intentId,
       ),
     ).toEqual(["intent-1", "intent-2", "intent-1", "intent-2"]);
-    // And the text follows the structure rather than re-sorting it. Read from the stable
-    // prefix, so the open-questions groupings below the heading cannot be mistaken for
-    // observation blocks.
-    const headings = [
-      ...stablePrefixOf(prepared.rendered).matchAll(/^### .*$/gm),
-    ].map((match) => match[0]);
+    // And Records follows the structure rather than re-sorting it.
+    const records = prepared.rendered.slice(
+      prepared.rendered.indexOf("## Records"),
+      prepared.rendered.indexOf(PREPARATION_HEADING),
+    );
+    const headings = [...records.matchAll(/^### .*$/gm)].map(
+      (match) => match[0],
+    );
     expect(headings).toHaveLength(4);
     expect(headings[0]).toContain("under intent intent-1");
     expect(headings[1]).toContain("under intent intent-2");
@@ -515,120 +521,6 @@ describe("buildGoalBriefing", () => {
   });
 });
 
-describe("the stable prefix, with no caveat", () => {
-  test("every briefing starts with the previous one, from the empty goal onward", async () => {
-    const prefixes = await withGoal((store) =>
-      Effect.gen(function* () {
-        const held: string[] = [];
-        const record = Effect.fnUntraced(function* () {
-          const prepared = yield* buildGoalBriefing(GOAL);
-          held.push(stablePrefixOf(prepared.rendered));
-        });
-
-        // The empty goal is step zero on purpose. The intent briefing prints "None
-        // recorded yet" above its heading and so breaks the property at exactly this
-        // transition; this one reports emptiness in the tail instead.
-        yield* record();
-        const first = yield* seedIntent(
-          store,
-          "intent-1",
-          "Per-client limiter.",
-        );
-        yield* record();
-        yield* store.recordObservation(
-          first,
-          multiCaseInput({ operationId: "a" }),
-        );
-        yield* record();
-        // A second intent: it lands in the tail, so it must not disturb the prefix.
-        const second = yield* seedIntent(
-          store,
-          "intent-2",
-          "Per-account limiter.",
-        );
-        yield* record();
-        yield* store.recordObservation(
-          second,
-          multiCaseInput({ operationId: "b" }),
-        );
-        yield* record();
-        // A run claiming an intent moves its status, which is also tail-only.
-        yield* store.claimIntent(HOST, "intent-1", "attempt-intent-1");
-        yield* record();
-        yield* store.recordObservation(
-          first,
-          multiCaseInput({ operationId: "c" }),
-        );
-        yield* record();
-        return held;
-      }),
-    );
-
-    expect(prefixes).toHaveLength(7);
-    for (let index = 1; index < prefixes.length; index += 1) {
-      const previous = prefixes[index - 1] ?? "";
-      const current = prefixes[index] ?? "";
-      expect(current.startsWith(previous)).toBe(true);
-    }
-    // Growth is real, not a prefix that holds because nothing changed.
-    expect((prefixes.at(-1) ?? "").length).toBeGreaterThan(
-      (prefixes[0] ?? "").length,
-    );
-  });
-
-  test("it still holds past the point where the intent briefing truncates", async () => {
-    // The intent briefing's default limit is 100: past it the oldest included observation
-    // drops out and its stable part is rewritten from the first block. The goal briefing
-    // evicts nothing, so the same database proves both halves at once.
-    const outcome = await withGoal((store) =>
-      Effect.gen(function* () {
-        const caller = yield* seedIntent(
-          store,
-          "intent-1",
-          "Per-client limiter.",
-        );
-        const before: string[] = [];
-        for (let index = 0; index < 101; index += 1) {
-          yield* store.recordObservation(
-            caller,
-            multiCaseInput({ operationId: `op-${String(index)}` }),
-          );
-          // Sampled rather than taken every step: 101 full briefings is quadratic work
-          // for a property that is transitive, and the samples straddle the limit.
-          if (index === 0 || index === 50 || index === 99 || index === 100) {
-            const prepared = yield* buildGoalBriefing(GOAL);
-            before.push(stablePrefixOf(prepared.rendered));
-          }
-        }
-        return {
-          prefixes: before,
-          goal: yield* buildGoalBriefing(GOAL),
-          intent: yield* buildBriefing("intent-1"),
-        };
-      }),
-    );
-
-    // The old mechanism did fire, so "unconditionally" is being claimed against a real
-    // truncation and not against a database that never reached the limit.
-    expect(outcome.intent.truncated).toBe(true);
-    expect(outcome.intent.omittedObservationIds).toHaveLength(1);
-
-    expect(outcome.goal.briefing.observations).toHaveLength(101);
-    expect(outcome.goal.briefing.omittedObservationIds).toEqual([]);
-    expect(outcome.goal.briefing.truncated).toBe(false);
-    for (let index = 1; index < outcome.prefixes.length; index += 1) {
-      const previous = outcome.prefixes[index - 1] ?? "";
-      const current = outcome.prefixes[index] ?? "";
-      expect(current.startsWith(previous)).toBe(true);
-    }
-    // Everything that counts sits below the heading, which is what makes that true.
-    const prefix = stablePrefixOf(outcome.goal.rendered);
-    expect(prefix).not.toContain("Observations above:");
-    expect(prefix).not.toContain(PREPARATION_HEADING);
-    expect(prefix).not.toContain("Intents already under this goal");
-  }, 60_000);
-});
-
 /* ── Running now (goal-loop slice 5a) ─────────────────────────────────────────── */
 
 describe("asset links in the goal briefing (goal port G1)", () => {
@@ -727,8 +619,10 @@ describe("asset links in the goal briefing (goal port G1)", () => {
       "POST http://shop.test:8080/login",
       "POST http://shop.test:8080/cart/checkout",
     ]);
-    expect(text).toContain("## Untested known endpoints (2 of 3 in scope)");
-    expect(text).toContain("A reference, not a to-do");
+    expect(text).toContain(
+      "## Untested known endpoints (2 of 3 in scope) — a hint",
+    );
+    expect(text).toContain("Coverage information, not a to-do");
     expect(text).not.toContain("other.test");
     expect(
       read.second.briefing.untestedEndpoints?.shown.map(
@@ -738,10 +632,12 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(read.third.rendered).toContain(
       "None: every known in-scope endpoint has a tested link from this goal.",
     );
-    // The hint sits in the tail: a later briefing still starts with the earlier one.
-    expect(
-      read.second.rendered.startsWith(stablePrefixOf(read.first.rendered)),
-    ).toBe(true);
+    // The hint follows the coverage index and comes before Records (goal port G2).
+    const at = (needle: string) => read.first.rendered.indexOf(needle);
+    expect(at("## Coverage index")).toBeLessThan(
+      at("## Untested known endpoints"),
+    );
+    expect(at("## Untested known endpoints")).toBeLessThan(at("## Records"));
   });
 });
 
@@ -824,6 +720,11 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
           source: "operator",
         });
         const worker = yield* seedIntent(store, "intent-1", "Coverage?");
+        // The hint is shown once the goal has an observation (goal port G2).
+        yield* store.recordObservation(
+          worker,
+          multiCaseInput({ operationId: "op-first" }),
+        );
         for (let n = 1; n <= 17; n += 1)
           yield* store.recordAsset(worker, {
             operationId: `asset-${String(n)}`,
@@ -840,7 +741,7 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
     expect(gap?.shown).toHaveLength(15);
     expect(gap?.more).toBe(2);
     expect(read.rendered).toContain(
-      "## Untested known endpoints (17 of 17 in scope)",
+      "## Untested known endpoints (17 of 17 in scope) — a hint",
     );
     expect(read.rendered).toContain("- … and 2 more");
     expect(read.rendered).not.toContain("item-16");

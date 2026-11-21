@@ -4619,8 +4619,7 @@ describe("a goal's planner briefing", () => {
       maxChars: SUITE_BRIEFING_CEILING,
       intentCount: 0,
       observationCount: 0,
-      omittedObservationIds: [],
-      truncated: false,
+      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     // Not an error and not blank: the text says the graph has nothing yet.
@@ -4629,7 +4628,7 @@ describe("a goal's planner briefing", () => {
     expect(response.body["sizeChars"]).toBe(rendered.length);
   });
 
-  test("the briefing carries what changed since the goal's previous round, as its next round's task does (slice 6c §6, goal port D1)", async () => {
+  test("the briefing carries what changed since the goal's previous round inside its text, where its next round's task does (slice 6c §6, goal port D1; one renderer since G2)", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     await seedObservations(targetId, goalId, "int_c", 1);
@@ -4638,15 +4637,18 @@ describe("a goal's planner briefing", () => {
       await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),
     );
     expect(response.status).toBe(200);
-    const changed = String(response.body["whatChanged"]);
+    const changed = String(response.body["rendered"]);
+    expect(changed).toContain("## Why this round started and what changed");
+    expect(changed).toContain("WHY THIS ROUND STARTED: decided when it starts");
     expect(changed).toContain(
       "WHAT CHANGED SINCE THE GOAL BEGAN (THIS IS ITS FIRST ROUND)",
     );
+    expect(response.body).not.toHaveProperty("whatChanged");
     expect(changed).toContain("Observations recorded (1)");
     expect(changed).toMatch(/- obs_\S+ \(intent int_c\) · positive/);
   });
 
-  test("the text carries every observation of every intent, and says nothing was omitted", async () => {
+  test("the text names every observation of every intent, and says how many it condensed (goal port G2)", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     await seedObservations(targetId, goalId, "int_a", 1);
@@ -4659,13 +4661,14 @@ describe("a goal's planner briefing", () => {
     expect(response.body).toMatchObject({
       intentCount: 2,
       observationCount: 2,
-      omittedObservationIds: [],
-      truncated: false,
+      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     expect(rendered).toContain("under intent int_a");
     expect(rendered).toContain("under intent int_b");
-    expect(rendered).toContain("Observations above: 2. Omitted: 0.");
+    expect(rendered).toContain(
+      "Observations named: 2. In full under Records: 2. Condensed to their line: 0.",
+    );
     // The whole record of each, not a digest of it: a case's interior is on the page.
     expect(rendered).toContain("case case-saturate:");
     expect(response.body["sizeChars"]).toBe(rendered.length);
@@ -4854,11 +4857,13 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     );
     expect(paged.status).toBe(200);
     expect(paged.body["total"]).toBe(3);
-    const rounds = paged.body["rounds"] as { roundId: string; number: number }[];
-    expect(rounds.map((round) => `${round.roundId}:${String(round.number)}`)).toEqual([
-      "rnd_page_3:3",
-      "rnd_page_2:2",
-    ]);
+    const rounds = paged.body["rounds"] as {
+      roundId: string;
+      number: number;
+    }[];
+    expect(
+      rounds.map((round) => `${round.roundId}:${String(round.number)}`),
+    ).toEqual(["rnd_page_3:3", "rnd_page_2:2"]);
     const all = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/rounds`),
     );

@@ -9,10 +9,12 @@
    * headings, indentation and per-case numbering are its own structure, and turning them
    * into HTML would be a second rendering to keep honest.
    *
-   * **It omits nothing** (the spec's decision 11). Every intent of the goal and every
-   * observation under all of them. The counts line says so, and says it in a checkable
-   * form — "0 omitted" rather than silence — because an operator has no other way to tell
-   * a complete briefing from one that quietly dropped the oldest evidence.
+   * **It names everything and prints the bodies a round needs** (goal port G2). Every
+   * intent and every observation of the goal is named; the full records of the ones the
+   * round needs are under Records, the rest condensed to their line, one `read_observation`
+   * away for the planner. The counts line says how many are condensed, in a checkable form.
+   * The text is the same renderer's as a round's task, what changed included; only the
+   * round's own "why it started" line is decided when it starts.
    *
    * **Over the ceiling there is no text at all, and the panel says both numbers.** The
    * server refuses to build a briefing that exceeds `GOAL_BRIEFING_MAX_CHARS` rather than
@@ -102,11 +104,12 @@
   </div>
 
   <p class="hint">
-    Exactly what every stage of the planner's next round is given, before the
-    earlier stages' drafts: no earlier conversation and no summary. It omits
-    nothing below the server's ceiling, so this is the whole record the planner
-    reasons from. Each round's actual briefings are kept on the Planner tab, per
-    stage.
+    What every stage of the planner's next round is given, before the earlier
+    stages' drafts: no earlier conversation and no summary. Every observation is
+    named; the ones a round needs are printed in full under Records, and the
+    planner reads any other with read_observation. Only the round's "why it
+    started" line is decided when it starts. Each round's actual briefings are
+    kept on the Planner tab, per stage.
   </p>
 
   {#if app.goalBriefingState === "failed"}
@@ -142,18 +145,6 @@
         : "The briefing has not been read yet."}
     </p>
   {:else}
-    {#if briefing.whatChanged !== undefined}
-      <!-- What changed since the previous round, as the next round's task carries it after
-           its opening (slice 6c §6, goal port D1): the server's text, byte for byte. -->
-      <h3 class="sub" id="briefing-changed">What changed</h3>
-      <p class="hint">
-        The next round's task carries this after its opening, which says why the
-        round started.
-      </p>
-      <pre
-        class="rendered changed"
-        aria-labelledby="briefing-changed">{briefing.whatChanged}</pre>
-    {/if}
     <p class="counts">
       {number.format(briefing.observationCount)} observation{briefing.observationCount ===
       1
@@ -161,9 +152,8 @@
         : "s"}, {number.format(briefing.intentCount)} intent{briefing.intentCount ===
       1
         ? ""
-        : "s"}, {briefing.omittedObservationIds.length} omitted, prepared at graph
-      sequence {briefing.preparedAtSequence}.
-      {briefing.truncated ? "Truncated." : "Not truncated."}
+        : "s"}, {briefing.condensedObservationIds.length} condensed to their line,
+      none omitted, prepared at graph sequence {briefing.preparedAtSequence}.
     </p>
     <pre class="rendered">{briefing.rendered}</pre>
     {#if app.goalBriefingState === "loading"}
@@ -254,16 +244,6 @@
     inner box is scrollable with the pointer and, in browsers that implement it, with
     caret browsing, but it is not in the tab order.
   */
-  .sub {
-    margin: 4px 0 0;
-    font: 600 11px/var(--lh-compact) var(--font-sans);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-faint);
-  }
-  .rendered.changed {
-    max-height: 30dvh;
-  }
   .rendered {
     max-height: 60dvh;
     overflow: auto;

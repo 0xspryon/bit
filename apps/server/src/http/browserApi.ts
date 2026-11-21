@@ -1114,6 +1114,13 @@ const plannerChannelsView = (
  * many drafts its main agent closed. `rounds` is newest first, as the store reads them.
  */
 /**
+ * The Briefing tab's stand-in for a round's "why it started" line (goal port G2): the tab
+ * shows the next round's briefing before anything has started one.
+ */
+export const NEXT_ROUND_WHY =
+  "WHY THIS ROUND STARTED: decided when it starts — the goal's heartbeat, an intent reaching an outcome, Plan next, or the goal agent.";
+
+/**
  * How many rounds the Planner tab's list reads at a time (goal port G2, G1 review L4): the
  * newest this many unless the request asks for more, up to {@link GOAL_ROUNDS_MAX}.
  */
@@ -3577,19 +3584,19 @@ const fleetHandlers = HttpApiBuilder.group(
             if (goal === undefined || goal.targetId !== row.targetId) {
               return undefined;
             }
-            // What changed since the goal's previous round, as its next round's task
-            // carries it (slice 6c §6, goal port D1): the tab shows the same.
-            const whatChanged = renderWhatChanged(
+            // What changed since the goal's previous round, in the briefing where the next
+            // round's opening goes (goal port G2: one renderer for the task and the tab).
+            // Only "why it started" is the round's own, decided when it starts.
+            const opening = `${NEXT_ROUND_WHY}\n\n${renderWhatChanged(
               whatChangedOf(
                 yield* store.whatChangedSince(params.goalId),
                 yield* store.roundsForGoal(params.goalId),
               ),
-            );
-            return yield* buildGoalBriefing(params.goalId, maxChars).pipe(
-              Effect.map(
-                (prepared) =>
-                  ({ _tag: "built", prepared, whatChanged }) as const,
-              ),
+            )}`;
+            return yield* buildGoalBriefing(params.goalId, maxChars, {
+              opening,
+            }).pipe(
+              Effect.map((prepared) => ({ _tag: "built", prepared }) as const),
               // Kept as a value so this route can turn it into the contract's refusal.
               // Everything else stays on the error channel for the `orDie` below, which
               // is what the sibling goal routes do with the store's own failures.
@@ -3627,14 +3634,12 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: briefing.targetId,
           goalId: briefing.goalId,
           rendered,
-          whatChanged: built.whatChanged,
           sizeChars: briefing.sizeChars,
           maxChars,
           preparedAtSequence: briefing.preparedAtSequence,
           intentCount: briefing.intents.length,
           observationCount: briefing.observations.length,
-          omittedObservationIds: briefing.omittedObservationIds,
-          truncated: briefing.truncated,
+          condensedObservationIds: briefing.condensedObservationIds,
         } satisfies GoalBriefingView;
       }),
 

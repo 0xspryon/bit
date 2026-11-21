@@ -619,6 +619,7 @@ describe("the tool surface matches the authority", () => {
       "list_open_questions",
       "read_attempt",
       "read_drafts",
+      "read_observation",
       "read_task",
       "record_round_disposition",
       "resolve_planner_note",
@@ -789,6 +790,41 @@ describe("the graph reads", () => {
     const dimensions = first?.["untested_dimensions"] as
       Array<Record<string, unknown>> | undefined;
     expect(dimensions?.[0]?.["address"]).toBe(dimension);
+  });
+
+  test("read_observation returns one of the goal's observations in full, as the briefing's Records prints it (goal port G2)", async () => {
+    const outcome = await callPlanner("read_observation", {
+      observation_id: observationId,
+    });
+    expect(outcome.isError).toBe(false);
+    expect(outcome.data["goal_id"]).toBe(GOAL);
+    expect(outcome.data["intent_id"]).toBe(ATTEMPT.intentId);
+    const record = String(outcome.data["record"]);
+    expect(record).toContain(`### ${observationId} (sequence`);
+    expect(record).toContain("- assets tested: POST http://127.0.0.1:9/login");
+    expect(record).toContain("case case-saturate:");
+    expect(record).toContain("- worker interpretation (not established fact):");
+  });
+
+  test("read_observation refuses another goal's observation exactly as it refuses an unknown id, naming nothing of it (goal port G2)", async () => {
+    // The met goal's round, and a challenger of a third goal, ask for this goal's one.
+    for (const asked of [
+      callPlanner(
+        "read_observation",
+        { observation_id: observationId },
+        metRoundToken,
+      ),
+      callChallenger("read_observation", { observation_id: observationId }),
+      callPlanner("read_observation", { observation_id: "obs_000999_nope" }),
+    ]) {
+      const outcome = await asked;
+      expect(outcome.isError).toBe(true);
+      expect(outcome.data["reason"]).toBe("invalid");
+      expect(String(outcome.data["detail"])).toContain(
+        "is not an observation of goal",
+      );
+      expect(JSON.stringify(outcome.data)).not.toContain("X-Client-Id");
+    }
   });
 
   test("list_open_questions is the frontier with its state", async () => {
@@ -1121,6 +1157,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "list_observations",
       "list_open_questions",
       "read_drafts",
+      "read_observation",
       "read_task",
       "save_draft",
     ]);

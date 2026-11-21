@@ -717,8 +717,7 @@ export const goalBriefingView = (
     preparedAtSequence: 0,
     intentCount: 0,
     observationCount: 0,
-    omittedObservationIds: [],
-    truncated: false,
+    condensedObservationIds: [],
     ...over,
   };
 };

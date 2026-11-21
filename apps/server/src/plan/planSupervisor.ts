@@ -108,6 +108,7 @@ import {
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
+  renderGoalBriefing,
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
@@ -828,7 +829,10 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly budget: number;
     readonly stages: readonly StagePlan[];
     readonly mainHarness: ResolvedHarness;
+    /** The main agent's briefing, its opening as the first section (goal port G2). */
     readonly briefing: string;
+    /** The same briefing with a challenger's opening (goal port G2). */
+    readonly challengerBriefing: string;
     /**
      * The planner notes the briefing listed (goal-loop slice 4b): `openRound` makes those
      * still waiting the round's set, so a note sent after this briefing was built waits for
@@ -1001,14 +1005,16 @@ const make = Effect.fnUntraced(function* (options?: {
           round: {
             goalId: input.goalId,
             budget: ctx.budget,
-            briefing: ctx.briefing,
+            briefing:
+              plan.kind === "main" ? ctx.briefing : ctx.challengerBriefing,
             scopeBlock: ctx.scopeBlock,
             // Only the main agent carries the goal agent's directive: it is the one that
             // acts on it.
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
-            roundOpening:
-              plan.kind === "main" ? ctx.opening.main : ctx.opening.challenger,
+            // The round's opening is the briefing's first section (goal port G2), not a
+            // block before it.
+            roundOpening: undefined,
           },
           challenger:
             plan.kind === "challenger"
@@ -1835,6 +1841,62 @@ const make = Effect.fnUntraced(function* (options?: {
     if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
     const mainHarness = chosen.success;
 
+    /**
+     * Why it started and what changed (goal-loop slice 6c). The opening is chosen by the
+     * trigger: a heartbeat opens on supervision while work is in flight and on the stall
+     * when nothing is; an intent's outcome opens on what changed; Plan next and the goal
+     * agent get the "what changed" block alone. Read like the briefs: a failure refuses.
+     * Read before the briefing since goal port G2: it is the briefing's first section.
+     */
+    const trigger = {
+      startedBy: input.trigger?.startedBy ?? ("plan_next" as const),
+      intentIds: input.trigger?.intentIds ?? [],
+    };
+    const opening = yield* Effect.result(
+      stores.open(input.targetId).pipe(
+        Effect.flatMap((store) =>
+          Effect.gen(function* () {
+            const changed = yield* store.whatChangedSince(input.goalId);
+            const work = yield* store.workInFlight(input.goalId);
+            const rounds = yield* store.roundsForGoal(input.goalId);
+            const kind = openingKindFor(trigger.startedBy, work);
+            const whatChanged = whatChangedOf(changed, rounds);
+            // Why open intents wait, read only for the "waiting" opening (goal port D1).
+            const waitingWhy =
+              kind === "waiting"
+                ? waitingWhyOf({
+                    planAutomatically: (yield* store.goalSettings(input.goalId))
+                      .settings.planAutomatically,
+                    targetBusy: (yield* store.claimedIntents()).length,
+                    targetMax: (yield* store.targetRunLimit(input.targetId))
+                      .maxConcurrent,
+                  })
+                : undefined;
+            const values = {
+              startedBy: trigger.startedBy,
+              whatChanged,
+              runningCount: work.claimed,
+              waitingCount: work.waiting,
+              waitingWhy,
+              completedIntents: trigger.intentIds.map((intentId) => ({
+                intentId,
+                outcome:
+                  whatChanged.intentsCompleted.find(
+                    (intent) => intent.intentId === intentId,
+                  )?.outcome ?? "an outcome",
+              })),
+            };
+            return {
+              main: roundOpeningSection(kind, values),
+              challenger: roundOpeningSection(undefined, values),
+            };
+          }),
+        ),
+        Effect.scoped,
+      ),
+    );
+    if (opening._tag === "Failure") return yield* refuse(opening.failure);
+
     /** The briefing, before the claim: over the ceiling refuses and starts nothing. */
     const prepared = yield* Effect.result(
       stores.open(input.targetId).pipe(
@@ -1842,6 +1904,7 @@ const make = Effect.fnUntraced(function* (options?: {
           buildGoalBriefing(
             input.goalId,
             input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+            { opening: opening.success.main },
           ).pipe(Effect.provideService(ObservationStore, store), (built) =>
             Option.isSome(activity)
               ? Effect.provideService(built, WorkerActivity, activity.value)
@@ -1905,61 +1968,6 @@ const make = Effect.fnUntraced(function* (options?: {
     );
     if (briefs._tag === "Failure") return yield* refuse(briefs.failure);
 
-    /**
-     * Why it started and what changed (goal-loop slice 6c). The opening is chosen by the
-     * trigger: a heartbeat opens on supervision while work is in flight and on the stall
-     * when nothing is; an intent's outcome opens on what changed; Plan next and the goal
-     * agent get the "what changed" block alone. Read like the briefs: a failure refuses.
-     */
-    const trigger = {
-      startedBy: input.trigger?.startedBy ?? ("plan_next" as const),
-      intentIds: input.trigger?.intentIds ?? [],
-    };
-    const opening = yield* Effect.result(
-      stores.open(input.targetId).pipe(
-        Effect.flatMap((store) =>
-          Effect.gen(function* () {
-            const changed = yield* store.whatChangedSince(input.goalId);
-            const work = yield* store.workInFlight(input.goalId);
-            const rounds = yield* store.roundsForGoal(input.goalId);
-            const kind = openingKindFor(trigger.startedBy, work);
-            const whatChanged = whatChangedOf(changed, rounds);
-            // Why open intents wait, read only for the "waiting" opening (goal port D1).
-            const waitingWhy =
-              kind === "waiting"
-                ? waitingWhyOf({
-                    planAutomatically: (yield* store.goalSettings(input.goalId))
-                      .settings.planAutomatically,
-                    targetBusy: (yield* store.claimedIntents()).length,
-                    targetMax: (yield* store.targetRunLimit(input.targetId))
-                      .maxConcurrent,
-                  })
-                : undefined;
-            const values = {
-              startedBy: trigger.startedBy,
-              whatChanged,
-              runningCount: work.claimed,
-              waitingCount: work.waiting,
-              waitingWhy,
-              completedIntents: trigger.intentIds.map((intentId) => ({
-                intentId,
-                outcome:
-                  whatChanged.intentsCompleted.find(
-                    (intent) => intent.intentId === intentId,
-                  )?.outcome ?? "an outcome",
-              })),
-            };
-            return {
-              main: roundOpeningSection(kind, values),
-              challenger: roundOpeningSection(undefined, values),
-            };
-          }),
-        ),
-        Effect.scoped,
-      ),
-    );
-    if (opening._tag === "Failure") return yield* refuse(opening.failure);
-
     const ctx: RoundContext = {
       input,
       roundId,
@@ -1968,6 +1976,12 @@ const make = Effect.fnUntraced(function* (options?: {
       stages,
       mainHarness,
       briefing: prepared.success.rendered,
+      // A challenger's opening is the "what changed" block without the main agent's
+      // trigger-specific instructions: the same briefing, rendered with that (goal port G2).
+      challengerBriefing: renderGoalBriefing({
+        ...prepared.success.briefing,
+        opening: opening.success.challenger,
+      }),
       notes: (prepared.success.briefing.operatorNotes ?? []).map(
         (note) => note.noteId,
       ),

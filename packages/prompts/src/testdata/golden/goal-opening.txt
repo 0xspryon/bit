@@ -35,7 +35,8 @@ HOW TO WORK
    and list_attempts say what work exists and what is out, read_attempt reads one
    attempt in detail (its transcript as far as bit can read it), read_graph reads the
    goal's intents, observations and attempts in one go, list_observations says what
-   has been established, and list_open_questions says what is left.
+   has been established, read_observation reads one observation in full, and
+   list_open_questions says what is left.
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's

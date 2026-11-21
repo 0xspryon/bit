@@ -58,6 +58,7 @@ export const ROLE_TOOLS = {
     "list_attempts",
     "read_attempt",
     "list_observations",
+    "read_observation",
     "list_open_questions",
   ],
   main: [
@@ -70,6 +71,7 @@ export const ROLE_TOOLS = {
     "read_drafts",
     "list_intents",
     "list_observations",
+    "read_observation",
     "list_open_questions",
     "list_harnesses",
     "steer_attempt",
@@ -91,6 +93,7 @@ export const ROLE_TOOLS = {
     "read_drafts",
     "list_intents",
     "list_observations",
+    "read_observation",
     "list_open_questions",
   ],
 } as const satisfies Record<PromptRole, readonly string[]>;

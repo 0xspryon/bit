@@ -457,6 +457,7 @@ let goalToken = "";
 let endableGoalToken = "";
 let oversizedGoalToken = "";
 let roundToken = "";
+let observationId = "";
 
 beforeAll(async () => {
   await runtime.runPromise(
@@ -469,6 +470,7 @@ beforeAll(async () => {
       endableGoalToken = seeded.endableGoalToken;
       oversizedGoalToken = seeded.oversizedGoalToken;
       roundToken = seeded.roundToken;
+      observationId = seeded.observationId;
     }),
   );
 });
@@ -594,7 +596,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its fourteen tools (read_task since goal port slice F) and neither write the other roles have", async () => {
+  test("it is offered exactly its fifteen tools (read_task since goal port slice F, read_observation since G2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -606,6 +608,7 @@ describe("the goal agent's tool surface", () => {
       "message_worker",
       "read_attempt",
       "read_graph",
+      "read_observation",
       "read_task",
       "request_worker_stop",
       "send_planner_note",
@@ -1135,6 +1138,26 @@ describe("what the agent can read", () => {
     expect(
       (observations[0]?.["untested_dimensions"] as unknown[]).length,
     ).toBeGreaterThan(0);
+  });
+
+  test("read_observation returns its goal's observation in full; another goal's agent is refused it (goal port G2)", async () => {
+    const mine = await callGoal("read_observation", {
+      observation_id: observationId,
+    });
+    expect(mine.isError).toBe(false);
+    expect(String(mine.data["record"])).toContain(
+      `### ${observationId} (sequence`,
+    );
+    const other = await callGoal(
+      "read_observation",
+      { observation_id: observationId },
+      endableGoalToken,
+    );
+    expect(other.isError).toBe(true);
+    expect(other.data["reason"]).toBe("invalid");
+    expect(String(other.data["detail"])).toContain(
+      "is not an observation of goal",
+    );
   });
 
   test("list_open_questions answers the frontier, de-duplicated across intents", async () => {

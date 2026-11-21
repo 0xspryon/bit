@@ -9,7 +9,8 @@
  * are `@bit/prompts`' `ROLE_TOOLS.challenger`, in that order, and nothing else:
  *
  * - `save_draft` and `append_suggestion` — the stage's only writes;
- * - `read_drafts` and the three graph reads — the same reads the main agent has.
+ * - `read_drafts` and the graph reads — the same reads the main agent has, `read_observation`
+ *   among them (goal port G2).
  *
  * There is **no `add_intent`**, no `close_draft`, no disposition and nothing that stops a
  * worker: a challenger proposes, and the main agent alone decides what runs. A challenger
@@ -27,6 +28,7 @@ import {
   ListObservations,
   ListOpenQuestions,
   PlannerToolRefused,
+  ReadObservation,
   ReadDrafts,
   CHAIN_REASONS,
   graphReads,
@@ -45,7 +47,7 @@ export const SaveDraftArgs = Schema.Struct({
   }),
   thesis: Schema.NonEmptyString.annotate({
     description:
-      "What a bounded test would confirm or refute, as one claim: one endpoint, one condition where you can.",
+      "What a bounded test would confirm or refute, as one claim under one condition where you can; a claim may span a flow of several requests.",
   }),
   conditions: Schema.NonEmptyString.annotate({
     description:
@@ -122,6 +124,7 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   read_drafts: ReadDrafts,
   list_intents: ListIntents,
   list_observations: ListObservations,
+  read_observation: ReadObservation,
   list_open_questions: ListOpenQuestions,
 });
 

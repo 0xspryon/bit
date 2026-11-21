@@ -953,6 +953,58 @@ describe("the prompt a round is opened with", () => {
     ).toBe("they start at the next dispatch check that has room");
   });
 
+  test("a challenger's briefing opens with why and what changed, without the main agent's trigger instructions (goal port G2)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      budget: 4,
+    });
+    await ready;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_ch_why");
+        yield* withOneChallenger("goal_ch_why");
+        yield* onStore((store) =>
+          Effect.gen(function* () {
+            yield* store.addIntent(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              {
+                operationId: "op_ch_wait",
+                goalId: "goal_ch_why",
+                intentId: "int_ch_wait",
+                question: "Can SAVE10 be redeemed twice?",
+                anchorObservationIds: [],
+                addressesDimension: null,
+              },
+            );
+            const current = yield* store.goalSettings("goal_ch_why");
+            yield* store.saveGoalSettings(
+              "goal_ch_why",
+              { ...current.settings, planAutomatically: false },
+              current.version,
+            );
+          }),
+        );
+        const planner = yield* PlanSupervisor;
+        return yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+      }).pipe(Effect.orDie),
+    );
+    // Stage 1 is the challenger: its briefing says why, and not what the main agent is
+    // asked to do about a waiting intent.
+    const prompt = await stagePromptOf(runtime, "goal_ch_why");
+    expect(prompt).toContain('kind="planner-challenger"');
+    expect(prompt).toContain(
+      "WHY THIS ROUND STARTED: the goal's heartbeat came due.",
+    );
+    expect(prompt).not.toContain("open intent(s) wait to start");
+    expect(
+      prompt.indexOf("## Why this round started and what changed"),
+    ).toBeLessThan(prompt.indexOf("## Open questions carried forward"));
+  });
+
   test("carries the goal briefing verbatim, and reports both lengths", async () => {
     const recorder = emptyRecorder();
     const { scriptFor } = scripts({ narration: [], status: undefined });
@@ -979,9 +1031,10 @@ describe("the prompt a round is opened with", () => {
     const briefing = await runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
-          buildGoalBriefing("goal_prompt").pipe(
-            Effect.provideService(ObservationStore, store),
-          ),
+          // The round's opening is the briefing's first section (goal port G2).
+          buildGoalBriefing("goal_prompt", undefined, {
+            opening: FIRST_ROUND_OPENING,
+          }).pipe(Effect.provideService(ObservationStore, store)),
         ),
       ).pipe(Effect.orDie),
     );
@@ -1000,7 +1053,6 @@ describe("the prompt a round is opened with", () => {
       roundPromptOverhead({
         goalId: "goal_prompt",
         budget: 4,
-        roundOpening: FIRST_ROUND_OPENING,
       }),
     );
 
@@ -1074,9 +1126,10 @@ describe("the prompt a round is opened with", () => {
     const briefing = await runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
-          buildGoalBriefing("goal_scope").pipe(
-            Effect.provideService(ObservationStore, store),
-          ),
+          // The round's opening is the briefing's first section (goal port G2).
+          buildGoalBriefing("goal_scope", undefined, {
+            opening: FIRST_ROUND_OPENING,
+          }).pipe(Effect.provideService(ObservationStore, store)),
         ),
       ).pipe(Effect.orDie),
     );
@@ -1129,7 +1182,6 @@ describe("the prompt a round is opened with", () => {
         goalId: "goal_scope",
         budget: 4,
         scopeBlock,
-        roundOpening: FIRST_ROUND_OPENING,
       }),
     );
     // And the figure genuinely moved: an overhead computed without the block would now be

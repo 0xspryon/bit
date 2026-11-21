@@ -19,6 +19,7 @@
  * | `read_drafts` | no |
  * | `list_intents` | no |
  * | `list_observations` | no |
+ * | `read_observation` | no — one observation of the goal in full (goal port G2) |
  * | `list_open_questions` | no |
  * | `list_harnesses` | no |
  *
@@ -30,8 +31,10 @@
  *
  * ## What the reads are for, and why they exist beside the briefing
  *
- * A round is prompted with the goal briefing at 100%: every intent and every observation,
- * in full. So the reads are not how the planner learns what happened — they are how it
+ * A round is prompted with the goal briefing: every intent and every observation named,
+ * the bodies the round needs in full, the rest condensed to their line (goal port G2) —
+ * `read_observation` is the one read that completes the record on demand. Otherwise the
+ * reads are not how the planner learns what happened — they are how it
  * reads the graph **live**, including its own writes within the round (the spec's decision
  * 9). The round row's `started_at_sequence` is provenance and never a snapshot, and a
  * worker settling an attempt mid-round moves the graph under the planner's feet. That is
@@ -40,9 +43,9 @@
  * against itself (decision 10).
  *
  * `list_observations` returns a **digest** and deliberately not the record: tested claim,
- * outcome, interpretation and the untested dimensions with their addresses. The full
- * record of every observation is in the briefing the round was prompted with, and shipping
- * a second complete copy through a tool would double the cost of the same bytes. The one
+ * outcome, interpretation and the untested dimensions with their addresses. A full record
+ * is in the briefing or one `read_observation` away, and shipping a second complete copy
+ * of every one through a tool would double the cost of the same bytes. The one
  * thing the digest carries that a planner cannot get from prose is the dimension
  * **address**, because that is what `add_intent` takes.
  *
@@ -81,6 +84,7 @@ import {
 } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf } from "../briefing/briefing";
+import { observationRecord } from "../briefing/goalBriefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -589,9 +593,9 @@ export const ListObservations = Tool.make("list_observations", {
     "digest: what was tested, how it came out, what the worker read into it, and the",
     "untested dimensions it left with their addresses.",
     "",
-    "THIS IS NOT THE RECORD. The full record of every one of these — cases, actors,",
-    "ordered actions, per-action counts — is in the briefing you were prompted with,",
-    "complete and with nothing omitted. Use this tool to read the graph LIVE: to see",
+    "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
+    "per-action counts — is in your briefing's Records, or one read_observation call",
+    "away for an observation it condensed. Use this tool to read the graph LIVE: to see",
     "an observation a worker recorded after your briefing was built, and to get the",
     "dimension addresses you need for add_intent.",
     "",
@@ -604,6 +608,79 @@ export const ListObservations = Tool.make("list_observations", {
   failure: PlannerToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
+
+export const ReadObservationArgs = Schema.Struct({
+  observation_id: Schema.NonEmptyString.annotate({
+    description:
+      "An observation id of this goal, as the briefing names it (obs_…).",
+  }),
+});
+
+export const ReadObservationOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  observation_id: Schema.String,
+  intent_id: Schema.String,
+  sequence: Schema.Int,
+  outcome: ObservationOutcome,
+  /** The full record, exactly as the briefing's Records section prints one. */
+  record: Schema.String,
+});
+
+/**
+ * One observation of the caller's goal in full (goal port G2): the honest counterpart to
+ * the briefing condensing a body to its line. Scoped by the credential's goal: an id of
+ * another goal — or none at all — is refused the same way, naming nothing of it. A read:
+ * not held back by the task gate.
+ */
+export const ReadObservation = Tool.make("read_observation", {
+  description: [
+    "One observation of the goal you are working on, in full: its claim, outcome, the",
+    "assets it linked, every case with its actors and ordered actions, the worker's",
+    "interpretation and its limitations — exactly as the briefing's Records prints one.",
+    "",
+    "The briefing names every observation of the goal, but prints the full record only of",
+    "the ones the round needs; the rest are condensed to their line in the coverage index.",
+    "Read one here when it matters to a decision. Only this goal's observations can be",
+    "read.",
+  ].join("\n"),
+  parameters: ReadObservationArgs,
+  success: ReadObservationOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/**
+ * `read_observation`'s answer, for any role scoped to one goal: the observation if it is
+ * the goal's, else `undefined` — an id of another goal reads exactly like an unknown one.
+ */
+export const readGoalObservation = (
+  store: ObservationStore["Service"],
+  goalId: string,
+  observationId: string,
+) =>
+  Effect.map(store.observationsForGoal(goalId), (observations) => {
+    const found = observations.find(
+      (observation) => observation.observationId === observationId,
+    );
+    return found === undefined
+      ? undefined
+      : {
+          goal_id: goalId,
+          observation_id: found.observationId,
+          intent_id: found.provenance.intentId,
+          sequence: found.sequence,
+          outcome: found.outcome,
+          record: observationRecord(found).join("\n"),
+        };
+  });
+
+/** The refusal for an id that is not one of the goal's observations. */
+export const unknownObservation = (observationId: string, goalId: string) =>
+  new PlannerToolRefused({
+    reason: "invalid",
+    detail: `'${observationId}' is not an observation of goal ${goalId}; nothing was read. The briefing and list_observations name this goal's observations.`,
+    duplicate_of: null,
+  });
 
 export const PlannerQuestionWire = Schema.Struct({
   /** What `add_intent`'s `addresses_dimension` takes, verbatim. */
@@ -1091,6 +1168,7 @@ export const PlannerToolkit = roleToolkit("main", {
   ask_operator: AskOperator,
   list_intents: ListIntents,
   list_observations: ListObservations,
+  read_observation: ReadObservation,
   list_open_questions: ListOpenQuestions,
   list_harnesses: ListHarnesses,
   steer_attempt: SteerAttempt,
@@ -1441,6 +1519,18 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
         .sort((left, right) => left.sequence - right.sequence)
         .map(observationWire),
     };
+  }),
+
+  read_observation: Effect.fn("read_observation")(function* (
+    input: typeof ReadObservationArgs.Type,
+  ) {
+    const caller = yield* planningCaller();
+    const found = yield* onCallersStore(stores, caller.targetId, (store) =>
+      readGoalObservation(store, caller.goalId, input.observation_id),
+    );
+    if (found === undefined)
+      return yield* unknownObservation(input.observation_id, caller.goalId);
+    return found;
   }),
 
   list_open_questions: Effect.fn("list_open_questions")(function* () {

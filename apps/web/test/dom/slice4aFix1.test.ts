@@ -398,8 +398,8 @@ describe("the Briefing tab's Copy (L2)", () => {
   });
 });
 
-describe("the Briefing tab's what changed (slice 6c §6, goal port D1)", () => {
-  test("shows the server's what-changed block above the briefing, as the next round's task carries it", async () => {
+describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text since goal port G2)", () => {
+  test("shows the server's one rendered text — what changed inside it, where a round's task carries it — and how many observations it condensed", async () => {
     const fake = new FakeServer();
     const goal = goalView({ goalId: "goal_1", status: "running" });
     fake.onGoals = () => ok({ goals: [goal] });
@@ -410,9 +410,9 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1)", () => {
           targetId,
           goalId,
           rendered:
-            "# Briefing\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
-          whatChanged:
-            "WHAT CHANGED SINCE ROUND 1 ENDED\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice",
+            "# Briefing\n\n## Why this round started and what changed\n\nWHAT CHANGED SINCE ROUND 1 ENDED\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice\n\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
+          observationCount: 2,
+          condensedObservationIds: ["obs_1"],
         }),
       );
     const app = new App(fake, new FakeCountdown());
@@ -428,14 +428,15 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1)", () => {
     const blocks = [...document.querySelectorAll("pre.rendered")].map((each) =>
       text(each),
     );
-    expect(blocks).toHaveLength(2);
+    expect(blocks).toHaveLength(1);
     expect(blocks[0]).toContain("WHAT CHANGED SINCE ROUND 1 ENDED");
     expect(blocks[0]).toContain("obs_2 (intent int_1) · positive");
-    expect(blocks[1]).toContain(
+    expect(blocks[0]).toContain(
       "[obs_1#u0] addressed with evidence by obs_2 (positive)",
     );
-    expect(text(document.querySelector("#briefing-changed"))).toBe(
-      "What changed",
+    expect(document.querySelector("#briefing-changed")).toBeNull();
+    expect(text(document.querySelector(".counts") ?? undefined)).toContain(
+      "2 observations, 0 intents, 1 condensed to their line, none omitted",
     );
   });
 });

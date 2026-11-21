@@ -140,9 +140,10 @@ For each intent you promote, decide:
 
 HOW TO WORK
 
-1. Read your task with bit_read_task. Its briefing is the complete record of this
-   goal — every intent and every observation under it, with nothing omitted — and
-   every earlier stage's drafts and suggestions.
+1. Read your task with bit_read_task. Its briefing names every intent and every
+   observation of this goal: why this round started and what changed, then the open
+   questions and the intents, then a coverage index, then the full records this round
+   needs. After it come every earlier stage's drafts and suggestions.
 2. Call list_open_questions. It reads the graph LIVE: a worker may have recorded
    something since the briefing was built, and it gives you the exact dimension
    addresses add_intent takes. read_drafts reads this round's drafts live.
@@ -151,6 +152,16 @@ HOW TO WORK
    direction.`),
   block("output_format"),
   text(`
+READING THE BRIEFING
+
+Plan from claims, flows and the open questions: what is still undecided, and which
+multi-step paths through the application nobody has tried. The coverage index is a
+reference of what has already been touched, host by host and endpoint by endpoint —
+use it to check whether a direction is covered and how it came out, never as a list
+to work through. An observation marked "condensed" is named by its line only: when one
+matters to a decision, read it in full with read_observation(observation_id) before you
+rely on it.
+
 NOTES FROM THE OPERATOR
 
 When the briefing has a "Notes from the operator" section, resolve EVERY note it
@@ -266,7 +277,7 @@ export const CHALLENGER_OPENING_SPEC: TemplateSpec = {
       name: "challenger_brief",
       required: true,
       description: "This chain row's one-line brief",
-      mock: "Narrow each draft to one endpoint and one condition.",
+      mock: "Narrow each draft to one claim and one condition.",
     },
     {
       name: "round_intents_limit",
@@ -321,12 +332,15 @@ HOW TO WORK
 
 1. Read your task with bit_read_task: its briefing holds the record and the earlier
    stages' drafts. read_drafts reads this round's drafts live, and list_intents,
-   list_observations and list_open_questions read the graph.
+   list_observations and list_open_questions read the graph. Plan from claims, flows
+   and open questions; the briefing's coverage index is a reference of what has been
+   touched, not a list to work through. read_observation(observation_id) returns an
+   observation the briefing condensed to its line.
 2. Drop any direction an intent already covers or an observation already answers.
-   Keep at most {{ V.round_intents_limit }} drafts; prefer one endpoint and one
-   condition per draft. You may draft from a note the briefing's "Notes from the
-   operator" lists; only the main agent resolves notes, and only it asks the
-   operator questions.`),
+   Keep at most {{ V.round_intents_limit }} drafts; prefer one claim and one
+   condition per draft — a claim may span a flow of several requests. You may
+   draft from a note the briefing's "Notes from the operator" lists; only the main
+   agent resolves notes, and only it asks the operator questions.`),
   block("output_format"),
   text(`
 If your tools are not in your tool list, say plainly that the challenger tools were
@@ -351,7 +365,7 @@ export const ROUND_BRIEF_SPEC: TemplateSpec = {
       name: "briefing",
       required: true,
       description:
-        "The goal's whole record — every intent and observation, nothing omitted. Refused, not cut, over the ceiling",
+        "The goal's record by attack surface — every intent and observation named, the full records the round needs, the rest one read_observation away. Refused, not cut, over the ceiling",
       mock: "",
     },
   ],
@@ -372,7 +386,7 @@ export const CHALLENGER_STAGE_BRIEF_SPEC: TemplateSpec = {
       name: "briefing",
       required: true,
       description:
-        "The goal's whole record — the same briefing every stage of the round gets. Refused, not cut, over the ceiling",
+        "The goal's record — the same briefing every stage of the round gets, opened by the stage's own why and what changed. Refused, not cut, over the ceiling",
       mock: "",
     },
     {
