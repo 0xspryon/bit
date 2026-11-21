@@ -231,7 +231,10 @@ export const supersededBy = (
     const actors = actorKey(observation);
     if (actors === undefined) continue;
     // A JSON pair: neither part's text can run into the other's.
-    const key = JSON.stringify([normalisedClaim(observation.testedClaim), actors]);
+    const key = JSON.stringify([
+      normalisedClaim(observation.testedClaim),
+      actors,
+    ]);
     const group = byClaim.get(key) ?? [];
     group.push(observation);
     byClaim.set(key, group);

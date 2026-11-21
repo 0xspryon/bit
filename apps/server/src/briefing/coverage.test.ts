@@ -276,9 +276,14 @@ describe("superseding under actors (G2 fix 1)", () => {
   });
 
   test("actors compare as (account, role) pairs, not labels: an account named alice/shopper is not alice as shopper, and an account named anonymous is not an anonymous caller (G2 fix 2, review 2 nit)", () => {
-    const slashed = observation("Coupon reuse is refused", "negative", [COUPON], {
-      actors: [actor("alice/shopper")],
-    });
+    const slashed = observation(
+      "Coupon reuse is refused",
+      "negative",
+      [COUPON],
+      {
+        actors: [actor("alice/shopper")],
+      },
+    );
     const roled = observation("Coupon reuse is refused", "negative", [COUPON], {
       actors: [actor("alice", "shopper")],
     });
@@ -308,7 +313,12 @@ describe("superseding under actors (G2 fix 1)", () => {
       [COUPON],
       { actors: [actor(null, "anonymous")] },
     );
-    const superseded = supersededBy([roled, again, unauthenticated, anonymousRole]);
+    const superseded = supersededBy([
+      roled,
+      again,
+      unauthenticated,
+      anonymousRole,
+    ]);
     expect(superseded.get(roled.observationId)).toBe(again.observationId);
     expect(superseded.get(unauthenticated.observationId)).toBe(
       anonymousRole.observationId,

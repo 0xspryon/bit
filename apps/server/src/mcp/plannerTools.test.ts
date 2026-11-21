@@ -809,7 +809,9 @@ describe("the graph reads", () => {
     const frontier = await callPlanner("list_open_questions", {});
     const raised = (
       frontier.data["questions"] as Array<Record<string, unknown>>
-    ).filter((question) => question["raised_by_observation_id"] === observationId);
+    ).filter(
+      (question) => question["raised_by_observation_id"] === observationId,
+    );
     expect(raised.length).toBeGreaterThan(0);
     expect(outcome.data["untested_dimensions"]).toEqual(raised);
     expect(record).toContain(

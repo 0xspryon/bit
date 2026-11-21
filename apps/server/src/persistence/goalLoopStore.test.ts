@@ -434,7 +434,13 @@ describe("what changed since the goal's previous round", () => {
           title: "Coupons are single use.",
         });
         const worker = yield* seedRunning(store, "i-1", "att-1");
-        const before = yield* observe(store, "i-1", "att-1", worker.writeFence, "op-before");
+        const before = yield* observe(
+          store,
+          "i-1",
+          "att-1",
+          worker.writeFence,
+          "op-before",
+        );
         // The round's opening and briefing are read here …
         const briefedAt = {
           sequence: yield* store.currentSequence,
@@ -443,7 +449,13 @@ describe("what changed since the goal's previous round", () => {
         yield* Effect.sleep("5 millis");
         // … and an observation lands before the round's row is written: its briefing did not
         // have it, though the round's start (started_at_sequence) is after it.
-        const between = yield* observe(store, "i-1", "att-1", worker.writeFence, "op-between");
+        const between = yield* observe(
+          store,
+          "i-1",
+          "att-1",
+          worker.writeFence,
+          "op-between",
+        );
         yield* store.openRound(HOST, {
           goalId: "g",
           roundId: "r1",
@@ -455,7 +467,13 @@ describe("what changed since the goal's previous round", () => {
           briefedAt,
         });
         // While the round runs, the worker records and its intent reaches an outcome.
-        const during = yield* observe(store, "i-1", "att-1", worker.writeFence, "op-during");
+        const during = yield* observe(
+          store,
+          "i-1",
+          "att-1",
+          worker.writeFence,
+          "op-during",
+        );
         yield* store.settleAttempt("att-1", "succeeded");
         yield* sql`UPDATE intents SET status = 'completed_positive',
             completed_at = ${Date.now()} WHERE id = 'i-1'`;
@@ -470,10 +488,9 @@ describe("what changed since the goal's previous round", () => {
       briefedAt: read.briefedAt.at,
       briefedAtSequence: read.briefedAt.sequence,
     });
-    expect(read.changed.observations.map((each) => each.observationId)).toEqual([
-      read.between.observationId,
-      read.during.observationId,
-    ]);
+    expect(read.changed.observations.map((each) => each.observationId)).toEqual(
+      [read.between.observationId, read.during.observationId],
+    );
     expect(read.changed.intentsCompleted.map((each) => each.intentId)).toEqual([
       "i-1",
     ]);
@@ -501,7 +518,13 @@ describe("what changed since the goal's previous round", () => {
           modelId: null,
           harnessSessionId: null,
         });
-        const during = yield* observe(store, "i-1", "att-1", worker.writeFence, "op-during");
+        const during = yield* observe(
+          store,
+          "i-1",
+          "att-1",
+          worker.writeFence,
+          "op-during",
+        );
         yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
         return { round, during, changed: yield* store.whatChangedSince("g") };
       }),
@@ -509,8 +532,8 @@ describe("what changed since the goal's previous round", () => {
     expect(read.changed.since?.briefedAtSequence).toBe(
       read.round.startedAtSequence,
     );
-    expect(read.changed.observations.map((each) => each.observationId)).toEqual([
-      read.during.observationId,
-    ]);
+    expect(read.changed.observations.map((each) => each.observationId)).toEqual(
+      [read.during.observationId],
+    );
   });
 });

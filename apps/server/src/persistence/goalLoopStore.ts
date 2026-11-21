@@ -425,9 +425,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
       );
       const since = previous[0];
       const fromTime =
-        since === undefined
-          ? 0
-          : Number(since.briefed_at ?? since.started_at);
+        since === undefined ? 0 : Number(since.briefed_at ?? since.started_at);
       const fromSequence =
         since === undefined
           ? 0

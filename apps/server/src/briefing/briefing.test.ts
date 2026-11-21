@@ -767,7 +767,9 @@ describe("the dimensions an observation raised, for read_observation (goal port 
       dimension: "The per-account limit.",
       raisedBy: reference("obs_000001_a", 1),
       status: "addressedInconclusive",
-      addressedBy: [{ ...reference("obs_000004_b", 4), outcome: "inconclusive" }],
+      addressedBy: [
+        { ...reference("obs_000004_b", 4), outcome: "inconclusive" },
+      ],
       scheduledBy: [
         {
           intentId: "int-2",

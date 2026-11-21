@@ -1188,8 +1188,7 @@ export interface OpenRoundInput {
    * measured from its start.
    */
   readonly briefedAt?:
-    | { readonly sequence: number; readonly at: number }
-    | undefined;
+    { readonly sequence: number; readonly at: number } | undefined;
 }
 
 /**
