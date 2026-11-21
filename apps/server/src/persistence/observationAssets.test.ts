@@ -178,7 +178,7 @@ describe("record_observation's asset links (goal port G1)", () => {
     // URL as sent (query string kept as provenance); none added to the known one.
     expect(read.discoveries.map((row) => [row.operation_id, row.asset_id])).toEqual([
       ["asset-login", read.known.assetId],
-      ["op-obs", coupon?.assetId],
+      ["op-obs", coupon?.assetId ?? ""],
     ]);
     expect(read.discoveries[1]).toMatchObject({
       intent_id: "intent-1",
@@ -222,7 +222,7 @@ describe("record_observation's asset links (goal port G1)", () => {
     expect(read.byAsset.get(read.known.assetId)?.map((ref) => ref.relation)).toEqual([
       "used",
     ]);
-    expect([...read.tested]).toEqual([coupon?.assetId]);
+    expect([...read.tested]).toEqual([coupon?.assetId ?? ""]);
   });
 
   test("a method makes an endpoint, none (absent or null) the host; duplicates under one relation collapse, the same asset tested and used is two links", async () => {

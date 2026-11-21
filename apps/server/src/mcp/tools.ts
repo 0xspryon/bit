@@ -278,7 +278,23 @@ export const AssetListingWire = Schema.Struct({
   scope_state: Schema.Literals(["in", "out"]),
   /** What decided `scope_state`, in words: an entry, a hand label, or nothing at all. */
   scope_detail: Schema.String,
+  /**
+   * The observations that tested it, newest first, with their outcome (goal port G1): at
+   * most {@link ASSET_OBSERVATIONS_SHOWN}, the rest counted in `tested_by_more`. Empty for
+   * an asset no observation linked as tested — which is not the same as "untested": an
+   * observation recorded without links names its endpoints only in its text.
+   */
+  tested_by: Schema.Array(
+    Schema.Struct({ observation_id: Schema.String, outcome: Schema.String }),
+  ),
+  tested_by_more: Schema.Int,
+  /** The observations that needed it (a login, a token), newest first, bounded the same. */
+  used_by: Schema.Array(Schema.String),
+  used_by_more: Schema.Int,
 });
+
+/** How many linked observations `list_assets` names per asset and relation (goal port G1). */
+export const ASSET_OBSERVATIONS_SHOWN = 5;
 
 export const ListAssetsOutcome = Schema.Struct({
   /** How many assets this target holds. The same number as `assets.length`. */
@@ -310,6 +326,13 @@ export const LIST_ASSETS_DESCRIPTION = [
   "was read off the program's own scope page before any hunt began — the program named it,",
   "so it is a good place to start. An asset with both at zero should not exist; if you see",
   "one, record what you find about it and say so.",
+  "",
+  "tested_by names the observations that tested an asset, newest first with their",
+  "outcome, and used_by the ones that only needed it (a login, a token); each shows at",
+  "most five and counts the rest. Read them before you test an endpoint again: what was",
+  "already tested, and how it came out, is one read_attempt away. An empty tested_by is",
+  "not proof nothing tested it: an observation recorded without links names its",
+  "endpoints only in its text.",
   "",
   "identity is what uniqueness is on. For a host it is host:port; for an endpoint it is",
   "METHOD scheme//host:port/path, with the query string and fragment excluded. Two URLs",
@@ -596,7 +619,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
          */
         list_assets: Effect.fn("list_assets")(function* () {
           const caller = yield* McpInvocation;
-          const assets = yield* onWorkersStore(
+          const listed = yield* onWorkersStore(
             stores,
             {
               targetId: caller.targetId,
@@ -625,13 +648,30 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
              * anti-goal about two code paths that can disagree. It also filters to this
              * target's own rows, which is what the credential already means.
              */
-            (store) => store.assetsWithScope(caller.targetId),
+            (store) =>
+              Effect.all({
+                assets: store.assetsWithScope(caller.targetId),
+                linked: store.assetObservations(caller.targetId),
+              }),
           );
+          const { assets, linked } = listed;
+          const bounded = <A>(items: readonly A[]) => ({
+            shown: items.slice(0, ASSET_OBSERVATIONS_SHOWN),
+            more: Math.max(0, items.length - ASSET_OBSERVATIONS_SHOWN),
+          });
           // Counted off the same array it returns, so `total` and `assets.length` cannot
           // disagree.
           return {
             total: assets.length,
-            assets: assets.map(({ asset, scope }) => ({
+            assets: assets.map(({ asset, scope }) => {
+              const refs = linked.get(asset.id) ?? [];
+              const tested = bounded(
+                refs.filter((ref) => ref.relation === "tested"),
+              );
+              const used = bounded(
+                refs.filter((ref) => ref.relation === "used"),
+              );
+              return {
               asset_id: asset.id,
               kind:
                 asset.kind === "endpoint"
@@ -648,7 +688,15 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
               first_source_url: asset.first_source_url,
               scope_state: scope.state,
               scope_detail: describeScopeState(scope),
-            })),
+              tested_by: tested.shown.map((ref) => ({
+                observation_id: ref.observationId,
+                outcome: ref.outcome,
+              })),
+              tested_by_more: tested.more,
+              used_by: used.shown.map((ref) => ref.observationId),
+              used_by_more: used.more,
+              };
+            }),
           };
         }),
         ...attemptReads(stores, Option.getOrUndefined(resolver)),

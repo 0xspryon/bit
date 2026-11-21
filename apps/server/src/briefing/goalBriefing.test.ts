@@ -631,6 +631,102 @@ describe("the stable prefix, with no caveat", () => {
 
 /* ── Running now (goal-loop slice 5a) ─────────────────────────────────────────── */
 
+describe("asset links in the goal briefing (goal port G1)", () => {
+  test("an observation's block names the assets it tested and used; the untested-endpoints hint lists in-scope endpoints no observation of the goal tested, and shrinks as they are", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        const worker = yield* seedIntent(store, "intent-1", "Coupons?");
+        const endpoint = (path: string, method = "POST", host = "shop.test") =>
+          store.recordAsset(worker, {
+            operationId: `asset-${host}-${path}`,
+            kind: "endpoint",
+            url: `http://${host}:8080${path}`,
+            method,
+            note: "from the route table",
+          });
+        yield* endpoint("/login");
+        yield* endpoint("/cart/coupon");
+        yield* endpoint("/cart/checkout");
+        yield* endpoint("/admin", "GET", "other.test");
+        yield* store.recordAsset(worker, {
+          operationId: "asset-host",
+          kind: "host",
+          url: "http://shop.test:8080/",
+          method: null,
+          note: "the shop",
+        });
+        yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "op-coupon",
+            assets: [
+              { url: "http://shop.test:8080/cart/coupon", method: "POST", relation: "tested" },
+              { url: "http://shop.test:8080/login", method: "POST", relation: "used" },
+            ],
+          }),
+        );
+        const first = yield* buildGoalBriefing(GOAL);
+        yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "op-checkout",
+            assets: [
+              { url: "http://shop.test:8080/cart/checkout", method: "POST", relation: "tested" },
+            ],
+          }),
+        );
+        const second = yield* buildGoalBriefing(GOAL);
+        yield* store.recordObservation(
+          worker,
+          multiCaseInput({
+            operationId: "op-login",
+            assets: [
+              { url: "http://shop.test:8080/login", method: "POST", relation: "tested" },
+            ],
+          }),
+        );
+        const third = yield* buildGoalBriefing(GOAL);
+        return { first, second, third };
+      }),
+    );
+    const text = read.first.rendered;
+    expect(text).toMatch(
+      /- assets tested: POST http:\/\/shop\.test:8080\/cart\/coupon \[asset_[^\]]+\]/,
+    );
+    expect(text).toMatch(
+      /- assets used \(needed, not tested\): POST http:\/\/shop\.test:8080\/login \[/,
+    );
+    // Login was only used, checkout never linked: both untested; the out-of-scope admin
+    // endpoint and the host asset are not endpoints in scope.
+    expect(read.first.briefing.untestedEndpoints?.inScope).toBe(3);
+    expect(
+      read.first.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual([
+      "POST http://shop.test:8080/login",
+      "POST http://shop.test:8080/cart/checkout",
+    ]);
+    expect(text).toContain("## Untested known endpoints (2 of 3 in scope)");
+    expect(text).toContain("A reference, not a to-do");
+    expect(text).not.toContain("other.test");
+    expect(
+      read.second.briefing.untestedEndpoints?.shown.map((each) => each.identity),
+    ).toEqual(["POST http://shop.test:8080/login"]);
+    expect(read.third.rendered).toContain(
+      "None: every known in-scope endpoint has a tested link from this goal.",
+    );
+    // The hint sits in the tail: a later briefing still starts with the earlier one.
+    expect(read.second.rendered.startsWith(stablePrefixOf(read.first.rendered))).toBe(
+      true,
+    );
+  });
+});
+
 describe("Running now", () => {
   test("a running attempt is listed with its worker, tool calls, records, last actions and steers", async () => {
     const rendered = await withGoal((store) =>

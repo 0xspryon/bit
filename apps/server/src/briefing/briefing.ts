@@ -400,6 +400,28 @@ const renderSummary = (observation: SummaryObservation): readonly string[] => [
 ];
 
 /**
+ * The assets an observation linked (goal port G1), one line per relation: `tested` first,
+ * each asset by id and identity. Nothing for an observation without links — every one
+ * recorded before them — so its block reads as it always did. Recorded with the observation
+ * and never changed, so the line keeps a briefing's prefix stable.
+ */
+const observationAssetLines = (observation: Observation): readonly string[] => {
+  const links = observation.assets ?? [];
+  const line = (relation: "tested" | "used", label: string) => {
+    const named = links.filter((link) => link.relation === relation);
+    return named.length === 0
+      ? []
+      : [
+          `- ${label}: ${named.map((link) => `${link.identity} [${link.assetId}]`).join("; ")}`,
+        ];
+  };
+  return [
+    ...line("tested", "assets tested"),
+    ...line("used", "assets used (needed, not tested)"),
+  ];
+};
+
+/**
  * One observation's block, minus its heading line.
  *
  * Exported because the goal briefing renders the same observation the same way
@@ -418,6 +440,7 @@ export const observationBody = (
 ): readonly string[] => [
   `- outcome: ${observation.outcome} — relative to the tested claim only`,
   `- tested claim: ${observation.testedClaim}`,
+  ...observationAssetLines(observation),
   ...(observation._tag === "caseBased"
     ? renderCaseBased(observation)
     : renderSummary(observation)),

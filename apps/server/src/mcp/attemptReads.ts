@@ -100,6 +100,17 @@ export const AttemptObservationWire = Schema.Struct({
   outcome: Schema.String,
   interpretation: Schema.String,
   conditions: Schema.String,
+  /**
+   * The assets it linked (goal port G1), tested first: each asset's id, identity and
+   * relation. Empty for an observation recorded without links.
+   */
+  assets: Schema.Array(
+    Schema.Struct({
+      asset_id: Schema.String,
+      identity: Schema.String,
+      relation: Schema.Literals(["tested", "used"]),
+    }),
+  ),
 });
 
 export const ReadAttemptOutcome = Schema.Struct({
@@ -439,6 +450,11 @@ export const attemptReads = (
           outcome: observation.outcome,
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
+          assets: (observation.assets ?? []).map((link) => ({
+            asset_id: link.assetId,
+            identity: link.identity,
+            relation: link.relation,
+          })),
         })),
         steers: found.steers.map((steer) => steerWire(steer, scope)),
         // A goal agent's message to that worker reads as a steer does (slice 6a on main's

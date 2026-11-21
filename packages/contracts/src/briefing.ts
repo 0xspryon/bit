@@ -349,5 +349,21 @@ export const GoalBriefing = Schema.Struct({
    * round's main agent may steer. Absent, or empty, when none runs.
    */
   runningNow: Schema.optionalKey(Schema.Array(RunningAttemptBrief)),
+  /**
+   * The coverage gap, as a hint (goal port G1): the target's in-scope endpoints no
+   * observation of this goal linked as `tested`, oldest first, at most a few named and the
+   * rest counted. `inScope` is how many in-scope endpoints the target knows. Absent when it
+   * knows none. A reference, not a to-do: an endpoint is untested here when no observation
+   * *linked* it, and an observation recorded without links names its endpoints only in text.
+   */
+  untestedEndpoints: Schema.optionalKey(
+    Schema.Struct({
+      inScope: Schema.Int,
+      shown: Schema.Array(
+        Schema.Struct({ assetId: Schema.String, identity: Schema.String }),
+      ),
+      more: Schema.Int,
+    }),
+  ),
 });
 export type GoalBriefing = typeof GoalBriefing.Type;

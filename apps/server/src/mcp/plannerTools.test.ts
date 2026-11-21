@@ -186,7 +186,17 @@ class Seeded extends Context.Service<
       });
       const recorded = yield* store.recordObservation(
         ATTEMPT,
-        multiCaseInput({ operationId: "op-seed-observation" }),
+        multiCaseInput({
+          operationId: "op-seed-observation",
+          // Linked to the endpoint it tested (goal port G1): read_attempt names it.
+          assets: [
+            {
+              url: "http://127.0.0.1:9/login",
+              method: "POST",
+              relation: "tested",
+            },
+          ],
+        }),
       );
       // An attempt of another intent of the *same* goal (goal port P5): a worker may not
       // read it, the goal's round may.
@@ -2054,6 +2064,16 @@ describe("read_attempt and list_attempts are scoped in code", () => {
     });
     expect(read.data["transcript"]).toBe("");
     expect(String(read.data["transcript_note"])).toContain("no harness runs");
+    // Each observation names the assets it linked (goal port G1).
+    const observations = read.data["observations"] as readonly {
+      assets: readonly Record<string, unknown>[];
+    }[];
+    expect(observations[0]?.assets).toEqual([
+      expect.objectContaining({
+        identity: "POST http://127.0.0.1:9/login",
+        relation: "tested",
+      }),
+    ]);
   });
 
   test("a worker reads when its attempt was steered but never the steer's words; the main agent reads them (goal port P5)", async () => {

@@ -278,6 +278,27 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     });
   }
 
+  // The in-scope endpoints no observation of this goal linked as tested (goal port G1).
+  const estate = yield* store.assetsWithScope(goal.targetId);
+  const tested = yield* store.testedAssetsForGoal(goalId);
+  const inScope = estate.filter(
+    (entry) => entry.asset.kind === "endpoint" && entry.scope.state === "in",
+  );
+  const untested = inScope.filter((entry) => !tested.has(entry.asset.id));
+  const untestedEndpoints =
+    inScope.length === 0
+      ? undefined
+      : {
+          inScope: inScope.length,
+          shown: untested
+            .slice(0, UNTESTED_ENDPOINTS_SHOWN)
+            .map((entry) => ({
+              assetId: entry.asset.id,
+              identity: entry.asset.identity,
+            })),
+          more: Math.max(0, untested.length - UNTESTED_ENDPOINTS_SHOWN),
+        };
+
   const draft: GoalBriefing = {
     targetId: goal.targetId,
     goalId: goal.goalId,
@@ -296,6 +317,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     operatorNotes,
     notesSection,
     ...(runningNow.length === 0 ? {} : { runningNow }),
+    ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
   };
 
   const rendered = renderGoalBriefing(draft);
@@ -389,11 +411,48 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
       foldAddressedWithEvidence: true,
     }),
   );
+  lines.push(...renderUntestedEndpoints(briefing));
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
   lines.push(...renderRunningNow(briefing));
 
   return lines.join("\n");
+};
+
+/** How many untested endpoints the briefing names; the rest are counted (goal port G1). */
+export const UNTESTED_ENDPOINTS_SHOWN = 15;
+
+/**
+ * "Untested known endpoints" (goal port G1): the coverage gap as a hint, in the volatile
+ * tail since it moves with every linked observation. Phrased as a reference, never as the
+ * next thing to do: a direction is chosen by claims and flows, and an endpoint without a
+ * tested link may still have been exercised by an observation that named it only in text.
+ */
+const renderUntestedEndpoints = (briefing: GoalBriefing): readonly string[] => {
+  const gap = briefing.untestedEndpoints;
+  if (gap === undefined) return [];
+  const untested = gap.shown.length + gap.more;
+  const lines: string[] = [
+    ``,
+    `## Untested known endpoints (${String(untested)} of ${String(gap.inScope)} in scope)`,
+    ``,
+    `A reference, not a to-do: in-scope endpoints this target knows that no observation of`,
+    `this goal linked as tested. Choose directions by the claims and flows worth testing; an`,
+    `endpoint here may still have been exercised by an observation that named it only in`,
+    `its text.`,
+  ];
+  if (untested === 0) {
+    lines.push(
+      ``,
+      `None: every known in-scope endpoint has a tested link from this goal.`,
+    );
+    return lines;
+  }
+  lines.push(``);
+  for (const entry of gap.shown)
+    lines.push(`- ${entry.identity} [${entry.assetId}]`);
+  if (gap.more > 0) lines.push(`- … and ${String(gap.more)} more`);
+  return lines;
 };
 
 /**
