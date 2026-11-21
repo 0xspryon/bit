@@ -52,6 +52,10 @@
     await folderState.setFolder(path.trim());
     typed = undefined;
   };
+
+  /** "an importer", "a worker": the role's name with its article. */
+  const withArticle = (word: string): string =>
+    `${/^[aeiou]/u.test(word) ? "an" : "a"} ${word}`;
 </script>
 
 <div class="page">
@@ -168,9 +172,9 @@
             </h2>
             {#if group.agents.length === 0}
               <p class="none">
-                None loaded. Sessions that need a {roleSpec(
-                  group.role.id,
-                ).label.toLowerCase()} are refused by name until one is.
+                None loaded. Sessions that need {withArticle(
+                  roleSpec(group.role.id).label.toLowerCase(),
+                )} are refused by name until one is.
               </p>
             {:else}
               <ul>

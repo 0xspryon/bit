@@ -591,6 +591,7 @@ const claudeCodeCandidate = (
         ),
       }),
     ),
+    modelLabels: config.modelLabels,
     setup:
       config.configDir === undefined
         ? "Install or upgrade `@anthropic-ai/claude-agent-sdk` in this server, and log in with `claude` once so it has a session to read."
@@ -639,6 +640,7 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
         ...(defaultModel === undefined ? {} : { defaultModel }),
       }),
     ),
+    modelLabels: config.modelLabels,
     setup:
       config.agentDir === undefined
         ? "Install pi-coding-agent so `pi` is on this server's PATH (or name it in the instance's `binary`), and log into a provider once with `pi` and `/login`, or add one to ~/.pi/agent/models.json."

@@ -10,6 +10,7 @@ import {
   decodeInstanceConfig,
   modelsWithoutSpelling,
   readInstanceConfig,
+  withModelLabels,
   type FolderCheck,
   type InstanceConfigResult,
 } from "./instanceConfig";
@@ -413,5 +414,49 @@ describe("a Pi instance", () => {
         ],
       }),
     ).toContain("instances[0].defaultModel: 'zai/glm-5.3-flash' is not one of");
+  });
+});
+
+describe("model labels (goal port D1)", () => {
+  test("are read for either driver, and only label: a model's own label wins, nothing is added", () => {
+    const result = decode({
+      instances: [
+        {
+          id: "claude-code",
+          driver: "claude-code",
+          modelLabels: { "claude-haiku-4-5": "Claude Haiku 4.5" },
+        },
+        {
+          id: "pi",
+          driver: "pi",
+          modelLabels: { "openai/gpt-5.6-luna": "Luna" },
+        },
+      ],
+    });
+    expect(result._tag).toBe("configured");
+    if (result._tag !== "configured") return;
+    expect(result.instances.map((each) => each.modelLabels)).toEqual([
+      { "claude-haiku-4-5": "Claude Haiku 4.5" },
+      { "openai/gpt-5.6-luna": "Luna" },
+    ]);
+    expect(
+      withModelLabels(
+        [{ id: "claude-haiku-4-5" }, { id: "opus", label: "Own" }],
+        { "claude-haiku-4-5": "Claude Haiku 4.5", opus: "Other", gone: "X" },
+      ),
+    ).toEqual([
+      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+      { id: "opus", label: "Own" },
+    ]);
+  });
+
+  test("a label that is not text is refused naming the field", () => {
+    expect(
+      refusal({
+        instances: [
+          { id: "claude-code", driver: "claude-code", modelLabels: { a: 1 } },
+        ],
+      }),
+    ).toContain("modelLabels");
   });
 });

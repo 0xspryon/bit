@@ -84,6 +84,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { AgentHarness } from "./agentHarness";
 import type { HarnessProcessError } from "./errors";
 import type { DriverKind, HarnessInstance, InstanceId } from "./identity";
+import { withModelLabels } from "./instanceConfig";
 
 /**
  * Whether this process is holding a usable harness for one configured instance.
@@ -364,6 +365,15 @@ const nothingReady = (listings: readonly HarnessListing[]): string =>
  * for instance — so this module never knows what a driver depends on, only that building
  * it may fail with a {@link HarnessProcessError}.
  */
+/** An instance with the instance file's model labels applied (goal port D1). */
+const labelled = (
+  instance: HarnessInstance,
+  labels: Readonly<Record<string, string>> | undefined,
+): HarnessInstance =>
+  labels === undefined
+    ? instance
+    : { ...instance, models: withModelLabels(instance.models, labels) };
+
 export interface HarnessCandidate {
   readonly driver: DriverKind;
   /** For the log line and for the refusal, before the instance exists to ask. */
@@ -387,6 +397,11 @@ export interface HarnessCandidate {
    * reads, and a run against it is refused before it is used for anything.
    */
   readonly placeholder: HarnessInstance;
+  /**
+   * Labels by model id the instance file gives it (`modelLabels`, goal port D1): applied to
+   * the instance's catalogue once it is known, whichever way it came. Absent: none.
+   */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -436,14 +451,22 @@ export const harnessResolverLayer = (
             },
           );
           entries.push({
-            instance: candidate.placeholder,
+            instance: labelled(candidate.placeholder, candidate.modelLabels),
             harness: undefined,
             reason: built.failure.message,
             setup: candidate.setup,
           });
           continue;
         }
-        const harness = Context.get(built.success, AgentHarness);
+        const reported = Context.get(built.success, AgentHarness);
+        // The instance file's labels over the catalogue the driver reported (goal port D1).
+        const harness =
+          candidate.modelLabels === undefined
+            ? reported
+            : AgentHarness.of({
+                ...reported,
+                instance: labelled(reported.instance, candidate.modelLabels),
+              });
         yield* Effect.logInfo("a harness instance is ready", {
           instanceId: harness.instance.instanceId,
           driver: harness.instance.driver,

@@ -357,3 +357,36 @@ describe("resolution", () => {
     );
   });
 });
+
+describe("the instance file's model labels (goal port D1)", () => {
+  test("label the catalogue the driver reported, and the placeholder of one that would not build; nothing is added or dropped", async () => {
+    await withResolver(
+      [
+        {
+          ...working(ALPHA, ["claude-haiku-4-5", "claude-sonnet-5"]),
+          modelLabels: {
+            "claude-haiku-4-5": "Claude Haiku 4.5",
+            "not-listed": "Never shown",
+          },
+        },
+        {
+          ...broken(BETA, "no binary"),
+          placeholder: instanceFor(BETA, {
+            models: [{ id: "zai/glm-5.3-flash" }],
+          }),
+          modelLabels: { "zai/glm-5.3-flash": "GLM-5.3 Flash" },
+        },
+      ],
+      (resolver) => {
+        const [alpha, beta] = resolver.instances;
+        expect(alpha?.instance.models).toEqual([
+          { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+          { id: "claude-sonnet-5" },
+        ]);
+        expect(beta?.instance.models).toEqual([
+          { id: "zai/glm-5.3-flash", label: "GLM-5.3 Flash" },
+        ]);
+      },
+    );
+  });
+});

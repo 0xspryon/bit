@@ -129,4 +129,22 @@ describe("Target settings › Agents (goal port slice F)", () => {
       "None loaded. Sessions that need a challenger are refused by name until one is.",
     );
   });
+
+  test("an importer takes 'an' (goal port D1)", async () => {
+    const fake = new FakeServer();
+    fake.onAgentFolder = (_b, targetId) =>
+      ok(
+        agentFolderView({
+          targetId,
+          agents: agentFolderView().agents.filter(
+            (agent) => agent.role !== "importer",
+          ),
+        }),
+      );
+    await open(fake);
+    expect(text()).toContain(
+      "None loaded. Sessions that need an importer are refused by name until one is.",
+    );
+    expect(text()).not.toContain("a importer");
+  });
 });

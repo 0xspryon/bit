@@ -31,7 +31,9 @@
  *                 { "id": "sonnet", "label": "GLM-5.3 Flash", "reportedAs": "glm-5.3-flash" } ],
  *     "defaultModel": "sonnet", "maxRetries": 1 },
  *   { "id": "pi-zai", "driver": "pi", "displayName": "Pi · z.ai",
- *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] }
+ *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] },
+ *   { "id": "claude-code-2", "driver": "claude-code", "displayName": "Claude Code (work)",
+ *     "modelLabels": { "claude-haiku-4-5": "Claude Haiku 4.5" } }
  * ] }
  * ```
  *
@@ -67,6 +69,11 @@
  *   labels. Absent: every model Pi lists for the providers it holds credentials for, read
  *   once at startup (`piClient.ts`). Pi's frames name a model the way it was asked for, so
  *   there is no `reportedAs`.
+ * - `modelLabels` (either driver): `{ "<model id>": "<label>" }`, what a screen shows for a
+ *   model of the instance's catalogue whichever way that catalogue came — Claude Code's
+ *   written-down list (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's discovered one,
+ *   or `models`. It only labels: a model it names that the catalogue lacks is not added,
+ *   and a `models` entry's own `label` wins. Nothing in code labels a model by name.
  * - `memoryMax` (Pi): a cap on each session's systemd scope — Pi and everything it starts —
  *   in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
  *   A session over it is stopped whole and ends as a process death that says so
@@ -100,10 +107,18 @@ const ConfiguredModel = Schema.Struct({
 });
 export type ConfiguredModel = typeof ConfiguredModel.Type;
 
+/**
+ * Labels for models by id, over whatever catalogue the instance has (goal port D1): the
+ * driver's own written-down list, Pi's discovered one, or `models`. Labels only; it never
+ * adds a model or takes one away.
+ */
+const ModelLabels = Schema.Record(Trimmed, Trimmed);
+
 const ClaudeCodeEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("claude-code"),
   displayName: Schema.optionalKey(Trimmed),
+  modelLabels: Schema.optionalKey(ModelLabels),
   configDir: Schema.optionalKey(Trimmed),
   provider: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(ConfiguredModel)),
@@ -128,6 +143,7 @@ const PiEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("pi"),
   displayName: Schema.optionalKey(Trimmed),
+  modelLabels: Schema.optionalKey(ModelLabels),
   binary: Schema.optionalKey(Trimmed),
   agentDir: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(PiModel)),
@@ -157,6 +173,8 @@ export interface ClaudeCodeInstanceConfig {
   readonly models: readonly ConfiguredModel[] | undefined;
   readonly defaultModel: string | undefined;
   readonly maxRetries: number | undefined;
+  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /** A Pi instance, as configured. Any number: each session is its own process. */
@@ -170,6 +188,8 @@ export interface PiInstanceConfig {
   readonly defaultModel: string | undefined;
   /** The cap on each session's scope (`2G`); `undefined` for none. */
   readonly memoryMax: string | undefined;
+  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
+  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 export type InstanceConfig = ClaudeCodeInstanceConfig | PiInstanceConfig;
@@ -355,6 +375,7 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         maxRetries: entry.maxRetries,
+        modelLabels: entry.modelLabels,
       });
     } else if (driver === PI_DRIVER) {
       let entry: typeof PiEntry.Type;
@@ -403,6 +424,7 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         memoryMax: entry.memoryMax,
+        modelLabels: entry.modelLabels,
       });
     } else {
       return invalid(
@@ -471,3 +493,22 @@ export const readInstanceConfig = (
   }
   return decodeInstanceConfig(text, path, folder);
 };
+
+/**
+ * An instance's catalogue with its `modelLabels` applied (goal port D1): each model the map
+ * names gets that label unless it carries one of its own. Never adds or drops a model.
+ */
+export const withModelLabels = <
+  M extends { readonly id: string; readonly label?: string | undefined },
+>(
+  models: readonly M[],
+  labels: Readonly<Record<string, string>> | undefined,
+): readonly M[] =>
+  labels === undefined
+    ? models
+    : models.map((model) => {
+        const label = labels[model.id];
+        return label === undefined || model.label !== undefined
+          ? model
+          : { ...model, label };
+      });
