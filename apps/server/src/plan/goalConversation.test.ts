@@ -252,6 +252,16 @@ const fakeHarness = (
      * `refused` as one that timed out or would not take it.
      */
     readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+    /**
+     * B1 (F review 2 L1): while `gate` is set, ending a session announces itself on
+     * `entered` and parks on `gate`, so a test can hold a close in flight.
+     */
+    readonly endHold?:
+      | {
+          gate?: Deferred.Deferred<void>;
+          entered?: Deferred.Deferred<void>;
+        }
+      | undefined;
   },
 ): AgentHarness["Service"] =>
   stubHarness({
@@ -307,7 +317,15 @@ const fakeHarness = (
         recorder.unregistrations.push({ sessionId, name });
       }),
     endSession: ({ id: sessionId }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        const hold = options?.endHold;
+        const gate = hold?.gate;
+        if (gate !== undefined && hold !== undefined) {
+          delete hold.gate;
+          if (hold.entered !== undefined)
+            yield* Deferred.succeed(hold.entered, undefined);
+          yield* Deferred.await(gate);
+        }
         recorder.ended.push(sessionId);
       }),
     prompt: (
@@ -430,6 +448,9 @@ const world = (options?: {
   readonly events?: Queue.Queue<HarnessNarration> | undefined;
   readonly steerIds?: string[] | undefined;
   readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+  readonly endHold?:
+    | { gate?: Deferred.Deferred<void>; entered?: Deferred.Deferred<void> }
+    | undefined;
   /**
    * A task registry in each process, as `main.ts` wires one (slice F fix 1): the goal
    * agent's task, its gate and the notice a message carries. Without it, no registry.
@@ -1238,6 +1259,74 @@ describe("a goal agent's task and its revisions (slice F fix 1)", () => {
       "turn.operator|You|carry on when you can",
     ]);
     await reloaded.runtime.dispose();
+  });
+});
+
+describe("a reopened goal session keeps its task when the old session's close ends after it (B1, F review 2 L1)", () => {
+  test("a second message racing the close of a dead session: the reopened session's writes stay gated and its task readable", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const endHold: {
+      gate?: Deferred.Deferred<void>;
+      entered?: Deferred.Deferred<void>;
+    } = {};
+    const built = world({ steerFails, endHold, tasks: true });
+    await built.ready.then(() => built.first.runtime.dispose());
+    const process = built.make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(built.root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const opened = await sending(process.runtime, "what is happening?");
+    const key = `goal:${opened.goalSessionId}`;
+    const gate = Deferred.makeUnsafe<void>();
+    const entered = Deferred.makeUnsafe<void>();
+    endHold.gate = gate;
+    endHold.entered = entered;
+    // The process died: the first message finds it gone, and its close parks in endSession.
+    steerFails.now = "not_found";
+    const ran: string[] = [];
+    const outcome = await process.runtime.runPromise(
+      Effect.gen(function* () {
+        const conversations = yield* GoalConversations;
+        const tasks = yield* SessionTasks;
+        const racing = yield* Effect.forkChild(
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            goalSessionId: opened.goalSessionId,
+            text: "one",
+          }),
+        );
+        yield* Deferred.await(entered);
+        // A second message, while the old close is in flight: nothing is live, so it opens.
+        delete steerFails.now;
+        // Named, as a second tab sends (the goal's default permit would queue it instead).
+        const second = yield* conversations.send({
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: opened.goalSessionId,
+          text: "two",
+        });
+        // The old close now ends, and runs its afterClose.
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(racing);
+        const write = yield* tasks.gated(
+          key,
+          Effect.sync(() => {
+            ran.push("ungated");
+          }),
+        );
+        const read = yield* Effect.result(tasks.read(key));
+        return { second, write, read };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.second.goalSessionId).toBe(opened.goalSessionId);
+    expect(outcome.write._tag).toBe("refused");
+    expect(ran).toEqual([]);
+    expect(outcome.read._tag).toBe("Success");
+    await process.runtime.dispose();
   });
 });
 

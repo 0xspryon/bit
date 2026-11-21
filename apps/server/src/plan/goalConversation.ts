@@ -96,6 +96,7 @@ import {
   Effect,
   Layer,
   Option,
+  Scope,
   Semaphore,
   Stream,
   type Duration,
@@ -152,7 +153,7 @@ import {
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
 import { definitionText, goalAgentOf } from "../agent/promptTexts";
-import { SessionTasks } from "../agent/sessionTasks";
+import { SessionTasks, type TaskRegistration } from "../agent/sessionTasks";
 import { goalAgentTask } from "../agent/taskContent";
 import { conversationTurnMarks } from "../conversation/turnMarks";
 import { goalConversationNarration } from "./goalNarration";
@@ -727,6 +728,11 @@ const make = Effect.fnUntraced(function* () {
   const tasks = Option.getOrUndefined(
     yield* Effect.serviceOption(SessionTasks),
   );
+  /**
+   * Each open session's task registration, by its scope: what its close releases, and the
+   * only one it may (B1, F review 2 L1).
+   */
+  const registrations = new WeakMap<Scope.Scope, TaskRegistration>();
 
   /**
    * What bit's record shows running for one goal: its running worker attempts and a running
@@ -797,11 +803,16 @@ const make = Effect.fnUntraced(function* () {
       // What a restart reads to tell a session cut off mid-turn from an idle one (P4 fix
       // 1, M2): every goal-agent session of a goal has its own mark (goal port P7).
       turns: conversationTurnMarks(stores, "goal conversation"),
-      // Its task goes with its grant (goal port slice F).
+      // Its task goes with its grant (goal port slice F) — its own registration only, never
+      // one a reopen of the same id made while this close was in flight (B1, F review 2 L1).
       afterClose: (entry) =>
-        tasks === undefined
-          ? Effect.void
-          : tasks.unregister(`goal:${entry.id}`),
+        Effect.suspend(() => {
+          const registration = registrations.get(entry.scope);
+          registrations.delete(entry.scope);
+          return registration === undefined
+            ? Effect.void
+            : registration.release;
+        }),
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",
@@ -877,19 +888,25 @@ const make = Effect.fnUntraced(function* () {
   const registerTask = (entry: LiveConversation, targetName: string) =>
     tasks === undefined
       ? Effect.void
-      : tasks.register({
-          key: `goal:${entry.id}`,
-          role: "goal",
-          read: stores.open(entry.targetId).pipe(
-            Effect.flatMap((store) =>
-              goalAgentTask(store, {
-                goalId: entry.meta.goalId,
-                targetName,
-              }),
+      : Effect.flatMap(
+          tasks.register({
+            key: `goal:${entry.id}`,
+            role: "goal",
+            read: stores.open(entry.targetId).pipe(
+              Effect.flatMap((store) =>
+                goalAgentTask(store, {
+                  goalId: entry.meta.goalId,
+                  targetName,
+                }),
+              ),
+              Effect.scoped,
             ),
-            Effect.scoped,
-          ),
-        });
+          }),
+          (registration) =>
+            Effect.sync(() => {
+              registrations.set(entry.scope, registration);
+            }),
+        );
 
   /**
    * One message into a live session. A session whose harness process has ended (the driver
@@ -928,7 +945,7 @@ const make = Effect.fnUntraced(function* () {
     const accepted = yield* Effect.result(
       sessions.deliver(
         entry,
-        notice === undefined ? text : `${notice}\n\n${text}`,
+        notice === undefined ? text : `${notice.text}\n\n${text}`,
         urgency,
         uploads,
         messageId,
@@ -943,6 +960,8 @@ const make = Effect.fnUntraced(function* () {
         return { _tag: "gone" as const, failure: accepted.failure };
       return yield* refuse(accepted.failure);
     }
+    // Told only now the harness has the message (F review 2 L2).
+    if (notice !== undefined) yield* notice.told;
     yield* touch(entry.targetId, entry.id);
     const delivered: GoalTurnAccepted = {
       targetId: entry.targetId,

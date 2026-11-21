@@ -1412,7 +1412,7 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
           ),
         }),
-        () => tasks.unregister(key),
+        (registration) => registration.release,
       );
     }
 

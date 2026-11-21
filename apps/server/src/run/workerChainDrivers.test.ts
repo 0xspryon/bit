@@ -168,7 +168,7 @@ const recordingTasks = Layer.effect(
     SessionTasks.of({
       ...inner,
       register: (session) =>
-        Effect.andThen(
+        Effect.tap(
           inner.register(session),
           Effect.ignore(
             Effect.tap(session.read, (content) =>

@@ -32,6 +32,16 @@
  *   has not read the revision ({@link SessionTasks.noticeFor}). A revision it already read,
  *   or was already told of, is dropped.
  *
+ * **A registration is its own** (goal port B1, F review 2 L1). `register` answers a
+ * {@link TaskRegistration} whose `release` removes that registration and no other: a goal
+ * session reopened under the same id while its old session was still closing registers
+ * afresh, and the old close's release then finds a newer registration under the key and
+ * leaves it — the reopened agent's writes stay gated.
+ *
+ * **Revisions keep rising per key** (B1, F review 2 nit): a key registered again — a goal
+ * session reopened — starts one past the last revision its earlier registration reached, so
+ * an agent's transcript never holds two different "revision 1"s.
+ *
  * Memory only, as credentials are: a restart mints new credentials, registers again, and
  * every gate starts closed — the resume note tells the agent to read its task.
  */
@@ -69,6 +79,23 @@ interface State {
   toldRevision: number | undefined;
 }
 
+/** One registration, as {@link SessionTasks.register} answers it. */
+export interface TaskRegistration {
+  /** Removes this registration — never a newer one under the same key. */
+  readonly release: Effect.Effect<void>;
+}
+
+/**
+ * The "revision N is out" notice for one message, as {@link SessionTasks.noticeFor} answers
+ * it: the text to carry, and `told`, which the caller runs once the harness accepted the
+ * message (F review 2 L2) — a message refused leaves the revision untold, so the next one
+ * carries it.
+ */
+export interface TaskNotice {
+  readonly text: string;
+  readonly told: Effect.Effect<void>;
+}
+
 /** The registry's key for a caller: one per session. */
 export const taskKey = (caller: CallerContext): string => {
   switch (caller._tag) {
@@ -98,9 +125,13 @@ export interface TaskUnavailable {
 export class SessionTasks extends Context.Service<
   SessionTasks,
   {
-    /** Registers a session, its gate closed. A second register under one key replaces it. */
-    readonly register: (session: TaskSession) => Effect.Effect<void>;
-    readonly unregister: (key: string) => Effect.Effect<void>;
+    /**
+     * Registers a session, its gate closed. A second register under one key replaces it, and
+     * starts one revision past the first's last (this module's header).
+     */
+    readonly register: (
+      session: TaskSession,
+    ) => Effect.Effect<TaskRegistration>;
     /** `bit_read_task`: the task now, with its revision; the session's gate opens on it. */
     readonly read: (
       key: string,
@@ -126,15 +157,18 @@ export class SessionTasks extends Context.Service<
      * The "revision N is out" notice for a message bit is about to send this session, or
      * `undefined` when there is none to carry (this module's header): the session has read
      * an earlier revision, not the current one, and no message bit sent it since the change
-     * carried the notice. Re-reads the task first, so a change not yet seen counts. Taking
-     * the notice marks it told: the caller puts it in the message it sends.
+     * carried the notice. Re-reads the task first, so a change not yet seen counts. The
+     * caller puts the text in the message it sends and runs `told` once the harness accepted
+     * it; until then the revision stays untold.
      */
-    readonly noticeFor: (key: string) => Effect.Effect<string | undefined>;
+    readonly noticeFor: (key: string) => Effect.Effect<TaskNotice | undefined>;
   }
 >()("bit/agent/SessionTasks") {
   /** The registry. */
   static readonly layer = Layer.sync(SessionTasks, () => {
     const states = new Map<string, State>();
+    /** The last revision each key reached, across its registrations (the header's nit). */
+    const reached = new Map<string, number>();
 
     const contentOf = (state: State) =>
       Effect.mapError(state.session.read, (cause): TaskUnavailable => ({
@@ -151,6 +185,7 @@ export class SessionTasks extends Context.Service<
       if (state.fingerprint === fingerprint) return false;
       state.fingerprint = fingerprint;
       state.revision += 1;
+      reached.set(state.session.key, state.revision);
       return true;
     };
 
@@ -205,28 +240,39 @@ export class SessionTasks extends Context.Service<
           state.toldRevision === state.revision
         )
           return undefined;
-        state.toldRevision = state.revision;
+        const revision = state.revision;
         yield* Effect.logInfo(
           "a session's task has a new revision it has not read; the message bit is sending it carries the notice",
-          { key, revision: state.revision },
+          { key, revision },
         );
-        return taskRevisionMessage(state.revision);
+        return {
+          text: taskRevisionMessage(revision),
+          // Told once accepted, and never backwards: a later revision told meanwhile stays.
+          told: Effect.sync(() => {
+            if ((state.toldRevision ?? 0) < revision)
+              state.toldRevision = revision;
+          }),
+        };
       });
 
     return SessionTasks.of({
       register: (session) =>
-        Effect.sync(() => {
-          states.set(session.key, {
+        Effect.sync((): TaskRegistration => {
+          const revision = (reached.get(session.key) ?? 0) + 1;
+          reached.set(session.key, revision);
+          const state: State = {
             session,
-            revision: 1,
+            revision,
             fingerprint: undefined,
             readRevision: undefined,
             toldRevision: undefined,
-          });
-        }),
-      unregister: (key) =>
-        Effect.sync(() => {
-          states.delete(key);
+          };
+          states.set(session.key, state);
+          return {
+            release: Effect.sync(() => {
+              if (states.get(session.key) === state) states.delete(session.key);
+            }),
+          };
         }),
       read,
       gated,
@@ -238,8 +284,7 @@ export class SessionTasks extends Context.Service<
   static readonly none = Layer.succeed(
     SessionTasks,
     SessionTasks.of({
-      register: () => Effect.void,
-      unregister: () => Effect.void,
+      register: () => Effect.succeed({ release: Effect.void }),
       read: () =>
         Effect.fail({
           _tag: "TaskUnavailable",

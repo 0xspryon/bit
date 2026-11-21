@@ -1184,7 +1184,7 @@ const make = Effect.fnUntraced(function* (options?: {
               briefing,
             }),
           }),
-          () => tasks.unregister(key),
+          (registration) => registration.release,
         );
       }
 
