@@ -139,8 +139,9 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
  * operation_id"), not a reason to tear down its turn.
  */
 /**
- * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so the
- * planner's coverage index can name every observation under what it touched. Any relation
+ * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so every
+ * observation's line in the planner's briefing can name what it touched (its flow), and
+ * coverage by asset what it tested. Any relation
  * counts — a summary or flow observation can honestly link only what it `used` — and a
  * claim about a host or service as a whole links the host. The store itself still accepts
  * an observation without links: one recorded before links existed, and the fixtures.

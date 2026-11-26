@@ -434,6 +434,13 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
       "[obs_1#u0] addressed with evidence by obs_2 (positive)",
     );
     expect(document.querySelector("#briefing-changed")).toBeNull();
+    // Thin briefing 2: no Records section to point to.
+    expect(text(document.querySelector(".hint") ?? undefined)).not.toContain(
+      "Records",
+    );
+    expect(text(document.querySelector(".hint") ?? undefined)).toContain(
+      "Every observation is named on one line",
+    );
     expect(text(document.querySelector(".counts") ?? undefined)).toContain(
       "2 observations (one line each; full records via read_observation), 0 intents, none omitted",
     );

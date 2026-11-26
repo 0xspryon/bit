@@ -663,8 +663,8 @@ const scheduleLine = (
  * `read_observation` (goal port G2 fix 2, G2 review 2 L3).
  *
  * {@link observationBody} leaves them out on purpose: they are forward work, and a
- * briefing lists them once, under Open questions. But a condensed observation is read on
- * its own, and a record that stops at its limitations reads as one that raised nothing — a
+ * briefing lists them once, under Open questions. But an observation the goal briefing
+ * names on one line is read on its own, and a record that stops at its limitations reads as one that raised nothing — a
  * goal agent told the operator exactly that. So the read appends them, and says "none" only
  * when there are none.
  */

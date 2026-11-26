@@ -105,10 +105,10 @@
   <p class="hint">
     What every stage of the planner's next round is given, before the earlier
     stages' drafts: no earlier conversation and no summary. Every observation is
-    named; the ones a round needs are printed in full under Records, and the
-    planner reads any other with read_observation. Only the round's "why it
-    started" line is decided when it starts. Each round's actual briefings are
-    kept on the Planner tab, per stage.
+    named on one line; the planner reads any observation's full record with
+    read_observation. Only the round's "why it started" line is decided when it
+    starts. Each round's actual briefings are kept on the Planner tab, per
+    stage.
   </p>
 
   {#if app.goalBriefingState === "failed"}
