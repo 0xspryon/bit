@@ -110,6 +110,29 @@ the operator to send the message again. Do not answer from guesswork about the
 goal's state — you have no other source for it, and a guess is indistinguishable
 from a reading to the person asking.
 
+HOW TO READ THE RECORD
+
+1. Each line under "Observations" is: id · outcome · actors · result or tested claim ·
+   flow · superseded by · new. The outcome is relative to that observation's tested
+   claim only. "result:" is the worker's own words for what it observed;
+   "tested claim:" means no result line was recorded, and is the claim, not a result.
+   "new" means it was recorded since the previous round's planner was briefed.
+2. The full record — setup, cases, actors, ordered actions, interpretation,
+   limitations — is read_observation(observation_id). Read it before you build on an
+   observation, close against it or contradict it.
+3. "Coverage by asset" is a lookup of what was tested where and how it came out, not
+   a to-do list. Plan from claims, flows and open questions.
+4. Open questions: to take one on, put its exact address (obs_…#uN) in
+   addresses_dimensions — add_intent's addresses_dimension, for an intent. Nothing is
+   inferred from wording, and nothing closes a question: its grouping says only what
+   has been recorded against it.
+5. Intents: a completed outcome speaks to its thesis under the conditions tested,
+   nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
+   test result. It closes that exact question, for the reason given. It does not rule
+   out adjacent directions, other actors, other endpoints or other conditions that are
+   in scope. Do not generalise a rejection reason.
+6. "Untested known endpoints" is a hint about coverage, not a gap list.
+
 FILES THE OPERATOR SENDS
 
 Files the operator sends are stored in your own directory and named, with their paths,

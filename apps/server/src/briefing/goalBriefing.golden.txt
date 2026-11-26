@@ -17,27 +17,12 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 
 ## Open questions carried forward (1)
 
-Each is one dimension an observation recorded as untested, with the address you must
-use to say you are taking it on. To address one, put its exact address in the
-`addresses_dimensions` field of the observation you record. An address that does not
-resolve is refused, and nothing is inferred from wording — if you do not name it,
-it stays open.
-
-Nothing in this system closes a question. These groupings say what has been recorded
-against each one, not whether it is settled.
-
 ### Uninvestigated (1)
-nothing has been recorded against these. Where one names an intent below, that intent tried and settled without recording an answer — so the question is open again, not untouched.
 
 - [obs_000003_attempt-intent-orders#u0] The same with an admin session.
   raised by obs_000003_attempt-intent-orders (sequence 3, outcome positive)
 
 ## Intents already under this goal (3)
-
-Every direction that has already been created here, oldest first, including the ones
-that are completed or were rejected. A completed outcome speaks to the intent's thesis
-under the conditions tested and nothing wider; a rejected or planner-closed intent is
-not a test result at all.
 
 - [open] intent-coupon — nothing is working it; the operator may run it
   Can a used coupon be applied again?
@@ -75,11 +60,6 @@ not a test result at all.
 - obs_000007_attempt-intent-orders positive
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
-
-Coverage information, not a to-do: in-scope endpoints this target knows that no
-observation of this goal linked as tested. Choose directions by the claims and flows
-worth testing; an endpoint here may still have been exercised by an observation that
-named it only in its text.
 
 - POST http://shop.test:8080/login [asset_<8>]
 

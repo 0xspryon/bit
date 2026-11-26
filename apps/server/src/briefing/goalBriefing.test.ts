@@ -679,7 +679,6 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain(
       "## Untested known endpoints (2 of 3 in scope) — a hint",
     );
-    expect(text).toContain("Coverage information, not a to-do");
     expect(text).not.toContain("other.test");
     expect(
       read.second.briefing.untestedEndpoints?.shown.map(

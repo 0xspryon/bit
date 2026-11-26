@@ -1,7 +1,87 @@
 import { describe, expect, test } from "bun:test";
 
-import { roundOpeningSection } from "./catalogue";
-import { STEER_PROMPT_MARKER, queuedSteersText } from "./round";
+import {
+  builtInDefinition,
+  goalProtocolText,
+  momentOf,
+  roundOpeningSection,
+  stageMessage,
+  type DefinitionSpec,
+} from "./catalogue";
+import {
+  RECORD_READING_RULES,
+  STEER_PROMPT_MARKER,
+  queuedSteersText,
+} from "./round";
+
+/** A built-in definition's opening template. */
+const openingOf = (id: string) => {
+  const spec = momentOf(builtInDefinition(id) as DefinitionSpec, "opening");
+  if (spec === undefined) throw new Error(id);
+  return spec.builtIn;
+};
+
+/** A stage's rendered opening (its role protocol). */
+const stageOpening = (role: "main" | "challenger"): string =>
+  stageMessage(
+    {
+      opening: openingOf(role === "main" ? "main-agent" : "challenger"),
+      brief: [],
+    },
+    {
+      role,
+      first: true,
+      round: { goalId: "goal-abc", budget: 3, briefing: "BRIEFING" },
+      challenger: { stage: 1, challengerBrief: "Look at the refund path." },
+      drafts: "",
+    },
+  ).opening ?? "";
+
+const goalProtocol = (): string =>
+  goalProtocolText(openingOf("goal-agent"), {
+    goalId: "goal-abc",
+    targetName: "Acme Corp",
+    objective: "A single-use coupon can be redeemed only once.",
+  });
+
+describe("the rules for reading the record live in the role protocol (thin briefing 3)", () => {
+  test("the main agent's, a challenger's and the goal agent's protocol each carry them once", () => {
+    for (const protocol of [
+      stageOpening("main"),
+      stageOpening("challenger"),
+      goalProtocol(),
+    ]) {
+      expect(protocol.split(RECORD_READING_RULES)).toHaveLength(2);
+    }
+  });
+
+  test("they say what a line is, where the full record is, that coverage is a lookup, how to take a question on, what a rejection closes, and that the hint is a hint", () => {
+    for (const needle of [
+      "result:",
+      "tested claim:",
+      "read_observation",
+      "Coverage by asset",
+      "addresses_dimensions",
+      "rejected",
+      "that exact question",
+      "adjacent",
+      "Untested known endpoints",
+    ])
+      expect(RECORD_READING_RULES).toContain(needle);
+  });
+
+  test("no opening still describes Records, condensed lines or the coverage index", () => {
+    for (const protocol of [
+      stageOpening("main"),
+      stageOpening("challenger"),
+      goalProtocol(),
+    ]) {
+      expect(protocol).not.toContain("condensed");
+      expect(protocol).not.toContain("coverage index");
+      expect(protocol).not.toContain("full records this round");
+    }
+  });
+});
 
 describe("the queued steers block (goal-loop slice 4a)", () => {
   test("one directive is headed in the singular, several in the plural", () => {

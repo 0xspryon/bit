@@ -484,6 +484,32 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(rendered).not.toMatch(/next endpoint/i);
   });
 
+  test("the explanations live in the role protocol, not in every briefing: each section is its heading and at most one short line (thin briefing 3)", async () => {
+    const { prepared } = await built();
+    const { rendered } = prepared;
+    for (const gone of [
+      "It is not a list of",
+      "Nothing in this system closes a question",
+      "Every direction that has already been created here",
+      "Coverage information, not a to-do",
+      "Each is one dimension an observation recorded as untested",
+      "nothing has been recorded against these.",
+    ])
+      expect(rendered).not.toContain(gone);
+    // Each heading is followed by a blank line and then its content, not a paragraph.
+    for (const heading of [
+      "## Open questions carried forward (1)",
+      "## Intents already under this goal (3)",
+      "## Untested known endpoints (1 of 7 in scope)",
+    ]) {
+      const after = rendered.slice(rendered.indexOf(heading)).split("\n");
+      expect(after[1]).toBe("");
+      expect(after[2]?.startsWith("- ") || after[2]?.startsWith("### ")).toBe(
+        true,
+      );
+    }
+  });
+
   test("golden: the fixture goal's briefing, text for text", async () => {
     const { prepared } = await built();
     // Asset ids are minted at random: numbered in order of first appearance instead.

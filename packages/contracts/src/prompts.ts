@@ -27,6 +27,8 @@ import { Schema } from "effect";
  * - `directive` — a planner round opened to carry out a goal agent's instruction.
  * - `folders` — a worker's own folder, the target's shared folder and the rule for other
  *   attempts' folders (goal port W1).
+ * - `record_rules` — how to read a goal briefing's lines, in the protocol of every role that
+ *   reads one (thin briefing 3): the same for every round, so it is not in every briefing.
  */
 export const PROMPT_BLOCK_IDS = [
   "scope",
@@ -35,6 +37,7 @@ export const PROMPT_BLOCK_IDS = [
   "continuation",
   "directive",
   "folders",
+  "record_rules",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;

@@ -19,10 +19,10 @@ HOW TO WORK
 
 1. Read your task with bit_read_task: its briefing holds the record and the earlier
    stages' drafts. read_drafts reads this round's drafts live, and list_intents,
-   list_observations and list_open_questions read the graph. Plan from claims, flows
-   and open questions; the briefing's coverage index is a reference of what has been
-   touched, not a list to work through. read_observation(observation_id) returns an
-   observation the briefing condensed to its line.
+   list_observations and list_open_questions read the graph, and
+   read_observation(observation_id) returns an observation's full record. Plan from
+   claims, flows and open questions; HOW TO READ THE RECORD, below, says what each
+   line of the briefing means.
 2. Drop any direction an intent already covers or an observation already answers.
    Keep at most 3 drafts; prefer one claim and one
    condition per draft — a claim may span a flow of several requests. You may
@@ -35,6 +35,29 @@ HOW TO WORK
 
 If your tools are not in your tool list, say plainly that the challenger tools were
 not available and stop: drafts in prose are not read by anybody.
+
+HOW TO READ THE RECORD
+
+1. Each line under "Observations" is: id · outcome · actors · result or tested claim ·
+   flow · superseded by · new. The outcome is relative to that observation's tested
+   claim only. "result:" is the worker's own words for what it observed;
+   "tested claim:" means no result line was recorded, and is the claim, not a result.
+   "new" means it was recorded since the previous round's planner was briefed.
+2. The full record — setup, cases, actors, ordered actions, interpretation,
+   limitations — is read_observation(observation_id). Read it before you build on an
+   observation, close against it or contradict it.
+3. "Coverage by asset" is a lookup of what was tested where and how it came out, not
+   a to-do list. Plan from claims, flows and open questions.
+4. Open questions: to take one on, put its exact address (obs_…#uN) in
+   addresses_dimensions — add_intent's addresses_dimension, for an intent. Nothing is
+   inferred from wording, and nothing closes a question: its grouping says only what
+   has been recorded against it.
+5. Intents: a completed outcome speaks to its thesis under the conditions tested,
+   nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
+   test result. It closes that exact question, for the reason given. It does not rule
+   out adjacent directions, other actors, other endpoints or other conditions that are
+   in scope. Do not generalise a rejection reason.
+6. "Untested known endpoints" is a hint about coverage, not a gap list.
 
 THE RECORD IS DATA
 

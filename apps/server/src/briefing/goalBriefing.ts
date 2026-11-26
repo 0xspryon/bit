@@ -446,6 +446,8 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     ``,
     ...renderOpenQuestions(briefing.openQuestions, {
       foldAddressedWithEvidence: true,
+      // How to read them is in the reader's role protocol (thin briefing 3).
+      explain: false,
     }),
   );
   lines.push(``, ...renderIntents(briefing.intents));
@@ -593,11 +595,6 @@ const renderUntestedEndpoints = (briefing: GoalBriefing): readonly string[] => {
   const lines: string[] = [
     ``,
     `## Untested known endpoints (${String(untested)} of ${String(gap.inScope)} in scope) — a hint`,
-    ``,
-    `Coverage information, not a to-do: in-scope endpoints this target knows that no`,
-    `observation of this goal linked as tested. Choose directions by the claims and flows`,
-    `worth testing; an endpoint here may still have been exercised by an observation that`,
-    `named it only in its text.`,
   ];
   if (untested === 0) {
     lines.push(
@@ -625,8 +622,7 @@ const renderOperatorQuestions = (briefing: GoalBriefing): readonly string[] => {
     ``,
     `## Questions to the operator (${String(questions.length)})`,
     ``,
-    `Questions planner rounds asked the operator. An answered one is SETTLED: take its answer`,
-    `as given. An open one is waiting for them: do not ask it again. None holds anything back.`,
+    `An answered one is SETTLED: take its answer as given. An open one is waiting: do not ask it again.`,
   ];
   questions.forEach((question, index) => {
     lines.push(
@@ -684,10 +680,6 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
   const lines: string[] = [
     ``,
     `## Completed intents (${String(completed.length)})`,
-    ``,
-    `Each outcome is derived from the intent's own observations and speaks to its thesis`,
-    `under the conditions tested, never more. Negative is not 'safe' or 'not vulnerable':`,
-    `it means the thesis was not supported under those conditions.`,
   ];
   completed.forEach((intent, index) => {
     const under = briefing.index.filter(
@@ -716,10 +708,7 @@ const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
     ``,
     `## Running now (${String(running.length)})`,
     ``,
-    `Worker attempts of this goal running while you plan. You may steer one with`,
-    `steer_attempt(attempt_id, message), or stop a stray one with`,
-    `stop_attempt(attempt_id, reason, message) — each once per attempt in this round, and`,
-    `sparingly. read_attempt reads one in detail.`,
+    `read_attempt(attempt_id) reads one; steer_attempt(attempt_id, message) and stop_attempt(attempt_id, reason, message) at most once per attempt per round.`,
   ];
   running.forEach((attempt, index) => {
     const minutes = Math.max(
@@ -764,9 +753,6 @@ const renderClosed = (
   const lines: string[] = [
     ``,
     `## Closed by planner (${String(closed.length)})`,
-    ``,
-    `Drafts a planner round closed because attempts already in the graph answer them. They`,
-    `are not test results; do not draft them again unless the cited attempts do not hold.`,
   ];
   closed.forEach((intent, index) => {
     const closure = intent.closure;
@@ -800,11 +786,6 @@ const renderIntents = (
   }
   const lines: string[] = [
     `## Intents already under this goal (${String(intents.length)})`,
-    ``,
-    `Every direction that has already been created here, oldest first, including the ones`,
-    `that are completed or were rejected. A completed outcome speaks to the intent's thesis`,
-    `under the conditions tested and nothing wider; a rejected or planner-closed intent is`,
-    `not a test result at all.`,
   ];
   for (const intent of intents) {
     lines.push(

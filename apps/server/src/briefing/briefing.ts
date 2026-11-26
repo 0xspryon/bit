@@ -564,8 +564,16 @@ export const renderOpenQuestions = (
      * `read_observation` away (thin briefing 2).
      */
     readonly foldAddressedWithEvidence?: boolean;
+    /**
+     * Print how to take a question on and what each grouping means (default). The goal
+     * briefing does not (thin briefing 3): its readers have those rules in their role
+     * protocol (`RECORD_READING_RULES`), so it prints the headings and the questions. A
+     * worker's intent briefing keeps them — the worker's protocol does not carry them.
+     */
+    readonly explain?: boolean;
   } = {},
 ): readonly string[] => {
+  const explain = options.explain !== false;
   const notIncluded = (raised: boolean): string =>
     raised
       ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
@@ -575,26 +583,30 @@ export const renderOpenQuestions = (
   }
   const lines: string[] = [
     `## Open questions carried forward (${questions.length})`,
-    ``,
-    `Each is one dimension an observation recorded as untested, with the address you must`,
-    `use to say you are taking it on. To address one, put its exact address in the`,
-    `\`addresses_dimensions\` field of the observation you record. An address that does not`,
-    `resolve is refused, and nothing is inferred from wording \u2014 if you do not name it,`,
-    `it stays open.`,
-    ``,
-    // True until §17's `0009_dimension_dispositions` lands, and false the moment it
-    // does: a planner will then be able to retire a question as `subsumed` or
-    // `withdrawn`. Rewrite this to say that a retired question leaves this list but not
-    // the record — naming who retired it, on what basis, and that a later observation
-    // or a human can reopen it. A retirement nothing discloses is indistinguishable
-    // from a question that was never raised.
-    `Nothing in this system closes a question. These groupings say what has been recorded`,
-    `against each one, not whether it is settled.`,
   ];
+  if (explain)
+    lines.push(
+      ``,
+      `Each is one dimension an observation recorded as untested, with the address you must`,
+      `use to say you are taking it on. To address one, put its exact address in the`,
+      `\`addresses_dimensions\` field of the observation you record. An address that does not`,
+      `resolve is refused, and nothing is inferred from wording \u2014 if you do not name it,`,
+      `it stays open.`,
+      ``,
+      // True until §17's `0009_dimension_dispositions` lands, and false the moment it
+      // does: a planner will then be able to retire a question as `subsumed` or
+      // `withdrawn`. Rewrite this to say that a retired question leaves this list but not
+      // the record — naming who retired it, on what basis, and that a later observation
+      // or a human can reopen it. A retirement nothing discloses is indistinguishable
+      // from a question that was never raised.
+      `Nothing in this system closes a question. These groupings say what has been recorded`,
+      `against each one, not whether it is settled.`,
+    );
   for (const [status, heading, note] of STATUS_HEADINGS) {
     const group = questions.filter((question) => question.status === status);
     if (group.length === 0) continue;
-    lines.push(``, `### ${heading} (${group.length})`, `${note}`);
+    lines.push(``, `### ${heading} (${group.length})`);
+    if (explain) lines.push(note);
     if (
       status === "addressedWithEvidence" &&
       options.foldAddressedWithEvidence === true
