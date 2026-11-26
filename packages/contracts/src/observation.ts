@@ -358,8 +358,14 @@ export type ObservationAssetLink = typeof ObservationAssetLink.Type;
  */
 export const RESULT_LINE_MAX_CODE_POINTS = 199;
 
-/** Any C0 control character or DEL: a result line is one line of plain text. */
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+/** Whether a text holds a C0 control character or DEL: a result line is one line of plain text. */
+const hasControlCharacter = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
 
 /**
  * What an observation observed, in its tested claim's terms, in the worker's own words, on
@@ -375,7 +381,7 @@ export const ResultLine = Schema.String.check(
   Schema.makeFilter<string>(
     (value) => {
       if (value.trim().length === 0) return "a result line must not be blank";
-      if (CONTROL_CHARACTER.test(value)) {
+      if (hasControlCharacter(value)) {
         return "a result line is one line: no line breaks, tabs or other control characters";
       }
       const codePoints = [...value].length;

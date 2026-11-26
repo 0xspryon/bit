@@ -717,7 +717,8 @@ describe("contract validation", () => {
     expect(line("😀".repeat(199))._tag).toBe("Success");
 
     const wire = Schema.decodeUnknownResult(RecordObservationInputWire);
-    const { result_line: _omitted, ...withoutLine } = multiCaseWireArgs();
+    const withoutLine = multiCaseWireArgs();
+    delete withoutLine["result_line"];
     expect(wire(withoutLine)._tag).toBe("Failure");
     expect(wire(multiCaseWireArgs())._tag).toBe("Success");
     expectRejected({ ...base, resultLine: "a\nb" }, "resultLine");
