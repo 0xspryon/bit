@@ -1524,6 +1524,8 @@ const StoredObservationRow = Schema.Struct({
   worker_id: Schema.String,
   tested_claim: Schema.String,
   outcome: Schema.Literals(["positive", "negative", "inconclusive"]),
+  /** `0022`: null on every row recorded before it (thin briefing 1). */
+  result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: jsonList,
   untested_dimensions: jsonList,
@@ -2286,6 +2288,7 @@ const toObservation = (
     sequence: row.sequence,
     testedClaim: row.tested_claim,
     outcome: row.outcome,
+    resultLine: row.result_line,
     interpretation: row.interpretation,
     limitations: row.limitations,
     untestedDimensions: row.untested_dimensions,
@@ -3526,14 +3529,15 @@ const makeStore = Effect.fnUntraced(function* () {
 
             yield* sql`INSERT INTO observations (
               id, sequence, record_format, target_id, intent_id, attempt_id,
-              harness_session_id, worker_id, tested_claim, outcome, interpretation,
-              limitations, untested_dimensions, recorded_at, setup, cases,
+              harness_session_id, worker_id, tested_claim, outcome, result_line,
+              interpretation, limitations, untested_dimensions, recorded_at, setup, cases,
               summary_conditions, summary_observed_behavior, summary_evidence_refs
             ) VALUES (
               ${observationId}, ${sequence}, ${STORED_FORMAT[OBSERVATION_WRITE_FORMAT]},
               ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
               ${worker.harnessSessionId}, ${worker.workerId},
-              ${input.testedClaim}, ${input.outcome}, ${input.interpretation},
+              ${input.testedClaim}, ${input.outcome}, ${input.resultLine},
+              ${input.interpretation},
               ${JSON.stringify(input.limitations)},
               ${JSON.stringify(input.untestedDimensions)},
               ${recordedAt}, ${input.setup}, ${JSON.stringify(input.cases)},

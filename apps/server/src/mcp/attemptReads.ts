@@ -98,6 +98,11 @@ export const AttemptObservationWire = Schema.Struct({
   observation_id: Schema.String,
   tested_claim: Schema.String,
   outcome: Schema.String,
+  /**
+   * What the worker observed, in the claim's terms, on one line (thin briefing 1). Null for
+   * an observation recorded before `0022`.
+   */
+  result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   conditions: Schema.String,
   /**
@@ -448,6 +453,10 @@ export const attemptReads = (
           observation_id: observation.observationId,
           tested_claim: neutraliseTag(observation.testedClaim),
           outcome: observation.outcome,
+          result_line:
+            observation.resultLine === null
+              ? null
+              : neutraliseTag(observation.resultLine),
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
           assets: (observation.assets ?? []).map((link) => ({

@@ -71,6 +71,7 @@ const observationInput = (operationId: string) => ({
   testedClaim:
     "Varying the X-Client-Id header evades the 10-request per-client limit on POST /login.",
   outcome: "positive" as const,
+  resultLine: "Request 11 under a rotated header got 401, not 429.",
   setup: "Local rate-limit fixture, counters reset immediately before the run.",
   cases: [
     {

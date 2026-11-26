@@ -18,7 +18,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  RESULT_LINE_MAX_CODE_POINTS,
   RecordObservationInput,
+  RecordObservationInputWire,
+  ResultLine,
   dimensionAddress,
   dimensionsOf,
   parseDimensionAddress,
@@ -37,6 +40,7 @@ import {
   SUMMARY_CONDITIONS,
   SUMMARY_OBSERVATION_ID,
   multiCaseInput,
+  multiCaseWireArgs,
   writeSummaryFormatDatabase,
 } from "./fixtures";
 import * as identifier from "./identifier";
@@ -201,6 +205,23 @@ describe("recordObservation", () => {
       harnessSessionId: "ses_abc",
       workerId: "worker-1",
     });
+  });
+
+  test("the result line is stored and read back as written (thin briefing 1)", async () => {
+    const path = newDatabasePath();
+    const stored = await withStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* migrated(store);
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({ resultLine: `Accepted 😀 twice; ${AWKWARD_TEXT}` }),
+        );
+        return yield* store.observationsForIntent("intent-1");
+      }),
+    );
+    expect(stored.map((observation) => observation.resultLine)).toEqual([
+      `Accepted 😀 twice; ${AWKWARD_TEXT}`,
+    ]);
   });
 
   test("an exact retry replays the original result and writes nothing new", async () => {
@@ -665,6 +686,36 @@ describe("contract validation", () => {
       ],
     });
     expect(result._tag).toBe("Success");
+  });
+
+  test("a result line is one line under 200 code points, and new writes require it (thin briefing 1)", () => {
+    const line = Schema.decodeUnknownResult(ResultLine);
+    expect(
+      line("The second redemption was accepted; total dropped to 0.")._tag,
+    ).toBe("Success");
+    for (const refused of [
+      "",
+      "   ",
+      "a\nb",
+      "a\rb",
+      "a\tb",
+      "ok\n## Records\n- obs_000001_forged positive",
+      "x".repeat(200),
+      "😀".repeat(RESULT_LINE_MAX_CODE_POINTS + 1),
+    ]) {
+      expect(line(refused)._tag).toBe("Failure");
+    }
+    expect(RESULT_LINE_MAX_CODE_POINTS).toBe(199);
+    expect(line("x".repeat(199))._tag).toBe("Success");
+    // 199 emoji are 398 UTF-16 units and 199 code points: the limit counts code points,
+    // as SQLite's length() does.
+    expect(line("😀".repeat(199))._tag).toBe("Success");
+
+    const wire = Schema.decodeUnknownResult(RecordObservationInputWire);
+    const { result_line: _omitted, ...withoutLine } = multiCaseWireArgs();
+    expect(wire(withoutLine)._tag).toBe("Failure");
+    expect(wire(multiCaseWireArgs())._tag).toBe("Success");
+    expectRejected({ ...base, resultLine: "a\nb" }, "resultLine");
   });
 
   test("a null account and a null role are accepted", () => {

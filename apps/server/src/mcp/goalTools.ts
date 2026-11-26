@@ -938,6 +938,8 @@ export const GraphObservationWire = Schema.Struct({
   intent_id: Schema.NullOr(Schema.String),
   tested_claim: Schema.String,
   outcome: Schema.String,
+  /** The worker's one line (thin briefing 1); null before `0022`. */
+  result_line: Schema.NullOr(Schema.String),
   conditions: Schema.String,
 });
 
@@ -1863,6 +1865,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   intent_id: observation.provenance.intentId ?? null,
                   tested_claim: neutraliseTag(observation.testedClaim),
                   outcome: observation.outcome,
+                  result_line:
+                    observation.resultLine === null
+                      ? null
+                      : neutraliseTag(observation.resultLine),
                   conditions: neutraliseTag(observationConditions(observation)),
                 })),
               attempts,

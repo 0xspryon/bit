@@ -571,6 +571,8 @@ export const PlannerObservationWire = Schema.Struct({
   record_format: Schema.Literals(["caseBased", "summary"]),
   tested_claim: Schema.String,
   outcome: ObservationOutcome,
+  /** The worker's one line (thin briefing 1); null before `0022`. */
+  result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: Schema.Array(Schema.String),
   /** Each with the exact address `add_intent`'s `addresses_dimension` takes. */
@@ -1471,6 +1473,7 @@ export const observationWire = (
   record_format: observation._tag,
   tested_claim: observation.testedClaim,
   outcome: observation.outcome,
+  result_line: observation.resultLine,
   interpretation: observation.interpretation,
   limitations: observation.limitations,
   untested_dimensions: dimensionsOf(observation).map((entry) => ({

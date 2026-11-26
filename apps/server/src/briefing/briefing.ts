@@ -439,6 +439,11 @@ export const observationBody = (
   observation: Observation,
 ): readonly string[] => [
   `- outcome: ${observation.outcome} — relative to the tested claim only`,
+  // Thin briefing 1: the worker's one line, when it wrote one (every observation recorded
+  // before `0022` has none, and is not given one).
+  ...(observation.resultLine === null
+    ? []
+    : [`- result (worker's words): ${observation.resultLine}`]),
   `- tested claim: ${observation.testedClaim}`,
   ...observationAssetLines(observation),
   ...(observation._tag === "caseBased"

@@ -110,6 +110,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000002_attempt-intent-coupon (sequence 2, under intent intent-coupon) — in full: the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: a used coupon is refused   at checkout
 - assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
 - assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
@@ -151,6 +152,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000003_attempt-intent-orders (sequence 3, under intent intent-orders) — in full: the latest on its assets for its claim and actors; open work builds on it
 - outcome: positive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: GET /api/orders/{id} returns another customer's order.
 - assets tested: GET http://shop.test:8080/api/orders/1 [asset_<2>]; GET http://shop.test:8080/api/orders/2 [asset_<3>]
 - assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
@@ -192,6 +194,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000004_attempt-intent-orders (sequence 4, under intent intent-orders) — in full: open work builds on it
 - outcome: negative — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: The cart total is recomputed on every change.
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
@@ -232,6 +235,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: The cart total is recomputed on every change
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
@@ -272,6 +276,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: A used coupon is refused at checkout.
 - assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
@@ -312,6 +317,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: positive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: Checkout completes with a zero total after stacking coupons.
 - assets tested: POST http://shop.test:8080/cart [asset_<5>]; POST http://shop.test:8080/checkout [asset_<7>]; GET http://shop.test:8080/api/orders/7 [asset_<4>]
 - assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
@@ -353,6 +359,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000008_attempt-intent-orders (sequence 8, under intent intent-orders) — in full: recorded since the previous round began; it links no asset
 - outcome: negative — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: The admin panel is not reachable without a session.
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
 - cases (2), each a distinct test of the one claim above:
@@ -392,6 +399,7 @@ named by its line in the coverage index; read_observation(observation_id) return
 
 ### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
 - outcome: inconclusive — relative to the tested claim only
+- result (worker's words): Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.
 - tested claim: The shop sends HSTS.
 - assets tested: shop.test:8080 [asset_<1>]
 - setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
