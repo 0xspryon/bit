@@ -85,6 +85,13 @@ export const AttemptWire = Schema.Struct({
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
+  /**
+   * The attempt's own working folder, `<workspace>/attempts/<attempt-id>/` (thin briefing 5):
+   * where its worker's files are. Null for an attempt made before migration `0018`, which ran
+   * in the target's folder. A path, not a move (decision D7): the planner and goal agent read
+   * it with their own file tools; nothing of the worker's is copied into their folders.
+   */
+  folder: Schema.NullOr(Schema.String),
 });
 export type AttemptWire = typeof AttemptWire.Type;
 
@@ -151,14 +158,16 @@ export const ReadAttemptOutcome = Schema.Struct({
 
 export const LIST_ATTEMPTS_DESCRIPTION = [
   "List every attempt of the intent you are working, oldest first: each one's status,",
-  "the worker that ran it, its handoff summary, its result and how many observations it",
-  "recorded. Read-only. Only your own intent's attempts are listed.",
+  "the worker that ran it, its handoff summary, its result, how many observations it",
+  "recorded and its folder (where its worker's files are; null for an old attempt).",
+  "Read-only. Only your own intent's attempts are listed.",
 ].join("\n");
 
 export const READ_ATTEMPT_DESCRIPTION = [
   "Read one attempt in detail: its status, worker, handoff summary, observations, the",
-  "steers it received, and its transcript as far as bit can read it (if the transcript",
-  "is gone from disk this says so). Read-only. bit's own messages in the transcript are",
+  "steers it received, its folder — the absolute path of the folder its worker worked",
+  "in, null for an old attempt — and its transcript as far as bit can read it (if the",
+  "transcript is gone from disk this says so). Read-only. bit's own messages in the transcript are",
   "named, not quoted, and a worker sees when a steer came but not what it said: those",
   "words were for that worker alone.",
   "",
@@ -244,6 +253,7 @@ export const attemptWire = (
   stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
+  folder: row.folder,
 });
 
 /**

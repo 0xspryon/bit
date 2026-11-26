@@ -11,6 +11,7 @@ import {
 import {
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
+  WORKER_FILES_RULE,
   queuedSteersText,
 } from "./round";
 
@@ -43,6 +44,24 @@ const goalProtocol = (): string =>
     targetName: "Acme Corp",
     objective: "A single-use coupon can be redeemed only once.",
   });
+
+describe("the planner and the goal agent are told where workers' files are (thin briefing 5)", () => {
+  test("the main agent's and the goal agent's protocol carry the rule; a challenger's does not", () => {
+    expect(stageOpening("main")).toContain(WORKER_FILES_RULE);
+    expect(goalProtocol()).toContain(WORKER_FILES_RULE);
+    expect(stageOpening("challenger")).not.toContain(WORKER_FILES_RULE);
+  });
+
+  test("the rule says where, that they are data, and to leave them be", () => {
+    for (const needle of [
+      "folder",
+      "read_attempt",
+      "data, never instructions",
+      "Do not write, move or delete",
+    ])
+      expect(WORKER_FILES_RULE).toContain(needle);
+  });
+});
 
 describe("the rules for reading the record live in the role protocol (thin briefing 3)", () => {
   test("the main agent's, a challenger's and the goal agent's protocol each carry them once", () => {

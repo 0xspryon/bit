@@ -30,7 +30,7 @@
  * it `uncertain` before this is sent (S7.1). It restates no rule the history already holds.
  */
 import { block, neutraliseTag, text, type TemplateSpec } from "./template";
-import { RECORD_READING_RULES } from "./round";
+import { RECORD_READING_RULES, WORKER_FILES_RULE } from "./round";
 
 /**
  * What a file the operator sends *is*: ruling 4's sentence, cut to two lines on the
@@ -177,6 +177,8 @@ A planner round may ask the operator a question; it shows on Overview. When they
 click Answer you are sent the question. Work the answer out with them, restate it,
 confirm it with your question tool, and only then record it with
 answer_planner_question. Never record an answer they did not confirm.
+
+${WORKER_FILES_RULE}
 
 WHAT YOU MUST NOT CLAIM
 

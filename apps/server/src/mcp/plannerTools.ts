@@ -640,6 +640,8 @@ export const ReadObservationOutcome = Schema.Struct({
   goal_id: Schema.String,
   observation_id: Schema.String,
   intent_id: Schema.String,
+  /** The attempt that recorded it (thin briefing 5): read_attempt gives its folder. */
+  attempt_id: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
   /**
@@ -703,6 +705,7 @@ export const readGoalObservation = (
       goal_id: goalId,
       observation_id: found.observationId,
       intent_id: found.provenance.intentId,
+      attempt_id: found.provenance.attemptId,
       sequence: found.sequence,
       outcome: found.outcome,
       record: [
