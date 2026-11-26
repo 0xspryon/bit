@@ -399,7 +399,7 @@ describe("the Briefing tab's Copy (L2)", () => {
 });
 
 describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text since goal port G2)", () => {
-  test("shows the server's one rendered text — what changed inside it, where a round's task carries it — and how many observations it condensed", async () => {
+  test("shows the server's one rendered text — what changed inside it, where a round's task carries it — and that each observation is one line with its record a read away (thin briefing 2)", async () => {
     const fake = new FakeServer();
     const goal = goalView({ goalId: "goal_1", status: "running" });
     fake.onGoals = () => ok({ goals: [goal] });
@@ -412,7 +412,6 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
           rendered:
             "# Briefing\n\n## Why this round started and what changed\n\nWHAT CHANGED SINCE ROUND 1 BEGAN\n\nObservations recorded (1)\n- obs_2 (intent int_1) · positive — SAVE10 twice\n\n- [obs_1#u0] addressed with evidence by obs_2 (positive)",
           observationCount: 2,
-          condensedObservationIds: ["obs_1"],
         }),
       );
     const app = new App(fake, new FakeCountdown());
@@ -436,7 +435,7 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
     );
     expect(document.querySelector("#briefing-changed")).toBeNull();
     expect(text(document.querySelector(".counts") ?? undefined)).toContain(
-      "2 observations, 0 intents, 1 condensed to their line, none omitted",
+      "2 observations (one line each; full records via read_observation), 0 intents, none omitted",
     );
   });
 });

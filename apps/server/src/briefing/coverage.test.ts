@@ -10,13 +10,13 @@ import type {
   Observation,
   ObservationActor,
   ObservationAssetLink,
-  OpenQuestion,
 } from "@bit/contracts";
 
 import {
   actorRoles,
   actorsText,
   briefedObservations,
+  coverageIndex,
   flowOf,
   isIdSegment,
   normalisedClaim,
@@ -59,6 +59,7 @@ const observation = (
   options: {
     readonly actors?: readonly ObservationActor[];
     readonly intentId?: string;
+    readonly resultLine?: string | null;
   } = {},
 ): Observation => {
   sequence += 1;
@@ -68,6 +69,7 @@ const observation = (
     sequence,
     testedClaim: claim,
     outcome,
+    resultLine: options.resultLine ?? null,
     interpretation: "",
     limitations: [],
     untestedDimensions: [],
@@ -239,14 +241,9 @@ describe("superseding under actors (G2 fix 1)", () => {
     const briefed = briefedObservations({
       observations: [asBob, anonymous],
       intents: [],
-      openQuestions: [],
       sinceLastRound: new Set(),
     });
     expect(briefed.map((b) => b.supersededBy)).toEqual([null, null]);
-    expect(briefed.map((b) => b.recordBecause)).toEqual([
-      ["latest"],
-      ["latest"],
-    ]);
     expect(briefed.map((b) => actorsText(b.actors))).toEqual([
       "as bob",
       "anonymous",
@@ -392,316 +389,71 @@ describe("path ids, for display only", () => {
   });
 });
 
-describe("open questions and the selection (operator, 2026-11-21)", () => {
-  const question = (
-    raiser: Observation,
-    addressers: readonly Observation[] = [],
-  ): OpenQuestion =>
-    ({
-      address: `${raiser.observationId}#0`,
-      dimension: "the coupon path under a second account",
-      raisedBy: {
-        observationId: raiser.observationId,
-        sequence: raiser.sequence,
-        outcome: raiser.outcome,
-        includedInBriefing: true,
-      },
-      status: "uninvestigated",
-      addressedBy: addressers.map((a) => ({
-        observationId: a.observationId,
-        sequence: a.sequence,
-        outcome: a.outcome,
-        includedInBriefing: true,
-      })),
-      scheduledBy: [],
-    }) as OpenQuestion;
-
-  test("an open question pins its raiser's body only while the raiser is not superseded; a superseded raiser or addresser is condensed", () => {
-    const raiser = observation("Coupon reuse is refused", "inconclusive", [
-      COUPON,
-    ]);
-    const addresser = observation("Coupon reuse is refused", "inconclusive", [
-      COUPON,
-    ]);
-    const latest = observation("Coupon reuse is refused", "negative", [COUPON]);
-    const live = observation("Totals are server-side", "positive", [CART]);
-    const briefed = briefedObservations({
-      observations: [raiser, addresser, latest, live],
-      intents: [],
-      openQuestions: [question(raiser, [addresser]), question(live)],
-      sinceLastRound: new Set(),
-    });
-    const reasons = new Map(
-      briefed.map((b) => [b.observationId, b.recordBecause]),
-    );
-    // Superseded by `latest`: the question still lists them, but their bodies are condensed.
-    expect(reasons.get(raiser.observationId)).toEqual([]);
-    expect(reasons.get(addresser.observationId)).toEqual([]);
-    // Not superseded: an open question still pins its raiser's body.
-    expect(reasons.get(live.observationId)).toContain("open_work");
-  });
-});
-
-describe("a settled intent's older observations condense (G2 fix 1, the operator, 2026-11-21)", () => {
+describe("each observation's line (thin briefing 2)", () => {
   const intent = (
     intentId: string,
     status: GoalBriefingIntent["status"],
-    anchoredTo: readonly string[] = [],
   ): GoalBriefingIntent => ({
     intentId,
-    question: `${intentId}?`,
+    question: "q",
     status,
-    anchoredTo: [...anchoredTo],
+    anchoredTo: [],
     addressesDimension: null,
   });
-  const question = (raiser: Observation): OpenQuestion =>
-    ({
-      address: `${raiser.observationId}#0`,
-      dimension: "the same as an admin",
-      raisedBy: {
-        observationId: raiser.observationId,
-        sequence: raiser.sequence,
-        outcome: raiser.outcome,
-        includedInBriefing: true,
-      },
-      status: "uninvestigated",
-      addressedBy: [],
-      scheduledBy: [],
-    }) as OpenQuestion;
-  const reasonsOf = (input: Parameters<typeof briefedObservations>[0]) =>
-    new Map(
-      briefedObservations(input).map((b) => [b.observationId, b.recordBecause]),
-    );
 
-  test.each([
-    "completed_negative",
-    "completed_positive",
-    "completed_inconclusive",
-    "closed_by_planner",
-    "rejected",
-  ] as const)(
-    "under a %s intent, before the previous round: negative and inconclusive condense, positive keeps its body",
-    (status) => {
-      const negative = observation("Claim one", "negative", [CART], {
-        intentId: "done",
-      });
-      const unsure = observation("Claim two", "inconclusive", [COUPON], {
-        intentId: "done",
-      });
-      const positive = observation("Claim three", "positive", [CART], {
-        intentId: "done",
-      });
-      const briefed = briefedObservations({
-        observations: [negative, unsure, positive],
-        intents: [intent("done", status)],
-        openQuestions: [],
-        sinceLastRound: new Set(),
-      });
-      expect(briefed.map((b) => b.recordBecause)).toEqual([[], [], ["latest"]]);
-      expect(briefed.every((b) => b.intentSettled)).toBe(true);
-    },
-  );
-
-  test.each(["proposed", "open", "claimed"] as const)(
-    "under a %s intent nothing condenses for being settled",
-    (status) => {
-      const negative = observation("Claim one", "negative", [CART], {
-        intentId: "live",
-      });
-      const briefed = briefedObservations({
-        observations: [negative],
-        intents: [intent("live", status)],
-        openQuestions: [],
-        sinceLastRound: new Set(),
-      });
-      expect(briefed[0]?.recordBecause).toEqual(["latest"]);
-      expect(briefed[0]?.intentSettled).toBe(false);
-    },
-  );
-
-  test("recorded since the previous round, it keeps its body", () => {
-    const negative = observation("Claim one", "negative", [CART], {
+  test("it carries the worker's result line or null, whether it is new since the previous round, and whether its intent is settled", () => {
+    const old = observation("Coupon reuse is refused", "negative", [COUPON], {
       intentId: "done",
     });
-    const reasons = reasonsOf({
-      observations: [negative],
-      intents: [intent("done", "completed_negative")],
-      openQuestions: [],
-      sinceLastRound: new Set([negative.observationId]),
+    const recent = observation("Totals are server-side", "positive", [CART], {
+      intentId: "live",
+      resultLine: "The total was recomputed after each change.",
     });
-    expect(reasons.get(negative.observationId)).toEqual([
-      "since_last_round",
-      "latest",
+    const briefed = briefedObservations({
+      observations: [recent, old],
+      intents: [intent("done", "completed_negative"), intent("live", "open")],
+      sinceLastRound: new Set([recent.observationId]),
+    });
+    expect(
+      briefed.map((b) => [
+        b.observationId,
+        b.resultLine,
+        b.isNew,
+        b.intentSettled,
+      ]),
+    ).toEqual([
+      [old.observationId, null, false, true],
+      [
+        recent.observationId,
+        "The total was recomputed after each change.",
+        true,
+        false,
+      ],
     ]);
   });
+});
 
-  test("open work still pins it: a live intent's anchor, or an open question a live intent addresses", () => {
-    const anchored = observation("Claim one", "negative", [CART], {
-      intentId: "done",
-    });
-    const raiser = observation("Claim two", "inconclusive", [COUPON], {
-      intentId: "done",
-    });
-    const asked = question(raiser);
-    const reasons = reasonsOf({
-      observations: [anchored, raiser],
-      intents: [
-        intent("done", "completed_negative"),
-        intent("next", "open", [anchored.observationId]),
-        { ...intent("then", "open"), addressesDimension: asked.address },
-      ],
-      openQuestions: [asked],
-      sinceLastRound: new Set(),
-    });
-    expect(reasons.get(anchored.observationId)).toEqual(["open_work"]);
-    expect(reasons.get(raiser.observationId)).toEqual(["open_work"]);
-  });
-
-  test("an open question pins a settled intent's older non-positive raiser only while a live intent addresses it (variant c, the operator, 2026-11-21)", () => {
-    const raiser = observation("Claim one", "negative", [CART], {
-      intentId: "done",
-    });
-    const positiveRaiser = observation("Claim two", "positive", [COUPON], {
-      intentId: "done",
-    });
-    const asked = question(raiser);
-    const base = {
-      observations: [raiser, positiveRaiser],
-      openQuestions: [asked, question(positiveRaiser)],
-      sinceLastRound: new Set<string>(),
-    };
-    // No live intent addresses the question: the raiser condenses; the question stays listed.
-    const idle = reasonsOf({
-      ...base,
-      intents: [intent("done", "completed_negative")],
-    });
-    expect(idle.get(raiser.observationId)).toEqual([]);
-    // A positive raiser always keeps its body.
-    expect(idle.get(positiveRaiser.observationId)?.length).toBeGreaterThan(0);
-    // A live intent addresses it: the raiser is pinned as open work again.
-    const addressed = reasonsOf({
-      ...base,
-      intents: [
-        intent("done", "completed_negative"),
-        { ...intent("next", "open"), addressesDimension: asked.address },
-      ],
-    });
-    expect(addressed.get(raiser.observationId)).toContain("open_work");
-    // Recorded since the previous round: still in full.
-    const fresh = reasonsOf({
-      ...base,
-      sinceLastRound: new Set([raiser.observationId]),
-      intents: [intent("done", "completed_negative")],
-    });
-    expect(fresh.get(raiser.observationId)?.length).toBeGreaterThan(0);
-  });
-
-  test("a finished intent that once addressed the question does not keep its raiser in full: the question came back open (variant c, G2 fix 2, V06)", () => {
-    const raiser = observation("Claim one", "negative", [CART], {
-      intentId: "done",
-    });
-    const asked = question(raiser);
-    const reasons = reasonsOf({
-      observations: [raiser],
-      intents: [
-        intent("done", "completed_negative"),
-        ...(
-          [
-            "completed_inconclusive",
-            "completed_negative",
-            "completed_positive",
-            "closed_by_planner",
-            "rejected",
-          ] as const
-        ).map((status) => ({
-          ...intent(`tried-${status}`, status),
-          addressesDimension: asked.address,
-        })),
-      ],
-      openQuestions: [asked],
-      sinceLastRound: new Set(),
-    });
-    expect(reasons.get(raiser.observationId)).toEqual([]);
-  });
-
-  test("when a settled raiser condenses, the question's settled, older, non-positive addressers condense with it; a live intent addressing it pins them all again (variant c, G2 fix 2, V07)", () => {
-    const raiser = observation("Claim one", "negative", [CART], {
-      intentId: "done",
-    });
-    const addresser = observation("Claim two", "inconclusive", [COUPON], {
-      intentId: "tried",
-    });
-    const asked: OpenQuestion = {
-      ...question(raiser),
-      status: "addressedInconclusive",
-      addressedBy: [
-        {
-          observationId: addresser.observationId,
-          sequence: addresser.sequence,
-          outcome: addresser.outcome,
-          includedInBriefing: true,
-        },
-      ],
-    } as OpenQuestion;
-    const base = {
-      observations: [raiser, addresser],
-      openQuestions: [asked],
-      sinceLastRound: new Set<string>(),
-    };
-    const idle = reasonsOf({
-      ...base,
-      intents: [
-        intent("done", "completed_negative"),
-        intent("tried", "completed_inconclusive"),
-      ],
-    });
-    expect(idle.get(raiser.observationId)).toEqual([]);
-    expect(idle.get(addresser.observationId)).toEqual([]);
-    const addressed = reasonsOf({
-      ...base,
-      intents: [
-        intent("done", "completed_negative"),
-        intent("tried", "completed_inconclusive"),
-        { ...intent("next", "open"), addressesDimension: asked.address },
-      ],
-    });
-    expect(addressed.get(raiser.observationId)).toEqual(["open_work"]);
-    expect(addressed.get(addresser.observationId)).toEqual(["open_work"]);
-  });
-
-  test("a settled intent's anchors are not open work (R07)", () => {
-    const anchored = observation("Claim one", "inconclusive", [CART], {
-      intentId: "live",
-    });
-    const later = observation("Claim one", "negative", [CART], {
-      intentId: "live",
-    });
-    const reasons = reasonsOf({
-      observations: [anchored, later],
-      intents: [
-        intent("live", "open"),
-        intent("closed", "closed_by_planner", [anchored.observationId]),
-        intent("won", "completed_positive", [anchored.observationId]),
-      ],
-      openQuestions: [],
-      sinceLastRound: new Set(),
-    });
-    // Superseded by `later`, and only settled intents anchor to it: condensed.
-    expect(reasons.get(anchored.observationId)).toEqual([]);
-  });
-
-  test("an unlinked one under a settled intent condenses; under a live intent it stays", () => {
-    const settled = observation("Claim one", "negative", [], {
-      intentId: "done",
-    });
-    const live = observation("Claim two", "negative", [], { intentId: "live" });
-    const reasons = reasonsOf({
-      observations: [settled, live],
-      intents: [intent("done", "rejected"), intent("live", "claimed")],
-      openQuestions: [],
-      sinceLastRound: new Set(),
-    });
-    expect(reasons.get(settled.observationId)).toEqual([]);
-    expect(reasons.get(live.observationId)).toEqual(["unlinked"]);
+describe("coverage by asset (thin briefing 2)", () => {
+  test("only tested links are listed: an asset an observation only used has no entry, and an observation is listed once per asset", () => {
+    const first = observation("Coupon reuse is refused", "negative", [
+      LOGIN_USED,
+      COUPON,
+    ]);
+    const second = observation("Coupon reuse is refused", "positive", [
+      COUPON,
+      LOGIN_USED,
+    ]);
+    const tree = coverageIndex([first, second]);
+    expect(tree.map((host) => host.host)).toEqual(["shop.test:80"]);
+    expect(tree[0]?.endpoints.map((endpoint) => endpoint.label)).toEqual([
+      "POST /cart/coupon",
+    ]);
+    expect(
+      tree[0]?.endpoints[0]?.lines.map((line) => line.observationId),
+    ).toEqual([first.observationId, second.observationId]);
+    // Only used: no tree at all.
+    expect(coverageIndex([observation("x", "positive", [LOGIN_USED])])).toEqual(
+      [],
+    );
   });
 });

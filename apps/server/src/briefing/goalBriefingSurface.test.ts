@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ObservationAssetInput } from "@bit/contracts";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql";
 
 import { multiCaseInput } from "../persistence/fixtures";
 import {
@@ -19,6 +20,7 @@ import {
   operatorScope,
   type AttemptCaller,
 } from "../persistence/store";
+import { sqliteLayer } from "../persistence/sql";
 import { buildGoalBriefing } from "./goalBriefing";
 
 const directories: string[] = [];
@@ -74,8 +76,17 @@ const seedIntent = (store: Store, intentId: string, question: string) =>
     callerFor(intentId),
   );
 
+/**
+ * The store over a client the test can reach too: the fixture clears one observation's
+ * result line, which is what every observation recorded before `0022` looks like.
+ */
+const storeLayer = (path: string) =>
+  ObservationStore.layerWithClient.pipe(Layer.provideMerge(sqliteLayer(path)));
+
 const withGoal = <A, E>(
-  use: (store: Store) => Effect.Effect<A, E, ObservationStore>,
+  use: (
+    store: Store,
+  ) => Effect.Effect<A, E, ObservationStore | SqlClient.SqlClient>,
 ) =>
   Effect.runPromise(
     Effect.scoped(
@@ -87,7 +98,7 @@ const withGoal = <A, E>(
           title: OBJECTIVE,
         });
         return yield* use(store);
-      }).pipe(Effect.provide(ObservationStore.layer(newDatabasePath()))),
+      }).pipe(Effect.provide(storeLayer(newDatabasePath()))),
     ),
   );
 
@@ -102,7 +113,10 @@ const used = (path: string, method = "POST"): ObservationAssetInput => ({
   relation: "used",
 });
 
-/** One observation: a claim, an outcome, its links, and no untested dimension unless given. */
+/**
+ * One observation: a claim, an outcome, its links, and no untested dimension unless given.
+ * Its result line is `result of <operationId>`.
+ */
 const observe = (
   store: Store,
   caller: AttemptCaller,
@@ -119,6 +133,7 @@ const observe = (
         operationId,
         testedClaim,
         outcome,
+        resultLine: `result of ${operationId}`,
         untestedDimensions: [...untestedDimensions],
         ...(assets.length === 0 ? {} : { assets: [...assets] }),
       }),
@@ -159,6 +174,9 @@ const fixture = (store: Store) =>
       "negative",
       [used("/login"), tested("/cart/coupon")],
     );
+    // o1 is recorded as every observation before `0022` was: with no result line.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE observations SET result_line = NULL WHERE id = ${o1}`;
     const o2 = yield* observe(
       store,
       coupon,
@@ -270,32 +288,83 @@ const built = () =>
   );
 
 describe("the goal briefing by attack surface (goal port G2)", () => {
-  test("every observation is named; the bodies in Records are the new, the latest, the ones open work builds on and the unlinked; the rest are condensed", async () => {
+  /** The `## Observations (N)` section, up to the next heading. */
+  const observationSection = (rendered: string): string => {
+    const from = rendered.indexOf("## Observations (");
+    return rendered.slice(from, rendered.indexOf("\n## ", from + 1));
+  };
+  /** The `## Coverage by asset` section, up to the next `## ` heading. */
+  const coverageSection = (rendered: string): string => {
+    const from = rendered.indexOf("## Coverage by asset");
+    return rendered.slice(from, rendered.indexOf("\n## ", from + 1));
+  };
+
+  test("every observation is named once, on one line, and no body is printed (thin briefing 2)", async () => {
     const { ids, prepared } = await built();
     const { briefing, rendered } = prepared;
-    const because = new Map(
-      briefing.index.map((entry) => [entry.observationId, entry.recordBecause]),
-    );
     expect(briefing.index.map((entry) => entry.observationId)).toEqual(
       Object.values(ids),
     );
-    expect(because.get(ids.o1)).toEqual([]);
-    expect(because.get(ids.o2)).toEqual(["latest"]);
-    expect(because.get(ids.o3)).toEqual(["latest", "open_work"]);
-    expect(because.get(ids.o4)).toEqual(["open_work"]);
-    expect(because.get(ids.o5)).toEqual(["since_last_round", "latest"]);
-    expect(because.get(ids.o6)).toEqual(["since_last_round", "latest"]);
-    expect(because.get(ids.o8)).toEqual(["since_last_round", "unlinked"]);
-    expect(briefing.condensedObservationIds).toEqual([ids.o1]);
-    // Named everywhere, printed in full only where selected.
-    for (const id of Object.values(ids)) expect(rendered).toContain(id);
-    const records = rendered.slice(rendered.indexOf("## Records"));
-    expect(records).not.toContain(`### ${ids.o1} `);
-    expect(records).toContain(`### ${ids.o4} `);
-    expect(records).toContain("— in full: open work builds on it");
+    expect(rendered).not.toContain("## Records");
+    expect(rendered).not.toContain("in Records");
+    expect(rendered).not.toContain("condensed");
+    // No body field reaches the page: not a case, not an interpretation.
+    expect(rendered).not.toContain("case case-rotate:");
+    expect(rendered).not.toContain("worker interpretation");
+    const section = observationSection(rendered);
+    expect(section.startsWith("## Observations (9)\n")).toBe(true);
+    for (const id of Object.values(ids)) {
+      const lines = section
+        .split("\n")
+        .filter((line) => line.startsWith(`- ${id} · `));
+      expect(lines).toHaveLength(1);
+      // Named once in the whole briefing as a line of its own.
+      expect(
+        rendered.split("\n").filter((line) => line.startsWith(`- ${id} · `)),
+      ).toHaveLength(1);
+    }
     expect(rendered).toContain(
-      "Observations named: 9. In full under Records: 8. Condensed to their line: 1.",
+      "Observations named: 9. Full records: read_observation(observation_id).",
     );
+  });
+
+  test("a line gives the worker's result, or the tested claim labelled as the claim when none was recorded; what is new since the previous round says so (thin briefing 2)", async () => {
+    const { ids, prepared } = await built();
+    const lines = observationSection(prepared.rendered).split("\n");
+    const lineOf = (id: string) =>
+      lines.find((line) => line.startsWith(`- ${id} · `)) ?? "";
+    // o1 has no result line (recorded as before 0022): its claim, labelled as the claim.
+    expect(lineOf(ids.o1)).toBe(
+      `- ${ids.o1} · negative · as alice/end-user+anonymous · tested claim: A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by ${ids.o2}`,
+    );
+    expect(lineOf(ids.o2)).toBe(
+      `- ${ids.o2} · positive · as alice/end-user+anonymous · result: result of o2 · [flow: POST /login → POST /cart/coupon]`,
+    );
+    expect(lineOf(ids.o2)).not.toContain("tested claim:");
+    // Recorded after round 1 was briefed: new.
+    expect(lineOf(ids.o4)).not.toMatch(/ · new$/);
+    for (const id of [ids.o5, ids.o6, ids.o7, ids.o8, ids.o9])
+      expect(lineOf(id)).toMatch(/ · new$/);
+    expect(lineOf(ids.o5)).toBe(
+      `- ${ids.o5} · positive · as alice/end-user+anonymous · result: result of o5 · new`,
+    );
+    expect(
+      prepared.briefing.index.map((entry) => [
+        entry.observationId,
+        entry.resultLine,
+        entry.isNew,
+      ]),
+    ).toEqual([
+      [ids.o1, null, false],
+      [ids.o2, "result of o2", false],
+      [ids.o3, "result of o3", false],
+      [ids.o4, "result of o4", false],
+      [ids.o5, "result of o5", true],
+      [ids.o6, "result of o6", true],
+      [ids.o7, "result of o7", true],
+      [ids.o8, "result of o8", true],
+      [ids.o9, "result of o9", true],
+    ]);
   });
 
   test("a later observation on the same assets with the same claim supersedes an earlier one — never a conclusive one by an inconclusive one", async () => {
@@ -317,25 +386,23 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(by.get(ids.o7)).toBeNull();
     // An unlinked observation is never superseded.
     expect(by.get(ids.o8)).toBeNull();
-    expect(prepared.rendered).toContain(
-      `${ids.o1} · negative · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by ${ids.o2} · condensed`,
-    );
   });
 
-  test("an observation's line repeats under every asset it links; a multi-asset line names its flow in the order sent; id-only paths share one {id} line", async () => {
+  test("coverage by asset names, under each tested asset, the ids and outcomes that tested it — once per observation, no used links, no asset nothing tested (thin briefing 2)", async () => {
     const { ids, prepared } = await built();
     const { rendered, briefing } = prepared;
-    const flow =
-      "[flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}]";
-    const lines = rendered
-      .split("\n")
-      .filter((line) => line.includes(ids.o7) && line.startsWith("- "));
-    // login, cart, checkout and the orders template: four assets, four lines.
-    expect(lines).toHaveLength(4);
-    for (const line of lines) expect(line).toContain(flow);
-    expect(
-      briefing.index.find((entry) => entry.observationId === ids.o3)?.flow,
-    ).toEqual(["POST /login", "GET /api/orders/{id}"]);
+    const coverage = coverageSection(rendered);
+    const cart = coverage.split("\n");
+    const at = cart.findIndex((line) => line.startsWith("#### POST /cart ["));
+    expect(at).toBeGreaterThan(0);
+    expect(cart[at + 1]).toBe(
+      `- ${ids.o4} negative (superseded by ${ids.o5}), ${ids.o5} positive, ${ids.o7} positive`,
+    );
+    // /login was only ever used, never tested: no heading.
+    expect(coverage).not.toContain("POST /login");
+    // No claim and no flow is repeated here: the observation's line has them.
+    expect(coverage).not.toContain("[flow:");
+    expect(coverage).not.toContain("A used coupon");
     // /api/orders/1, /2 and /7 are three assets under one display line.
     const orders = briefing.coverage[0]?.endpoints.find((endpoint) =>
       endpoint.label.startsWith("GET /api/orders"),
@@ -346,36 +413,55 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       "/api/orders/2",
       "/api/orders/7",
     ]);
-    expect(orders?.lines.map((line) => line.members)).toEqual([
-      ["/api/orders/1", "/api/orders/2"],
-      ["/api/orders/7"],
-    ]);
-    expect(rendered).toMatch(
+    expect(coverage).toMatch(
       /^#### GET \/api\/orders\/\{id\} — 3 endpoints: \/api\/orders\/1 \[[^\]]+\], \/api\/orders\/2 \[[^\]]+\], \/api\/orders\/7 \[[^\]]+\]$/m,
+    );
+    expect(coverage).toContain(
+      `- ${ids.o3} positive [/api/orders/1, /api/orders/2], ${ids.o7} positive [/api/orders/7]`,
     );
     // The host link is a line under the host itself.
     expect(
       briefing.coverage[0]?.lines.map((line) => line.observationId),
     ).toEqual([ids.o9]);
+    expect(coverage).toMatch(
+      new RegExp(
+        `^### shop\\.test:8080 \\[asset_[^\\]]+\\]\\n- ${ids.o9} inconclusive$`,
+        "m",
+      ),
+    );
+    // Each observation's flow is named once, on its own line.
+    expect(
+      briefing.index.find((entry) => entry.observationId === ids.o3)?.flow,
+    ).toEqual(["POST /login", "GET /api/orders/{id}"]);
+    expect(
+      rendered
+        .split("\n")
+        .filter((line) =>
+          line.includes(
+            "[flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}]",
+          ),
+        ),
+    ).toHaveLength(1);
   });
 
-  test("an observation that links no asset is named in the index and printed in full under Records", async () => {
+  test("an observation that links no asset is named on its line and under no asset", async () => {
     const { ids, prepared } = await built();
     const { rendered } = prepared;
-    const coverage = rendered.slice(
-      rendered.indexOf("## Coverage index"),
-      rendered.indexOf("## Records"),
+    expect(observationSection(rendered)).toContain(
+      `- ${ids.o8} · negative · as alice/end-user+anonymous · result: result of o8 · new`,
     );
-    expect(coverage).toContain("### Observations that link no asset (1)");
-    expect(coverage).toContain(
-      `- ${ids.o8} · negative · as alice/end-user+anonymous · The admin panel is not reachable without a session. · in Records`,
-    );
-    expect(rendered.slice(rendered.indexOf("## Records"))).toContain(
-      `### ${ids.o8} (sequence`,
-    );
+    expect(coverageSection(rendered)).not.toContain(ids.o8);
   });
 
-  test("the order sets the emphasis: goal, why and what changed; open questions and intents; the coverage index and its hint; Records; the preparation status", async () => {
+  test("intents say what they are anchored to and address only when they are (thin briefing 2)", async () => {
+    const { ids, prepared } = await built();
+    const { rendered } = prepared;
+    expect(rendered).not.toContain("anchored to: nothing");
+    expect(rendered).not.toContain("addresses: no recorded dimension");
+    expect(rendered).toContain(`  anchored to: ${ids.o4}`);
+  });
+
+  test("the order sets the emphasis: goal, why and what changed; open questions and intents; the observations; coverage and its hint; the preparation status", async () => {
     const { prepared } = await built();
     const { rendered } = prepared;
     const order = [
@@ -384,19 +470,17 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       "WHY THIS ROUND STARTED: the operator asked for it (Plan next).",
       "## Open questions carried forward",
       "## Intents already under this goal",
-      "## Coverage index — a reference, not a to-do",
+      "## Observations (9)",
+      "## Coverage by asset",
       "## Untested known endpoints",
-      "## Records",
       "## Preparation status",
     ].map((needle) => rendered.indexOf(needle));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     // Dimensions stay with the observation that raised them, never under an endpoint.
-    const coverage = rendered.slice(
-      rendered.indexOf("## Coverage index"),
-      rendered.indexOf("## Records"),
+    expect(coverageSection(rendered)).not.toContain(
+      "The same with an admin session.",
     );
-    expect(coverage).not.toContain("The same with an admin session.");
     expect(rendered).not.toMatch(/next endpoint/i);
   });
 
@@ -437,6 +521,7 @@ const observeAs = (
         operationId,
         testedClaim,
         outcome,
+        resultLine: `result of ${operationId}`,
         untestedDimensions: [],
         cases: [
           {
@@ -506,12 +591,11 @@ describe("G2 fix 1 against stored rows (the operator, 2026-11-21)", () => {
       null,
       null,
     ]);
-    expect(briefing.condensedObservationIds).toEqual([]);
     expect(rendered).toContain(
-      `- ${read.asBob} · positive · tested · as bob · ${"Another shopper's order can be read through GET /api/orders/{id}."} · in Records`,
+      `- ${read.asBob} · positive · as bob · result: result of bob`,
     );
     expect(rendered).toContain(
-      `- ${read.anonymous} · negative · tested · anonymous · ${"Another shopper's order can be read through GET /api/orders/{id}."} · in Records`,
+      `- ${read.anonymous} · negative · anonymous · result: result of anon`,
     );
   });
 
@@ -586,33 +670,40 @@ describe("G2 fix 1 against stored rows (the operator, 2026-11-21)", () => {
       }),
     );
     const { ids } = read;
-    // The goal's first round: everything is since the goal began, nothing condenses.
-    expect(read.before.briefing.condensedObservationIds).toEqual([]);
+    // The goal's first round: everything is since the goal began, all new.
+    expect(read.before.briefing.index.every((entry) => entry.isNew)).toBe(true);
     const { briefing, rendered } = read.after;
-    expect(briefing.condensedObservationIds).toEqual([
-      ids.negative,
-      ids.unsure,
-      ids.bare,
+    // A settled intent's observations are named like any other, once each, and no body
+    // is printed (thin briefing 2): nothing is condensed, because nothing is in full.
+    expect(
+      briefing.index.map((entry) => [
+        entry.observationId,
+        entry.intentSettled,
+        entry.isNew,
+      ]),
+    ).toEqual([
+      [ids.negative, true, false],
+      [ids.unsure, true, false],
+      [ids.positive, true, false],
+      [ids.bare, true, false],
+      [ids.late, true, true],
     ]);
-    const because = new Map(
-      briefing.index.map((entry) => [entry.observationId, entry.recordBecause]),
-    );
-    expect(because.get(ids.positive)).toEqual(["latest"]);
-    expect(because.get(ids.late)).toEqual(["since_last_round", "latest"]);
     expect(rendered).toContain(
-      `- ${ids.negative} · negative · tested · as bob · A used coupon is refused. · condensed: intent intent-coupon is settled`,
+      `- ${ids.negative} · negative · as bob · result: result of n`,
     );
     expect(rendered).toContain(
-      `- ${ids.bare} · negative · anonymous · The admin panel needs a session. · condensed: intent intent-coupon is settled`,
+      `- ${ids.bare} · negative · anonymous · result: result of b`,
     );
-    const records = rendered.slice(rendered.indexOf("## Records"));
-    expect(records).toContain(`### ${ids.positive} `);
-    expect(records).toContain(`### ${ids.late} `);
-    expect(records).not.toContain(`### ${ids.negative} `);
-    expect(records).not.toContain(`### ${ids.bare} `);
+    expect(rendered).toContain(
+      `- ${ids.late} · negative · as bob · result: result of l · new`,
+    );
+    expect(rendered).not.toContain("## Records");
     expect(rendered).toContain("- [completed_positive] intent-coupon");
     expect(rendered).toContain(
       "Completed · Positive — Coupon reuse? (intent-coupon)",
+    );
+    expect(rendered).toContain(
+      `   Observations: ${ids.negative} (negative), ${ids.unsure} (inconclusive), ${ids.positive} (positive), ${ids.bare} (negative), ${ids.late} (negative)`,
     );
   });
 

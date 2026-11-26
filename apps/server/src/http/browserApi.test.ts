@@ -117,12 +117,13 @@ const outside = join(base, "outside");
  * The goal-briefing ceiling this suite configures, far below the shipped 320 000.
  *
  * Deliberately small, because the refusal above the ceiling is the behaviour worth
- * driving over the wire and crossing the real default would take about a hundred recorded
- * observations per test. A handful of writes crosses this one. It is also the only way to
+ * driving over the wire and crossing the real default would take well over a thousand
+ * recorded observations per test, now that each is one line (thin briefing 2). A handful
+ * of writes crosses this one. It is also the only way to
  * prove the number is *threaded*: the route reports the ceiling in force, so a response
  * saying 320 000 here would mean `browserApiRoutes` was ignoring its own configuration.
  */
-const SUITE_BRIEFING_CEILING = 12_000;
+const SUITE_BRIEFING_CEILING = 4_000;
 
 /**
  * The upload caps this suite configures, far below the shipped 10 MiB and ten files.
@@ -4644,7 +4645,6 @@ describe("a goal's planner briefing", () => {
       maxChars: SUITE_BRIEFING_CEILING,
       intentCount: 0,
       observationCount: 0,
-      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     // Not an error and not blank: the text says the graph has nothing yet.
@@ -4686,16 +4686,16 @@ describe("a goal's planner briefing", () => {
     expect(response.body).toMatchObject({
       intentCount: 2,
       observationCount: 2,
-      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
-    expect(rendered).toContain("under intent int_a");
-    expect(rendered).toContain("under intent int_b");
+    expect(rendered).toContain("int_a");
+    expect(rendered).toContain("int_b");
+    expect(rendered).toContain("## Observations (2)");
     expect(rendered).toContain(
-      "Observations named: 2. In full under Records: 2. Condensed to their line: 0.",
+      "Observations named: 2. Full records: read_observation(observation_id).",
     );
-    // The whole record of each, not a digest of it: a case's interior is on the page.
-    expect(rendered).toContain("case case-saturate:");
+    // One line each, no body (thin briefing 2): a case's interior is one read away.
+    expect(rendered).not.toContain("case case-saturate:");
     expect(response.body["sizeChars"]).toBe(rendered.length);
   });
 

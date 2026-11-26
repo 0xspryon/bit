@@ -3638,8 +3638,7 @@ const fleetHandlers = HttpApiBuilder.group(
           maxChars,
           preparedAtSequence: briefing.preparedAtSequence,
           intentCount: briefing.intents.length,
-          observationCount: briefing.observations.length,
-          condensedObservationIds: briefing.condensedObservationIds,
+          observationCount: briefing.index.length,
         } satisfies GoalBriefingView;
       }),
 

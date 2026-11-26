@@ -6,33 +6,28 @@
  * header is the reasoning this file inherits: everything is read from the store at a
  * recorded sequence and nothing from a previous transcript; the two record formats are
  * rendered differently rather than smoothed together, because manufacturing actors and
- * per-action counts out of summary prose would be fabrication. An observation's body is
- * rendered here by that file's own {@link observationBody}, so the two briefings show one
- * observation one way.
+ * per-action counts out of summary prose would be fabrication. This briefing prints no
+ * observation body; `read_observation` returns one through {@link observationRecord}, which
+ * renders it with that file's own {@link observationBody}, so a worker's briefing and a
+ * planner's read show one observation one way.
  *
- * **Every observation is named; bodies are selected; the rest is one call away.** Until G2
- * this briefing printed every observation in full, ascending, and grew linearly until a
- * long hunt reached the ceiling and planning stopped. Now:
+ * **Every observation is named once; no body is printed** (thin briefing 2, the operator's
+ * decisions of 2026-11-26). Until G2 this briefing printed every observation in full; G2
+ * printed a selection, and the selection was still three quarters of the text. Now:
  *
  * 1. the goal, why this round started and what changed (the caller's `opening`);
  * 2. the work: open questions — dimensions, attached to the observation that raised them
  *    and never hung on endpoints (the operator: anchoring them to endpoints biases a planner
  *    towards single-endpoint bugs and away from multi-endpoint flows) — then the intents,
  *    what runs now and the operator's questions and notes;
- * 3. the **coverage index**: host → endpoint, one line per observation repeated under every
- *    asset it links (a multi-asset line names its flow), labelled a reference and not a
- *    to-do, then the "untested known endpoints" hint;
- * 4. **Records**: the full bodies this round needs, once each, keyed by id — observations
- *    since the previous round began (G2 fix 2), the latest per asset, claim and actors (not
- *    superseded), the ones open work builds on, and the ones that link no asset — except
- *    that a settled intent's non-positive observations from before the previous round began
- *    are condensed unless open work builds on them (`coverage.ts` decides which, and sets out
- *    the precedence and when an open question counts as open work).
+ * 3. **Observations**: one line per observation, ascending — id, outcome, actors, the
+ *    worker's result line (or its tested claim, labelled as the claim, when it has none),
+ *    its flow, what supersedes it, and whether it is new since the previous round;
+ * 4. **Coverage by asset**: host → endpoint, the ids and outcomes of the observations that
+ *    tested each, then the "untested known endpoints" hint.
  *
- * Every other observation is **condensed** to its line, and `read_observation` returns it
- * in full; `condensedObservationIds` lists them. Nothing is omitted: an observation is
- * either in Records or named by its line. Above the configured ceiling the build still
- * **refuses** rather than shortening.
+ * `read_observation(observation_id)` returns any observation's full record. Nothing is
+ * omitted. Above the configured ceiling the build still **refuses** rather than shortening.
  *
  * **What G2 gave up: the stable prefix.** The old order put every observation first and
  * every moving part after {@link PREPARATION_HEADING}, so a briefing extended the previous
@@ -43,7 +38,6 @@
  */
 import {
   type BriefedObservation,
-  type BriefingRecordReason,
   type CoverageLine,
   type GoalBriefing,
   type GoalBriefingIntent,
@@ -174,6 +168,39 @@ const briefingIntent = (
     ? { rejectionReason: intent.rejection.reason }
     : {}),
 });
+
+/** The completed outcomes the briefing labels (A9 H5). */
+const OUTCOME_LABEL: Readonly<Record<string, string>> = {
+  completed_positive: "Positive",
+  completed_inconclusive: "Inconclusive",
+  completed_negative: "Negative",
+};
+
+/**
+ * A completed intent with the distinct conditions its observations were tested under (A9
+ * H5): a case-based observation's setup, a summary one's endpoint and account. Other intents
+ * are returned as they are.
+ */
+const withConditionsTested = (
+  intent: GoalBriefingIntent,
+  observations: readonly Observation[],
+): GoalBriefingIntent => {
+  if (OUTCOME_LABEL[intent.status] === undefined) return intent;
+  const conditionsTested = [
+    ...new Set(
+      observations
+        .filter(
+          (observation) => observation.provenance.intentId === intent.intentId,
+        )
+        .map((observation) =>
+          observation._tag === "caseBased"
+            ? observation.setup
+            : `${observation.conditions.endpoint} · ${observation.conditions.account}`,
+        ),
+    ),
+  ];
+  return { ...intent, conditionsTested };
+};
 
 /**
  * Builds the briefing for one goal, or refuses.
@@ -318,26 +345,19 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
           more: Math.max(0, untested.length - UNTESTED_ENDPOINTS_SHOWN),
         };
 
-  // Which bodies are printed in full (goal port G2): `coverage.ts` decides from the goal's
-  // observations, its live intents and open questions, and what landed since the previous
-  // round — the "what changed" block's own read.
+  // Each observation's line (thin briefing 2): what supersedes it, its flow, and whether it
+  // landed since the previous round — the "what changed" block's own read.
   const briefedIntents = intents.map((intent) =>
-    briefingIntent(intent, roundNumbers),
+    withConditionsTested(briefingIntent(intent, roundNumbers), observations),
   );
   const changed = yield* store.whatChangedSince(goalId);
   const index = briefedObservations({
     observations,
     intents: briefedIntents,
-    openQuestions: openQuestionsOf(observations, dimensions, links, schedules),
     sinceLastRound: new Set(
       changed.observations.map((observation) => observation.observationId),
     ),
   });
-  const inRecords = new Set(
-    index
-      .filter((entry) => entry.recordBecause.length > 0)
-      .map((entry) => entry.observationId),
-  );
 
   const draft: GoalBriefing = {
     targetId: goal.targetId,
@@ -345,23 +365,13 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     title: goal.title,
     preparedAtSequence: sequence,
     intents: briefedIntents,
-    observations,
     index,
     coverage: coverageIndex(observations),
-    condensedObservationIds: index
-      .filter((entry) => !inRecords.has(entry.observationId))
-      .map((entry) => entry.observationId),
     ...(options.opening === undefined || options.opening === ""
       ? {}
       : { opening: options.opening }),
-    // `includedInBriefing` is "its full record is under Records".
-    openQuestions: openQuestionsOf(
-      observations,
-      dimensions,
-      links,
-      schedules,
-      inRecords,
-    ),
+    // `includedInBriefing` is "named by its line here": every observation of the goal.
+    openQuestions: openQuestionsOf(observations, dimensions, links, schedules),
     // Replaced below with the measured length. `renderGoalBriefing` does not read it —
     // see its note — so rendering the draft gives the same text as rendering the result.
     sizeChars: 0,
@@ -397,8 +407,8 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
 
 /**
  * Renders a goal briefing as the text a planner round receives, in the operator's order
- * (goal port G2): the goal, why and what changed; the work; the coverage index; Records;
- * then the preparation status.
+ * (goal port G2, thin briefing 2): the goal, why and what changed; the work; the
+ * observations, one line each; coverage by asset; then the preparation status.
  *
  * **`sizeChars` is not read.** A number describing the length of the text it sits inside
  * would be its own fixed point. The size travels beside the text — on the briefing and in
@@ -412,9 +422,8 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     `# Planner briefing`,
     ``,
     `This is one goal's record, arranged by what to plan from. Every observation recorded`,
-    `under the goal is named in it; the full record of the ones this round needs is under`,
-    `Records, and read_observation(observation_id) returns any other in full. There is no`,
-    `prior conversation to consult.`,
+    `under the goal is named in it on one line; read_observation(observation_id) returns`,
+    `its full record. There is no prior conversation to consult.`,
     ``,
     `Target: ${briefing.targetId}`,
     `Goal: ${briefing.goalId}`,
@@ -437,7 +446,6 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     ``,
     ...renderOpenQuestions(briefing.openQuestions, {
       foldAddressedWithEvidence: true,
-      condensed: true,
     }),
   );
   lines.push(``, ...renderIntents(briefing.intents));
@@ -447,14 +455,13 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
 
-  // 3. The coverage index, a reference; then the hint.
+  // 3. Every observation, one line each.
+  lines.push(...renderObservationIndex(briefing));
+
+  // 4. Coverage by asset, a lookup; then the hint.
   lines.push(...renderCoverage(briefing));
   lines.push(...renderUntestedEndpoints(briefing));
 
-  // 4. Records.
-  lines.push(...renderRecords(briefing));
-
-  const condensed = briefing.condensedObservationIds.length;
   lines.push(
     ``,
     PREPARATION_HEADING,
@@ -462,11 +469,7 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     `This is a provenance marker, not a snapshot: the graph can be read again and may`,
     `have moved on.`,
     ``,
-    `Observations named: ${String(briefing.index.length)}. In full under Records: ${String(
-      briefing.index.length - condensed,
-    )}. Condensed to their line: ${String(condensed)}.`,
-    `Nothing is omitted: every observation of the goal is named above, and`,
-    `read_observation(observation_id) returns a condensed one in full.`,
+    `Observations named: ${String(briefing.index.length)}. Full records: read_observation(observation_id).`,
   );
   if (briefing.index.length === 0) {
     lines.push(
@@ -480,83 +483,74 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   return lines.join("\n");
 };
 
-/** Why a body is in Records, in the heading's words. */
-const RECORD_REASON_WORDS: Readonly<Record<BriefingRecordReason, string>> = {
-  since_last_round: "recorded since the previous round began",
-  latest: "the latest on its assets for its claim and actors",
-  open_work: "open work builds on it",
-  unlinked: "it links no asset",
-};
-
 /**
- * Where an observation's record is: below, or condensed — saying so when it is condensed
- * because its intent is settled rather than because a later one supersedes it.
+ * One observation's line (thin briefing 2): id, outcome, the actors it ran under, the
+ * worker's result line — or its tested claim, labelled as the claim, when it recorded none
+ * (every observation before `0022`) — its flow when it names several assets, what supersedes
+ * it, and `new` when it landed since the previous round.
  */
-const recordMark = (entry: BriefedObservation): string =>
-  entry.recordBecause.length > 0
-    ? "in Records"
-    : entry.intentSettled && entry.supersededBy === null
-      ? `condensed: intent ${entry.intentId} is settled`
-      : "condensed";
-
-/**
- * One observation's line, as the coverage index repeats it under each asset: id, outcome,
- * how it links this asset, the actor roles it ran under, its claim on one line, its flow
- * when it names several assets, what supersedes it, and whether its record is below or one
- * read_observation away.
- */
-const indexLine = (entry: BriefedObservation, line: CoverageLine): string => {
+export const observationLine = (entry: BriefedObservation): string => {
   const parts = [
     entry.observationId,
     entry.outcome,
-    line.relations.join(" + "),
     actorsText(entry.actors),
-    entry.claim,
+    entry.resultLine === null
+      ? `tested claim: ${entry.claim}`
+      : `result: ${entry.resultLine}`,
   ];
   if (entry.flow.length > 1) parts.push(`[flow: ${entry.flow.join(" → ")}]`);
   if (entry.supersededBy !== null)
     parts.push(`superseded by ${entry.supersededBy}`);
-  parts.push(recordMark(entry));
-  return `- ${line.members.length > 0 ? `(${line.members.join(", ")}) ` : ""}${parts.join(" · ")}`;
+  if (entry.isNew) parts.push("new");
+  return `- ${parts.join(" · ")}`;
+};
+
+/** Every observation of the goal, ascending by sequence, one line each (thin briefing 2). */
+const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
+  const lines: string[] = [
+    ``,
+    `## Observations (${String(briefing.index.length)})`,
+    ``,
+  ];
+  if (briefing.index.length === 0) lines.push(`- none recorded yet`);
+  for (const entry of briefing.index) lines.push(observationLine(entry));
+  return lines;
 };
 
 /**
- * The coverage index (goal port G2): host → endpoint, each with the lines of the
- * observations that linked it, labelled as a reference of what has been touched — never a
- * list of what to do next. Then the observations that link nothing, named.
+ * Coverage by asset (thin briefing 2, decision D2): host → endpoint, each with one line
+ * naming, by id and outcome, the observations that tested it. A lookup of what was tested
+ * where — each observation's own line carries its result and flow.
  */
 const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
-  const lines: string[] = [
-    ``,
-    `## Coverage index — a reference, not a to-do`,
-    ``,
-    `What this goal's observations have touched, host by host and endpoint by endpoint: a`,
-    `place to look up what was already tested where and how it came out. It is not a list of`,
-    `what to do next — plan from the claims, flows and open questions above. Each`,
-    `observation is one line, repeated under every asset it links; a line naming several`,
-    `assets gives its flow in the order the worker sent them, and every line names the`,
-    `actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids`,
-    `share one {id} line. "in Records" means the full record is below; "condensed" means`,
-    `read_observation(observation_id) returns it — a later observation of the same claim,`,
-    `assets and actors superseded it, or its intent is settled and it was recorded before`,
-    `the previous round began and is not positive.`,
-  ];
+  const lines: string[] = [``, `## Coverage by asset`];
   const byId = new Map(
     briefing.index.map((entry) => [entry.observationId, entry] as const),
   );
-  const line = (each: CoverageLine): string[] => {
+  const named = (each: CoverageLine): string | undefined => {
     const entry = byId.get(each.observationId);
-    return entry === undefined ? [] : [indexLine(entry, each)];
+    if (entry === undefined) return undefined;
+    return (
+      `${entry.observationId} ${entry.outcome}` +
+      (entry.supersededBy === null
+        ? ""
+        : ` (superseded by ${entry.supersededBy})`) +
+      (each.members.length > 0 ? ` [${each.members.join(", ")}]` : "")
+    );
+  };
+  const line = (each: readonly CoverageLine[]): string[] => {
+    const parts = each.flatMap((entry) => named(entry) ?? []);
+    return parts.length === 0 ? [] : [`- ${parts.join(", ")}`];
   };
   if (briefing.coverage.length === 0) {
-    lines.push(``, `- no observation of this goal links an asset yet`);
+    lines.push(``, `- none: no observation of this goal tested an asset yet`);
   }
   for (const host of briefing.coverage) {
     lines.push(
       ``,
       `### ${host.host}${host.hostAssetId === null ? "" : ` [${host.hostAssetId}]`}`,
+      ...line(host.lines),
     );
-    for (const each of host.lines) lines.push(...line(each));
     for (const endpoint of host.endpoints) {
       lines.push(
         endpoint.members.length > 1
@@ -564,70 +558,21 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
               .map((member) => `${member.path} [${member.assetId}]`)
               .join(", ")}`
           : `#### ${endpoint.label} [${endpoint.members[0]?.assetId ?? ""}]`,
+        ...line(endpoint.lines),
       );
-      for (const each of endpoint.lines) lines.push(...line(each));
     }
   }
-  const unlinked = briefing.index.filter((entry) => entry.flow.length === 0);
-  if (unlinked.length > 0) {
-    lines.push(
-      ``,
-      `### Observations that link no asset (${String(unlinked.length)})`,
-      `Each is in full under Records unless its intent is settled and it was recorded before`,
-      `the previous round began and is not positive.`,
-      ...unlinked.map(
-        (entry) =>
-          `- ${entry.observationId} · ${entry.outcome} · ${actorsText(entry.actors)} · ${entry.claim} · ${recordMark(entry)}`,
-      ),
-    );
-  }
   return lines;
 };
 
 /**
- * Records (goal port G2): the full bodies this round needs, once each, ascending by
- * sequence, each heading saying why it is here. The rest are named in the index and
- * condensed.
- */
-const renderRecords = (briefing: GoalBriefing): readonly string[] => {
-  const because = new Map(
-    briefing.index.map(
-      (entry) => [entry.observationId, entry.recordBecause] as const,
-    ),
-  );
-  const printed = briefing.observations.filter(
-    (observation) => (because.get(observation.observationId) ?? []).length > 0,
-  );
-  const lines: string[] = [
-    ``,
-    `## Records (${String(printed.length)} of ${String(briefing.observations.length)} observations in full)`,
-    ``,
-    `The full record of each observation this round needs, keyed by id. Every other one is`,
-    `named by its line in the coverage index; read_observation(observation_id) returns it.`,
-  ];
-  if (printed.length === 0) lines.push(``, `- none`);
-  for (const observation of printed) {
-    lines.push(
-      ``,
-      ...observationRecord(observation, because.get(observation.observationId)),
-    );
-  }
-  return lines;
-};
-
-/**
- * One observation's full record, as Records prints it and `read_observation` returns it: a
- * heading with its sequence and intent — and, in Records, why it is there — then its body.
+ * One observation's full record, as `read_observation` returns it: a heading with its
+ * sequence and intent, then its body.
  */
 export const observationRecord = (
   observation: Observation,
-  because?: readonly BriefingRecordReason[],
 ): readonly string[] => [
-  `### ${observation.observationId} (sequence ${String(observation.sequence)}, under intent ${observation.provenance.intentId})${
-    because === undefined || because.length === 0
-      ? ""
-      : ` — in full: ${because.map((reason) => RECORD_REASON_WORDS[reason]).join("; ")}`
-  }`,
+  `### ${observation.observationId} (sequence ${String(observation.sequence)}, under intent ${observation.provenance.intentId})`,
   ...observationBody(observation),
 ];
 
@@ -726,12 +671,6 @@ const INTENT_STATUS_NOTES: Readonly<
   rejected: "the operator decided it must not be tested; not a test result",
 };
 
-const OUTCOME_LABEL: Readonly<Record<string, string>> = {
-  completed_positive: "Positive",
-  completed_inconclusive: "Inconclusive",
-  completed_negative: "Negative",
-};
-
 /**
  * The completed intents and their outcomes (goal-loop slice 5a, H4d): each derived from its
  * observations, and each speaking only to its thesis under the conditions tested. Absent when
@@ -751,23 +690,15 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
     `it means the thesis was not supported under those conditions.`,
   ];
   completed.forEach((intent, index) => {
-    const under = briefing.observations.filter(
-      (observation) => observation.provenance.intentId === intent.intentId,
+    const under = briefing.index.filter(
+      (entry) => entry.intentId === intent.intentId,
     );
-    const conditions = [
-      ...new Set(
-        under.map((observation) =>
-          observation._tag === "caseBased"
-            ? observation.setup
-            : `${observation.conditions.endpoint} · ${observation.conditions.account}`,
-        ),
-      ),
-    ];
+    const conditions = intent.conditionsTested ?? [];
     lines.push(
       ``,
       `${String(index + 1)}. Completed · ${OUTCOME_LABEL[intent.status] ?? intent.status} — ${intent.question} (${intent.intentId})`,
       `   Conditions tested: ${conditions.length === 0 ? "none recorded" : conditions.join("; ")}`,
-      `   Observations: ${under.map((observation) => `${observation.observationId} (${observation.outcome})`).join(", ") || "none"}`,
+      `   Observations: ${under.map((entry) => `${entry.observationId} (${entry.outcome})`).join(", ") || "none"}`,
     );
   });
   return lines;
@@ -880,8 +811,13 @@ const renderIntents = (
       ``,
       `- [${intent.status}] ${intent.intentId} — ${INTENT_STATUS_NOTES[intent.status]}`,
       `  ${intent.question}`,
-      `  anchored to: ${intent.anchoredTo.length === 0 ? "nothing (a top-level direction)" : intent.anchoredTo.join(", ")}`,
-      `  addresses: ${intent.addressesDimension ?? "no recorded dimension"}`,
+      // Only what is there (thin briefing 2): a top-level direction says nothing here.
+      ...(intent.anchoredTo.length === 0
+        ? []
+        : [`  anchored to: ${intent.anchoredTo.join(", ")}`]),
+      ...(intent.addressesDimension === null
+        ? []
+        : [`  addresses: ${intent.addressesDimension}`]),
       ...(intent.rejectionReason === undefined
         ? []
         : [`  rejected by the operator: ${intent.rejectionReason}`]),

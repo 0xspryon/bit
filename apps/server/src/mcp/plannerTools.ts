@@ -32,8 +32,8 @@
  * ## What the reads are for, and why they exist beside the briefing
  *
  * A round is prompted with the goal briefing: every intent and every observation named,
- * the bodies the round needs in full, the rest condensed to their line (goal port G2) —
- * `read_observation` is the one read that completes the record on demand. Otherwise the
+ * each observation on one line and no body printed (thin briefing 2) — `read_observation`
+ * is the one read that gives an observation's full record on demand. Otherwise the
  * reads are not how the planner learns what happened — they are how it
  * reads the graph **live**, including its own writes within the round (the spec's decision
  * 9). The round row's `started_at_sequence` is provenance and never a snapshot, and a
@@ -596,8 +596,8 @@ export const ListObservations = Tool.make("list_observations", {
     "untested dimensions it left with their addresses.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
-    "per-action counts — is in your briefing's Records, or one read_observation call",
-    "away for an observation it condensed. Use this tool to read the graph LIVE: to see",
+    "per-action counts — is one read_observation call away. Use this tool to read the",
+    "graph LIVE: to see",
     "an observation a worker recorded after your briefing was built, and to get the",
     "dimension addresses you need for add_intent.",
     "",
@@ -641,7 +641,7 @@ export const ReadObservationOutcome = Schema.Struct({
   sequence: Schema.Int,
   outcome: ObservationOutcome,
   /**
-   * The full record, exactly as the briefing's Records section prints one, followed by the
+   * The full record — the same body a worker's intent briefing prints — followed by the
    * untested dimensions it raised, each with its address and where it stands now (goal
    * port G2 fix 2) — or a line saying it raised none.
    */
@@ -651,8 +651,8 @@ export const ReadObservationOutcome = Schema.Struct({
 });
 
 /**
- * One observation of the caller's goal in full (goal port G2): the honest counterpart to
- * the briefing condensing a body to its line. Scoped by the credential's goal: an id of
+ * One observation of the caller's goal in full (goal port G2): the counterpart to the
+ * briefing naming each observation on one line and printing no body (thin briefing 2). Scoped by the credential's goal: an id of
  * another goal — or none at all — is refused the same way, naming nothing of it. A read:
  * not held back by the task gate.
  */
@@ -660,14 +660,13 @@ export const ReadObservation = Tool.make("read_observation", {
   description: [
     "One observation of the goal you are working on, in full: its claim, outcome, the",
     "assets it linked, every case with its actors and ordered actions, the worker's",
-    "interpretation and its limitations — exactly as the briefing's Records prints one —",
-    "then the untested dimensions it raised, each with its address and where it stands",
-    "now (who addressed it, which intents took it on).",
+    "interpretation and its limitations — then the untested dimensions it raised, each",
+    "with its address and where it stands now (who addressed it, which intents took it",
+    "on).",
     "",
-    "The briefing names every observation of the goal, but prints the full record only of",
-    "the ones the round needs; the rest are condensed to their line in the coverage index.",
-    "Read one here when it matters to a decision. Only this goal's observations can be",
-    "read.",
+    "The briefing names every observation of the goal on one line and prints no full",
+    "record. Read one here before you build on it, close against it or contradict it.",
+    "Only this goal's observations can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,

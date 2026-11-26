@@ -1601,7 +1601,7 @@ describe("the goal briefing", () => {
     expect(app.goalBriefing?.rendered).toContain("# Planner briefing");
     expect(app.goalBriefing?.sizeChars).toBe(app.goalBriefing?.rendered.length);
     expect(app.goalBriefing?.maxChars).toBe(320_000);
-    expect(app.goalBriefing?.condensedObservationIds).toEqual([]);
+    expect(app.goalBriefing?.observationCount).toBe(0);
     expect(
       fake.calls.find((call) => call.method === "goalBriefing")?.args,
     ).toEqual([expect.any(String), "acme-corp", "goal_1"]);

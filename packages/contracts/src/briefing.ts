@@ -10,11 +10,7 @@
 import { Schema } from "effect";
 
 import { IntentStatus } from "./intent";
-import {
-  Observation,
-  ObservationAssetRelation,
-  ObservationOutcome,
-} from "./observation";
+import { Observation, ObservationOutcome } from "./observation";
 
 /**
  * How far a recorded untested dimension has actually been taken.
@@ -89,7 +85,10 @@ export const ObservationReference = Schema.Struct({
   observationId: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
-  /** Whether this briefing carries that observation's full record. */
+  /**
+   * Whether this briefing carries that observation: its full record in an intent briefing,
+   * its line in a goal briefing (thin briefing 2).
+   */
   includedInBriefing: Schema.Boolean,
 });
 export type ObservationReference = typeof ObservationReference.Type;
@@ -200,6 +199,13 @@ export const GoalBriefingIntent = Schema.Struct({
   ),
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
   rejectionReason: Schema.optionalKey(Schema.String),
+  /**
+   * For a completed intent (A9 H5): the distinct conditions its observations were tested
+   * under — a case-based observation's setup, a summary one's endpoint and account — in
+   * sequence order. Carried here because the goal briefing no longer holds observation
+   * bodies (thin briefing 2); "Completed intents" still says what each outcome is bounded by.
+   */
+  conditionsTested: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -231,41 +237,9 @@ export const RunningAttemptBrief = Schema.Struct({
 export type RunningAttemptBrief = typeof RunningAttemptBrief.Type;
 
 /**
- * Why an observation's full record is printed in a goal briefing's Records section (goal
- * port G2, the operator's decisions of 2026-11-21). Any one is enough:
- *
- * - `since_last_round` — recorded since the goal's previous round began (since its planner
- *   was briefed, G2 fix 2): what changed, including what was recorded while it ran.
- * - `latest` — no later observation supersedes it: the latest on its assets for its claim
- *   under its actors (see {@link BriefedObservation.supersededBy}).
- * - `open_work` — an open intent anchors to it, or it is the unsuperseded raiser or addresser
- *   of a question that is not addressed with evidence — unless that question's raiser is
- *   condensed by the settled rule below and no live intent declares its address (the
- *   operator's "variant c"): then the question pins neither its raiser nor its addressers.
- *   A finished intent that once declared the address does not count.
- * - `unlinked` — it links no asset, so the coverage index cannot name it under one.
- *
- * **A settled intent's older observations are condensed** (G2 fix 1, operator 2026-11-21):
- * when the observation's intent is finished — completed with any outcome, closed by a
- * planner, or rejected ({@link BriefedObservation.intentSettled}) — and it is not
- * `since_last_round`, neither `latest` nor `unlinked` applies to it, **unless it is
- * positive**: a positive observation keeps the reasons it has. `since_last_round` and
- * `open_work` still pin it.
- *
- * None of them: the observation is **condensed** to its line in the coverage index, and
- * `read_observation` returns it in full.
- */
-export const BriefingRecordReason = Schema.Literals([
-  "since_last_round",
-  "latest",
-  "open_work",
-  "unlinked",
-]);
-export type BriefingRecordReason = typeof BriefingRecordReason.Type;
-
-/**
- * One observation of the goal as the briefing names it (goal port G2): every observation
- * has one, whether its body is printed or not.
+ * One observation of the goal as the briefing names it (goal port G2; thin briefing 2):
+ * every observation has exactly one line, and no briefing prints its body —
+ * `read_observation` returns the full record (decision D1).
  */
 export const BriefedObservation = Schema.Struct({
   observationId: Schema.String,
@@ -274,6 +248,17 @@ export const BriefedObservation = Schema.Struct({
   outcome: ObservationOutcome,
   /** Its tested claim on one line, cut with an ellipsis past a sentence's length. */
   claim: Schema.String,
+  /**
+   * What the worker observed, in the claim's terms, on one line (thin briefing 1): the
+   * line's content. Null for an observation recorded before migration `0022`, whose line
+   * falls back to {@link claim}, labelled as the claim and not as a result.
+   */
+  resultLine: Schema.NullOr(Schema.String),
+  /**
+   * Recorded since the goal's previous round's planner was briefed (G2 fix 2's boundary):
+   * what changed. Every observation is new to a goal's first round.
+   */
+  isNew: Schema.Boolean,
   /**
    * The actor roles it was recorded under (G2 fix 1): each actor's label — its account, or
    * `anonymous` when unauthenticated, with `/role` when a role is recorded and differs from
@@ -295,14 +280,8 @@ export const BriefedObservation = Schema.Struct({
    * unknown, is never superseded.
    */
   supersededBy: Schema.NullOr(Schema.String),
-  /**
-   * Whether its intent is finished — completed with any outcome, closed by a planner, or
-   * rejected — which condenses it once it was recorded before the previous round began,
-   * unless it is positive (see {@link BriefingRecordReason}).
-   */
+  /** Whether its intent is finished — completed with any outcome, closed by a planner, or rejected. */
   intentSettled: Schema.Boolean,
-  /** Why its full record is in Records; empty when it is condensed to its line. */
-  recordBecause: Schema.Array(BriefingRecordReason),
   /**
    * The assets it links, in the order the worker sent them, as the coverage index shows
    * them (`POST /cart`, `GET /orders/{id}`) — its flow when it names two or more. Empty for
@@ -312,11 +291,13 @@ export const BriefedObservation = Schema.Struct({
 });
 export type BriefedObservation = typeof BriefedObservation.Type;
 
-/** One observation's line under an asset of the coverage index (goal port G2). */
+/**
+ * One observation that **tested** an asset of the coverage index (goal port G2; thin
+ * briefing 2, decision D2): `used` links are not listed per asset — the observation's own
+ * line names them in its flow.
+ */
 export const CoverageLine = Schema.Struct({
   observationId: Schema.String,
-  /** How it links the asset (or the grouped assets): tested, used, or both. */
-  relations: Schema.Array(ObservationAssetRelation),
   /**
    * Under an endpoint template that groups several assets, the member paths this
    * observation links; empty otherwise.
@@ -344,13 +325,16 @@ export const CoverageEndpoint = Schema.Struct({
 });
 export type CoverageEndpoint = typeof CoverageEndpoint.Type;
 
-/** One host of the coverage index and the endpoints under it (goal port G2). */
+/**
+ * One host of the coverage index and the endpoints under it (goal port G2): only hosts and
+ * endpoints an observation of the goal tested (thin briefing 2).
+ */
 export const CoverageHost = Schema.Struct({
   /** `host:port`. */
   host: Schema.String,
   /** The host asset itself, when an observation linked the host and not an endpoint. */
   hostAssetId: Schema.NullOr(Schema.String),
-  /** Observations that linked the host asset itself. */
+  /** Observations that tested the host asset itself. */
   lines: Schema.Array(CoverageLine),
   endpoints: Schema.Array(CoverageEndpoint),
 });
@@ -358,24 +342,19 @@ export type CoverageHost = typeof CoverageHost.Type;
 
 /**
  * Everything one goal holds, as a planner round's input (the spec's decision 11, reshaped
- * by goal port G2 on the operator's decisions of 2026-11-21).
+ * by goal port G2 and by the thin briefing of 2026-11-26).
  *
- * **Every observation is named; bodies are selected; the rest is one call away.** Until G2
- * a goal briefing selected nothing — every observation in full — and a long hunt grew it
- * linearly towards the ceiling, where a round is refused. Now every observation of the goal
- * is still *named* — its id, outcome, one-line claim and the assets it links, in
- * {@link index} and under each of its assets in {@link coverage} — while only the bodies
- * that matter to this round are printed in full (see {@link BriefingRecordReason}).
- * The rest are **condensed** to their line, listed in {@link condensedObservationIds}, and
- * `read_observation(observation_id)` returns any of them in full. A planner can therefore
- * account for every observation; it is not given every body.
+ * **Every observation is named once, on one line; no body is printed.** Until G2 a goal
+ * briefing printed every observation in full and grew linearly towards the ceiling, where a
+ * round is refused; G2 printed a selection of bodies, and the selection was still three
+ * quarters of the text. Now every observation of the goal is named in {@link index} — id,
+ * outcome, actors, the worker's result line (or its claim), its flow, what supersedes it —
+ * and `read_observation(observation_id)` returns any of them in full (decision D1: no
+ * heuristic picks bodies, because which one a round needs cannot be known ahead of time).
+ * {@link coverage} lists, under each tested asset, only ids and outcomes (D2).
  *
- * This is not {@link Briefing}'s truncation either: an intent briefing drops whole
- * observations past a limit and lists their ids; a goal briefing drops none.
- * `omittedObservationIds`/`truncated` are gone from this shape because nothing is omitted
- * and nothing is truncated; {@link condensedObservationIds} says the true thing — whose
- * body is not printed. Above the configured ceiling the server still refuses rather than
- * shortening.
+ * Nothing is omitted and nothing is truncated: above the configured ceiling the server
+ * still refuses rather than shortening.
  */
 export const GoalBriefing = Schema.Struct({
   targetId: Schema.String,
@@ -386,20 +365,10 @@ export const GoalBriefing = Schema.Struct({
   preparedAtSequence: Schema.Number,
   /** Every intent under the goal, oldest first, including completed and rejected ones. */
   intents: Schema.Array(GoalBriefingIntent),
-  /**
-   * Every observation under every intent of the goal, **ascending by sequence**, as stored:
-   * the records the Records section prints from, and what a host-side reader needs.
-   */
-  observations: Schema.Array(Observation),
   /** Every observation of the goal as the briefing names it, ascending by sequence. */
   index: Schema.Array(BriefedObservation),
-  /** The coverage index: host → endpoint, each with the lines of what linked it. */
+  /** Coverage by asset: host → endpoint, each with the observations that tested it. */
   coverage: Schema.Array(CoverageHost),
-  /**
-   * The observations named but not printed in full, ascending by sequence: the checkable
-   * form of "bodies were selected". `read_observation` returns each in full.
-   */
-  condensedObservationIds: Schema.Array(Schema.String),
   /**
    * Why this round started and what changed since the previous one, rendered, when the
    * caller has it (a round's stage); the Briefing tab passes what changed alone.
