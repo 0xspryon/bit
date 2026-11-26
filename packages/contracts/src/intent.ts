@@ -240,6 +240,46 @@ export const AddIntentResult = Schema.Struct({
 export type AddIntentResult = typeof AddIntentResult.Type;
 
 /**
+ * The fewest words a rejection or closure reason may have (thin briefing 4, decision D5).
+ *
+ * A planner reads a rejected or planner-closed intent as closing **that exact question, for
+ * the reason given** (`RECORD_READING_RULES`). "Not promising" or "covered" gives it nothing
+ * to bound the closure by, so it either over-generalises or ignores the reason. Four words is
+ * not a measure of quality — it is the least that can name what and why.
+ */
+export const REJECTION_REASON_MIN_WORDS = 4;
+
+/** What the route, the dialog and `close_draft` say to a reason that is not specific. */
+export const SPECIFIC_REASON_REFUSAL =
+  "Say what exactly must not be tested and why, in at least four words. The planner reads this reason as closing this intent only, so a vague reason can shut off directions you still want.";
+
+/** How many whitespace-separated words a reason has, once trimmed. */
+export const reasonWordCount = (reason: string): number =>
+  reason
+    .trim()
+    .split(/\s+/u)
+    .filter((word) => word !== "").length;
+
+/** Whether a reason names enough to be read as closing one question for one reason. */
+export const isSpecificReason = (reason: string): boolean =>
+  reasonWordCount(reason) >= REJECTION_REASON_MIN_WORDS;
+
+/**
+ * A rejection or closure reason: at least {@link REJECTION_REASON_MIN_WORDS} whitespace-
+ * separated words once trimmed. Whitespace and line breaks are not words.
+ */
+export const SpecificReason = Schema.String.check(
+  Schema.makeFilter<string>(
+    (reason) =>
+      isSpecificReason(reason) ? undefined : SPECIFIC_REASON_REFUSAL,
+    {
+      expected: `a reason of at least ${String(REJECTION_REASON_MIN_WORDS)} words`,
+    },
+  ),
+);
+export type SpecificReason = typeof SpecificReason.Type;
+
+/**
  * What rejecting one intent needs (goal-loop slice 5a). Host-facing, like {@link AddIntentInput}.
  *
  * Rejected is the operator's call that an intent must not be tested — it could cause lasting
@@ -251,8 +291,8 @@ export const RejectIntentInput = Schema.Struct({
   /** Stable operation identity. An exact retry replays; conflicting reuse is refused. */
   operationId: Schema.NonEmptyString,
   intentId: Schema.NonEmptyString,
-  /** Why, in the operator's words. Required. */
-  reason: Schema.NonEmptyString,
+  /** Why, in the operator's words: what exactly must not be tested, and why (thin briefing 4). */
+  reason: SpecificReason,
 });
 export type RejectIntentInput = typeof RejectIntentInput.Type;
 

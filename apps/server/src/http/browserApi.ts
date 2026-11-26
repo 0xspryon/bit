@@ -97,6 +97,8 @@ import {
   type TargetCounts,
   type TargetSummary,
   goalGlance,
+  SPECIFIC_REASON_REFUSAL,
+  isSpecificReason,
 } from "@bit/contracts";
 import {
   Context,
@@ -3749,6 +3751,14 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       rejectIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        // A reason must name what and why (thin briefing 4): the planner reads it as
+        // closing this intent only, so a vague one is refused before anything is written.
+        if (!isSpecificReason(payload.reason)) {
+          return yield* new IntentRefused({
+            reason: "invalid",
+            detail: SPECIFIC_REASON_REFUSAL,
+          });
+        }
         const rejected = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
             yield* store

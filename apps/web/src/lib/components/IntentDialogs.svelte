@@ -84,11 +84,16 @@
             its test conditions, and nothing runs it unless you Reopen it.
           </p>
           <label for="intent-dialog-text">Reason</label>
+          <p class="quiet" id="intent-dialog-reason-help">
+            Good: "Writes to production billing — out of scope per the program
+            rules." Too vague: "Not promising."
+          </p>
           <textarea
             id="intent-dialog-text"
             rows="3"
             required
-            placeholder="Why it must not be tested"
+            aria-describedby="intent-dialog-reason-help"
+            placeholder="What exactly must not be tested, and why"
             bind:value={app.intentDialogText}
             disabled={app.intentDialogBusy}></textarea>
         {:else if dialog.kind === "suggest"}

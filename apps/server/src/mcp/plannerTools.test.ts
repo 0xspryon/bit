@@ -1309,6 +1309,21 @@ describe("a challenger stage's grant is its tool list", () => {
     );
     expect(wrongWorker.isError).toBe(true);
     expect(wrongWorker.data["reason"]).toBe("worker_stage");
+    // A reason of three words is not specific (thin briefing 4): refused, nothing closed.
+    const vague = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-close-vague",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: "already   covered\n there",
+      },
+      chainRoundToken,
+    );
+    expect(vague.isError).toBe(true);
+    expect(vague.data["reason"]).toBe("invalid");
+    expect(String(vague.data["detail"])).toContain("at least four words");
     const closed = await callPlanner(
       "close_draft",
       {

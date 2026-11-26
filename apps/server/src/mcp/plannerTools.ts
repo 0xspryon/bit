@@ -68,6 +68,8 @@ import {
   dimensionsOf,
   type Observation,
   type OpenQuestion,
+  SPECIFIC_REASON_REFUSAL,
+  isSpecificReason,
 } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
@@ -819,7 +821,8 @@ export const CloseDraftArgs = Schema.Struct({
       "The conditions those attempts tested under, e.g. 'customer and partner accounts, lab, read-only'.",
   }),
   reason: Schema.NonEmptyString.annotate({
-    description: "Why those attempts answer the draft, in a sentence or two.",
+    description:
+      "Why those attempts answer this draft's question, in a sentence or two: name the attempts and the exact conditions they tested, and what the closure does not cover. At least four words; a generic reason ('not promising', 'covered') is refused.",
   }),
 });
 
@@ -837,6 +840,11 @@ export const CloseDraft = Tool.make("close_draft", {
     "result: it says the existing attempts already speak to it, and the operator can",
     "reopen it. A draft is either promoted or closed, at most once. Closing does not",
     "spend the round's intent limit.",
+    "",
+    "The reason is read by every later round as closing THIS draft's question only, for",
+    "that reason. Say why the cited attempts answer this question under the conditions",
+    "they tested, and name what the closure does not cover (other actors, endpoints,",
+    "conditions). A reason under four words is refused as invalid.",
   ].join("\n"),
   parameters: CloseDraftArgs,
   success: CloseDraftOutcome,
@@ -1721,6 +1729,15 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
 
               close_draft: Effect.fn("close_draft")(function* (input) {
                 const caller = yield* roundCaller();
+                // A closure reason must be specific (thin briefing 4), checked here rather
+                // than in the parameter schema so the refusal is a tool answer the agent
+                // reads, not a protocol error.
+                if (!isSpecificReason(input.reason)) {
+                  return yield* refused(
+                    "invalid",
+                    `${SPECIFIC_REASON_REFUSAL} A closure reason is read as closing this draft only: cite the attempts and the conditions they tested, and say what it does not cover.`,
+                  );
+                }
                 const closed = yield* onCallersStore(
                   stores,
                   caller.targetId,

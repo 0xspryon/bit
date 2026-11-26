@@ -1054,12 +1054,14 @@ describe("intents", () => {
     // Opening the dialog is not the act.
     expect(fake.countOf("rejectIntent")).toBe(0);
 
-    app.intentDialogText = "  Out of scope.  ";
+    app.intentDialogText = "  Billing writes are out of scope.  ";
     await app.submitIntentDialog();
 
     const sent = fake.calls.find((call) => call.method === "rejectIntent");
     expect(sent?.args[2]).toBe("intent-a");
-    expect(sent?.args[3]).toEqual({ reason: "Out of scope." });
+    expect(sent?.args[3]).toEqual({
+      reason: "Billing writes are out of scope.",
+    });
     expect(app.intents.map((intent) => intent.status)).toEqual(["rejected"]);
     // Closed and cleared, so the next one does not inherit this one's reason.
     expect(app.intentDialog).toBeNull();
@@ -1076,6 +1078,22 @@ describe("intents", () => {
     expect(fake.countOf("rejectIntent")).toBe(0);
     app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
     expect(app.intentDialogText).toBe("");
+  });
+
+  test("Reject… with a reason of three words sends nothing and says what a reason must name; four words padded with whitespace are sent (thin briefing 4)", async () => {
+    const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
+    app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
+    app.intentDialogText = " out \n of\t scope ";
+    await app.submitIntentDialog();
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    expect(app.intentDialogDetail).toBe(
+      "Say what exactly must not be tested and why, in at least four words. The planner reads this reason as closing this intent only, so a vague reason can shut off directions you still want.",
+    );
+    app.intentDialogText = "\n host x  out of \n";
+    await app.submitIntentDialog();
+    expect(
+      fake.calls.find((call) => call.method === "rejectIntent")?.args[3],
+    ).toEqual({ reason: "host x  out of" });
   });
 
   test("Reject… with no reason sends nothing and says a reason is needed", async () => {
@@ -1098,7 +1116,7 @@ describe("intents", () => {
         }),
       );
     app.openIntentDialog({ kind: "reject", intentId: "intent-a" });
-    app.intentDialogText = "No.";
+    app.intentDialogText = "No, this one must not run.";
     const before = fake.countOf("intents");
     await app.submitIntentDialog();
     expect(app.intentDialogDetail).toContain("att-9");

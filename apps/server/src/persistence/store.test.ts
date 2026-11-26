@@ -18,8 +18,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  REJECTION_REASON_MIN_WORDS,
   RESULT_LINE_MAX_CODE_POINTS,
   RecordObservationInput,
+  RejectIntentInput,
+  SPECIFIC_REASON_REFUSAL,
+  SpecificReason,
+  isSpecificReason,
   RecordObservationInputWire,
   ResultLine,
   dimensionAddress,
@@ -729,6 +734,41 @@ describe("contract validation", () => {
       ],
     });
     expect(result._tag).toBe("Success");
+  });
+});
+
+describe("a rejection or closure reason must be specific (thin briefing 4)", () => {
+  test("four or more whitespace-separated words, trimmed; whitespace and line breaks are not words", () => {
+    expect(REJECTION_REASON_MIN_WORDS).toBe(4);
+    const decode = Schema.decodeUnknownResult(SpecificReason);
+    expect(decode("out of scope")._tag).toBe("Failure");
+    expect(decode("  host x out of scope  ")._tag).toBe("Success");
+    expect(decode("a\n\nb c")._tag).toBe("Failure");
+    expect(decode("a b c d")._tag).toBe("Success");
+    expect(decode("a  \n b \t c   ")._tag).toBe("Failure");
+    expect(decode("")._tag).toBe("Failure");
+    expect(isSpecificReason("Not promising")).toBe(false);
+    expect(
+      isSpecificReason(
+        "Writes to production billing — out of scope per the program rules.",
+      ),
+    ).toBe(true);
+    const refused = decode("out of scope");
+    if (refused._tag === "Failure")
+      expect(refused.failure.message).toContain(SPECIFIC_REASON_REFUSAL);
+    expect(
+      Schema.decodeUnknownResult(RejectIntentInput)({
+        operationId: "op",
+        intentId: "i",
+        reason: "Not promising",
+      })._tag,
+    ).toBe("Failure");
+  });
+
+  test("the refusal says what a good reason names", () => {
+    expect(SPECIFIC_REASON_REFUSAL).toBe(
+      "Say what exactly must not be tested and why, in at least four words. The planner reads this reason as closing this intent only, so a vague reason can shut off directions you still want.",
+    );
   });
 });
 
