@@ -199,13 +199,6 @@ export const GoalBriefingIntent = Schema.Struct({
   ),
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
   rejectionReason: Schema.optionalKey(Schema.String),
-  /**
-   * For a completed intent (A9 H5): the distinct conditions its observations were tested
-   * under — a case-based observation's setup, a summary one's endpoint and account — in
-   * sequence order. Carried here because the goal briefing no longer holds observation
-   * bodies (thin briefing 2); "Completed intents" still says what each outcome is bounded by.
-   */
-  conditionsTested: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 

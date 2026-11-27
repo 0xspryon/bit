@@ -177,32 +177,6 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
 };
 
 /**
- * A completed intent with the distinct conditions its observations were tested under (A9
- * H5): a case-based observation's setup, a summary one's endpoint and account. Other intents
- * are returned as they are.
- */
-const withConditionsTested = (
-  intent: GoalBriefingIntent,
-  observations: readonly Observation[],
-): GoalBriefingIntent => {
-  if (OUTCOME_LABEL[intent.status] === undefined) return intent;
-  const conditionsTested = [
-    ...new Set(
-      observations
-        .filter(
-          (observation) => observation.provenance.intentId === intent.intentId,
-        )
-        .map((observation) =>
-          observation._tag === "caseBased"
-            ? observation.setup
-            : `${observation.conditions.endpoint} · ${observation.conditions.account}`,
-        ),
-    ),
-  ];
-  return { ...intent, conditionsTested };
-};
-
-/**
  * Builds the briefing for one goal, or refuses.
  *
  * `maxChars` is the ceiling, defaulting to {@link DEFAULT_GOAL_BRIEFING_MAX_CHARS};
@@ -348,7 +322,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // Each observation's line (thin briefing 2): what supersedes it, its flow, and whether it
   // landed since the previous round — the "what changed" block's own read.
   const briefedIntents = intents.map((intent) =>
-    withConditionsTested(briefingIntent(intent, roundNumbers), observations),
+    briefingIntent(intent, roundNumbers),
   );
   const changed = yield* store.whatChangedSince(goalId);
   const index = briefedObservations({
@@ -669,8 +643,8 @@ const INTENT_STATUS_NOTES: Readonly<
 
 /**
  * The completed intents and their outcomes (goal-loop slice 5a, H4d): each derived from its
- * observations, and each speaking only to its thesis under the conditions tested. Absent when
- * none is completed.
+ * observations, and each speaking only to its thesis under the conditions tested — which the
+ * protocol's rule 5 says and `read_observation` shows. Absent when none is completed.
  */
 const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
   const completed = briefing.intents.filter(
@@ -685,11 +659,11 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
     const under = briefing.index.filter(
       (entry) => entry.intentId === intent.intentId,
     );
-    const conditions = intent.conditionsTested ?? [];
+    // No worker setup text here (thin briefing fix 1, M1): it is part of the full record
+    // (D1), unbounded, and may break lines. The conditions are read_observation away.
     lines.push(
       ``,
       `${String(index + 1)}. Completed · ${OUTCOME_LABEL[intent.status] ?? intent.status} — ${intent.question} (${intent.intentId})`,
-      `   Conditions tested: ${conditions.length === 0 ? "none recorded" : conditions.join("; ")}`,
       `   Observations: ${under.map((entry) => `${entry.observationId} (${entry.outcome})`).join(", ") || "none"}`,
     );
   });

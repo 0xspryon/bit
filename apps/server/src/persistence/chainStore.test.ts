@@ -985,7 +985,10 @@ describe("the briefing after a chain (A9 H5)", () => {
     expect(rendered).toContain(
       "1. Completed · Negative — Does a second checkout reuse it? (int-n)",
     );
-    expect(rendered).toContain("Conditions tested:");
+    // Its observation ids and outcomes, and no worker setup text (thin briefing fix 1, M1).
+    expect(rendered).toMatch(/\n {3}Observations: obs_\S+ \(negative\)/);
+    expect(rendered).not.toContain("Conditions tested");
+    expect(rendered).not.toContain("Local rate-limit fixture");
     expect(rendered).not.toContain("not vulnerable.");
     expect(rendered).toContain("## Closed by planner (1)");
     expect(rendered).toContain(
