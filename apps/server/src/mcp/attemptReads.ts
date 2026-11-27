@@ -184,14 +184,15 @@ export const ListAttempts = Tool.make("list_attempts", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+export const ReadAttemptArgs = Schema.Struct({
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The attempt's id, as list_attempts or the briefing gives it.",
+  }),
+});
+
 export const ReadAttempt = Tool.make("read_attempt", {
   description: READ_ATTEMPT_DESCRIPTION,
-  parameters: Schema.Struct({
-    attempt_id: Schema.NonEmptyString.annotate({
-      description:
-        "The attempt's id, as list_attempts or the briefing gives it.",
-    }),
-  }),
+  parameters: ReadAttemptArgs,
   success: ReadAttemptOutcome,
   failure: AttemptReadRefused,
   failureMode: "return",

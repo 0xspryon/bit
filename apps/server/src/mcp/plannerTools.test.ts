@@ -784,6 +784,8 @@ describe("the graph reads", () => {
     expect(first?.["intent_id"]).toBe(ATTEMPT.intentId);
     expect(first?.["record_format"]).toBe("caseBased");
     expect(String(first?.["tested_claim"])).toContain("X-Client-Id");
+    // The line the briefing prints (thin briefing 1; asserted since fix 1, L2).
+    expect(first?.["result_line"]).toBe(multiCaseInput().resultLine);
     // A digest: the cases, actors and per-action counts are the briefing's, not this
     // tool's. What is here is what a planner cannot get from prose — the addresses.
     expect(first?.["cases"]).toBeUndefined();
@@ -799,6 +801,8 @@ describe("the graph reads", () => {
     expect(outcome.isError).toBe(false);
     expect(outcome.data["goal_id"]).toBe(GOAL);
     expect(outcome.data["intent_id"]).toBe(ATTEMPT.intentId);
+    // The attempt behind it, for read_attempt's folder (thin briefing 5; fix 1, L2).
+    expect(outcome.data["attempt_id"]).toBe(ATTEMPT.attemptId);
     const record = String(outcome.data["record"]);
     expect(record).toContain(`### ${observationId} (sequence`);
     expect(record).toContain("- assets tested: POST http://127.0.0.1:9/login");
@@ -876,6 +880,11 @@ describe("the graph reads", () => {
 describe("add_intent", () => {
   test("a round commits an anchored intent that appears under the goal", async () => {
     const anchor = observationId;
+    // Read first: an anchor this round has not read is refused (thin briefing fix 1, M2).
+    expect(
+      (await callPlanner("read_observation", { observation_id: anchor }))
+        .isError,
+    ).toBe(false);
     const outcome = await callPlanner("add_intent", {
       operation_id: "op-anchored",
       question:
@@ -2652,5 +2661,363 @@ describe("the main agent names a worker definition", () => {
         stage: null,
       },
     ]);
+  });
+});
+
+/* ── Read before build (thin briefing fix 1, M2) ────────────────────────────── */
+
+/**
+ * `add_intent` accepts an anchor, and `close_draft` a cited attempt, only after the read
+ * returned it to **this session in this round**. A goal of its own, so no other test's reads
+ * count: one observation and one attempt, a chain round whose challenger reads the
+ * observation and saves two drafts, then a second round on the same goal.
+ */
+describe("read before build: add_intent and close_draft (thin briefing fix 1, M2)", () => {
+  const GOAL_GATE = "goal-gate";
+  const ROUND_GATE = "rnd-gate";
+  const ROUND_GATE_NEXT = "rnd-gate-next";
+  const GATE_ATTEMPT: AttemptCaller = {
+    _tag: "attempt",
+    callerScope: `${TARGET}/attempt-gate`,
+    targetId: TARGET,
+    intentId: "intent-gate",
+    attemptId: "attempt-gate",
+    harnessSessionId: "ses_gate_worker",
+    workerId: "worker-gate",
+    attemptFence: 0,
+  };
+  let grantScope: Scope.Closeable;
+  let gateObservation = "";
+  let mainToken = "";
+  let stageToken = "";
+
+  const intentCount = () =>
+    runtime.runPromise(
+      Effect.map(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.intentsForGoal(GOAL_GATE),
+        ),
+        (intents) => intents.length,
+      ),
+    );
+
+  beforeAll(async () => {
+    grantScope = await Effect.runPromise(Scope.make());
+    const seeded = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL_GATE,
+          goal: "Determine whether a coupon can be redeemed twice.",
+          intentId: GATE_ATTEMPT.intentId,
+          question: "Redeem the same coupon in two carts.",
+          attemptId: GATE_ATTEMPT.attemptId,
+          workerId: GATE_ATTEMPT.workerId,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: GATE_ATTEMPT.harnessSessionId,
+        });
+        const recorded = yield* store.recordObservation(
+          GATE_ATTEMPT,
+          multiCaseInput({ operationId: "op-gate-observation" }),
+        );
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_GATE,
+          roundId: ROUND_GATE,
+          budget: 2,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          chain: {
+            plannerChain: [
+              {
+                definitionId: "challenger",
+                brief: "Narrow it.",
+                pill: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
+              },
+              {
+                definitionId: "main-agent",
+                brief: "",
+                pill: { harness: null, model: null, thinking: null },
+              },
+            ],
+            intentsPerRound: 2,
+            requireApproval: false,
+            endAsNotMetAfter: 2,
+            defaultWorker: {
+              definitionId: "worker",
+              pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
+            },
+          },
+        });
+        yield* store.startStage(ROUND_GATE, 1, {
+          harnessSessionId: "ses_gate_challenger",
+          instanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-6.1-terra",
+          thinking: null,
+          message: "the stage's message",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        const stage = yield* credentials
+          .issue({
+            _tag: "challenger",
+            targetId: TARGET,
+            goalId: GOAL_GATE,
+            roundId: ROUND_GATE,
+            stage: 1,
+            roundFence: round.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        const main = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_GATE,
+            roundId: ROUND_GATE,
+            roundFence: round.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return {
+          observationId: recorded.observationId,
+          stage: Redacted.value(stage.token),
+          main: Redacted.value(main.token),
+        };
+      }),
+    );
+    gateObservation = seeded.observationId;
+    stageToken = seeded.stage;
+    mainToken = seeded.main;
+  });
+
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(grantScope, Exit.void));
+  });
+
+  test("the main agent's tool descriptions state the rule; the challenger's read_observation does not", async () => {
+    const described = async (url: string, bearer: string) => {
+      const response = await rpc(url, "tools/list", {}, bearer);
+      const tools = (
+        response.body?.["result"] as
+          { tools?: Array<{ name: string; description?: string }> } | undefined
+      )?.tools;
+      return new Map(
+        (tools ?? []).map((tool) => [tool.name, tool.description ?? ""]),
+      );
+    };
+    const main = await described(plannerUrl, mainToken);
+    expect(main.get("add_intent")).toContain(
+      "read_observation returned to you in this round",
+    );
+    expect(main.get("close_draft")).toContain(
+      "read_attempt returned to you in this round",
+    );
+    expect(main.get("read_observation")).toContain(
+      "add_intent accepts an anchor only after this tool returned it to you in this round",
+    );
+    expect(main.get("read_attempt")).toContain(
+      "close_draft cites an attempt only after this tool returned it to you in this round",
+    );
+    const challenger = await described(challengerUrl, stageToken);
+    expect(challenger.get("read_observation")).not.toContain("add_intent");
+  });
+
+  test("an unread anchor is refused naming it, even after a challenger of the same round read it, and nothing is added", async () => {
+    // Another session reads it: the round's challenger, with its own credential.
+    const read = await callChallenger(
+      "read_observation",
+      { observation_id: gateObservation },
+      stageToken,
+    );
+    expect(read.isError).toBe(false);
+    for (const n of [1, 2]) {
+      const saved = await callChallenger(
+        "save_draft",
+        {
+          operation_id: `op-gate-draft-${String(n)}`,
+          thesis: `Gate thesis ${String(n)}`,
+          conditions: "buyer-a, lab",
+          requests: "POST /redeem twice",
+          why_new: "nobody tried two carts",
+        },
+        stageToken,
+      );
+      expect(saved.isError).toBe(false);
+    }
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.finishStage(ROUND_GATE, 1, "done", null),
+      ),
+    );
+
+    const before = await intentCount();
+    const refusedAnchor = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-gate-unread",
+        question: "Does the coupon apply in a third cart?",
+        anchor_observation_ids: [gateObservation],
+        addresses_dimension: null,
+      },
+      mainToken,
+    );
+    expect(refusedAnchor.isError).toBe(true);
+    expect(refusedAnchor.data["reason"]).toBe("unread");
+    expect(String(refusedAnchor.data["detail"])).toBe(
+      `Read ${gateObservation} with read_observation before building on it: the briefing line is not the record. Nothing was added.`,
+    );
+    expect(await intentCount()).toBe(before);
+  });
+
+  test("promoting a draft with an unread anchor is refused and leaves the draft unused", async () => {
+    const drafts = (await callPlanner("read_drafts", {}, mainToken)).data[
+      "drafts"
+    ] as Array<{ draft_id: string; intent_id: string | null }>;
+    expect(drafts).toHaveLength(2);
+    const promoted = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-gate-promote-unread",
+        question: "Does the coupon apply in two carts at once?",
+        anchor_observation_ids: [gateObservation],
+        addresses_dimension: null,
+        from_draft_id: drafts[0]?.draft_id,
+        note: "Kept it.",
+      },
+      mainToken,
+    );
+    expect(promoted.isError).toBe(true);
+    expect(promoted.data["reason"]).toBe("unread");
+    const after = (await callPlanner("read_drafts", {}, mainToken)).data[
+      "drafts"
+    ] as Array<{ draft_id: string; intent_id: string | null }>;
+    expect(after.map((draft) => String(draft.intent_id))).toEqual([
+      "null",
+      "null",
+    ]);
+  });
+
+  test("an unread cited attempt is refused naming it, and nothing is closed", async () => {
+    const drafts = (await callPlanner("read_drafts", {}, mainToken)).data[
+      "drafts"
+    ] as Array<{ draft_id: string }>;
+    const closed = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-gate-close-unread",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [GATE_ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: "attempt-gate redeemed the same coupon in two carts already",
+      },
+      mainToken,
+    );
+    expect(closed.isError).toBe(true);
+    expect(closed.data["reason"]).toBe("unread");
+    expect(String(closed.data["detail"])).toBe(
+      `Read ${GATE_ATTEMPT.attemptId} with read_attempt before citing it: a closure rests on what the attempt did, not on its line. Nothing was closed.`,
+    );
+  });
+
+  test("after the reads, the same promotion and the same closure are accepted", async () => {
+    const drafts = (await callPlanner("read_drafts", {}, mainToken)).data[
+      "drafts"
+    ] as Array<{ draft_id: string }>;
+    expect(
+      (
+        await callPlanner(
+          "read_observation",
+          { observation_id: gateObservation },
+          mainToken,
+        )
+      ).isError,
+    ).toBe(false);
+    const promoted = await callPlanner(
+      "add_intent",
+      {
+        operation_id: "op-gate-promote-read",
+        question: "Does the coupon apply in two carts at once?",
+        anchor_observation_ids: [gateObservation],
+        addresses_dimension: null,
+        from_draft_id: drafts[0]?.draft_id,
+        note: "Kept it.",
+      },
+      mainToken,
+    );
+    expect(promoted.isError).toBe(false);
+    expect(promoted.data["anchored_to"]).toEqual([gateObservation]);
+
+    expect(
+      (
+        await callPlanner(
+          "read_attempt",
+          { attempt_id: GATE_ATTEMPT.attemptId },
+          mainToken,
+        )
+      ).isError,
+    ).toBe(false);
+    const closed = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-gate-close-read",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [GATE_ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: "attempt-gate redeemed the same coupon in two carts already",
+      },
+      mainToken,
+    );
+    expect(closed.isError).toBe(false);
+  });
+
+  test("a read in the previous round does not count in the next one", async () => {
+    const nextToken = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* store.settleRound(ROUND_GATE, "settled", { _tag: "supervisor" });
+        const next = yield* store.openRound(HOST, {
+          goalId: GOAL_GATE,
+          roundId: ROUND_GATE_NEXT,
+          budget: 2,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: "ses_gate_next",
+        });
+        const issued = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_GATE,
+            roundId: ROUND_GATE_NEXT,
+            roundFence: next.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return Redacted.value(issued.token);
+      }),
+    );
+    const anchored = {
+      operation_id: "op-gate-next",
+      question: "Does the coupon apply after the cart is emptied?",
+      anchor_observation_ids: [gateObservation],
+      addresses_dimension: null,
+    };
+    const refusedNext = await callPlanner("add_intent", anchored, nextToken);
+    expect(refusedNext.isError).toBe(true);
+    expect(refusedNext.data["reason"]).toBe("unread");
+    await callPlanner(
+      "read_observation",
+      { observation_id: gateObservation },
+      nextToken,
+    );
+    const accepted = await callPlanner("add_intent", anchored, nextToken);
+    expect(accepted.isError).toBe(false);
   });
 });

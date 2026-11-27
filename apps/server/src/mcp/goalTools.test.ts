@@ -86,6 +86,9 @@ const OVERSIZED_OBJECTIVE = `Determine whether the limiter can be bypassed. ${"B
 
 const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET } as const;
 
+/** The seeded attempt's folder: a path only, never created (list_attempts just reports it). */
+const ATTEMPT_FOLDER = "/srv/bit-test/workspace/attempts/attempt-1";
+
 const ATTEMPT: AttemptCaller = {
   _tag: "attempt",
   callerScope: `${TARGET}/attempt-1`,
@@ -327,6 +330,8 @@ class Seeded extends Context.Service<
         modelId: "gpt-5.6-sol",
         modelOptions: null,
         harnessSessionId: ATTEMPT.harnessSessionId,
+        // Its own folder (goal port W1), so list_attempts has one to give (thin briefing 5).
+        folder: ATTEMPT_FOLDER,
       });
       const recorded = yield* store.recordObservation(
         ATTEMPT,
@@ -1126,6 +1131,8 @@ describe("what the agent can read", () => {
     expect(attempts[0]?.["attempt_id"]).toBe(ATTEMPT.attemptId);
     expect(attempts[0]?.["intent_id"]).toBe(ATTEMPT.intentId);
     expect(attempts[0]?.["model_id"]).toBe("gpt-5.6-sol");
+    // Where its worker's files are (thin briefing 5; asserted since fix 1, L2).
+    expect(attempts[0]?.["folder"]).toBe(ATTEMPT_FOLDER);
   });
 
   test("list_observations answers the digest with dimension addresses", async () => {
