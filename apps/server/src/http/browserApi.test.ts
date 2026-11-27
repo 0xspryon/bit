@@ -4104,14 +4104,16 @@ describe("a goal's intents", () => {
     const rejected = await read(
       await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "  Billing writes are out of scope.\n" },
+        // Exactly four words, padded with spaces, tabs and newlines (thin briefing fix 1, L6):
+        // accepted, as the dialog accepts them.
+        body: { reason: " \t\n Billing writes leave scope.\n\n  " },
       }),
     );
     expect(rejected.status).toBe(200);
     expect(rejected.body).toMatchObject({
       intentId,
       status: "rejected",
-      rejection: { reason: "Billing writes are out of scope." },
+      rejection: { reason: "Billing writes leave scope." },
     });
 
     const again = await read(
@@ -4144,7 +4146,7 @@ describe("a goal's intents", () => {
     }>;
     expect(history.map((line) => line.text)).toEqual([
       "Added it.",
-      "Rejected it: Billing writes are out of scope.",
+      "Rejected it: Billing writes leave scope.",
       "Reopened it.",
     ]);
 
@@ -4693,7 +4695,13 @@ describe("a goal's planner briefing", () => {
     );
     expect(response.body).not.toHaveProperty("whatChanged");
     expect(changed).toContain("Observations recorded (1)");
-    expect(changed).toMatch(/- obs_\S+ \(intent int_c\) · positive/);
+    // Counted, not listed (thin briefing fix 1, L7): the observation is named once, under
+    // `## Observations`, marked new.
+    expect(changed).toContain(
+      "- 1 new observation, marked `· new` under `## Observations` in the briefing",
+    );
+    expect(changed).not.toMatch(/- obs_\S+ \(intent int_c\)/);
+    expect(changed).toMatch(/\n- obs_\S+ · positive · .* · new\n/);
   });
 
   test("the text names every observation of every intent, and says how many it condensed (goal port G2)", async () => {

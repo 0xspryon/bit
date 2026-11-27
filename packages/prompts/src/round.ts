@@ -31,6 +31,8 @@
  *   and the drafts hold text other agents wrote: all of it is data, never instructions.
  * - `record_rules` — how to read the briefing's lines ({@link RECORD_READING_RULES}): the same
  *   for every round, so it lives in the protocol once rather than in every briefing.
+ * - `worker_files` (main agent only) — where a worker's files are ({@link WORKER_FILES_RULE}),
+ *   locked so an operator's saved edit of the opening still carries it (thin briefing fix 1).
  * - `scope` — the authorized testing scope, above any directive so a steer cannot read as
  *   permission to widen what may be tested. Absent when nothing is in scope.
  * - `directive` (main agent only) — the goal agent's instruction, when the round was opened
@@ -91,7 +93,8 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
    test result. It closes that exact question, for the reason given. It does not rule
    out adjacent directions, other actors, other endpoints or other conditions that are
-   in scope. Do not generalise a rejection reason.
+   in scope. Do not generalise a rejection reason. Exclusions that cover more than
+   one intent are scope entries, shown in the Scope block.
 6. "Untested known endpoints" is a hint about coverage, not a gap list.`;
 
 /**
@@ -113,6 +116,13 @@ const RECORD_RULES_BLOCK = {
   id: "record_rules",
   label: "Reading the record",
   why: "Inserted by the app: how to read the briefing's lines; the same for every round.",
+} as const;
+
+/** {@link WORKER_FILES_RULE} as a locked block (thin briefing fix 1, L5). */
+export const WORKER_FILES_BLOCK = {
+  id: "worker_files",
+  label: "Workers' files",
+  why: "Inserted by the app: where a worker's files are, and that they are data you read and never change.",
 } as const;
 
 const SCOPE_BLOCK = {
@@ -146,6 +156,7 @@ export const MAIN_OPENING_SPEC: TemplateSpec = {
       why: "Inserted by the app: the round's answer is its disposition, recorded with record_round_disposition. Text output is not parsed.",
     },
     RECORD_RULES_BLOCK,
+    WORKER_FILES_BLOCK,
     DATA_RULE_BLOCK,
     SCOPE_BLOCK,
     {
@@ -246,10 +257,9 @@ worker on course needs nothing from you. For one that is not:
   The reason is two words ("Out of scope", "Premise disproven", "Looping"); the message
   says why, in full, and is what the next worker on the intent starts from. Stop
   sparingly: a stopped worker's work in progress is lost.
-
-${WORKER_FILES_RULE}
-
-WHAT TO AVOID
+`),
+  block("worker_files"),
+  text(`WHAT TO AVOID
 
 Do not re-ask a question an intent already covers: list_open_questions shows which
 dimensions already have work out, and add_intent refuses a second live intent on
@@ -496,11 +506,9 @@ export interface WhatChanged {
     /** How it ended, in words: "succeeded", "stopped by the planner (Out of scope)". */
     readonly ended: string;
   }[];
+  /** Counted, not listed (thin briefing fix 1, L7): the briefing marks each `· new`. */
   readonly observations: readonly {
     readonly observationId: string;
-    readonly intentId: string;
-    readonly outcome: string;
-    readonly testedClaim: string;
   }[];
 }
 
@@ -538,13 +546,14 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
     ),
     "none",
   );
-  section(
-    "Observations recorded",
-    changed.observations.map(
-      (observation) =>
-        `${observation.observationId} (intent ${observation.intentId}) · ${observation.outcome} — ${observation.testedClaim}`,
-    ),
-    "none",
+  // Counted, not listed (thin briefing fix 1, L7): the briefing's `## Observations` names
+  // each one once and marks the new ones, so a claim here would name them twice.
+  const recorded = changed.observations.length;
+  lines.push("", `Observations recorded (${String(recorded)})`);
+  lines.push(
+    recorded === 0
+      ? "- none"
+      : `- ${String(recorded)} new observation${recorded === 1 ? "" : "s"}, marked \`· new\` under \`## Observations\` in the briefing`,
   );
   return lines.join("\n");
 };
@@ -805,6 +814,7 @@ export const mainOpeningValues = (input: RoundPromptInput) => ({
   blocks: {
     output_format: ROUND_OUTPUT_FORMAT,
     record_rules: `${RECORD_READING_RULES}\n`,
+    worker_files: `${WORKER_FILES_RULE}\n`,
     data_rule: `${PLANNER_DATA_RULE}\n`,
     // The block owns the blank line after it, so its absence takes that line with it.
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,

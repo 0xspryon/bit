@@ -29,6 +29,9 @@ import { Schema } from "effect";
  *   attempts' folders (goal port W1).
  * - `record_rules` — how to read a goal briefing's lines, in the protocol of every role that
  *   reads one (thin briefing 3): the same for every round, so it is not in every briefing.
+ * - `worker_files` — where a worker's files are and how to treat them, in the main agent's
+ *   and the goal agent's protocols (thin briefing 5; a block since fix 1, L5), so an
+ *   operator's saved edit of either opening still carries it.
  */
 export const PROMPT_BLOCK_IDS = [
   "scope",
@@ -38,6 +41,7 @@ export const PROMPT_BLOCK_IDS = [
   "directive",
   "folders",
   "record_rules",
+  "worker_files",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;

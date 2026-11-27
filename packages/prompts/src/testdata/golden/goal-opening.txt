@@ -137,7 +137,8 @@ HOW TO READ THE RECORD
    nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
    test result. It closes that exact question, for the reason given. It does not rule
    out adjacent directions, other actors, other endpoints or other conditions that are
-   in scope. Do not generalise a rejection reason.
+   in scope. Do not generalise a rejection reason. Exclusions that cover more than
+   one intent are scope entries, shown in the Scope block.
 6. "Untested known endpoints" is a hint about coverage, not a gap list.
 
 FILES THE OPERATOR SENDS

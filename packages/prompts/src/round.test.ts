@@ -13,7 +13,9 @@ import {
   STEER_PROMPT_MARKER,
   WORKER_FILES_RULE,
   queuedSteersText,
+  renderWhatChanged,
 } from "./round";
+import { withLockedBlocks } from "./template";
 
 /** A built-in definition's opening template. */
 const openingOf = (id: string) => {
@@ -52,6 +54,33 @@ describe("the planner and the goal agent are told where workers' files are (thin
     expect(stageOpening("challenger")).not.toContain(WORKER_FILES_RULE);
   });
 
+  test("the rule is a locked block: an edit that lacks it still renders it, once (thin briefing fix 1, L5)", () => {
+    const blockOf = (id: string) =>
+      (
+        momentOf(builtInDefinition(id) as DefinitionSpec, "opening")?.blocks ??
+        []
+      ).map((item) => item.id);
+    expect(blockOf("main-agent")).toContain("worker_files");
+    expect(blockOf("goal-agent")).toContain("worker_files");
+    expect(blockOf("challenger")).not.toContain("worker_files");
+    for (const id of ["main-agent", "goal-agent"]) {
+      const spec = momentOf(builtInDefinition(id) as DefinitionSpec, "opening");
+      if (spec === undefined) throw new Error(id);
+      // An edit saved before the block existed: bit's text without the block.
+      const edited = spec.builtIn.filter(
+        (part) => !(part.kind === "block" && part.block === "worker_files"),
+      );
+      const restored = withLockedBlocks(edited, spec, spec.builtIn);
+      expect(
+        restored.filter(
+          (part) => part.kind === "block" && part.block === "worker_files",
+        ),
+      ).toHaveLength(1);
+    }
+    expect(stageOpening("main").split(WORKER_FILES_RULE)).toHaveLength(2);
+    expect(goalProtocol().split(WORKER_FILES_RULE)).toHaveLength(2);
+  });
+
   test("the rule says where, that they are data, and to leave them be", () => {
     for (const needle of [
       "folder",
@@ -85,6 +114,8 @@ describe("the rules for reading the record live in the role protocol (thin brief
       "that exact question",
       "adjacent",
       "Untested known endpoints",
+      // Thin briefing fix 1, L4: a reason closes one intent; a wider exclusion is scope.
+      "Exclusions that cover more than\n   one intent are scope entries, shown in the Scope block.",
     ])
       expect(RECORD_READING_RULES).toContain(needle);
   });
@@ -184,5 +215,36 @@ describe("the waiting opening and the why line (goal port D1)", () => {
     expect(
       roundOpeningSection(undefined, { whatChanged: nothing, runningCount: 0 }),
     ).toMatch(/^WHAT CHANGED SINCE ROUND 1 BEGAN/);
+  });
+});
+
+describe("what changed counts new observations and leaves naming them to the briefing (thin briefing fix 1, L7)", () => {
+  test("no observation id or claim, the count and where they are marked", () => {
+    const rendered = renderWhatChanged({
+      sinceRound: 1,
+      intentsCompleted: [],
+      attemptsEnded: [],
+      observations: [
+        { observationId: "obs_000001_att_a" },
+        { observationId: "obs_000002_att_a" },
+      ],
+    });
+    expect(rendered).toContain(
+      "Observations recorded (2)\n- 2 new observations, marked `· new` under `## Observations` in the briefing",
+    );
+    expect(rendered).not.toContain("obs_000001");
+  });
+
+  test("one is singular, and none says none", () => {
+    const base = { sinceRound: null, intentsCompleted: [], attemptsEnded: [] };
+    expect(
+      renderWhatChanged({
+        ...base,
+        observations: [{ observationId: "obs_1" }],
+      }),
+    ).toContain("- 1 new observation, marked");
+    expect(renderWhatChanged({ ...base, observations: [] })).toContain(
+      "Observations recorded (0)\n- none",
+    );
   });
 });

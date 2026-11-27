@@ -2265,9 +2265,6 @@ export const whatChangedOf = (
     })),
     observations: changed.observations.map((observation) => ({
       observationId: observation.observationId,
-      intentId: observation.intentId,
-      outcome: observation.outcome,
-      testedClaim: observation.testedClaim,
     })),
   };
 };
