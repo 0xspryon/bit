@@ -39,7 +39,10 @@ describe("closing-a-draft (thin briefing 10)", () => {
 
   test("says what a reason must name, what it must not be, and what a closure is not", () => {
     const body = skill?.body ?? "";
-    expect(body).toContain("does not cover");
+    // The instruction itself, not the example ("It does not cover customer accounts…").
+    expect(body).toMatch(
+      /name what the closure \*\*does not cover\*\*: other actors, endpoints, methods, conditions/u,
+    );
     expect(body).toContain("not promising");
     expect(body).toContain("not a test result");
     expect(body).toContain("reopen");
