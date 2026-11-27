@@ -18,6 +18,7 @@
 import { Schema } from "effect";
 
 import { ObservationAssetRelation, ObservationOutcome } from "./observation";
+import { nullableWord } from "./none";
 import { normaliseHost, ScopeState } from "./scope";
 
 /**
@@ -61,7 +62,8 @@ const recordAssetInputFields = {
       "The asset as you observed it, as an absolute URL, for example http://127.0.0.1:8080/login.",
   }),
   /** Required for `endpoint`, and must be absent for `host`. */
-  method: Schema.NullOr(Schema.NonEmptyString).annotate({
+  // z.ai sends null as the word "null"; read back as the host marker (operator, 2026-11-27).
+  method: nullableWord(Schema.NonEmptyString, {
     description:
       "HTTP method, for an endpoint. Null for a host: a host has no method.",
   }),

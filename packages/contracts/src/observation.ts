@@ -29,7 +29,7 @@
  * Browser-safe: Effect Schema only, no server, Bun, Node or persistence imports.
  */
 import { Schema } from "effect";
-import { optionalNone } from "./none";
+import { nullableWord, optionalNone } from "./none";
 
 /**
  * Outcome relative to the recorded `testedClaim` only.
@@ -71,11 +71,12 @@ const stringList = (description: string) =>
 export const ObservationActor = Schema.Struct({
   /** Referenced by this case's actions. Unique within the case. */
   id: required("Short id for this actor, referenced by this case's actions."),
-  account: Schema.NullOr(Schema.String).annotate({
+  // z.ai sends null as the word "null"; read back as null (operator, 2026-11-27).
+  account: nullableWord(Schema.String, {
     description:
       "Account this actor acted as, or null when unauthenticated. Never a credential.",
   }),
-  role: Schema.NullOr(Schema.String).annotate({
+  role: nullableWord(Schema.String, {
     description:
       "Role or privilege level, or null when unknown or not applicable.",
   }),
@@ -328,7 +329,7 @@ export const ObservationAssetInput = Schema.Struct({
       "The asset as an absolute URL, as you called it, for example http://127.0.0.1:8080/api/cart. Query and fragment are not part of its identity.",
   }),
   method: Schema.optionalKey(
-    Schema.NullOr(Schema.NonEmptyString).annotate({
+    nullableWord(Schema.NonEmptyString, {
       description:
         "The HTTP method, for an endpoint. Leave it out (or null) to link the whole host.",
     }),

@@ -628,15 +628,26 @@ describe("none values on the worker's tools", () => {
     });
     expect(absent.isError).toBe(true);
     expect(absent.text).toContain("method");
-    // Not an id: the word "null" is a method here, so a host carrying it is refused.
+    // z.ai sends JSON null as the word "null": no HTTP method is spelled so, so it is the
+    // host marker (operator, 2026-11-27) and the host is recorded.
     const word = await record({
       operation_id: "op-none-method-word",
       kind: "host",
       url: "https://none.acme.test/",
-      method: "null",
+      method: " NULL ",
       note: "A host with the word null as its method.",
     });
-    expect(word.isError).toBe(true);
+    expect(word.isError).toBe(false);
+    // And an endpoint that sends the word has sent no method: refused, not recorded.
+    const endpoint = await record({
+      operation_id: "op-none-method-word-endpoint",
+      kind: "endpoint",
+      url: "https://none.acme.test/login",
+      method: "null",
+      note: "An endpoint with the word null as its method.",
+    });
+    expect(endpoint.isError).toBe(true);
+    expect(endpoint.text).toContain("method");
   });
 });
 

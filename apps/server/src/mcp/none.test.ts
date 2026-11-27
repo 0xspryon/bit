@@ -6,7 +6,14 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
 import { Tool } from "effect/ai";
-import { isNullWord, optionalNone, optionalNoneId } from "@bit/contracts";
+import {
+  isNullWord,
+  nullableWord,
+  ObservationActor,
+  ObservationAssetInput,
+  optionalNone,
+  optionalNoneId,
+} from "@bit/contracts";
 
 const Params = Schema.Struct({
   text: optionalNone(Schema.String, { description: "Free text." }),
@@ -111,5 +118,70 @@ describe("what a tool advertises is what it accepts", () => {
   test("the description is advertised", () => {
     expect(schema.properties["text"]?.description).toBe("Free text.");
     expect(schema.properties["id"]?.description).toBe("A draft id.");
+  });
+});
+
+describe("nullableWord: a required null with a meaning of its own (operator, 2026-11-27)", () => {
+  const Actor = ObservationActor;
+  const actor = (account: unknown, role: unknown) =>
+    Schema.decodeUnknownResult(Actor)({
+      id: "a1",
+      account,
+      role,
+      clientIdentity: "default",
+    });
+
+  test('an actor\'s account and role: null and the word "null" are both null; text is kept', () => {
+    for (const none of [null, "null", " NULL "]) {
+      const decoded = actor(none, none);
+      expect(decoded._tag).toBe("Success");
+      if (decoded._tag === "Success") {
+        expect(decoded.success.account).toBeNull();
+        expect(decoded.success.role).toBeNull();
+      }
+    }
+    const named = actor("alice", "shopper");
+    expect(named._tag === "Success" ? named.success.account : "?").toBe(
+      "alice",
+    );
+    const nullable = actor("nullable-user", "null-role");
+    expect(nullable._tag === "Success" ? nullable.success.account : "?").toBe(
+      "nullable-user",
+    );
+  });
+
+  test('a linked asset\'s method: the word "null" links the host, as null does', () => {
+    const decoded = Schema.decodeUnknownResult(ObservationAssetInput)({
+      url: "http://127.0.0.1:8080/",
+      method: "null",
+      relation: "tested",
+    });
+    expect(
+      decoded._tag === "Success" ? decoded.success.method : "?",
+    ).toBeNull();
+  });
+
+  test("still required: absent is refused, not read as null", () => {
+    const decoded = Schema.decodeUnknownResult(Actor)({
+      id: "a1",
+      role: null,
+      clientIdentity: "default",
+    });
+    expect(decoded._tag).toBe("Failure");
+  });
+
+  test("advertised as string | null, required", () => {
+    const Probe = Tool.make("probe", {
+      description: "probe",
+      parameters: Schema.Struct({
+        method: nullableWord(Schema.NonEmptyString, { description: "m" }),
+      }),
+    });
+    const schema = Tool.getJsonSchema(Probe) as {
+      required?: readonly string[];
+      properties?: Record<string, unknown>;
+    };
+    expect(schema.required ?? []).toContain("method");
+    expect(JSON.stringify(schema.properties?.["method"])).toContain("null");
   });
 });

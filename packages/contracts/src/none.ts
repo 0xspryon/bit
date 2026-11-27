@@ -85,3 +85,29 @@ export const optionalNoneId = <
       }),
     ),
   );
+
+/**
+ * A required `string | null` parameter whose null has a meaning of its own — a host asset's
+ * `method`, an unauthenticated actor's `account`, an unknown `role` — read the same from a
+ * z.ai model, which sends JSON null as the word `"null"` (operator, 2026-11-27).
+ *
+ * `null` and the word `"null"` (trimmed, any case) decode to `null`; any other string goes
+ * through `schema`. Not absent: the field stays required, because its null is a fact. Used
+ * only where the word cannot be meant — no HTTP method, and no realistic account or role,
+ * is spelled "null".
+ */
+export const nullableWord = <
+  S extends Schema.Top & { readonly Encoded: string },
+>(
+  schema: S,
+  options?: NoneOptions,
+) =>
+  described(Schema.NullOr(Schema.String), options).pipe(
+    Schema.decodeTo(
+      Schema.NullOr(schema),
+      SchemaTransformation.transform<string | null, string | null>({
+        decode: (value) => (value !== null && isNullWord(value) ? null : value),
+        encode: (value) => value,
+      }),
+    ),
+  );
