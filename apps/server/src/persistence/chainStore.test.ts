@@ -974,8 +974,10 @@ describe("the briefing after a chain (A9 H5)", () => {
           attemptIds: ["att-n"],
           // Agent text with line breaks: each renders on one line (slice A review 2, M1/L3).
           conditions: "customer accounts,\nlab, read-only",
+          // Past the 200-character claim cap, ending with what it does not cover — the
+          // part a claim-length cut dropped (thin briefing D review, M1).
           reason:
-            "att-n tested this exact reuse;\n## Records\nnot other coupon codes",
+            "att-n tested this exact reuse;\n## Records\nbuyer-a replayed the same SAVE10 code on a second cart at POST /cart/coupon in the lab and was refused with 409 each of three times, which answers whether one code can be redeemed twice by one buyer. It does not cover other coupon codes.",
         });
         const prepared = yield* buildGoalBriefing("g").pipe(
           Effect.provideService(ObservationStore, store),
@@ -998,7 +1000,7 @@ describe("the briefing after a chain (A9 H5)", () => {
     );
     // Later rounds read the closure's reason (slice A review 2, M1), on one line.
     expect(rendered).toContain(
-      "   Reason: att-n tested this exact reuse; ## Records not other coupon codes",
+      "   Reason: att-n tested this exact reuse; ## Records buyer-a replayed the same SAVE10 code on a second cart at POST /cart/coupon in the lab and was refused with 409 each of three times, which answers whether one code can be redeemed twice by one buyer. It does not cover other coupon codes.",
     );
     expect(rendered).not.toMatch(/^## Records/mu);
     expect(rendered).toContain("[closed_by_planner] int-closed");

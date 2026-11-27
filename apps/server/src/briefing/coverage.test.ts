@@ -120,6 +120,18 @@ describe("the same claim", () => {
     expect(line.endsWith("…")).toBe(true);
     expect(line.length).toBeLessThanOrEqual(201);
   });
+
+  test("the cut counts code points and never splits an emoji; a caller can allow more (thin briefing D review)", () => {
+    // 199 emoji and a space and a word: 201 code points, 402 UTF-16 units.
+    const emoji = `${"😀".repeat(199)} end`;
+    const cut = oneLineClaim(emoji);
+    expect(cut).toBe(`${"😀".repeat(199)}…`);
+    expect(cut.isWellFormed()).toBe(true);
+    // Exactly 200 code points stays whole.
+    expect(oneLineClaim("😀".repeat(200))).toBe("😀".repeat(200));
+    const long = `${"word ".repeat(60)}end`;
+    expect(oneLineClaim(long, 1000)).toBe(long);
+  });
 });
 
 describe("superseding", () => {

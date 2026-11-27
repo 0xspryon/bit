@@ -497,6 +497,9 @@ export const observationLine = (entry: BriefedObservation): string => {
   return `- ${parts.join(" · ")}`;
 };
 
+/** The longest planner closure reason a later round reads before it is cut (D review M1). */
+export const CLOSURE_REASON_LINE_MAX = 1000;
+
 /**
  * What an open question's raising observation found (thin briefing B2): the worker's result
  * line, or the tested claim labelled as the claim when none was recorded, each on one line
@@ -763,7 +766,9 @@ const renderClosed = (
       // Both are the main agent's own text: cut to one line each, so neither can open a
       // heading of its own in the briefing (slice A review 2, M1/L3).
       `   Closed${closure.roundNumber === null ? "" : ` in round ${String(closure.roundNumber)}`}, citing attempts ${closure.attemptIds.join(", ")}: ${oneLineClaim(closure.conditions)}`,
-      `   Reason: ${oneLineClaim(closure.reason)}`,
+      // The reason keeps its own, longer cap: it ends with what the closure does not
+      // cover, which a claim-length cut would drop (thin briefing D review M1).
+      `   Reason: ${oneLineClaim(closure.reason, CLOSURE_REASON_LINE_MAX)}`,
     );
   });
   return lines;

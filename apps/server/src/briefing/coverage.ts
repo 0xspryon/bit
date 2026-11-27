@@ -63,13 +63,21 @@ export const normalisedClaim = (claim: string): string =>
 /** The longest one-line claim the index prints before it cuts with an ellipsis. */
 export const CLAIM_LINE_MAX = 200;
 
-/** A tested claim on one line: whitespace collapsed, cut at a word past {@link CLAIM_LINE_MAX}. */
-export const oneLineClaim = (claim: string): string => {
+/**
+ * A tested claim on one line: whitespace collapsed, cut at a word past `max` code points
+ * ({@link CLAIM_LINE_MAX} unless the caller says). Counted in code points, as `result_line`
+ * is, so a cut never splits a surrogate pair (thin briefing D review nit).
+ */
+export const oneLineClaim = (
+  claim: string,
+  max: number = CLAIM_LINE_MAX,
+): string => {
   const line = claim.replace(/\s+/gu, " ").trim();
-  if (line.length <= CLAIM_LINE_MAX) return line;
-  const cut = line.slice(0, CLAIM_LINE_MAX);
+  const points = Array.from(line);
+  if (points.length <= max) return line;
+  const cut = points.slice(0, max).join("");
   const space = cut.lastIndexOf(" ");
-  return `${(space > CLAIM_LINE_MAX / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
 /** One label as superseding compares it: NFKC, case folded, whitespace collapsed. */
