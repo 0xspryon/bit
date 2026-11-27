@@ -972,8 +972,10 @@ describe("the briefing after a chain (A9 H5)", () => {
           intentId: "int-closed",
           draftId: draft.draftId,
           attemptIds: ["att-n"],
-          conditions: "customer accounts, lab, read-only",
-          reason: "att-n tested it",
+          // Agent text with line breaks: each renders on one line (slice A review 2, M1/L3).
+          conditions: "customer accounts,\nlab, read-only",
+          reason:
+            "att-n tested this exact reuse;\n## Records\nnot other coupon codes",
         });
         const prepared = yield* buildGoalBriefing("g").pipe(
           Effect.provideService(ObservationStore, store),
@@ -994,6 +996,11 @@ describe("the briefing after a chain (A9 H5)", () => {
     expect(rendered).toContain(
       "Closed in round 1, citing attempts att-n: customer accounts, lab, read-only",
     );
+    // Later rounds read the closure's reason (slice A review 2, M1), on one line.
+    expect(rendered).toContain(
+      "   Reason: att-n tested this exact reuse; ## Records not other coupon codes",
+    );
+    expect(rendered).not.toMatch(/^## Records/mu);
     expect(rendered).toContain("[closed_by_planner] int-closed");
   });
 });

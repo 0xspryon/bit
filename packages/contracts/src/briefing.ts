@@ -188,13 +188,16 @@ export const GoalBriefingIntent = Schema.Struct({
   addressesDimension: Schema.NullOr(Schema.String),
   /**
    * For an intent a planner round closed instead of promoting (goal-loop slice 4a): the
-   * round's number in the goal, the attempts it cited and the conditions they tested under.
+   * round's number in the goal, the attempts it cited, the conditions they tested under and
+   * the main agent's reason — what later rounds read as closing that question only (thin
+   * briefing, slice A review 2 M1).
    */
   closure: Schema.optionalKey(
     Schema.Struct({
       roundNumber: Schema.NullOr(Schema.Int),
       attemptIds: Schema.Array(Schema.String),
       conditions: Schema.String,
+      reason: Schema.String,
     }),
   ),
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */

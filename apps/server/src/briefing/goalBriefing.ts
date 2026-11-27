@@ -58,7 +58,12 @@ import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
 import { briefingTime, plannerNotesSection } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
-import { actorsText, briefedObservations, coverageIndex } from "./coverage";
+import {
+  actorsText,
+  briefedObservations,
+  coverageIndex,
+  oneLineClaim,
+} from "./coverage";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -161,6 +166,7 @@ const briefingIntent = (
           roundNumber: roundNumbers.get(intent.closure.roundId) ?? null,
           attemptIds: intent.closure.attemptIds,
           conditions: intent.closure.conditions,
+          reason: intent.closure.reason,
         },
       }
     : {}),
@@ -734,7 +740,10 @@ const renderClosed = (
     lines.push(
       ``,
       `${String(index + 1)}. ${intent.question} (${intent.intentId})`,
-      `   Closed${closure.roundNumber === null ? "" : ` in round ${String(closure.roundNumber)}`}, citing attempts ${closure.attemptIds.join(", ")}: ${closure.conditions}`,
+      // Both are the main agent's own text: cut to one line each, so neither can open a
+      // heading of its own in the briefing (slice A review 2, M1/L3).
+      `   Closed${closure.roundNumber === null ? "" : ` in round ${String(closure.roundNumber)}`}, citing attempts ${closure.attemptIds.join(", ")}: ${oneLineClaim(closure.conditions)}`,
+      `   Reason: ${oneLineClaim(closure.reason)}`,
     );
   });
   return lines;
