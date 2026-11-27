@@ -437,8 +437,9 @@ export const AddIntentArgs = Schema.Struct({
     description:
       "The exact address of the untested dimension this intent answers. Omit it (or null) for none.",
   }),
-  suggested_instance_id: optionalNone(Schema.NonEmptyString),
-  suggested_model: optionalNone(Schema.NonEmptyString),
+  // Names, never spelled "null": the word is none (optional-nulls review L1).
+  suggested_instance_id: optionalNoneId(Schema.NonEmptyString),
+  suggested_model: optionalNoneId(Schema.NonEmptyString),
   suggested_model_options: optionalNone(Schema.Array(ModelOptionSelection)),
   from_draft_id: optionalNoneId(Schema.NonEmptyString, {
     description:
@@ -457,7 +458,7 @@ export const AddIntentArgs = Schema.Struct({
     description:
       "Chain stage numbers whose harness and model run it, in order. Empty: the goal's default worker.",
   }),
-  worker_definition: optionalNone(Schema.NonEmptyString, {
+  worker_definition: optionalNoneId(Schema.NonEmptyString, {
     description:
       "The worker its workers run as, by name, from list_harnesses' worker_definitions. Omit for the goal's default worker.",
   }),

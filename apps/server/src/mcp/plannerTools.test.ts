@@ -3163,6 +3163,23 @@ describe('none values: absent, null and, for an address, the word "null" (option
     expect(intent?.promotion?.note).toBe("null");
   });
 
+  test('suggested_instance_id, suggested_model and worker_definition "null" suggest nothing (review L1)', async () => {
+    const outcome = await topLevel("op-none-suggest-word", {
+      suggested_instance_id: "null",
+      suggested_model: " NULL ",
+      worker_definition: "Null",
+    });
+    // Before, "null" was kept as a harness name and every Run was refused harness_not_ready.
+    expect(outcome.isError ? outcome.text : "accepted").toBe("accepted");
+    const intent = await intentOf(String(outcome.data["intent_id"]));
+    expect(intent?.suggestion).toEqual({
+      instanceId: null,
+      model: null,
+      modelOptions: null,
+    });
+    expect(intent?.workers).toEqual([]);
+  });
+
   test("an address that is a real word other than null is still refused as no address", async () => {
     const outcome = await topLevel("op-none-bad-address", {
       addresses_dimension: "none",
