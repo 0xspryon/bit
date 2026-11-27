@@ -90,7 +90,10 @@ describe("optionalNoneId", () => {
 
 describe("what a tool advertises is what it accepts", () => {
   const schema = Tool.getJsonSchemaFromSchema(Params) as {
-    properties: Record<string, { anyOf?: Array<{ type?: string }>; description?: string }>;
+    properties: Record<
+      string,
+      { anyOf?: Array<{ type?: string }>; description?: string }
+    >;
     required?: string[];
   };
 

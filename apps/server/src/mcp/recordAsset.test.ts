@@ -569,16 +569,24 @@ describe("none values on the worker's tools", () => {
   test("record_observation reads assets: null exactly as leaving it out", async () => {
     // A worker must link at least one asset, so both are refused — by the handler's
     // instruction, not by the decoder: null is no longer a schema error.
-    const observe = async (operationId: string, extra: Record<string, unknown>) =>
+    const observe = async (
+      operationId: string,
+      extra: Record<string, unknown>,
+    ) =>
       outcomeOf(
         (
           await rpc("tools/call", {
             name: "record_observation",
-            arguments: { ...multiCaseWireArgs({ operation_id: operationId }), ...extra },
+            arguments: {
+              ...multiCaseWireArgs({ operation_id: operationId }),
+              ...extra,
+            },
           })
         ).body,
       );
-    const absentArgs = multiCaseWireArgs({ operation_id: "op-none-assets-absent" });
+    const absentArgs = multiCaseWireArgs({
+      operation_id: "op-none-assets-absent",
+    });
     delete (absentArgs as Record<string, unknown>)["assets"];
     const absent = outcomeOf(
       (

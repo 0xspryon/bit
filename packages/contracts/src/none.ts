@@ -66,7 +66,9 @@ export const optionalNone = <S extends Schema.Top>(
  * Absent, `null` and the word `"null"` (trimmed, any case) all decode to absent; any other
  * string decodes through `schema`, so its own checks still refuse a malformed id.
  */
-export const optionalNoneId = <S extends Schema.Top & { readonly Encoded: string }>(
+export const optionalNoneId = <
+  S extends Schema.Top & { readonly Encoded: string },
+>(
   schema: S,
   options?: NoneOptions,
 ) =>
