@@ -776,6 +776,53 @@ describe("steering the planner", () => {
     ).toContain("preemptive");
   });
 
+  test("urgency: null reads as leaving it out, a queued steer (optional nulls)", async () => {
+    script.live = true;
+    asked.steers.length = 0;
+    const outcome = await callGoal("steer_planner", {
+      operation_id: "op-steer-null-urgency",
+      directive: "The operator says the export path can wait.",
+      urgency: null,
+    });
+    expect(outcome.isError ? outcome.text : "accepted").toBe("accepted");
+    expect(outcome.data["urgency"]).toBe("queued");
+    expect(asked.steers[0]?.urgency).toBe("queued");
+  });
+
+  test("steer_planner and send_planner_note advertise their optional parameters as optional, null named once", async () => {
+    const response = await rpc(goalUrl, "tools/list", {}, goalToken);
+    const tools =
+      (
+        response.body?.["result"] as
+          | {
+              tools?: Array<{
+                name: string;
+                inputSchema: {
+                  properties: Record<string, { anyOf?: unknown[] }>;
+                  required?: string[];
+                };
+              }>;
+            }
+          | undefined
+      )?.tools ?? [];
+    const schemaOf = (name: string) =>
+      tools.find((each) => each.name === name)?.inputSchema;
+    const nulls = (name: string, field: string) =>
+      (schemaOf(name)?.properties[field]?.anyOf ?? []).filter(
+        (branch) => JSON.stringify(branch) === '{"type":"null"}',
+      ).length;
+    expect(schemaOf("steer_planner")?.required ?? []).toEqual([
+      "operation_id",
+      "directive",
+    ]);
+    expect(nulls("steer_planner", "urgency")).toBe(1);
+    expect(schemaOf("send_planner_note")?.required ?? []).toEqual([
+      "operation_id",
+      "text",
+    ]);
+    expect(nulls("send_planner_note", "intent_ids")).toBe(1);
+  });
+
   test("a retried steer delivers nothing twice and appends one event", async () => {
     script.live = true;
     script.roundId = ROUND;

@@ -59,6 +59,7 @@ import {
   IntentStatus,
   PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
+  optionalNone,
   steerNotDeliveredWords,
   type Observation,
   type OpenQuestion,
@@ -388,7 +389,8 @@ export const SteerPlannerArgs = Schema.Struct({
     description:
       "What the planner should take into account, in full sentences.",
   }),
-  urgency: Schema.optional(
+  // Absent and null both mean the default (optional nulls, 2026-11-27).
+  urgency: optionalNone(
     Schema.Literals(["queued", "preemptive"]).annotate({
       description:
         "queued (default) lets work in flight finish; preemptive cuts it off.",
@@ -526,9 +528,7 @@ export const SendPlannerNoteArgs = Schema.Struct({
     description:
       "The note, in one or two sentences, exactly as the operator confirmed it.",
   }),
-  intent_ids: Schema.optionalKey(
-    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
-  ).annotate({
+  intent_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
     description: "Intents of this goal the note is about. May be empty.",
   }),
 });
