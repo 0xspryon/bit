@@ -49,7 +49,7 @@ import {
   writeFileSync,
   type Stats,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { PromptRole } from "@bit/contracts";
 import { ROLE_TOOLS } from "@bit/prompts";
@@ -201,8 +201,8 @@ const entryAt = (path: string): Stats | undefined => {
   }
 };
 
-/** Removes whatever is at `path`, read-only folders included, without following a link. */
-const removeEntry = (path: string): void => {
+/** Deletes whatever is at `path`, read-only folders included, without following a link. */
+const deleteTree = (path: string): void => {
   const unlock = (at: string): void => {
     const info = entryAt(at);
     if (info === undefined || !info.isDirectory()) return;
@@ -211,6 +211,47 @@ const removeEntry = (path: string): void => {
   };
   unlock(path);
   rmSync(path, { recursive: true, force: true });
+};
+
+/**
+ * Where removed entries go before they are deleted: beside the skills folder, never in it, so
+ * nothing there is ever read as a plugin. Same filesystem, so moving there is one rename.
+ */
+const graveyardOf = (directory: string): string =>
+  join(dirname(directory), ".bit-skills-removed");
+
+/**
+ * Takes whatever is at `path` out of the skills folder, then deletes it as far as it can.
+ *
+ * Moved first because a rename works whatever is inside: a tree deeper than the path limit
+ * fails a recursive delete (`ENAMETOOLONG`) on every start, which would otherwise switch
+ * skills off for good (D review 2, L1). What cannot be deleted stays in the graveyard,
+ * outside every harness's view, and is tried again at the next `ensure`.
+ */
+const removeEntry = (path: string, graveyard: string): void => {
+  mkdirSync(graveyard, { recursive: true, mode: 0o700 });
+  const info = entryAt(path);
+  // Moving a folder to another parent rewrites its `..`, which needs write on the folder.
+  if (info?.isDirectory() === true) chmodSync(path, WRITABLE_FOLDER_MODE);
+  const buried = join(graveyard, randomBytes(8).toString("hex"));
+  renameSync(path, buried);
+  try {
+    deleteTree(buried);
+  } catch {
+    // Out of the skills folder already; the next ensure tries again.
+  }
+};
+
+/** Deletes what earlier removals could not, best effort: it is outside the skills folder. */
+const emptyGraveyard = (graveyard: string): void => {
+  if (entryAt(graveyard) === undefined) return;
+  for (const name of readdirSync(graveyard)) {
+    try {
+      deleteTree(join(graveyard, name));
+    } catch {
+      // Left for the next ensure.
+    }
+  }
 };
 
 /**
@@ -228,6 +269,8 @@ const reconcile = (
   directory: string,
   skills: readonly BitSkill[],
 ): readonly InstalledSkill[] => {
+  const graveyard = graveyardOf(directory);
+  emptyGraveyard(graveyard);
   const folders: Folder[] = [];
   const manifest = `${JSON.stringify({ skills: skills.map((skill) => skill.name) }, null, 2)}\n`;
   folders.push({
@@ -257,7 +300,8 @@ const reconcile = (
   // Top-down, so a folder exists before its contents are checked.
   for (const folder of folders) {
     const self = entryAt(folder.path);
-    if (self !== undefined && !self.isDirectory()) removeEntry(folder.path);
+    if (self !== undefined && !self.isDirectory())
+      removeEntry(folder.path, graveyard);
     if (self === undefined || !self.isDirectory())
       mkdirSync(folder.path, { recursive: true, mode: WRITABLE_FOLDER_MODE });
     let unlocked = false;
@@ -284,7 +328,7 @@ const reconcile = (
         (isWantedFolder ? info.isDirectory() : info.isFile());
       if (fits) continue;
       unlock();
-      removeEntry(at);
+      removeEntry(at, graveyard);
     }
     for (const file of folder.files) {
       const at = join(folder.path, file.name);

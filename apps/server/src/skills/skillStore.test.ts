@@ -216,6 +216,44 @@ describe("ensure", () => {
     }
   });
 
+  test("a tree deeper than the path limit planted in the skills folder is moved out, and skills stay on (D review 2, L1)", async () => {
+    const directory = freshRoot();
+    const skills = await store(directory);
+    await run(skills.ensure);
+    chmodSync(directory, 0o755);
+    // 30 levels of 200 characters: past PATH_MAX (4096), so only relative steps can make it.
+    const level = "d".repeat(200);
+    const built = Bun.spawnSync([
+      "bash",
+      "-c",
+      `cd "$1" && mkdir deep && cd deep && for i in $(seq 30); do mkdir ${level} && cd ${level} || exit 1; done`,
+      "_",
+      directory,
+    ]);
+    expect(built.exitCode).toBe(0);
+    const graveyard = join(directory, "..", ".bit-skills-removed");
+    try {
+      const installed = await run(skills.ensure);
+      expect(installed.map((skill) => skill.name)).toContain("test-closing");
+      expect(readdirSync(directory).sort()).toEqual([
+        MANIFEST_FILE,
+        "test-closing",
+        "test-reading",
+      ]);
+      // Whatever could not be deleted does not fail the next start either.
+      await run(skills.ensure);
+    } finally {
+      // Bottom-up, by relative steps, whatever the graveyard still holds.
+      Bun.spawnSync([
+        "bash",
+        "-c",
+        `cd "$1" 2>/dev/null || exit 0; for e in *; do [ -d "$e" ] || continue; cd "$e"; n=0; while cd ${level} 2>/dev/null; do n=$((n+1)); done; while [ $n -gt 0 ]; do cd ..; rmdir ${level}; n=$((n-1)); done; cd "$1"; rmdir "$e"; done`,
+        "_",
+        graveyard,
+      ]);
+    }
+  });
+
   test("a hard link kept to bit's file is cut off: bit's name gets a fresh inode (D review L2)", async () => {
     const directory = freshRoot();
     const skills = await store(directory);
