@@ -31,4 +31,62 @@ export interface BitSkill {
   readonly body: string;
 }
 
-export const BIT_SKILLS: readonly BitSkill[] = [];
+/**
+ * How to write a `close_draft` reason (thin briefing D5): the writing rule, for the one role
+ * that writes one. The reading rule — a closure closes that exact question for that reason —
+ * is in the round protocol every planner reads, and the tool's own description repeats the
+ * short form; this is the longer how-to, read only when the main agent is about to close.
+ */
+const CLOSING_A_DRAFT: BitSkill = {
+  name: "closing-a-draft",
+  description:
+    "Use before calling close_draft: how to write a closure reason that closes only this draft.",
+  requiredTools: ["close_draft"],
+  body: `# Closing a draft
+
+A closure says: attempts already in the graph answer this draft's question, so it is not
+run. Every later round reads your reason as closing **this draft's question only, for this
+reason** — so a vague or broad reason quietly closes directions nobody tested.
+
+## Before you call close_draft
+
+1. Read each attempt you will cite (\`read_attempt\`) in this round. Note exactly what it
+   tested: which actor or account, which endpoint or flow, which method and inputs, which
+   environment, and what it observed.
+2. Put the draft's question beside them. Do the attempts answer *that* question, or only a
+   neighbouring one (another actor, another endpoint, another condition)? If only a
+   neighbouring one, do not close: promote the draft or leave it.
+
+## What to write
+
+- **attempt_ids**: only the attempts that answer the question, never every related one.
+- **conditions**: the conditions those attempts tested under, concretely — e.g. "partner
+  account, \`GET /api/invoices/{id}\`, lab tenant, read-only".
+- **reason**: one or two sentences that
+  1. cite the attempts and the exact conditions they tested,
+  2. say why those attempts answer **this** draft's question, and
+  3. name what the closure **does not cover**: other actors, endpoints, methods, conditions
+     the draft could be read as reaching.
+
+A good reason:
+
+> att_12 and att_15 requested other tenants' invoice ids as a partner account on
+> GET /api/invoices/{id} and got 403 each time, which answers whether a partner can read
+> another tenant's invoices there. It does not cover customer accounts, the PDF export
+> endpoint, or write methods.
+
+## Never
+
+- A generic reason: "not promising", "covered", "already tested", "duplicate", "low value".
+  It is refused when it is under four words, and misleading when it is not.
+- A reason that closes more than the cited attempts tested.
+- Citing an attempt you have not read this round (it is refused).
+
+## What a closure is not
+
+A closure is **not a test result**: nothing ran for this draft, and nothing about the target
+is recorded by it. It credits you, and the operator can reopen it.
+`,
+};
+
+export const BIT_SKILLS: readonly BitSkill[] = [CLOSING_A_DRAFT];
