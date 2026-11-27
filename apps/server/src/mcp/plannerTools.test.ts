@@ -1333,6 +1333,21 @@ describe("a challenger stage's grant is its tool list", () => {
     expect(vague.isError).toBe(true);
     expect(vague.data["reason"]).toBe("invalid");
     expect(String(vague.data["detail"])).toContain("at least four words");
+    // Longer than later rounds read (D review 2, L2): refused, nothing closed.
+    const tooLong = await callPlanner(
+      "close_draft",
+      {
+        operation_id: "op-close-long",
+        draft_id: drafts[1]?.draft_id,
+        attempt_ids: [ATTEMPT.attemptId],
+        conditions: "buyer-a, lab, read-only",
+        reason: `${"word ".repeat(200)}It does not cover admins.`,
+      },
+      chainRoundToken,
+    );
+    expect(tooLong.isError).toBe(true);
+    expect(tooLong.data["reason"]).toBe("invalid");
+    expect(String(tooLong.data["detail"])).toContain("at most 1000");
     const closed = await callPlanner(
       "close_draft",
       {

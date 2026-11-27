@@ -93,7 +93,10 @@ import {
 } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
-import { observationRecord } from "../briefing/goalBriefing";
+import {
+  CLOSURE_REASON_LINE_MAX,
+  observationRecord,
+} from "../briefing/goalBriefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -883,8 +886,7 @@ export const CloseDraftArgs = Schema.Struct({
       "The conditions those attempts tested under, e.g. 'customer and partner accounts, lab, read-only'.",
   }),
   reason: Schema.NonEmptyString.annotate({
-    description:
-      "Why those attempts answer this draft's question, in a sentence or two: name the attempts and the exact conditions they tested, and what the closure does not cover. At least four words; a generic reason ('not promising', 'covered') is refused.",
+    description: `Why those attempts answer this draft's question, in a sentence or two: name the attempts and the exact conditions they tested, and what the closure does not cover. At least four words and at most ${String(CLOSURE_REASON_LINE_MAX)} characters; a generic reason ('not promising', 'covered') is refused.`,
   }),
 });
 
@@ -1883,6 +1885,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                   return yield* refused(
                     "invalid",
                     `${SPECIFIC_REASON_REFUSAL} A closure reason is read as closing this draft only: cite the attempts and the conditions they tested, and say what it does not cover.`,
+                  );
+                }
+                // Later rounds read the reason cut at this length, and its end is what the
+                // closure does not cover: refuse rather than lose it (D review 2, L2).
+                if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
+                  return yield* refused(
+                    "invalid",
+                    `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two, keeping what the closure does not cover. Nothing was closed.`,
                   );
                 }
                 // Read before citing (thin briefing fix 1, M2).
