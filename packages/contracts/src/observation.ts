@@ -29,6 +29,7 @@
  * Browser-safe: Effect Schema only, no server, Bun, Node or persistence imports.
  */
 import { Schema } from "effect";
+import { optionalNone } from "./none";
 
 /**
  * Outcome relative to the recorded `testedClaim` only.
@@ -472,15 +473,14 @@ const recordObservationInputFields = {
   /**
    * The endpoints and hosts this observation tested and the ones it needed (goal port G1),
    * linked in the same write. Optional while the links are measured: absent and empty both
-   * mean none. Like `addressesDimensions` it is a relationship, persisted as
+   * mean none, and so does null. Like `addressesDimensions` it is a relationship, persisted as
    * `observation_assets` rows rather than as a field of the record.
    */
-  assets: Schema.optionalKey(
-    Schema.Array(ObservationAssetInput).annotate({
-      description:
-        "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
-    }),
-  ),
+  // Null reads as absent too (optional nulls, 2026-11-27): see `optionalNone`.
+  assets: optionalNone(Schema.Array(ObservationAssetInput), {
+    description:
+      "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
+  }),
 };
 
 export const RecordObservationInput = Schema.Struct(
