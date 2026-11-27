@@ -2034,6 +2034,11 @@ const roundBriefedAt = statements(
  * never start a heading or a second line in a briefing. **Nullable, with no backfill**: an
  * observation recorded before this has none, and its line falls back to its tested claim,
  * labelled as the claim.
+ *
+ * The contract's `ResultLine` is stricter than this `CHECK` (thin briefing fix 1, L1): it
+ * also refuses C1 controls, U+2028/U+2029 and a line of only invisible characters. The
+ * `CHECK` is not widened to match — the schema gates every new write, and an applied
+ * migration is never edited.
  */
 const observationResultLine = statements(
   `ALTER TABLE observations ADD COLUMN result_line TEXT CHECK (

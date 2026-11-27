@@ -705,6 +705,13 @@ describe("contract validation", () => {
       "a\rb",
       "a\tb",
       "ok\n## Records\n- obs_000001_forged positive",
+      // Thin briefing fix 1, L1: a line separator, a C1 next-line, a zero-width space alone.
+      "ok\u2028## Records",
+      "ok\u2029## Records",
+      "ok\u0085## Records",
+      "ok\u009b",
+      "\u200b",
+      " \u200b\ufeff ",
       "x".repeat(200),
       "😀".repeat(RESULT_LINE_MAX_CODE_POINTS + 1),
     ]) {
@@ -715,6 +722,8 @@ describe("contract validation", () => {
     // 199 emoji are 398 UTF-16 units and 199 code points: the limit counts code points,
     // as SQLite's length() does.
     expect(line("😀".repeat(199))._tag).toBe("Success");
+    // A zero-width space inside visible text is not a line break and is accepted.
+    expect(line("total\u200b dropped to 0")._tag).toBe("Success");
 
     const wire = Schema.decodeUnknownResult(RecordObservationInputWire);
     const withoutLine = multiCaseWireArgs();

@@ -358,14 +358,24 @@ export type ObservationAssetLink = typeof ObservationAssetLink.Type;
  */
 export const RESULT_LINE_MAX_CODE_POINTS = 199;
 
-/** Whether a text holds a C0 control character or DEL: a result line is one line of plain text. */
+/**
+ * Whether a text holds a C0 control character, DEL or a C1 control (U+0080–U+009F, NEL among
+ * them): a result line is one line of plain text. Compared by code unit, not by a regex, so no
+ * control character is spelled in source.
+ */
 const hasControlCharacter = (value: string): boolean => {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
   }
   return false;
 };
+
+/** A Unicode line or paragraph separator (U+2028, U+2029), which a reader may break a line at. */
+const LINE_SEPARATOR = /[\p{Zl}\p{Zp}]/u;
+
+/** A character that shows: neither whitespace nor an invisible format character (\p{Cf}). */
+const VISIBLE_CHARACTER = /[^\s\p{Cf}]/u;
 
 /**
  * What an observation observed, in its tested claim's terms, in the worker's own words, on
@@ -376,13 +386,19 @@ const hasControlCharacter = (value: string): boolean => {
  * break (or any other control character) is refused, so a result line can never start a
  * heading or a second line of its own in a briefing. Blank is refused too, because a line
  * that says nothing is worse than the tested claim the briefing falls back to.
+ *
+ * Refused (thin briefing fix 1, L1): C0 and C1 controls and DEL, the Unicode line and
+ * paragraph separators, and a value with no visible character (whitespace and format
+ * characters such as a zero-width space only). Migration `0022`'s `CHECK` is looser — blank,
+ * length, LF and CR only — and stays so: this schema is what gates every new write.
  */
 export const ResultLine = Schema.String.check(
   Schema.makeFilter<string>(
     (value) => {
-      if (value.trim().length === 0) return "a result line must not be blank";
-      if (hasControlCharacter(value)) {
-        return "a result line is one line: no line breaks, tabs or other control characters";
+      if (!VISIBLE_CHARACTER.test(value))
+        return "a result line must not be blank";
+      if (hasControlCharacter(value) || LINE_SEPARATOR.test(value)) {
+        return "a result line is one line: no line breaks, line separators, tabs or other control characters";
       }
       const codePoints = [...value].length;
       return codePoints <= RESULT_LINE_MAX_CODE_POINTS
