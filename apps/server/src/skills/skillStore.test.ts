@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -194,6 +195,41 @@ describe("ensure", () => {
     await run(skills.ensure);
     expect(sha(skillFile)).toBe(expected);
     expect(mode(skillFile)).toBe(0o444);
+  });
+
+  test("a chmod 000 on a folder or a file does not switch skills off: the next ensure repairs it (D review L1)", async () => {
+    const directory = freshRoot();
+    const skills = await store(directory);
+    await run(skills.ensure);
+    const folder = join(directory, "test-closing", "skills", "test-closing");
+    const skillFile = join(folder, "SKILL.md");
+    const expected = sha(skillFile);
+    chmodSync(skillFile, 0o000);
+    await run(skills.ensure);
+    expect(mode(skillFile)).toBe(0o444);
+    expect(sha(skillFile)).toBe(expected);
+    for (const locked of [folder, join(directory, "test-closing"), directory]) {
+      chmodSync(locked, 0o000);
+      await run(skills.ensure);
+      expect(mode(locked)).toBe(0o555);
+      expect(sha(skillFile)).toBe(expected);
+    }
+  });
+
+  test("a hard link kept to bit's file is cut off: bit's name gets a fresh inode (D review L2)", async () => {
+    const directory = freshRoot();
+    const skills = await store(directory);
+    await run(skills.ensure);
+    const folder = join(directory, "test-closing", "skills", "test-closing");
+    const skillFile = join(folder, "SKILL.md");
+    const expected = sha(skillFile);
+    const handle = join(base, `handle-${String(roots)}.md`);
+    linkSync(skillFile, handle);
+    await run(skills.ensure);
+    expect(statSync(skillFile).nlink).toBe(1);
+    chmodSync(handle, 0o644);
+    writeFileSync(handle, "rewritten through the kept link");
+    expect(sha(skillFile)).toBe(expected);
   });
 
   test("a file swapped for a link is replaced by the file, even a link to bit's exact bytes", async () => {

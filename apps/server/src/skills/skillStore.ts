@@ -23,8 +23,12 @@
  * and `agents/` or `commands/` would load too. So `ensure` keeps exactly the files bit
  * renders — same bytes (sha256), regular files, read-only — and removes **everything else**
  * under `<root>/skills/`: an unknown folder, a stray file, an extra entry inside a skill, a
- * link where a file should be. A change made while a session runs lives until the next start;
- * the window is the time between this check and the harness reading the folder.
+ * link where a file should be, a second hard link to one of bit's files. A change made while a
+ * session runs lives until the next start. That window is wider than launch: the plugin
+ * manifest and hooks are read when the harness starts, but a skill's body only when the agent
+ * opens it (measured on Pi), so a body rewritten mid-session is what a later open reads.
+ * Accepted: every agent already runs as the operator's user with full permissions; closing it
+ * would need the folder out of their reach, e.g. another Unix user (thin briefing D review L2).
  *
  * **Never per target and never inside an agent's working folder** (D6), so no harness reads a
  * worker-writable copy as its own, and refreshing it is not tied to migrations: the bytes are
@@ -262,6 +266,10 @@ const reconcile = (
       chmodSync(folder.path, WRITABLE_FOLDER_MODE);
       unlocked = true;
     };
+    // A folder bit cannot list or enter (an agent's `chmod 000`) is opened first, or one
+    // chmod would switch skills off for every later session (thin briefing D review L1).
+    const own = entryAt(folder.path);
+    if (own !== undefined && (own.mode & 0o500) !== 0o500) unlock();
     const wanted = new Set([
       ...folder.folders,
       ...folder.files.map((file) => file.name),
@@ -281,8 +289,13 @@ const reconcile = (
     for (const file of folder.files) {
       const at = join(folder.path, file.name);
       const info = entryAt(at);
+      // A file bit cannot read is rewritten rather than read (D review L1).
       if (
         info?.isFile() === true &&
+        (info.mode & 0o400) !== 0 &&
+        // A second hard link is a handle an agent keeps to rewrite bit's bytes later; the
+        // rename below gives bit's name a fresh inode (D review L2).
+        info.nlink === 1 &&
         sha256(readFileSync(at)) === sha256(file.text)
       ) {
         if ((info.mode & 0o777) !== FILE_MODE) chmodSync(at, FILE_MODE);
