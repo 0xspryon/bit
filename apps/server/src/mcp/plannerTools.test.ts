@@ -2818,6 +2818,9 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
     expect(main.get("close_draft")).toContain(
       "read_attempt returned to you in this round",
     );
+    expect(main.get("close_draft")).toContain(
+      "Open the closing-a-draft skill before your first close_draft",
+    );
     expect(main.get("read_observation")).toContain(
       "add_intent accepts an anchor only after this tool returned it to you in this round",
     );

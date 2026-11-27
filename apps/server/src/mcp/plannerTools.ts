@@ -351,6 +351,10 @@ export const plannerHarnessesOf = (
  */
 export const READ_BEFORE_ANCHOR_RULE =
   "Every anchor must be an observation read_observation returned to you in this round; an unread anchor refuses the whole call (the briefing line is not the record).";
+/** Points close_draft at bit's closing-a-draft skill (`skills/catalogue.ts`). */
+export const CLOSING_A_DRAFT_SKILL_HINT =
+  "Open the closing-a-draft skill before your first close_draft: it has a worked reason.";
+
 export const READ_BEFORE_CITE_RULE =
   "Every cited attempt must be one read_attempt returned to you in this round; an unread one refuses the whole call.";
 
@@ -903,6 +907,10 @@ export const CloseDraft = Tool.make("close_draft", {
     "that reason. Say why the cited attempts answer this question under the conditions",
     "they tested, and name what the closure does not cover (other actors, endpoints,",
     "conditions). A reason under four words is refused as invalid.",
+    // Claude Code lists a plugin skill by name only once the operator's own skills fill its
+    // listing budget, so the skill's "use before close_draft" description may never reach
+    // the agent; this line does (thin briefing C concern 1, operator 2026-11-27).
+    CLOSING_A_DRAFT_SKILL_HINT,
     READ_BEFORE_CITE_RULE,
   ].join("\n"),
   parameters: CloseDraftArgs,
