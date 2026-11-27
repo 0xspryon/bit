@@ -330,6 +330,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000001_att-1",
             intentId: "i-1",
             testedClaim: "A used coupon is refused at checkout.",
+            resultLine: "Checkout answered 409 for the already-used coupon.",
             outcome: "negative",
             untestedDimensions: [],
             attemptId: "att-1",
@@ -352,6 +353,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000002_att-1",
             intentId: "i-1",
             testedClaim: "Recorded without links.",
+            resultLine: null,
             outcome: "inconclusive",
             untestedDimensions: [],
             attemptId: "att-1",
@@ -361,6 +363,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000003_att-9",
             intentId: "i-other",
             testedClaim: "Another intent's.",
+            resultLine: null,
             outcome: "positive",
             untestedDimensions: [],
             attemptId: "att-9",
@@ -387,9 +390,16 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
       "tested POST http://shop.test:8080/cart/coupon",
     );
     expect(text(section)).toContain("used POST http://shop.test:8080/login");
+    // The worker's line under the claim (thin briefing fix 1, L3); none when it has none.
+    expect(text(section)).toContain(
+      "A used coupon is refused at checkout. Worker's result: Checkout answered 409 for the already-used coupon.",
+    );
     expect(
       text(document.getElementById("observation-obs_000002_att-1")),
     ).toContain("No assets linked.");
+    expect(
+      text(document.getElementById("observation-obs_000002_att-1")),
+    ).not.toContain("Worker's result");
     expect(document.getElementById("observation-obs_000003_att-9")).toBeNull();
     // An asset's link to one observation (goal port G2, G1 review N3): it takes focus.
     app.showIntent("i-1", "obs_000002_att-1");
@@ -630,7 +640,7 @@ describe("Reject… asks for a specific reason (thin briefing 4)", () => {
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
     expect(text(dialog ?? undefined)).toContain(
-      'Good: "Writes to production billing — out of scope per the program rules." Too vague: "Not promising."',
+      'Good: "Writes to production billing — out of scope per the program rules." Too vague: "Not promising." A reason closes only this intent; to exclude a whole area, add a scope entry.',
     );
     const area = document.getElementById(
       "intent-dialog-text",

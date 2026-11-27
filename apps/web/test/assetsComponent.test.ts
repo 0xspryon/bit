@@ -814,11 +814,13 @@ describe("an asset's observations (goal port G1)", () => {
     n: number,
     relation: "tested" | "used",
     outcome: "positive" | "negative" | "inconclusive" = "negative",
+    resultLine: string | null = null,
   ) => ({
     observationId: `obs_00000${String(n)}_att_1`,
     relation,
     outcome,
     testedClaim: `Claim number ${String(n)} about the coupon endpoint.`,
+    resultLine,
     intentId: "int_coupon",
     goalId: "goal_shop",
   });
@@ -870,5 +872,34 @@ describe("an asset's observations (goal port G1)", () => {
         });
     });
     expect(html).toContain("Observations: tested by 1 · used by 40");
+  });
+
+  test("a tested row shows the worker's result under its claim; a used row and an older observation show none (thin briefing fix 1, L3)", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({
+              assetId: "a_coupon",
+              observations: [
+                ref(
+                  5,
+                  "tested",
+                  "positive",
+                  "Second SAVE10 accepted; total 0.",
+                ),
+                ref(4, "used", "negative", "Login used for the coupon test."),
+                ref(3, "tested"),
+              ],
+            }),
+          ],
+        });
+    });
+    // Labelled as the worker's, after the claim (class names carry Svelte's scope hash).
+    expect(html).toMatch(
+      /Claim number 5 about the coupon endpoint\.<\/span> <!--\[0--><span class="result[^"]*" title="Second SAVE10 accepted; total 0\."><span class="result-label[^"]*">Worker's result:<\/span> Second SAVE10 accepted; total 0\.<\/span>/,
+    );
+    expect(html).not.toContain("Login used for the coupon test.");
+    expect(html.split("Worker's result:").length - 1).toBe(1);
   });
 });

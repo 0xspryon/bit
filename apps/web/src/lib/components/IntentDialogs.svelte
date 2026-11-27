@@ -86,7 +86,8 @@
           <label for="intent-dialog-text">Reason</label>
           <p class="quiet" id="intent-dialog-reason-help">
             Good: "Writes to production billing — out of scope per the program
-            rules." Too vague: "Not promising."
+            rules." Too vague: "Not promising." A reason closes only this
+            intent; to exclude a whole area, add a scope entry.
           </p>
           <textarea
             id="intent-dialog-text"

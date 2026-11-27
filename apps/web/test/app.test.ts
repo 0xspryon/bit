@@ -960,6 +960,7 @@ describe("intents", () => {
             observationId: "obs_1",
             intentId: "intent-1",
             testedClaim: "The limiter resets per window.",
+            resultLine: null,
             outcome: "positive",
             untestedDimensions: [{ address: "obs_1#u0", text: "rollover" }],
             attemptId: "att-1",

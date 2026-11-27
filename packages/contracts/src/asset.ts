@@ -457,6 +457,8 @@ export const AssetObservationView = Schema.Struct({
   relation: ObservationAssetRelation,
   outcome: ObservationOutcome,
   testedClaim: Schema.String,
+  /** The worker's one-line result (thin briefing fix 1, L3), or null for an older one. */
+  resultLine: Schema.NullOr(Schema.String),
   intentId: Schema.String,
   goalId: Schema.String,
 });

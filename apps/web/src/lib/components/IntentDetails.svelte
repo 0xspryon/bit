@@ -569,6 +569,14 @@
               <span class="quiet">{attemptNumber(observation.attemptId)}</span>
             </div>
             <p class="claim">{observation.testedClaim}</p>
+            <!-- The worker's own line under the claim (thin briefing fix 1, L3): what a
+                 planner reads about it by default. Nothing for an older observation. -->
+            {#if observation.resultLine !== null}
+              <p class="result">
+                <span class="quiet">Worker's result:</span>
+                {observation.resultLine}
+              </p>
+            {/if}
             {#if observation.assets.length === 0}
               <p class="quiet">No assets linked.</p>
             {:else}
@@ -737,6 +745,9 @@
   }
   .observation .claim {
     margin: 2px 0;
+  }
+  .observation .result {
+    margin: 0 0 2px;
   }
   .linked {
     display: flex;

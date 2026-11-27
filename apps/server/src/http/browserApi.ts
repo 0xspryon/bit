@@ -873,6 +873,7 @@ const assetView = (
     relation: ref.relation,
     outcome: ref.outcome,
     testedClaim: ref.testedClaim,
+    resultLine: ref.resultLine,
     intentId: ref.intentId,
     goalId: ref.goalId,
   })),
@@ -3551,6 +3552,7 @@ const fleetHandlers = HttpApiBuilder.group(
             observationId: observation.observationId,
             intentId: observation.provenance.intentId,
             testedClaim: observation.testedClaim,
+            resultLine: observation.resultLine,
             outcome: observation.outcome,
             untestedDimensions: dimensionsOf(observation).map((entry) => ({
               address: entry.address,

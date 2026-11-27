@@ -2366,6 +2366,8 @@ export interface AssetObservationRef {
   readonly relation: "tested" | "used";
   readonly outcome: ObservationOutcome;
   readonly testedClaim: string;
+  /** The worker's one-line result (thin briefing 1), or null for an older observation. */
+  readonly resultLine: string | null;
   readonly intentId: string;
   readonly goalId: string;
   readonly sequence: number;
@@ -10374,6 +10376,7 @@ const makeStore = Effect.fnUntraced(function* () {
       relation: Schema.Literals(["tested", "used"]),
       outcome: ObservationOutcome,
       tested_claim: Schema.String,
+      result_line: Schema.NullOr(Schema.String),
       intent_id: Schema.String,
       goal_id: Schema.String,
       sequence: Schema.Finite,
@@ -10384,7 +10387,8 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`WITH ranked AS (
             SELECT oa.asset_id AS asset_id, oa.observation_id AS observation_id,
                    oa.relation AS relation, o.outcome AS outcome,
-                   o.tested_claim AS tested_claim, o.intent_id AS intent_id,
+                   o.tested_claim AS tested_claim, o.result_line AS result_line,
+                   o.intent_id AS intent_id,
                    i.goal_id AS goal_id, o.sequence AS sequence,
                    o.recorded_at AS recorded_at,
                    ROW_NUMBER() OVER (
@@ -10397,8 +10401,8 @@ const makeStore = Effect.fnUntraced(function* () {
             JOIN intents i ON i.id = o.intent_id
             WHERE a.target_id = ${targetId}
           )
-          SELECT asset_id, observation_id, relation, outcome, tested_claim, intent_id,
-                 goal_id, sequence, recorded_at, total
+          SELECT asset_id, observation_id, relation, outcome, tested_claim, result_line,
+                 intent_id, goal_id, sequence, recorded_at, total
           FROM ranked
           WHERE rank <= ${bound}
           ORDER BY asset_id, sequence DESC, relation`,
@@ -10428,6 +10432,7 @@ const makeStore = Effect.fnUntraced(function* () {
           relation: row.relation,
           outcome: row.outcome,
           testedClaim: row.tested_claim,
+          resultLine: row.result_line,
           intentId: row.intent_id,
           goalId: row.goal_id,
           sequence: row.sequence,

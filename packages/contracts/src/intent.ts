@@ -778,6 +778,8 @@ export const GoalObservationView = Schema.Struct({
   /** The intent it was recorded under, which may be a sibling of the one being added. */
   intentId: Schema.String,
   testedClaim: Schema.String,
+  /** The worker's one-line result (thin briefing fix 1, L3), or null for an older one. */
+  resultLine: Schema.NullOr(Schema.String),
   outcome: ObservationOutcome,
   untestedDimensions: Schema.Array(ObservationDimensionView),
   /** The attempt that recorded it (goal port G1): what its row on an intent names. */
