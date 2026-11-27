@@ -127,12 +127,13 @@ HOW TO READ THE RECORD
 2. The full record — setup, cases, actors, ordered actions, interpretation,
    limitations — is read_observation(observation_id). Read it before you build on an
    observation, close against it or contradict it.
-3. "Coverage by asset" is a lookup of what was tested where and how it came out, not
-   a to-do list. Plan from claims, flows and open questions.
-4. Open questions: to take one on, put its exact address (obs_…#uN) in
-   addresses_dimensions — add_intent's addresses_dimension, for an intent. Nothing is
-   inferred from wording, and nothing closes a question: its grouping says only what
-   has been recorded against it.
+3. "Coverage by asset" is a lookup of what was tested where and how it came out.
+   Plan from claims, flows and open questions.
+4. Open questions: uninvestigated open questions are the first candidates for new
+   directions: each is a gap a worker named and nobody has tested. To take one on, put
+   its exact address (obs_…#uN) in addresses_dimensions — add_intent's
+   addresses_dimension, for an intent. Nothing is inferred from wording, and nothing
+   closes a question: its grouping says only what has been recorded against it.
 5. Intents: a completed outcome speaks to its thesis under the conditions tested,
    nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
    test result. It closes that exact question, for the reason given. It does not rule
