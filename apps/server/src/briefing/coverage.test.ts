@@ -126,7 +126,10 @@ describe("the same claim", () => {
     const emoji = `${"😀".repeat(199)} end`;
     const cut = oneLineClaim(emoji);
     expect(cut).toBe(`${"😀".repeat(199)}…`);
-    expect(cut.isWellFormed()).toBe(true);
+    // No lone surrogate left by the cut.
+    expect(cut).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
     // Exactly 200 code points stays whole.
     expect(oneLineClaim("😀".repeat(200))).toBe("😀".repeat(200));
     const long = `${"word ".repeat(60)}end`;
