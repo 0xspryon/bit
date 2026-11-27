@@ -4743,8 +4743,10 @@ describe("a goal's planner briefing", () => {
       SUITE_BRIEFING_CEILING,
     );
 
-    // Enough more that the total is well past the ceiling rather than just over it.
-    await seedObservations(targetId, goalId, "int_b", 5);
+    // Enough more that the total is well past the ceiling rather than just over it. Twenty:
+    // since thin briefing fix 1 (no setups under Completed intents, what changed counts
+    // instead of naming) five more no longer cross 4 000.
+    await seedObservations(targetId, goalId, "int_b", 20);
 
     const over = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),
