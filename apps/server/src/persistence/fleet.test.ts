@@ -161,6 +161,10 @@ describe("target ids", () => {
     expect(() => paths.huntFile("../..")).toThrow();
     expect(() => paths.targetDirectory("a/b")).toThrow();
   });
+
+  test("bit's skills sit beside the control file, outside every target", () => {
+    expect(fleetPaths("/tmp/root").skillsDirectory).toBe("/tmp/root/skills");
+  });
 });
 
 describe("the registry", () => {
