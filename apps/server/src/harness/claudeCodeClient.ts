@@ -153,6 +153,7 @@ import {
   type Cause,
 } from "effect";
 
+import type { InstalledSkill } from "../skills/skillStore";
 import {
   AgentHarness,
   OPEN_PROMPT,
@@ -718,6 +719,8 @@ interface SessionRecord {
   readonly permissions: RolePermissions;
   /** From `createSession`'s `systemPrompt`: appended to Claude Code's own (slice F). */
   readonly systemPrompt: string | undefined;
+  /** From `createSession`'s `skills`: one local plugin each, at every launch (thin briefing). */
+  readonly skills: readonly InstalledSkill[];
   /**
    * Whether this record stands for a session the CLI already has, to be **resumed**.
    *
@@ -4573,6 +4576,24 @@ export const claudeCodeHarness = (
                         hooks: { PreToolUse: [answerHook(record)] },
                       }
                     : {}),
+                  /*
+                   * bit's skills for the role (thin briefing D6): one local plugin each, on
+                   * a resume too, since the CLI does not keep them in the transcript. Beside
+                   * the operator's own plugins and skills, which `settingSources` still
+                   * loads — the SDK's `skills` filter would hide those, so it is not used.
+                   * `skipMcpDiscovery`, so a plugin can never bring an MCP server; its hooks
+                   * would still run, which is why `skillStore.ts` keeps nothing in the
+                   * folder but the skill. Absent rather than `[]` when there are none.
+                   */
+                  ...(record.skills.length === 0
+                    ? {}
+                    : {
+                        plugins: record.skills.map((skill) => ({
+                          type: "local" as const,
+                          path: skill.pluginDir,
+                          skipMcpDiscovery: true,
+                        })),
+                      }),
                   // Without this, a subagent's text never reaches the stream. Narration
                   // drops it (A6 U14); kept for V2 — see the header.
                   forwardSubagentText: true,
@@ -4708,6 +4729,7 @@ export const claudeCodeHarness = (
           fetchesPages: input.fetchesPages === true,
           permissions: input.permissions ?? "preapproved",
           systemPrompt: input.systemPrompt,
+          skills: input.skills ?? [],
           resumed: input.resume !== undefined,
           idle,
           ended: yield* Deferred.make<void>(),

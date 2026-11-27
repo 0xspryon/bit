@@ -64,7 +64,11 @@
  * can observe a preambled entry that has not been preambled, and a reader that falls through
  * to the permit finds the entry either preambled or gone.
  */
-import { bitMcpServerName, type ModelOptionSelection } from "@bit/contracts";
+import {
+  bitMcpServerName,
+  type ModelOptionSelection,
+  type PromptRole,
+} from "@bit/contracts";
 import type { RolePermissions } from "@bit/prompts";
 import {
   type Duration,
@@ -77,6 +81,7 @@ import {
   Semaphore,
 } from "effect";
 
+import { optionalBitSkills, type InstalledSkill } from "../skills/skillStore";
 import {
   OPEN_PROMPT,
   SESSION_NOT_FOUND_TAG,
@@ -135,6 +140,8 @@ const createRoleSession = (
     readonly permissions: RolePermissions;
     /** See {@link OpenPlan.systemPrompt}. */
     readonly systemPrompt?: string | undefined;
+    /** See `AgentHarness.createSession`'s `skills`: the surface role's. */
+    readonly skills: readonly InstalledSkill[];
   },
 ) =>
   harness.createSession({
@@ -155,6 +162,8 @@ const createRoleSession = (
       ? { sessionId: input.sessionId }
       : { resume: input.resume }),
     multiTurn: true,
+    // Absent rather than `[]` when there are none, as the seam reads either.
+    ...(input.skills.length === 0 ? {} : { skills: input.skills }),
   });
 
 /** A fresh id for one delivered message: random, never derived (see `deliver`). */
@@ -244,6 +253,11 @@ export interface LiveSessionRole<Meta> {
    * Fixed per surface, beside the endpoint and the credential it goes with.
    */
   readonly permissions: RolePermissions;
+  /**
+   * The surface's role, which decides the skills its sessions are handed (thin briefing D6,
+   * `BitSkills.forRole`): fixed per surface, beside its permissions.
+   */
+  readonly role: PromptRole;
   /**
    * Mints the session's credential, in the session's own scope. `meta` is the open's own
    * ({@link OpenPlan.meta}), for a surface whose grant names more than the id (the
@@ -775,6 +789,8 @@ export const makeLiveAgentSessions = <Meta>(
 ): Effect.Effect<LiveAgentSessions<Meta>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { endpoints } = deps;
+    /** bit's skills (thin briefing D6), checked and handed to every session this opens. */
+    const bitSkills = yield* optionalBitSkills;
 
     /**
      * One entry per id this process is holding a session for.
@@ -1131,6 +1147,8 @@ export const makeLiveAgentSessions = <Meta>(
               ? {}
               : { systemPrompt: plan.systemPrompt }),
             permissions: role.permissions,
+            // On a resume too: neither harness keeps them in the session.
+            skills: yield* bitSkills.forRole(role.role),
           }),
           (made) =>
             endHarnessSession(harness, made, scope, {

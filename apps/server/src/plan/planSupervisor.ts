@@ -158,6 +158,7 @@ import {
   type GoalWorkInFlight,
   type StoredWhatChanged,
 } from "../persistence/goalLoopStore";
+import { optionalBitSkills } from "../skills/skillStore";
 import { GoalConversations } from "./goalConversation";
 import { GoalCriticalActions } from "./criticalActions";
 
@@ -674,6 +675,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const criticalActions = yield* Effect.serviceOption(GoalCriticalActions);
   /** The goal loop's signals (slice 6c), when the process runs one. */
   const signals = yield* Effect.serviceOption(LoopSignals);
+  /** bit's skills (thin briefing D6), handed to each stage's session as its role's. */
+  const bitSkills = yield* optionalBitSkills;
 
   /** One entry per running round, owned by this layer's scope. See `run/supervisor.ts`. */
   const fibers = yield* FiberMap.make<string, void, unknown>();
@@ -1081,6 +1084,9 @@ const make = Effect.fnUntraced(function* (options?: {
           // The main agent runs with full permissions and a challenger does not (slice
           // 6b): the stage's role decides, through the role list's one map.
           permissions: sessionPermissions(plan.kind),
+          // Its role's skills, the folder checked against the build first (thin
+          // briefing D6): a main agent's `close_draft` brings closing-a-draft.
+          skills: yield* bitSkills.forRole(plan.kind),
           // Its persona, bit's opening for its role as the protocol, and the task pointer
           // (slice F); the briefing is its task, read through `bit_read_task`.
           systemPrompt: systemPromptText({

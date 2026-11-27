@@ -59,6 +59,7 @@ import {
   type MessageAttachmentView,
   type ModelOptionSelection,
   type PendingQuestion,
+  type PromptRole,
   type QuestionAnswers,
   type QuestionSettled,
   type SteerUrgency,
@@ -144,6 +145,8 @@ export interface ConversationRole {
   readonly endpoint: (urls: WorkerUrls) => string;
   /** See `LiveSessionRole.permissions`: the owner's role's entry in `ROLE_PERMISSIONS`. */
   readonly permissions: RolePermissions;
+  /** See `LiveSessionRole.role`: the owner's role, which decides its sessions' skills. */
+  readonly role: PromptRole;
   /** Mints one period's credential, in the session's own scope. */
   readonly issue: (
     period: ConversationPeriod,
@@ -622,6 +625,7 @@ export const makeConversations = <
       {
         endpoint: binding.role.endpoint,
         permissions: binding.role.permissions,
+        role: binding.role.role,
         words: binding.role.words,
         issue: (input) => binding.role.issue(periodOf(input.id, input)),
         revokeStray: (id, entry) =>

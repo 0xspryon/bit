@@ -70,6 +70,7 @@ import { projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type RunNarration } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
+import { BitSkills } from "../skills/skillStore";
 import {
   GoalBriefingTooLarge,
   buildGoalBriefing,
@@ -181,6 +182,8 @@ interface Recorder {
   readonly parents: (string | undefined)[];
   /** The `permissions` each `createSession` was handed (slice 6b). */
   readonly permissions: (string | undefined)[];
+  /** The names of the skills each `createSession` was handed (thin briefing 9). */
+  readonly skills: (readonly string[] | undefined)[];
   readonly ended: string[];
   readonly options: (readonly { id: string; value: string }[] | undefined)[];
 }
@@ -205,6 +208,19 @@ const planRefused = (
   return failure;
 };
 
+/** bit's skills as a stub that names one skill after the role it was asked for. */
+const skillsByRole = BitSkills.of({
+  ensure: Effect.succeed([]),
+  forRole: (role) =>
+    Effect.succeed([
+      {
+        name: `for-${role}`,
+        pluginDir: `/skills/for-${role}`,
+        skillDir: `/skills/for-${role}/skills/for-${role}`,
+      },
+    ]),
+});
+
 const emptyRecorder = (): Recorder => ({
   order: [],
   registrations: [],
@@ -214,6 +230,7 @@ const emptyRecorder = (): Recorder => ({
   interrupts: [],
   parents: [],
   permissions: [],
+  skills: [],
   ended: [],
   options: [],
 });
@@ -317,6 +334,7 @@ const fakeClient = (
           recorder.order.push(`create:${input.directory}`);
           recorder.parents.push(input.parentSessionId);
           recorder.permissions.push(input.permissions);
+          recorder.skills.push(input.skills?.map((skill) => skill.name));
           recorder.options.push(input.options);
           return Effect.succeed({ id });
         }),
@@ -484,6 +502,8 @@ const world = (
      * root gives it — never to the fiber that calls `start` (goal-loop slice 5a).
      */
     readonly activity?: WorkerActivity["Service"] | undefined;
+    /** bit's skills, given to the supervisor's layer only, as the composition root does. */
+    readonly skills?: BitSkills["Service"] | undefined;
   },
 ) => {
   const scratch = newScratch();
@@ -553,6 +573,11 @@ const world = (
         options?.activity === undefined
           ? Layer.empty
           : Layer.succeed(WorkerActivity, options.activity),
+      ),
+      Layer.provide(
+        options?.skills === undefined
+          ? Layer.empty
+          : Layer.succeed(BitSkills, options.skills),
       ),
       Layer.provide(options?.resolver ?? HarnessResolver.single),
       Layer.provide(fakeClient(scriptFor, recorder, options?.faults ?? {})),
@@ -2982,7 +3007,7 @@ describe("a round runs its chain", () => {
     const { root, workspace, runtime, ready, registry } = world(
       scriptFor,
       recorder,
-      { askTimeout: "10 millis" },
+      { askTimeout: "10 millis", skills: skillsByRole },
     );
     await ready;
     const credentials = await registry;
@@ -3092,6 +3117,12 @@ describe("a round runs its chain", () => {
       "preapproved",
       "preapproved",
       "full",
+    ]);
+    // Each stage is handed its own role's skills (thin briefing 9).
+    expect(recorder.skills).toEqual([
+      ["for-challenger"],
+      ["for-challenger"],
+      ["for-main"],
     ]);
     // Each stage on its own endpoint: two challengers, then the planner endpoint.
     expect(recorder.registrations.map((entry) => entry.url)).toEqual([

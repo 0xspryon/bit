@@ -150,6 +150,7 @@ import {
   type Cause,
 } from "effect";
 
+import type { InstalledSkill } from "../skills/skillStore";
 import {
   AgentHarness,
   OPEN_PROMPT,
@@ -747,6 +748,8 @@ interface SessionRecord {
   readonly resumed: boolean;
   /** From `createSession`'s `systemPrompt`: `--append-system-prompt` at every start (slice F). */
   readonly systemPrompt: string | undefined;
+  /** From `createSession`'s `skills`: one `--skill` each, at every start (thin briefing). */
+  readonly skills: readonly InstalledSkill[];
   model: string;
   /** The thinking level chosen for {@link model}; `undefined` for Pi's default. */
   thinking: PiThinkingLevel | undefined;
@@ -1425,6 +1428,9 @@ export const piHarness = (
             ...(record.systemPrompt === undefined
               ? []
               : ["--append-system-prompt", record.systemPrompt]),
+            // bit's skills for the role (thin briefing D6), beside the operator's own; Pi
+            // does not keep them in the session file, so a resume is given them again.
+            ...record.skills.flatMap((skill) => ["--skill", skill.skillDir]),
             "-e",
             extensionPath,
           ];
@@ -1811,6 +1817,7 @@ export const piHarness = (
           multiTurn: input.multiTurn === true,
           resumed: input.resume !== undefined,
           systemPrompt: input.systemPrompt,
+          skills: input.skills ?? [],
           model: input.model,
           thinking: piThinkingOf(input.options),
           // As on Claude Code: only a conversation draws questions, and only one that says so.

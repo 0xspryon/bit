@@ -827,6 +827,7 @@ export class ScopeImporter extends Context.Service<
             endpoint: (urls) => urls.importerMcp,
             // Unchanged by slice 6b (`dontAsk`): the role list's one map decides.
             permissions: sessionPermissions("importer"),
+            role: "importer",
             // No clock, as a goal's has none (S2.3). A fourth caller kind is still what
             // makes this session's three tools unreachable from a worker, a planner or a goal
             // agent. What stands behind the missing clock is an `operator` end (`0026`,

@@ -92,6 +92,7 @@ import { FleetStore } from "../persistence/fleet";
 import { operatorScope, type ObservationStore } from "../persistence/store";
 import * as identifier from "../persistence/identifier";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { BitSkills } from "../skills/skillStore";
 import { RunNarrations, type RunNarration } from "./narration";
 import {
   settlementFor,
@@ -176,6 +177,8 @@ interface Recorder {
   readonly systemPrompts: (string | undefined)[];
   /** The directory each `createSession` was handed: its cwd (goal port W1). */
   readonly directories: (string | undefined)[];
+  /** The names of the skills each `createSession` was handed (thin briefing 9). */
+  readonly skills: (readonly string[] | undefined)[];
 }
 
 const transport = (operation: string, detail: string) =>
@@ -255,6 +258,7 @@ const fakeClient = (
           recorder.sessionPermissions.push(input.permissions);
           recorder.systemPrompts.push(input.systemPrompt);
           recorder.directories.push(input.directory);
+          recorder.skills.push(input.skills?.map((skill) => skill.name));
           return { id };
         }),
       prompt: (sessionId, text) =>
@@ -321,6 +325,7 @@ const emptyRecorder = (): Recorder => ({
   created: [],
   sessionOptions: [],
   sessionPermissions: [],
+  skills: [],
   systemPrompts: [],
   directories: [],
 });
@@ -348,6 +353,8 @@ const world = (
     readonly askTimeout?: Duration.Input | undefined;
     /** Endpoints that are not published yet, to hold a start where `main.ts` holds one. */
     readonly endpoints?: Layer.Layer<WorkerEndpoints> | undefined;
+    /** bit's skills, given to the supervisor's layer only, as the composition root does. */
+    readonly skills?: BitSkills["Service"] | undefined;
   },
 ) => {
   const root = newRoot();
@@ -374,6 +381,11 @@ const world = (
       Layer.provide(stores),
       Layer.provide(McpCredentials.layer),
       Layer.provide(RunNarrations.layer),
+      Layer.provide(
+        options?.skills === undefined
+          ? Layer.empty
+          : Layer.succeed(BitSkills, options.skills),
+      ),
       Layer.provide(
         options?.endpoints ??
           Layer.succeed(
@@ -3559,7 +3571,23 @@ describe("the model options a run is dispatched with", () => {
       stream: "open",
       status: undefined,
     });
-    const { root, runtime, ready } = world(["alpha"], scriptFor, recorder);
+    const asked: string[] = [];
+    const { root, runtime, ready } = world(["alpha"], scriptFor, recorder, {
+      skills: BitSkills.of({
+        ensure: Effect.succeed([]),
+        forRole: (role) =>
+          Effect.sync(() => {
+            asked.push(role);
+            return [
+              {
+                name: `for-${role}`,
+                pluginDir: `/skills/for-${role}`,
+                skillDir: `/skills/for-${role}/skills/for-${role}`,
+              },
+            ];
+          }),
+      }),
+    });
     await ready;
     await runtime.runPromise(
       Effect.gen(function* () {
@@ -3569,6 +3597,9 @@ describe("the model options a run is dispatched with", () => {
     );
     await runtime.dispose();
     expect(recorder.sessionPermissions).toEqual(["full"]);
+    // And is handed the worker role's skills (thin briefing 9).
+    expect(asked).toEqual(["worker"]);
+    expect(recorder.skills).toEqual([["for-worker"]]);
   });
 
   test("nothing chosen is absent rather than empty", async () => {

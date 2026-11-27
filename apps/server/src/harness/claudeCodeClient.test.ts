@@ -10590,3 +10590,73 @@ describe("the system prompt bit appends (goal port slice F)", () => {
     expect(resumed.system).toEqual(appended.first);
   });
 });
+
+describe("bit's skills (thin briefing 9)", () => {
+  const skill = {
+    name: "closing-a-draft",
+    pluginDir: "/tmp/root/skills/closing-a-draft",
+    skillDir: "/tmp/root/skills/closing-a-draft/skills/closing-a-draft",
+  };
+  const other = {
+    name: "other-skill",
+    pluginDir: "/tmp/root/skills/other-skill",
+    skillDir: "/tmp/root/skills/other-skill/skills/other-skill",
+  };
+
+  test("each skill is one local plugin with no MCP discovery, on a new session and on a resume; none given, no plugins key", async () => {
+    const SESSION = "77777777-0000-4000-8000-0000000000e1";
+    const opened = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "main",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/round",
+          sessionId: SESSION,
+          multiTurn: true,
+          skills: [skill, other],
+        });
+        yield* harness.prompt(SESSION, "go");
+        const plain = yield* harness.createSession({
+          title: "worker",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/ws",
+          sessionId: "77777777-0000-4000-8000-0000000000e2",
+          multiTurn: true,
+          skills: [],
+        });
+        yield* harness.prompt(plain.id, "go");
+        return {
+          plugins: launched[0]?.options.plugins,
+          plainHasKey:
+            launched[1] !== undefined && "plugins" in launched[1].options,
+        };
+      }),
+    );
+    expect(opened.plugins).toEqual([
+      { type: "local", path: skill.pluginDir, skipMcpDiscovery: true },
+      { type: "local", path: other.pluginDir, skipMcpDiscovery: true },
+    ]);
+    expect(opened.plainHasKey).toBe(false);
+    const resumed = await withHarness({}, (harness, launched) =>
+      Effect.gen(function* () {
+        yield* harness.createSession({
+          title: "main",
+          model: "claude-haiku-4-5",
+          directory: "/tmp/round",
+          resume: SESSION,
+          multiTurn: true,
+          skills: [skill],
+        });
+        yield* harness.prompt(SESSION, "again");
+        return {
+          plugins: launched[0]?.options.plugins,
+          resume: launched[0]?.options.resume,
+        };
+      }),
+    );
+    expect(resumed.resume).toBe(SESSION);
+    expect(resumed.plugins).toEqual([
+      { type: "local", path: skill.pluginDir, skipMcpDiscovery: true },
+    ]);
+  });
+});

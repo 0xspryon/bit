@@ -49,7 +49,7 @@ import { join } from "node:path";
 
 import type { PromptRole } from "@bit/contracts";
 import { ROLE_TOOLS } from "@bit/prompts";
-import { Context, Data, Effect, Layer, Semaphore } from "effect";
+import { Context, Data, Effect, Layer, Option, Semaphore } from "effect";
 
 import { BIT_SKILLS, type BitSkill } from "./catalogue";
 
@@ -166,6 +166,22 @@ export class BitSkills extends Context.Service<
     }),
   );
 }
+
+/**
+ * The process's skills where they are provided, else none: how a surface that opens sessions
+ * reads them at construction, so a supervisor in a test needs nobody to provide them (the
+ * `WorkerActivity` pattern). `main.ts` provides them to every surface that opens a session.
+ */
+export const optionalBitSkills: Effect.Effect<BitSkills["Service"]> =
+  Effect.map(
+    Effect.serviceOption(BitSkills),
+    Option.getOrElse(() =>
+      BitSkills.of({
+        ensure: Effect.succeed([]),
+        forRole: () => Effect.succeed([]),
+      }),
+    ),
+  );
 
 /** The sha256 of some bytes, hex. */
 const sha256 = (bytes: string | Buffer): string =>

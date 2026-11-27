@@ -103,6 +103,7 @@ import type {
   HarnessTransportError,
   QuestionNotPending,
 } from "./errors";
+import type { InstalledSkill } from "../skills/skillStore";
 import type { HarnessInstance, ModelProvenance } from "./identity";
 
 /** Anything an operation on this seam can fail with as an expected condition. */
@@ -1299,6 +1300,18 @@ export class AgentHarness extends Context.Service<
        * Absent: nothing is appended.
        */
       readonly systemPrompt?: string | undefined;
+      /**
+       * bit's skills for the session's role (thin briefing D6, `skills/skillStore.ts`'s
+       * `BitSkills.forRole`): read-only folders under `<root>/skills/`, offered to the agent
+       * by name and description, their bodies read only when it opens one. On every start,
+       * a resume's included: neither harness keeps them in the session.
+       *
+       * **Claude Code**: one local plugin per skill (`plugins`, `skipMcpDiscovery: true`),
+       * listed as `bit-<name>:<name>` beside the operator's own skills. **Pi**: one
+       * `--skill <skillDir>` per skill, beside the operator's own. Absent or empty: nothing
+       * is added, and the operator's skills are offered as before.
+       */
+      readonly skills?: readonly InstalledSkill[] | undefined;
       /**
        * Continue this existing session of this harness instead of creating one.
        *

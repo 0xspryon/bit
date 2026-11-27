@@ -390,6 +390,7 @@ const world = (options: WorldOptions = {}) =>
       role: {
         endpoint: (urls) => urls.goalMcp,
         permissions: "full",
+        role: "goal",
         // A goal grant names the goal, not the period: the owner's id, never the period's.
         issue: (period) =>
           credentials
