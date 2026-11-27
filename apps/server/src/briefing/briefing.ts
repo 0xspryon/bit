@@ -571,6 +571,13 @@ export const renderOpenQuestions = (
      * worker's intent briefing keeps them — the worker's protocol does not carry them.
      */
     readonly explain?: boolean;
+    /**
+     * What the raising observation found, on one line (thin briefing B2): its outcome and
+     * its result line, or its tested claim when it has none — so the gap reads beside the
+     * finding that named it. The goal briefing passes it, built from its observation index;
+     * returning `undefined` (or omitting the option) keeps the sequence-and-outcome line.
+     */
+    readonly raisedByContext?: (observationId: string) => string | undefined;
   } = {},
 ): readonly string[] => {
   const explain = options.explain !== false;
@@ -625,10 +632,13 @@ export const renderOpenQuestions = (
     }
     for (const question of group) {
       const raised = question.raisedBy;
+      const context = options.raisedByContext?.(raised.observationId);
       lines.push(
         ``,
         `- [${question.address}] ${question.dimension}`,
-        `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})` +
+        (context === undefined
+          ? `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})`
+          : `  raised by ${raised.observationId} · ${context}`) +
           `${raised.includedInBriefing ? "" : notIncluded(true)}`,
       );
       for (const addresser of question.addressedBy) {

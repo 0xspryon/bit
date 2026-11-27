@@ -422,12 +422,22 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   }
 
   // 2. The work: open questions first, then the intents and what runs.
+  const indexById = new Map(
+    briefing.index.map((entry) => [entry.observationId, entry] as const),
+  );
   lines.push(
     ``,
     ...renderOpenQuestions(briefing.openQuestions, {
       foldAddressedWithEvidence: true,
       // How to read them is in the reader's role protocol (thin briefing 3).
       explain: false,
+      // Each question beside what its raising observation found (thin briefing B2).
+      raisedByContext: (observationId) => {
+        const entry = indexById.get(observationId);
+        return entry === undefined
+          ? undefined
+          : `${entry.outcome} · ${resultOrClaim(entry)}`;
+      },
     }),
   );
   lines.push(``, ...renderIntents(briefing.intents));
@@ -486,6 +496,16 @@ export const observationLine = (entry: BriefedObservation): string => {
   if (entry.isNew) parts.push("new");
   return `- ${parts.join(" · ")}`;
 };
+
+/**
+ * What an open question's raising observation found (thin briefing B2): the worker's result
+ * line, or the tested claim labelled as the claim when none was recorded, each on one line
+ * cut with {@link oneLineClaim}.
+ */
+const resultOrClaim = (entry: BriefedObservation): string =>
+  entry.resultLine === null
+    ? `tested claim: ${oneLineClaim(entry.claim)}`
+    : `result: ${oneLineClaim(entry.resultLine)}`;
 
 /** Every observation of the goal, ascending by sequence, one line each (thin briefing 2). */
 const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {

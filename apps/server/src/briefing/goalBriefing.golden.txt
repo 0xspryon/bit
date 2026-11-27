@@ -20,7 +20,7 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 ### Uninvestigated (1)
 
 - [obs_000003_attempt-intent-orders#u0] The same with an admin session.
-  raised by obs_000003_attempt-intent-orders (sequence 3, outcome positive)
+  raised by obs_000003_attempt-intent-orders · positive · result: result of o3
 
 ## Intents already under this goal (3)
 

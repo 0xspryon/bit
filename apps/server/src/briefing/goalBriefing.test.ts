@@ -432,6 +432,44 @@ describe("buildGoalBriefing", () => {
     );
   });
 
+  test("an open question's raised-by line carries the raising observation's outcome and result line, or its tested claim when it has none (thin briefing B2)", async () => {
+    const outcome = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-1", "Limiter.");
+        const raiser = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "raise",
+            outcome: "negative",
+            resultLine:
+              "Request 11 under a rotated X-Client-Id got 429  like the exhausted one.",
+            untestedDimensions: ["the IPv6 path was never tried"],
+          }),
+        );
+        return {
+          raiser: raiser.observationId,
+          prepared: yield* buildGoalBriefing(GOAL),
+        };
+      }),
+    );
+    const { raiser, prepared } = outcome;
+    expect(prepared.rendered).toContain(
+      `- [${raiser}#u0] the IPv6 path was never tried\n` +
+        `  raised by ${raiser} · negative · result: Request 11 under a rotated X-Client-Id got 429 like the exhausted one.`,
+    );
+    // No result line recorded (every observation before 0022): the claim, labelled as such.
+    const withoutResult = renderGoalBriefing({
+      ...prepared.briefing,
+      index: prepared.briefing.index.map((entry) => ({
+        ...entry,
+        resultLine: null,
+      })),
+    });
+    expect(withoutResult).toContain(
+      `  raised by ${raiser} · negative · tested claim: Varying the X-Client-Id header evades the 10-request per-client limit on POST /login.`,
+    );
+  });
+
   test("two intents recording the same sentence stay two questions: the join is on identity, not wording", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {
