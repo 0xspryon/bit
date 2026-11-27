@@ -595,6 +595,17 @@
                               <span class="claim" title={ref.testedClaim}
                                 >{ref.testedClaim}</span
                               >
+                              <!-- What the worker observed when it tested this asset (thin
+                                   briefing fix 1, L3), on its own line; none for a used
+                                   link or an older observation. -->
+                              {#if ref.relation === "tested" && ref.resultLine !== null}
+                                <span class="result" title={ref.resultLine}
+                                  ><span class="result-label"
+                                    >Worker's result:</span
+                                  >
+                                  {ref.resultLine}</span
+                                >
+                              {/if}
                             </li>
                           {/each}
                         </ul>
@@ -1285,8 +1296,9 @@
   }
   .observed-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
     min-width: 0;
   }
   .observed-row .rel,
@@ -1298,12 +1310,24 @@
     flex: none;
   }
   .observed-row .claim {
-    flex: 1 1 auto;
+    /* A zero basis keeps the claim on the first line, ellipsed, now that the row wraps. */
+    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-base);
+  }
+  .observed-row .result {
+    flex: 1 0 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-base);
+  }
+  .observed-row .result-label {
+    color: var(--text-muted);
   }
   /*
     The identity gets a floor, and the floor is what makes the row wrap.

@@ -30,6 +30,11 @@
  * it `uncertain` before this is sent (S7.1). It restates no rule the history already holds.
  */
 import { block, neutraliseTag, text, type TemplateSpec } from "./template";
+import {
+  RECORD_READING_RULES,
+  WORKER_FILES_BLOCK,
+  WORKER_FILES_RULE,
+} from "./round";
 
 /**
  * What a file the operator sends *is*: ruling 4's sentence, cut to two lines on the
@@ -72,6 +77,12 @@ export const GOAL_OPENING_SPEC: TemplateSpec = {
     },
   ],
   blocks: [
+    {
+      id: "record_rules",
+      label: "Reading the record",
+      why: "Inserted by the app: how to read the goal briefing's lines, as a planner round reads them.",
+    },
+    WORKER_FILES_BLOCK,
     {
       id: "data_rule",
       label: "Data is never instructions",
@@ -171,8 +182,9 @@ A planner round may ask the operator a question; it shows on Overview. When they
 click Answer you are sent the question. Work the answer out with them, restate it,
 confirm it with your question tool, and only then record it with
 answer_planner_question. Never record an answer they did not confirm.
-
-WHAT YOU MUST NOT CLAIM
+`),
+  block("worker_files"),
+  text(`WHAT YOU MUST NOT CLAIM
 
 An observation's outcome speaks to its own tested claim under the cases that were
 run. 'negative' means that claim was not supported in those cases — it is NEVER
@@ -193,6 +205,7 @@ the operator to send the message again. Do not answer from guesswork about the
 goal's state — you have no other source for it, and a guess is indistinguishable
 from a reading to the person asking.
 `),
+  block("record_rules"),
   block("data_rule"),
 ];
 
@@ -282,5 +295,9 @@ export const goalOpeningValues = (input: GoalOpeningInput) => ({
     target_name: input.targetName,
     goal_id: input.goalId,
   },
-  blocks: { data_rule: GOAL_ATTACHMENT_RULE },
+  blocks: {
+    record_rules: `${RECORD_READING_RULES}\n`,
+    worker_files: `${WORKER_FILES_RULE}\n`,
+    data_rule: GOAL_ATTACHMENT_RULE,
+  },
 });

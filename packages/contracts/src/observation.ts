@@ -350,6 +350,69 @@ export const ObservationAssetLink = Schema.Struct({
 export type ObservationAssetLink = typeof ObservationAssetLink.Type;
 
 /**
+ * The most code points a {@link ResultLine} may hold (thin briefing 1): under 200.
+ *
+ * Code points, not UTF-16 units, so the count is the one SQLite's `length()` gives the
+ * column's `CHECK` (migration `0022`): 199 emoji are 398 UTF-16 units and are accepted by
+ * both.
+ */
+export const RESULT_LINE_MAX_CODE_POINTS = 199;
+
+/**
+ * Whether a text holds a C0 control character, DEL or a C1 control (U+0080–U+009F, NEL among
+ * them): a result line is one line of plain text. Compared by code unit, not by a regex, so no
+ * control character is spelled in source.
+ */
+const hasControlCharacter = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+};
+
+/** A Unicode line or paragraph separator (U+2028, U+2029), which a reader may break a line at. */
+const LINE_SEPARATOR = /[\p{Zl}\p{Zp}]/u;
+
+/** A character that shows: neither whitespace nor an invisible format character (\p{Cf}). */
+const VISIBLE_CHARACTER = /[^\s\p{Cf}]/u;
+
+/**
+ * What an observation observed, in its tested claim's terms, in the worker's own words, on
+ * one line (thin briefing 1, decision D4).
+ *
+ * It is the content of the observation's line in the planner's and goal agent's briefing,
+ * which names every observation once and prints no bodies. One line by construction: a line
+ * break (or any other control character) is refused, so a result line can never start a
+ * heading or a second line of its own in a briefing. Blank is refused too, because a line
+ * that says nothing is worse than the tested claim the briefing falls back to.
+ *
+ * Refused (thin briefing fix 1, L1): C0 and C1 controls and DEL, the Unicode line and
+ * paragraph separators, and a value with no visible character (whitespace and format
+ * characters such as a zero-width space only). Migration `0022`'s `CHECK` is looser — blank,
+ * length, LF and CR only — and stays so: this schema is what gates every new write.
+ */
+export const ResultLine = Schema.String.check(
+  Schema.makeFilter<string>(
+    (value) => {
+      if (!VISIBLE_CHARACTER.test(value))
+        return "a result line must not be blank";
+      if (hasControlCharacter(value) || LINE_SEPARATOR.test(value)) {
+        return "a result line is one line: no line breaks, line separators, tabs or other control characters";
+      }
+      const codePoints = [...value].length;
+      return codePoints <= RESULT_LINE_MAX_CODE_POINTS
+        ? undefined
+        : `a result line holds at most ${String(RESULT_LINE_MAX_CODE_POINTS)} characters; this one has ${String(codePoints)}`;
+    },
+    {
+      expected: `one non-blank line of at most ${String(RESULT_LINE_MAX_CODE_POINTS)} characters`,
+    },
+  ),
+);
+export type ResultLine = typeof ResultLine.Type;
+
+/**
  * What a worker submits.
  *
  * Provenance is deliberately absent: caller target, intent, attempt and session are
@@ -367,6 +430,14 @@ const recordObservationInputFields = {
   /** The single narrow claim this observation speaks to. */
   testedClaim: required("The single narrow claim this observation speaks to."),
   outcome: ObservationOutcome,
+  /**
+   * What was observed, in the tested claim's terms (thin briefing 1). Required on every new
+   * write; a stored observation from before it reads `null` ({@link Observation}).
+   */
+  resultLine: ResultLine.annotate({
+    description:
+      "What you observed, in the terms of tested_claim — one line, under 200 characters, no line breaks. Not your interpretation and not a conclusion about the goal.",
+  }),
   /** The shared arrangement every case ran against. */
   setup: required(
     "The shared arrangement all cases below ran against: the system, accounts and state you started from.",
@@ -433,6 +504,7 @@ export const RecordObservationInputWire = Schema.Struct({
     Schema.encodeKeys({
       operationId: "operation_id",
       testedClaim: "tested_claim",
+      resultLine: "result_line",
       untestedDimensions: "untested_dimensions",
       addressesDimensions: "addresses_dimensions",
     }),
@@ -456,6 +528,12 @@ const observationCommonFields = {
   sequence: Schema.Int,
   testedClaim: Schema.String,
   outcome: ObservationOutcome,
+  /**
+   * What was observed, in the claim's terms, on one line (thin briefing 1). `null` for every
+   * observation recorded before migration `0022` (there is no backfill) and for every
+   * `summary`-format row, which predates it.
+   */
+  resultLine: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: Schema.Array(Schema.String),
   untestedDimensions: Schema.Array(Schema.String),

@@ -439,6 +439,11 @@ export const observationBody = (
   observation: Observation,
 ): readonly string[] => [
   `- outcome: ${observation.outcome} — relative to the tested claim only`,
+  // Thin briefing 1: the worker's one line, when it wrote one (every observation recorded
+  // before `0022` has none, and is not given one).
+  ...(observation.resultLine === null
+    ? []
+    : [`- result (worker's words): ${observation.resultLine}`]),
   `- tested claim: ${observation.testedClaim}`,
   ...observationAssetLines(observation),
   ...(observation._tag === "caseBased"
@@ -555,48 +560,60 @@ export const renderOpenQuestions = (
      * Fold each `addressedWithEvidence` question to one line naming the observations that
      * addressed it (goal-loop slice 6c §6, goal port D1): the goal briefing does, so the
      * planner reads the questions still open in full and the answered ones at a glance. The
-     * observations themselves are still named in the goal briefing — in full under Records
-     * or condensed to their line, one `read_observation` away (goal port G2).
+     * observations themselves are each named on one line in the goal briefing, one
+     * `read_observation` away (thin briefing 2).
      */
     readonly foldAddressedWithEvidence?: boolean;
     /**
-     * The goal briefing's wording for an observation not printed in full (goal port G2):
-     * it is named and condensed, one `read_observation` away, not omitted.
+     * Print how to take a question on and what each grouping means (default). The goal
+     * briefing does not (thin briefing 3): its readers have those rules in their role
+     * protocol (`RECORD_READING_RULES`), so it prints the headings and the questions. A
+     * worker's intent briefing keeps them — the worker's protocol does not carry them.
      */
-    readonly condensed?: boolean;
+    readonly explain?: boolean;
+    /**
+     * What the raising observation found, on one line (thin briefing B2): its outcome and
+     * its result line, or its tested claim when it has none — so the gap reads beside the
+     * finding that named it. The goal briefing passes it, built from its observation index;
+     * returning `undefined` (or omitting the option) keeps the sequence-and-outcome line.
+     */
+    readonly raisedByContext?: (observationId: string) => string | undefined;
   } = {},
 ): readonly string[] => {
-  const notIncluded = (observationId: string, raised: boolean): string =>
-    options.condensed === true
-      ? ` \u2014 condensed: read_observation(${observationId}) returns its record`
-      : raised
-        ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
-        : " \u2014 omitted from this briefing";
+  const explain = options.explain !== false;
+  const notIncluded = (raised: boolean): string =>
+    raised
+      ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
+      : " \u2014 omitted from this briefing";
   if (questions.length === 0) {
     return [`## Open questions carried forward`, ``, `- none recorded`];
   }
   const lines: string[] = [
     `## Open questions carried forward (${questions.length})`,
-    ``,
-    `Each is one dimension an observation recorded as untested, with the address you must`,
-    `use to say you are taking it on. To address one, put its exact address in the`,
-    `\`addresses_dimensions\` field of the observation you record. An address that does not`,
-    `resolve is refused, and nothing is inferred from wording \u2014 if you do not name it,`,
-    `it stays open.`,
-    ``,
-    // True until §17's `0009_dimension_dispositions` lands, and false the moment it
-    // does: a planner will then be able to retire a question as `subsumed` or
-    // `withdrawn`. Rewrite this to say that a retired question leaves this list but not
-    // the record — naming who retired it, on what basis, and that a later observation
-    // or a human can reopen it. A retirement nothing discloses is indistinguishable
-    // from a question that was never raised.
-    `Nothing in this system closes a question. These groupings say what has been recorded`,
-    `against each one, not whether it is settled.`,
   ];
+  if (explain)
+    lines.push(
+      ``,
+      `Each is one dimension an observation recorded as untested, with the address you must`,
+      `use to say you are taking it on. To address one, put its exact address in the`,
+      `\`addresses_dimensions\` field of the observation you record. An address that does not`,
+      `resolve is refused, and nothing is inferred from wording \u2014 if you do not name it,`,
+      `it stays open.`,
+      ``,
+      // True until §17's `0009_dimension_dispositions` lands, and false the moment it
+      // does: a planner will then be able to retire a question as `subsumed` or
+      // `withdrawn`. Rewrite this to say that a retired question leaves this list but not
+      // the record — naming who retired it, on what basis, and that a later observation
+      // or a human can reopen it. A retirement nothing discloses is indistinguishable
+      // from a question that was never raised.
+      `Nothing in this system closes a question. These groupings say what has been recorded`,
+      `against each one, not whether it is settled.`,
+    );
   for (const [status, heading, note] of STATUS_HEADINGS) {
     const group = questions.filter((question) => question.status === status);
     if (group.length === 0) continue;
-    lines.push(``, `### ${heading} (${group.length})`, `${note}`);
+    lines.push(``, `### ${heading} (${group.length})`);
+    if (explain) lines.push(note);
     if (
       status === "addressedWithEvidence" &&
       options.foldAddressedWithEvidence === true
@@ -607,7 +624,7 @@ export const renderOpenQuestions = (
           `- [${question.address}] addressed with evidence by ${question.addressedBy
             .map(
               (addresser) =>
-                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
+                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : notIncluded(false)}`,
             )
             .join(", ")}`,
         );
@@ -615,16 +632,19 @@ export const renderOpenQuestions = (
     }
     for (const question of group) {
       const raised = question.raisedBy;
+      const context = options.raisedByContext?.(raised.observationId);
       lines.push(
         ``,
         `- [${question.address}] ${question.dimension}`,
-        `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})` +
-          `${raised.includedInBriefing ? "" : notIncluded(raised.observationId, true)}`,
+        (context === undefined
+          ? `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})`
+          : `  raised by ${raised.observationId} · ${context}`) +
+          `${raised.includedInBriefing ? "" : notIncluded(true)}`,
       );
       for (const addresser of question.addressedBy) {
         lines.push(
           `  addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})` +
-            `${addresser.includedInBriefing ? "" : notIncluded(addresser.observationId, false)}`,
+            `${addresser.includedInBriefing ? "" : notIncluded(false)}`,
         );
       }
       // Printed under both `scheduled` and `uninvestigated`, because the same fact means
@@ -653,8 +673,8 @@ const scheduleLine = (
  * `read_observation` (goal port G2 fix 2, G2 review 2 L3).
  *
  * {@link observationBody} leaves them out on purpose: they are forward work, and a
- * briefing lists them once, under Open questions. But a condensed observation is read on
- * its own, and a record that stops at its limitations reads as one that raised nothing — a
+ * briefing lists them once, under Open questions. But an observation the goal briefing
+ * names on one line is read on its own, and a record that stops at its limitations reads as one that raised nothing — a
  * goal agent told the operator exactly that. So the read appends them, and says "none" only
  * when there are none.
  */

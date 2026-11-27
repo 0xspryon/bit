@@ -85,6 +85,13 @@ export const AttemptWire = Schema.Struct({
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
+  /**
+   * The attempt's own working folder, `<workspace>/attempts/<attempt-id>/` (thin briefing 5):
+   * where its worker's files are. Null for an attempt made before migration `0018`, which ran
+   * in the target's folder. A path, not a move (decision D7): the planner and goal agent read
+   * it with their own file tools; nothing of the worker's is copied into their folders.
+   */
+  folder: Schema.NullOr(Schema.String),
 });
 export type AttemptWire = typeof AttemptWire.Type;
 
@@ -98,6 +105,11 @@ export const AttemptObservationWire = Schema.Struct({
   observation_id: Schema.String,
   tested_claim: Schema.String,
   outcome: Schema.String,
+  /**
+   * What the worker observed, in the claim's terms, on one line (thin briefing 1). Null for
+   * an observation recorded before `0022`.
+   */
+  result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   conditions: Schema.String,
   /**
@@ -146,14 +158,16 @@ export const ReadAttemptOutcome = Schema.Struct({
 
 export const LIST_ATTEMPTS_DESCRIPTION = [
   "List every attempt of the intent you are working, oldest first: each one's status,",
-  "the worker that ran it, its handoff summary, its result and how many observations it",
-  "recorded. Read-only. Only your own intent's attempts are listed.",
+  "the worker that ran it, its handoff summary, its result, how many observations it",
+  "recorded and its folder (where its worker's files are; null for an old attempt).",
+  "Read-only. Only your own intent's attempts are listed.",
 ].join("\n");
 
 export const READ_ATTEMPT_DESCRIPTION = [
   "Read one attempt in detail: its status, worker, handoff summary, observations, the",
-  "steers it received, and its transcript as far as bit can read it (if the transcript",
-  "is gone from disk this says so). Read-only. bit's own messages in the transcript are",
+  "steers it received, its folder — the absolute path of the folder its worker worked",
+  "in, null for an old attempt — and its transcript as far as bit can read it (if the",
+  "transcript is gone from disk this says so). Read-only. bit's own messages in the transcript are",
   "named, not quoted, and a worker sees when a steer came but not what it said: those",
   "words were for that worker alone.",
   "",
@@ -170,14 +184,15 @@ export const ListAttempts = Tool.make("list_attempts", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+export const ReadAttemptArgs = Schema.Struct({
+  attempt_id: Schema.NonEmptyString.annotate({
+    description: "The attempt's id, as list_attempts or the briefing gives it.",
+  }),
+});
+
 export const ReadAttempt = Tool.make("read_attempt", {
   description: READ_ATTEMPT_DESCRIPTION,
-  parameters: Schema.Struct({
-    attempt_id: Schema.NonEmptyString.annotate({
-      description:
-        "The attempt's id, as list_attempts or the briefing gives it.",
-    }),
-  }),
+  parameters: ReadAttemptArgs,
   success: ReadAttemptOutcome,
   failure: AttemptReadRefused,
   failureMode: "return",
@@ -239,6 +254,7 @@ export const attemptWire = (
   stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
+  folder: row.folder,
 });
 
 /**
@@ -448,6 +464,10 @@ export const attemptReads = (
           observation_id: observation.observationId,
           tested_claim: neutraliseTag(observation.testedClaim),
           outcome: observation.outcome,
+          result_line:
+            observation.resultLine === null
+              ? null
+              : neutraliseTag(observation.resultLine),
           interpretation: neutraliseTag(observation.interpretation),
           conditions: neutraliseTag(observationConditions(observation)),
           assets: (observation.assets ?? []).map((link) => ({

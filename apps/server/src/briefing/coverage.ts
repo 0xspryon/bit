@@ -1,8 +1,10 @@
 /**
  * The goal briefing's shape by attack surface (goal port G2, the operator's decisions of
- * 2026-11-21): which observation supersedes which, whose full record a round is given,
- * and the host → endpoint coverage index of one-liners. Pure functions over the goal's
- * observations and their asset links; `goalBriefing.ts` reads the store and renders.
+ * 2026-11-21; thin briefing 2, 2026-11-26): which observation supersedes which, each
+ * observation's one line, and coverage by asset — ids and outcomes of what tested each
+ * asset. Pure functions over the goal's observations and their asset links;
+ * `goalBriefing.ts` reads the store and renders. No body is selected for printing: every
+ * observation is named once, and `read_observation` returns its full record (decision D1).
  *
  * ## Superseded
  *
@@ -33,49 +35,20 @@
  * relation and the claim rule an equality, so qualifying is transitive except across the
  * conclusive exception, which keeps the conclusive one standing).
  *
- * ## Records
+ * ## What is new
  *
- * A body is printed in full when any of {@link BriefingRecordReason} holds; otherwise the
- * observation is condensed to its line, and `read_observation` returns it. "Latest per
- * (asset, claim)" is read as "not superseded", so a conclusive result that a later
- * inconclusive one could not supersede keeps its body.
- *
- * **A settled intent's older observations condense** (G2 fix 1, the operator, 2026-11-21).
- * Real workers word every claim differently, so superseding alone condensed nothing on real
- * data. An observation whose intent is finished (completed, closed by a planner, rejected)
- * and that is not `since_last_round` loses `latest` and `unlinked`, **unless it is
- * positive**: a positive keeps its body.
- *
- * **`since_last_round` is measured from the previous round's briefing** (G2 fix 2): what
- * was recorded after that round's planner was briefed — while it ran, or since it ended — is
- * `since_last_round`, so a planner has been shown every body the settled rule condenses.
- *
- * **An open question pins its raiser and addressers only while they matter** (the
- * operator's "variant c", 2026-11-21, kept in G2 fix 2). The unsuperseded raiser and
- * addressers of a question that is not `addressedWithEvidence` are `open_work` — except
- * when the raiser is condensed by the settled rule (its intent finished, not
- * `since_last_round`, not positive) and **no live intent** (proposed, open or claimed)
- * declares the question's address. Then neither the raiser nor the question's addressers
- * are pinned by it: each keeps only the reasons it has of its own, so a settled, older,
- * non-positive addresser condenses with the raiser. A finished intent that once declared
- * the address does not count — a question it took on and that came back open is the case
- * this exists for. The question itself stays listed in full under Open questions, its
- * raiser marked "condensed: read_observation(…)".
- *
- * The precedence, strongest first: `since_last_round`; `open_work` (a live intent anchors
- * to it, or the question pin above); then the settled rule; then `latest` and `unlinked`.
+ * An observation is new when it was recorded after the goal's previous round's planner was
+ * briefed (G2 fix 2's boundary): while that round ran, or since it ended. Every observation
+ * is new to a goal's first round.
  */
 import type {
   BriefedObservation,
-  BriefingRecordReason,
   CoverageEndpoint,
   CoverageHost,
   CoverageLine,
   GoalBriefingIntent,
   Observation,
   ObservationAssetLink,
-  ObservationAssetRelation,
-  OpenQuestion,
 } from "@bit/contracts";
 
 /** A claim as superseding compares it: case folded, whitespace collapsed, no trailing stop. */
@@ -90,13 +63,21 @@ export const normalisedClaim = (claim: string): string =>
 /** The longest one-line claim the index prints before it cuts with an ellipsis. */
 export const CLAIM_LINE_MAX = 200;
 
-/** A tested claim on one line: whitespace collapsed, cut at a word past {@link CLAIM_LINE_MAX}. */
-export const oneLineClaim = (claim: string): string => {
+/**
+ * A tested claim on one line: whitespace collapsed, cut at a word past `max` code points
+ * ({@link CLAIM_LINE_MAX} unless the caller says). Counted in code points, as `result_line`
+ * is, so a cut never splits a surrogate pair (thin briefing D review nit).
+ */
+export const oneLineClaim = (
+  claim: string,
+  max: number = CLAIM_LINE_MAX,
+): string => {
   const line = claim.replace(/\s+/gu, " ").trim();
-  if (line.length <= CLAIM_LINE_MAX) return line;
-  const cut = line.slice(0, CLAIM_LINE_MAX);
+  const points = Array.from(line);
+  if (points.length <= max) return line;
+  const cut = points.slice(0, max).join("");
   const space = cut.lastIndexOf(" ");
-  return `${(space > CLAIM_LINE_MAX / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
 /** One label as superseding compares it: NFKC, case folded, whitespace collapsed. */
@@ -346,16 +327,15 @@ const isSettled = (status: GoalBriefingIntent["status"]): boolean =>
   !LIVE_INTENT.has(status);
 
 /**
- * Every observation of the goal as the briefing names it, with why its body is printed —
- * or none, when it is condensed.
+ * Every observation of the goal as the briefing names it, ascending by sequence: one line
+ * each (thin briefing 2).
  */
 export const briefedObservations = (input: {
   readonly observations: readonly Observation[];
   readonly intents: readonly GoalBriefingIntent[];
-  readonly openQuestions: readonly OpenQuestion[];
   /**
    * Observations recorded since the goal's previous round's planner was briefed (G2 fix 2):
-   * the "what changed" block's own read.
+   * the "what changed" block's own read. They are {@link BriefedObservation.isNew}.
    */
   readonly sinceLastRound: ReadonlySet<string>;
 }): readonly BriefedObservation[] => {
@@ -365,70 +345,21 @@ export const briefedObservations = (input: {
       .filter((intent) => isSettled(intent.status))
       .map((intent) => intent.intentId),
   );
-  const openWork = new Set<string>();
-  for (const intent of input.intents)
-    if (LIVE_INTENT.has(intent.status))
-      for (const anchor of intent.anchoredTo) openWork.add(anchor);
-  /*
-   * The question pin (see the module header): an open question pins its unsuperseded raiser
-   * and addressers — unless the raiser is one the settled rule condenses and no live intent
-   * declares the question's address (operator, 2026-11-21, "variant c"). Then the addressers
-   * are not pinned by it either. Real workers record an untested dimension on nearly every
-   * observation, so pinning every raiser kept every settled raiser in full; the question
-   * stays listed, and its raiser is one `read_observation` away.
-   */
-  const intentOf = new Map(
-    input.observations.map((o) => [o.observationId, o.provenance.intentId]),
-  );
-  // Live intents only: a finished intent that took the question on and left it open does
-  // not keep its raiser in full.
-  const liveAddressed = new Set(
-    input.intents
-      .filter((intent) => LIVE_INTENT.has(intent.status))
-      .map((intent) => intent.addressesDimension),
-  );
-  for (const question of input.openQuestions) {
-    if (question.status === "addressedWithEvidence") continue;
-    if (
-      settledIntents.has(intentOf.get(question.raisedBy.observationId) ?? "") &&
-      !input.sinceLastRound.has(question.raisedBy.observationId) &&
-      question.raisedBy.outcome !== "positive" &&
-      !liveAddressed.has(question.address)
-    )
-      continue;
-    if (!superseded.has(question.raisedBy.observationId))
-      openWork.add(question.raisedBy.observationId);
-    for (const addresser of question.addressedBy)
-      if (!superseded.has(addresser.observationId))
-        openWork.add(addresser.observationId);
-  }
   return [...input.observations]
     .sort((a, b) => a.sequence - b.sequence)
     .map((observation) => {
       const id = observation.observationId;
-      const linked = (observation.assets ?? []).length > 0;
-      const by = superseded.get(id) ?? null;
-      const since = input.sinceLastRound.has(id);
-      const intentSettled = settledIntents.has(observation.provenance.intentId);
-      // The settled rule: an older, non-positive observation of a finished intent is not
-      // kept for being the latest or for linking nothing (see the module header).
-      const settledAway =
-        intentSettled && !since && observation.outcome !== "positive";
-      const because: BriefingRecordReason[] = [];
-      if (since) because.push("since_last_round");
-      if (linked && by === null && !settledAway) because.push("latest");
-      if (openWork.has(id)) because.push("open_work");
-      if (!linked && !settledAway) because.push("unlinked");
       return {
         observationId: id,
         sequence: observation.sequence,
         intentId: observation.provenance.intentId,
         outcome: observation.outcome,
         claim: oneLineClaim(observation.testedClaim),
+        resultLine: observation.resultLine,
+        isNew: input.sinceLastRound.has(id),
         actors: actorRoles(observation) ?? [],
-        supersededBy: by,
-        intentSettled,
-        recordBecause: because,
+        supersededBy: superseded.get(id) ?? null,
+        intentSettled: settledIntents.has(observation.provenance.intentId),
         flow: flowOf(observation),
       };
     });
@@ -439,28 +370,22 @@ export const briefedObservations = (input: {
 interface LineDraft {
   readonly observationId: string;
   readonly sequence: number;
-  readonly relations: Set<ObservationAssetRelation>;
   readonly members: Set<string>;
 }
 
 const addLine = (
   lines: Map<string, LineDraft>,
   observation: Observation,
-  relation: ObservationAssetRelation,
   member: string | undefined,
 ): void => {
   const line = lines.get(observation.observationId) ?? {
     observationId: observation.observationId,
     sequence: observation.sequence,
-    relations: new Set<ObservationAssetRelation>(),
     members: new Set<string>(),
   };
-  line.relations.add(relation);
   if (member !== undefined) line.members.add(member);
   lines.set(observation.observationId, line);
 };
-
-const RELATION_ORDER: readonly ObservationAssetRelation[] = ["tested", "used"];
 
 const finishLines = (
   lines: Map<string, LineDraft>,
@@ -470,18 +395,16 @@ const finishLines = (
     .sort((a, b) => a.sequence - b.sequence)
     .map((line) => ({
       observationId: line.observationId,
-      relations: RELATION_ORDER.filter((relation) =>
-        line.relations.has(relation),
-      ),
       members: grouped ? [...line.members].sort() : [],
     }));
 
 /**
- * The host → endpoint tree of the assets the goal's observations linked, each with the
- * lines of the observations that linked it. An observation's line repeats under every asset
- * it links. Endpoints whose paths differ only in id-like segments share one `{id}` line,
- * listing the member assets (display only). Hosts and endpoints sort by name, lines by
- * sequence.
+ * Coverage by asset: the host → endpoint tree of the assets the goal's observations
+ * **tested**, each with the observations that tested it (thin briefing 2, decision D2).
+ * `used` links are not listed — an observation's own line names them in its flow — and an
+ * asset nothing tested has no entry. Endpoints whose paths differ only in id-like segments
+ * share one `{id}` entry, listing the member assets (display only). Hosts and endpoints
+ * sort by name, lines by sequence.
  */
 export const coverageIndex = (
   observations: readonly Observation[],
@@ -511,17 +434,18 @@ export const coverageIndex = (
   };
   for (const observation of observations) {
     for (const link of observation.assets ?? []) {
+      if (link.relation !== "tested") continue;
       if (link.kind === "host") {
         const host = hostDraft(link.identity);
         host.hostAssetId = link.assetId;
-        addLine(host.lines, observation, link.relation, undefined);
+        addLine(host.lines, observation, undefined);
         continue;
       }
       const parts = endpointParts(link.identity);
       if (parts === undefined) {
         // An identity that does not read as an endpoint is its own line under itself.
         const host = hostDraft(link.identity);
-        addLine(host.lines, observation, link.relation, undefined);
+        addLine(host.lines, observation, undefined);
         continue;
       }
       const host = hostDraft(parts.host);
@@ -537,7 +461,7 @@ export const coverageIndex = (
         identity: link.identity,
         path: parts.path,
       });
-      addLine(endpoint.lines, observation, link.relation, parts.path);
+      addLine(endpoint.lines, observation, parts.path);
       host.endpoints.set(key, endpoint);
     }
   }

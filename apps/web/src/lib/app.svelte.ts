@@ -80,6 +80,8 @@ import {
   type TargetView,
   type TargetCounts,
   type TargetSummary,
+  SPECIFIC_REASON_REFUSAL,
+  isSpecificReason,
 } from "@bit/contracts";
 
 import {
@@ -5360,6 +5362,12 @@ export class App {
     if (dialog.kind === "reject" && text === "") {
       this.intentDialogDetail =
         "Say why it must not be tested: the reason stays on the intent.";
+      return;
+    }
+    // The route's rule, checked first so a vague reason never leaves the browser (thin
+    // briefing 4): the planner reads it as closing this intent only.
+    if (dialog.kind === "reject" && !isSpecificReason(text)) {
+      this.intentDialogDetail = SPECIFIC_REASON_REFUSAL;
       return;
     }
     this.intentDialogBusy = true;

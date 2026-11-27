@@ -36,6 +36,7 @@ import { recordModelSwitches, recordPrompts, stubHarness } from "./stubHarness";
 import { turnStopped } from "./turnStop";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
+import { BitSkills } from "../skills/skillStore";
 import type { WorkerUrls } from "../run/supervisor";
 
 const TARGET = "acme-corp";
@@ -61,6 +62,8 @@ interface Recorder {
     sessionId: string;
     multiTurn: boolean;
     permissions?: string | undefined;
+    /** The names of the skills it was handed, when it was handed any. */
+    skills?: readonly string[];
   }[];
   readonly registrations: { name: string; url: string; bearer: string }[];
   readonly unregistrations: string[];
@@ -111,6 +114,9 @@ const gatedHarness = (
           sessionId: id,
           multiTurn: input.multiTurn === true,
           permissions: input.permissions,
+          ...(input.skills === undefined
+            ? {}
+            : { skills: input.skills.map((skill) => skill.name) }),
         });
         return { id };
       }),
@@ -230,6 +236,8 @@ const withImporterSessions = async <A>(
   options?: {
     /** The surface's durable turn marks (`LiveSessionRole.turns`), as a test records them. */
     readonly turns?: TurnMarksRecorder;
+    /** bit's skills as the process provides them; absent, none are provided. */
+    readonly skills?: BitSkills["Service"];
   },
 ) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-live-sessions-"));
@@ -256,6 +264,7 @@ const withImporterSessions = async <A>(
         {
           endpoint: (urls) => urls.importerMcp,
           permissions: "preapproved",
+          role: "importer",
           issue: (input) =>
             credentials.issueWithoutExpiry({
               _tag: "importer",
@@ -304,6 +313,9 @@ const withImporterSessions = async <A>(
         Layer.mergeAll(
           FleetStore.layer(join(scratch, "fleet")),
           McpCredentials.layer,
+          options?.skills === undefined
+            ? Layer.empty
+            : Layer.succeed(BitSkills, options.skills),
         ),
       ),
     ),
@@ -374,6 +386,46 @@ describe("opening an import session", () => {
     expect(outcome.ended).toEqual([IMPORT]);
     // The layer finalizer's close is a shutdown, not the operator ending it.
     expect(outcome.reasons).toEqual(["shutdown"]);
+  });
+
+  test("a session is handed the skills of the surface's role (thin briefing 9)", async () => {
+    const recorder: Recorder = {
+      created: [],
+      registrations: [],
+      unregistrations: [],
+      prompts: [],
+      ended: [],
+      trail: [],
+    };
+    const asked: string[] = [];
+    const skills = BitSkills.of({
+      ensure: Effect.succeed([]),
+      forRole: (role) =>
+        Effect.sync(() => {
+          asked.push(role);
+          return [
+            {
+              name: `for-${role}`,
+              pluginDir: `/skills/for-${role}`,
+              skillDir: `/skills/for-${role}/skills/for-${role}`,
+            },
+          ];
+        }),
+    });
+    await withImporterSessions(
+      gatedHarness(recorder, {}),
+      ({ sessions, plan }) => opening(sessions, plan),
+      { skills },
+    );
+    expect(asked).toEqual(["importer"]);
+    expect(recorder.created).toEqual([
+      {
+        sessionId: "ses_1",
+        multiTurn: true,
+        permissions: "preapproved",
+        skills: ["for-importer"],
+      },
+    ]);
   });
 
   test("an opener interrupted before publish leaves no scope behind", async () => {

@@ -24,7 +24,6 @@ import {
   operatorScope,
   type AttemptCaller,
 } from "../persistence/store";
-import { PREPARATION_HEADING } from "./briefing";
 import { WorkerActivity, makeWorkerActivity } from "../run/workerActivity";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
@@ -138,10 +137,15 @@ describe("buildGoalBriefing", () => {
   test("an empty goal says the graph knows nothing yet, and is not an error", async () => {
     const prepared = await withGoal(() => buildGoalBriefing(GOAL));
 
-    expect(prepared.briefing.observations).toEqual([]);
     expect(prepared.briefing.intents).toEqual([]);
     expect(prepared.briefing.index).toEqual([]);
-    expect(prepared.briefing.condensedObservationIds).toEqual([]);
+    // Every section heading is there with its "none" line (thin briefing 2).
+    expect(prepared.rendered).toContain(
+      "## Observations (0)\n\n- none recorded yet",
+    );
+    expect(prepared.rendered).toContain(
+      "## Coverage by asset\n\n- none: no observation of this goal tested an asset yet",
+    );
     // The objective is the goal's own title, printed above anything that moves.
     expect(prepared.rendered).toContain(OBJECTIVE);
     expect(prepared.rendered).toContain(
@@ -161,7 +165,7 @@ describe("buildGoalBriefing", () => {
       }),
     );
 
-    expect(prepared.briefing.observations).toEqual([]);
+    expect(prepared.briefing.index).toEqual([]);
     expect(prepared.briefing.intents.map((entry) => entry.intentId)).toEqual([
       "intent-1",
       "intent-2",
@@ -174,7 +178,7 @@ describe("buildGoalBriefing", () => {
     expect(prepared.rendered).toContain("the intents listed above");
   });
 
-  test("nothing is dropped: every observation of every intent is named, and one that links no asset is in full under Records", async () => {
+  test("nothing is dropped: every observation of every intent is named on its line, and none prints a body (thin briefing 2)", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {
         const first = yield* seedIntent(
@@ -207,23 +211,22 @@ describe("buildGoalBriefing", () => {
       }),
     );
 
-    expect(prepared.briefing.observations).toHaveLength(9);
     expect(prepared.briefing.index).toHaveLength(9);
-    expect(prepared.briefing.condensedObservationIds).toEqual([]);
-    // Each one in full, not as an id: the claim and the per-case detail are both there.
-    for (const observation of prepared.briefing.observations) {
-      expect(prepared.rendered).toContain(observation.observationId);
-      expect(prepared.rendered).toContain(observation.testedClaim);
+    // Each one named by its line; none of them links an asset, so coverage says so and
+    // every section is still there.
+    for (const entry of prepared.briefing.index) {
+      expect(prepared.rendered).toContain(`- ${entry.observationId} · `);
     }
     expect(prepared.rendered).toContain(
-      "Observations named: 9. In full under Records: 9. Condensed to their line: 0.",
+      "Observations named: 9. Full records: read_observation(observation_id).",
     );
+    expect(prepared.rendered).toContain("## Observations (9)");
     expect(prepared.rendered).toContain(
-      "## Records (9 of 9 observations in full)",
+      "## Coverage by asset\n\n- none: no observation of this goal tested an asset yet",
     );
-    // Every case's interior still reaches the page, through the shared observation body.
-    expect(prepared.rendered).toContain("case case-rotate:");
-    expect(prepared.rendered).toContain("account=none (unauthenticated)");
+    expect(prepared.rendered).not.toContain("## Records");
+    // No body: the per-case detail is one read_observation away.
+    expect(prepared.rendered).not.toContain("case case-rotate:");
   });
 
   test("an observation recorded while a round runs is in full in the next round's briefing, though its intent settled before that round ended (G2 fix 2, G2 review 2 M1)", async () => {
@@ -272,24 +275,16 @@ describe("buildGoalBriefing", () => {
         return { before, during, prepared };
       }),
     );
-    const because = new Map(
-      read.prepared.briefing.index.map((entry) => [
-        entry.observationId,
-        entry.recordBecause,
-      ]),
+    const entry = (id: string) =>
+      read.prepared.briefing.index.find((each) => each.observationId === id);
+    // The round's planner never saw it: new.
+    expect(entry(read.during.observationId)?.isNew).toBe(true);
+    expect(entry(read.during.observationId)?.intentSettled).toBe(true);
+    expect(read.prepared.rendered).toMatch(
+      new RegExp(`^- ${read.during.observationId} · .* · new$`, "m"),
     );
-    // The round's planner never saw it: in full, as what changed.
-    expect(because.get(read.during.observationId)?.[0]).toBe(
-      "since_last_round",
-    );
-    expect(read.prepared.briefing.index[1]?.intentSettled).toBe(true);
-    expect(read.prepared.rendered).toContain(
-      `### ${read.during.observationId} (sequence ${String(read.during.sequence)}, under intent intent-1) — in full: recorded since the previous round began`,
-    );
-    // The one it was briefed with condenses: settled, older, negative.
-    expect(read.prepared.briefing.condensedObservationIds).toEqual([
-      read.before.observationId,
-    ]);
+    // The one it was briefed with is not.
+    expect(entry(read.before.observationId)?.isNew).toBe(false);
   });
 
   test("observations are one ascending sequence across the goal, not grouped by intent", async () => {
@@ -321,28 +316,25 @@ describe("buildGoalBriefing", () => {
       }),
     );
 
-    const sequences = prepared.briefing.observations.map(
-      (observation) => observation.sequence,
-    );
+    const sequences = prepared.briefing.index.map((entry) => entry.sequence);
     expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
-    expect(
-      prepared.briefing.observations.map(
-        (observation) => observation.provenance.intentId,
-      ),
-    ).toEqual(["intent-1", "intent-2", "intent-1", "intent-2"]);
-    // And Records follows the structure rather than re-sorting it.
-    const records = prepared.rendered.slice(
-      prepared.rendered.indexOf("## Records"),
-      prepared.rendered.indexOf(PREPARATION_HEADING),
+    expect(prepared.briefing.index.map((entry) => entry.intentId)).toEqual([
+      "intent-1",
+      "intent-2",
+      "intent-1",
+      "intent-2",
+    ]);
+    // And the Observations section follows the structure rather than re-sorting it.
+    const section = prepared.rendered.slice(
+      prepared.rendered.indexOf("## Observations"),
+      prepared.rendered.indexOf("## Coverage by asset"),
     );
-    const headings = [...records.matchAll(/^### .*$/gm)].map(
-      (match) => match[0],
+    const named = [...section.matchAll(/^- (obs_\S+) · /gm)].map(
+      (match) => match[1],
     );
-    expect(headings).toHaveLength(4);
-    expect(headings[0]).toContain("under intent intent-1");
-    expect(headings[1]).toContain("under intent intent-2");
-    expect(headings[2]).toContain("under intent intent-1");
-    expect(headings[3]).toContain("under intent intent-2");
+    expect(named).toEqual(
+      prepared.briefing.index.map((entry) => entry.observationId),
+    );
   });
 
   test("a dimension declared by a sibling intent is one scheduled row, not two", async () => {
@@ -437,6 +429,44 @@ describe("buildGoalBriefing", () => {
     // The question still open keeps its full entry.
     expect(rendered).toContain(
       `- [${outcome.open}] the IPv6 path was never tried`,
+    );
+  });
+
+  test("an open question's raised-by line carries the raising observation's outcome and result line, or its tested claim when it has none (thin briefing B2)", async () => {
+    const outcome = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-1", "Limiter.");
+        const raiser = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "raise",
+            outcome: "negative",
+            resultLine:
+              "Request 11 under a rotated X-Client-Id got 429  like the exhausted one.",
+            untestedDimensions: ["the IPv6 path was never tried"],
+          }),
+        );
+        return {
+          raiser: raiser.observationId,
+          prepared: yield* buildGoalBriefing(GOAL),
+        };
+      }),
+    );
+    const { raiser, prepared } = outcome;
+    expect(prepared.rendered).toContain(
+      `- [${raiser}#u0] the IPv6 path was never tried\n` +
+        `  raised by ${raiser} · negative · result: Request 11 under a rotated X-Client-Id got 429 like the exhausted one.`,
+    );
+    // No result line recorded (every observation before 0022): the claim, labelled as such.
+    const withoutResult = renderGoalBriefing({
+      ...prepared.briefing,
+      index: prepared.briefing.index.map((entry) => ({
+        ...entry,
+        resultLine: null,
+      })),
+    });
+    expect(withoutResult).toContain(
+      `  raised by ${raiser} · negative · tested claim: Varying the X-Client-Id header evades the 10-request per-client limit on POST /login.`,
     );
   });
 
@@ -670,12 +700,11 @@ describe("asset links in the goal briefing (goal port G1)", () => {
       }),
     );
     const text = read.first.rendered;
-    expect(text).toMatch(
-      /- assets tested: POST http:\/\/shop\.test:8080\/cart\/coupon \[asset_[^\]]+\]/,
-    );
-    expect(text).toMatch(
-      /- assets used \(needed, not tested\): POST http:\/\/shop\.test:8080\/login \[/,
-    );
+    // The observation's line names its flow; coverage names the asset it tested, and not
+    // the one it only used (thin briefing 2).
+    expect(text).toContain("[flow: POST /cart/coupon → POST /login]");
+    expect(text).toMatch(/^#### POST \/cart\/coupon \[asset_[^\]]+\]$/m);
+    expect(text).not.toMatch(/^#### POST \/login/m);
     // Login was only used, checkout never linked: both untested; the out-of-scope admin
     // endpoint and the host asset are not endpoints in scope.
     expect(read.first.briefing.untestedEndpoints?.inScope).toBe(3);
@@ -688,7 +717,6 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain(
       "## Untested known endpoints (2 of 3 in scope) — a hint",
     );
-    expect(text).toContain("Coverage information, not a to-do");
     expect(text).not.toContain("other.test");
     expect(
       read.second.briefing.untestedEndpoints?.shown.map(
@@ -698,12 +726,14 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(read.third.rendered).toContain(
       "None: every known in-scope endpoint has a tested link from this goal.",
     );
-    // The hint follows the coverage index and comes before Records (goal port G2).
+    // The hint follows coverage by asset and comes before the preparation status.
     const at = (needle: string) => read.first.rendered.indexOf(needle);
-    expect(at("## Coverage index")).toBeLessThan(
+    expect(at("## Coverage by asset")).toBeLessThan(
       at("## Untested known endpoints"),
     );
-    expect(at("## Untested known endpoints")).toBeLessThan(at("## Records"));
+    expect(at("## Untested known endpoints")).toBeLessThan(
+      at("## Preparation status"),
+    );
   });
 });
 

@@ -71,6 +71,13 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "vulnerable'), and 'inconclusive' means the test could not decide it. A timeout,",
   "error or broken test is inconclusive, not negative.",
   "",
+  "result_line is what you observed, in the terms of tested_claim, in one line of your",
+  "own words: for example 'The second redemption was accepted; the total dropped to 0.'",
+  "It is not your interpretation and not a conclusion about the goal. The planner sees",
+  "only this line for each observation unless it opens the full record, so a line that",
+  "overstates what you saw misleads every round after yours. It is refused, and nothing",
+  "is recorded, if it is blank, has a line break, or is 200 characters or longer.",
+  "",
   "One claim usually needs more than one case. A case is one identity, or one",
   "ordering, or one endpoint pairing that you tested the claim under; use several",
   "when the claim needs them (owner versus other tenant, authenticated versus",
@@ -132,8 +139,9 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
  * operation_id"), not a reason to tear down its turn.
  */
 /**
- * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so the
- * planner's coverage index can name every observation under what it touched. Any relation
+ * `record_observation` with no asset link (goal port G2, B.7): refused at the tool, so every
+ * observation's line in the planner's briefing can name what it touched (its flow), and
+ * coverage by asset what it tested. Any relation
  * counts — a summary or flow observation can honestly link only what it `used` — and a
  * claim about a host or service as a whole links the host. The store itself still accepts
  * an observation without links: one recorded before links existed, and the fixtures.

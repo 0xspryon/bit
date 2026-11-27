@@ -35,6 +35,8 @@ export const multiCaseInput = (
   testedClaim:
     "Varying the X-Client-Id header evades the 10-request per-client limit on POST /login.",
   outcome: "positive",
+  resultLine:
+    "Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.",
   setup: `Local rate-limit fixture, counters reset immediately before the run; ${AWKWARD_TEXT}`,
   cases: [
     {
@@ -137,6 +139,8 @@ export const multiCaseWireArgs = (
   tested_claim:
     "Varying the X-Client-Id header evades the 10-request per-client limit on POST /login.",
   outcome: "positive",
+  result_line:
+    "Request 11 under a rotated X-Client-Id got 401, not the 429 the exhausted value got.",
   setup: "Local rate-limit fixture, counters reset immediately before the run.",
   cases: [
     {

@@ -97,6 +97,8 @@ import {
   type TargetCounts,
   type TargetSummary,
   goalGlance,
+  SPECIFIC_REASON_REFUSAL,
+  isSpecificReason,
 } from "@bit/contracts";
 import {
   Context,
@@ -871,6 +873,7 @@ const assetView = (
     relation: ref.relation,
     outcome: ref.outcome,
     testedClaim: ref.testedClaim,
+    resultLine: ref.resultLine,
     intentId: ref.intentId,
     goalId: ref.goalId,
   })),
@@ -3549,6 +3552,7 @@ const fleetHandlers = HttpApiBuilder.group(
             observationId: observation.observationId,
             intentId: observation.provenance.intentId,
             testedClaim: observation.testedClaim,
+            resultLine: observation.resultLine,
             outcome: observation.outcome,
             untestedDimensions: dimensionsOf(observation).map((entry) => ({
               address: entry.address,
@@ -3638,8 +3642,7 @@ const fleetHandlers = HttpApiBuilder.group(
           maxChars,
           preparedAtSequence: briefing.preparedAtSequence,
           intentCount: briefing.intents.length,
-          observationCount: briefing.observations.length,
-          condensedObservationIds: briefing.condensedObservationIds,
+          observationCount: briefing.index.length,
         } satisfies GoalBriefingView;
       }),
 
@@ -3750,6 +3753,14 @@ const fleetHandlers = HttpApiBuilder.group(
        */
       rejectIntent: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        // A reason must name what and why (thin briefing 4): the planner reads it as
+        // closing this intent only, so a vague one is refused before anything is written.
+        if (!isSpecificReason(payload.reason)) {
+          return yield* new IntentRefused({
+            reason: "invalid",
+            detail: SPECIFIC_REASON_REFUSAL,
+          });
+        }
         const rejected = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
             yield* store

@@ -158,13 +158,14 @@ import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
-import { FleetStore, startupRefusal } from "./persistence/fleet";
+import { FleetStore, fleetPaths, startupRefusal } from "./persistence/fleet";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
+import { BitSkills, makeBitSkills } from "./skills/skillStore";
 import {
   AttemptSettlements,
   LoopSignals,
@@ -467,6 +468,34 @@ const prepareFleet = Effect.gen(function* () {
  */
 const prepareAgents = Effect.gen(function* () {
   yield* initialiseEveryTargetsAgents(yield* FleetStore, yield* TargetStores);
+});
+
+/** Where bit's skills live: one copy for the fleet (`FleetPaths.skillsDirectory`). */
+const SKILLS_DIRECTORY = fleetPaths(HUNT_ROOT).skillsDirectory;
+
+/**
+ * bit's skills written out before anything is served (thin briefing D6), so the folder an
+ * operator looks in is right from boot. Every session start checks it again
+ * (`BitSkills.forRole`), which is what restores it after an agent changed it. Not fatal:
+ * skills are guidance, and sessions start without them.
+ */
+const prepareSkills = Effect.gen(function* () {
+  const skills = yield* makeBitSkills({ directory: SKILLS_DIRECTORY });
+  yield* skills.ensure.pipe(
+    Effect.tap((installed) =>
+      Effect.sync(() => {
+        console.log(
+          `skills: ${String(installed.length)} in ${SKILLS_DIRECTORY}${installed.length === 0 ? "" : ` (${installed.map((skill) => skill.name).join(", ")})`}`,
+        );
+      }),
+    ),
+    Effect.catchTag("SkillsUnavailable", (failure) =>
+      Effect.logWarning(
+        "bit's skills could not be written; sessions start without them",
+        { detail: failure.message },
+      ),
+    ),
+  );
 });
 
 /**
@@ -868,6 +897,9 @@ const agent =
         // the goal conversations register into it, `bit_read_task` and the gated tools read
         // it. One instance, handed to the listener below as a value.
         Layer.provideMerge(SessionTasks.layer),
+        // bit's skills (thin briefing D6): every session the supervisors and the
+        // conversations open is handed its role's, checked against the build first.
+        Layer.provideMerge(BitSkills.layer(SKILLS_DIRECTORY)),
         Layer.provide(workerEndpoints.layer),
         // The same reference the listener below is given, so the supervisor reads the map
         // the MCP middleware writes. See `callCounter`.
@@ -1608,9 +1640,12 @@ const booted = await Effect.runPromiseExit(
           Effect.andThen(reapOrphanedHarnesses, checkPiContainment),
           Effect.andThen(
             prepareFleet.pipe(Effect.provide(fleet)),
-            prepareAgents.pipe(
-              Effect.provide(targetStores),
-              Effect.provide(fleet),
+            Effect.andThen(
+              prepareAgents.pipe(
+                Effect.provide(targetStores),
+                Effect.provide(fleet),
+              ),
+              prepareSkills,
             ),
           ),
         ),

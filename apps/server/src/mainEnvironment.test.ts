@@ -190,6 +190,8 @@ const KEPT_READS: Readonly<Record<string, string>> = {
     "spike/ccInstancesProbe.ts only: a hand-run probe's z.ai config folder, never read by the server bun run dev starts",
   BIT_MCP_TOKEN:
     "spike/piBuiltinMcp.extension.ts and spike/piBitTools.extension.ts only: hand-run Pi spikes' bearer, never read by the server bun run dev starts",
+  PROBE_PROMPT_FILE:
+    "spike/skillsProbe.ts only: the file its Pi probe extension writes the system prompt to, set by the probe on the Pi it starts, never read by the server bun run dev starts",
   BIT_MCP_SERVER:
     "spike/piBuiltinMcp.extension.ts only: a hand-run Pi spike's MCP endpoint, never read by the server bun run dev starts",
   BIT_MCP_PREFIX:

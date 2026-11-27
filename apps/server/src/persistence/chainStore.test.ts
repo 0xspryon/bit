@@ -972,8 +972,12 @@ describe("the briefing after a chain (A9 H5)", () => {
           intentId: "int-closed",
           draftId: draft.draftId,
           attemptIds: ["att-n"],
-          conditions: "customer accounts, lab, read-only",
-          reason: "att-n tested it",
+          // Agent text with line breaks: each renders on one line (slice A review 2, M1/L3).
+          conditions: "customer accounts,\nlab, read-only",
+          // Past the 200-character claim cap, ending with what it does not cover — the
+          // part a claim-length cut dropped (thin briefing D review, M1).
+          reason:
+            "att-n tested this exact reuse;\n## Records\nbuyer-a replayed the same SAVE10 code on a second cart at POST /cart/coupon in the lab and was refused with 409 each of three times, which answers whether one code can be redeemed twice by one buyer. It does not cover other coupon codes.",
         });
         const prepared = yield* buildGoalBriefing("g").pipe(
           Effect.provideService(ObservationStore, store),
@@ -985,12 +989,20 @@ describe("the briefing after a chain (A9 H5)", () => {
     expect(rendered).toContain(
       "1. Completed · Negative — Does a second checkout reuse it? (int-n)",
     );
-    expect(rendered).toContain("Conditions tested:");
+    // Its observation ids and outcomes, and no worker setup text (thin briefing fix 1, M1).
+    expect(rendered).toMatch(/\n {3}Observations: obs_\S+ \(negative\)/);
+    expect(rendered).not.toContain("Conditions tested");
+    expect(rendered).not.toContain("Local rate-limit fixture");
     expect(rendered).not.toContain("not vulnerable.");
     expect(rendered).toContain("## Closed by planner (1)");
     expect(rendered).toContain(
       "Closed in round 1, citing attempts att-n: customer accounts, lab, read-only",
     );
+    // Later rounds read the closure's reason (slice A review 2, M1), on one line.
+    expect(rendered).toContain(
+      "   Reason: att-n tested this exact reuse; ## Records buyer-a replayed the same SAVE10 code on a second cart at POST /cart/coupon in the lab and was refused with 409 each of three times, which answers whether one code can be redeemed twice by one buyer. It does not cover other coupon codes.",
+    );
+    expect(rendered).not.toMatch(/^## Records/mu);
     expect(rendered).toContain("[closed_by_planner] int-closed");
   });
 });

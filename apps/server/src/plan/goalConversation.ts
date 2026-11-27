@@ -787,6 +787,7 @@ const make = Effect.fnUntraced(function* () {
       endpoint: (urls) => urls.goalMcp,
       // Full permissions (slice 6b): the role list's one map decides.
       permissions: sessionPermissions("goal"),
+      role: "goal",
       issue: (input) =>
         credentials.issueWithoutExpiry({
           // A goal agent, said rather than implied: the registry takes a tagged binding,

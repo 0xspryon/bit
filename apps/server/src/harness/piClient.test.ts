@@ -34,6 +34,8 @@ import {
   type HarnessNarration,
   type NarrationDetail,
 } from "./agentHarness";
+import type { BitSkill } from "../skills/catalogue";
+import { renderSkill, type InstalledSkill } from "../skills/skillStore";
 import { InstanceId } from "./identity";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
 import { fakeModelsJson, startFakeModel, type FakeModel } from "./piFakeModel";
@@ -1903,4 +1905,89 @@ describe("the system prompt bit appends (goal port slice F)", () => {
       await close(f);
     }
   }, 30_000);
+});
+
+describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
+  test("each skill is offered in Pi's system prompt by name and location, on the first start and on a resume; its body is not", async () => {
+    const f = await fixture();
+    const skill: BitSkill = {
+      name: "bit-test-skill",
+      description: "Use when a test asks: it holds the test's marker.",
+      requiredTools: ["read_task"],
+      body: "BODY-MARKER-9 stays out of the system prompt.",
+    };
+    // Written as `skillStore.ts` lays it out, writable so the suite's cleanup can remove it.
+    const pluginDir = join(root, `skills-${String(counter)}`, skill.name);
+    for (const file of renderSkill(skill)) {
+      mkdirSync(join(pluginDir, file.path, ".."), { recursive: true });
+      writeFileSync(join(pluginDir, file.path), file.text);
+    }
+    const installed: InstalledSkill = {
+      name: skill.name,
+      pluginDir,
+      skillDir: join(pluginDir, "skills", skill.name),
+    };
+    const systemOf = () =>
+      model.requests
+        .at(-1)
+        ?.messages.filter((message) => message.role === "system")
+        .map((message) => message.text)
+        .join("\n") ?? "";
+    try {
+      const ref = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          sessionId: f.harness.newSessionId(),
+          multiTurn: true,
+          skills: [installed],
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(ref.id, `one ${S([{ text: "first" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      expect(systemOf()).toContain("<name>bit-test-skill</name>");
+      expect(systemOf()).toContain(join(installed.skillDir, "SKILL.md"));
+      expect(systemOf()).not.toContain("BODY-MARKER-9");
+      await Effect.runPromise(f.harness.endSession(ref));
+
+      // A resume is a new Pi process: it is handed the skill again.
+      const resumed = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          resume: ref.id,
+          multiTurn: true,
+          skills: [installed],
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(resumed.id, `two ${S([{ text: "second" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(resumed.id));
+      expect(systemOf()).toContain("<name>bit-test-skill</name>");
+      await Effect.runPromise(f.harness.endSession(resumed));
+
+      // None given, none offered.
+      const plain = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: f.work,
+          sessionId: f.harness.newSessionId(),
+          multiTurn: true,
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.prompt(plain.id, `three ${S([{ text: "third" }])}`),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(plain.id));
+      expect(systemOf()).not.toContain("bit-test-skill");
+    } finally {
+      await close(f);
+    }
+  }, 40_000);
 });

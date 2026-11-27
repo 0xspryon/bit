@@ -117,12 +117,13 @@ const outside = join(base, "outside");
  * The goal-briefing ceiling this suite configures, far below the shipped 320 000.
  *
  * Deliberately small, because the refusal above the ceiling is the behaviour worth
- * driving over the wire and crossing the real default would take about a hundred recorded
- * observations per test. A handful of writes crosses this one. It is also the only way to
+ * driving over the wire and crossing the real default would take well over a thousand
+ * recorded observations per test, now that each is one line (thin briefing 2). A handful
+ * of writes crosses this one. It is also the only way to
  * prove the number is *threaded*: the route reports the ceiling in force, so a response
  * saying 320 000 here would mean `browserApiRoutes` was ignoring its own configuration.
  */
-const SUITE_BRIEFING_CEILING = 12_000;
+const SUITE_BRIEFING_CEILING = 4_000;
 
 /**
  * The upload caps this suite configures, far below the shipped 10 MiB and ten files.
@@ -4077,23 +4078,48 @@ describe("a goal's intents", () => {
     );
     expect(blank.status).toBe(400);
 
+    // Three words are not specific (thin briefing 4): refused with the sentence, still open.
+    const vague = await read(
+      await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
+        method: "POST",
+        body: { reason: "Out of\n\n scope." },
+      }),
+    );
+    expect(vague.status).toBe(409);
+    expect(vague.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "invalid",
+      detail:
+        "Say what exactly must not be tested and why, in at least four words. The planner reads this reason as closing this intent only, so a vague reason can shut off directions you still want.",
+    });
+    const still = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    expect(
+      (still.body["intents"] as Array<{ status: string }>).map(
+        (intent) => intent.status,
+      ),
+    ).toEqual(["open"]);
+
     const rejected = await read(
       await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "Out of scope." },
+        // Exactly four words, padded with spaces, tabs and newlines (thin briefing fix 1, L6):
+        // accepted, as the dialog accepts them.
+        body: { reason: " \t\n Billing writes leave scope.\n\n  " },
       }),
     );
     expect(rejected.status).toBe(200);
     expect(rejected.body).toMatchObject({
       intentId,
       status: "rejected",
-      rejection: { reason: "Out of scope." },
+      rejection: { reason: "Billing writes leave scope." },
     });
 
     const again = await read(
       await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "Twice." },
+        body: { reason: "Twice, for the same reason." },
       }),
     );
     expect(again.status).toBe(409);
@@ -4120,7 +4146,7 @@ describe("a goal's intents", () => {
     }>;
     expect(history.map((line) => line.text)).toEqual([
       "Added it.",
-      "Rejected it: Out of scope.",
+      "Rejected it: Billing writes leave scope.",
       "Reopened it.",
     ]);
 
@@ -4161,7 +4187,7 @@ describe("a goal's intents", () => {
     await Bun.sleep(5);
     await signedIn(`/targets/${targetId}/intents/${ids[0] ?? ""}/reject`, {
       method: "POST",
-      body: { reason: "Out of scope." },
+      body: { reason: "Billing writes are out of scope." },
     });
     await Bun.sleep(5);
     await withHunt(targetId, (store) =>
@@ -4247,7 +4273,7 @@ describe("a goal's intents", () => {
     // A rejected intent takes no worker.
     await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
       method: "POST",
-      body: { reason: "No." },
+      body: { reason: "No, this one must not run." },
     });
     const refused = await read(
       await signedIn(`/targets/${targetId}/intents/${intentId}/workers`, {
@@ -4281,7 +4307,7 @@ describe("a goal's intents", () => {
     const refused = await read(
       await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
         method: "POST",
-        body: { reason: "No." },
+        body: { reason: "No, this one must not run." },
       }),
     );
     expect(refused.status).toBe(409);
@@ -4312,7 +4338,7 @@ describe("a goal's intents", () => {
       const refused = await read(
         await signedIn(`/targets/${targetId}/intents/${intentId}/reject`, {
           method: "POST",
-          body: { reason: "No." },
+          body: { reason: "No, this one must not run." },
         }),
       );
       expect(refused.status).toBe(404);
@@ -4644,7 +4670,6 @@ describe("a goal's planner briefing", () => {
       maxChars: SUITE_BRIEFING_CEILING,
       intentCount: 0,
       observationCount: 0,
-      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
     // Not an error and not blank: the text says the graph has nothing yet.
@@ -4670,7 +4695,13 @@ describe("a goal's planner briefing", () => {
     );
     expect(response.body).not.toHaveProperty("whatChanged");
     expect(changed).toContain("Observations recorded (1)");
-    expect(changed).toMatch(/- obs_\S+ \(intent int_c\) · positive/);
+    // Counted, not listed (thin briefing fix 1, L7): the observation is named once, under
+    // `## Observations`, marked new.
+    expect(changed).toContain(
+      "- 1 new observation, marked `· new` under `## Observations` in the briefing",
+    );
+    expect(changed).not.toMatch(/- obs_\S+ \(intent int_c\)/);
+    expect(changed).toMatch(/\n- obs_\S+ · positive · .* · new\n/);
   });
 
   test("the text names every observation of every intent, and says how many it condensed (goal port G2)", async () => {
@@ -4686,16 +4717,16 @@ describe("a goal's planner briefing", () => {
     expect(response.body).toMatchObject({
       intentCount: 2,
       observationCount: 2,
-      condensedObservationIds: [],
     });
     const rendered = String(response.body["rendered"]);
-    expect(rendered).toContain("under intent int_a");
-    expect(rendered).toContain("under intent int_b");
+    expect(rendered).toContain("int_a");
+    expect(rendered).toContain("int_b");
+    expect(rendered).toContain("## Observations (2)");
     expect(rendered).toContain(
-      "Observations named: 2. In full under Records: 2. Condensed to their line: 0.",
+      "Observations named: 2. Full records: read_observation(observation_id).",
     );
-    // The whole record of each, not a digest of it: a case's interior is on the page.
-    expect(rendered).toContain("case case-saturate:");
+    // One line each, no body (thin briefing 2): a case's interior is one read away.
+    expect(rendered).not.toContain("case case-saturate:");
     expect(response.body["sizeChars"]).toBe(rendered.length);
   });
 
@@ -4712,8 +4743,10 @@ describe("a goal's planner briefing", () => {
       SUITE_BRIEFING_CEILING,
     );
 
-    // Enough more that the total is well past the ceiling rather than just over it.
-    await seedObservations(targetId, goalId, "int_b", 5);
+    // Enough more that the total is well past the ceiling rather than just over it. Twenty:
+    // since thin briefing fix 1 (no setups under Completed intents, what changed counts
+    // instead of naming) five more no longer cross 4 000.
+    await seedObservations(targetId, goalId, "int_b", 20);
 
     const over = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),

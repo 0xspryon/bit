@@ -168,6 +168,7 @@ import {
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
+import { optionalBitSkills } from "../skills/skillStore";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import {
@@ -1057,6 +1058,8 @@ const make = Effect.fnUntraced(function* (options?: {
     yield* Effect.serviceOption(WorkerActivity),
     makeWorkerActivity,
   );
+  /** bit's skills (thin briefing D6), handed to each worker session as its role's. */
+  const skills = yield* optionalBitSkills;
 
   /**
    * One entry per running attempt, owned by this layer's scope.
@@ -1482,6 +1485,8 @@ const make = Effect.fnUntraced(function* (options?: {
       multiTurn: true,
       // Every worker, built-in or custom, runs as the worker role (slice 6b).
       permissions: sessionPermissions("worker"),
+      // Its role's skills, the folder checked against the build first (thin briefing D6).
+      skills: yield* skills.forRole("worker"),
       ...(input.systemPrompt === undefined
         ? {}
         : { systemPrompt: input.systemPrompt }),

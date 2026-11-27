@@ -2024,6 +2024,34 @@ const roundBriefedAt = statements(
 );
 
 /**
+ * `0022`: **an observation's one-line result** (thin briefing 1, decision D4).
+ *
+ * The planner's and goal agent's briefing names every observation on one line and prints no
+ * bodies; `result_line` is that line's content — what was observed, in the tested claim's
+ * terms, in the worker's words. The `CHECK` holds the contract's `ResultLine` rule in the
+ * database too: not blank, under 200 characters (SQLite's `length()` counts code points on
+ * text, as the contract does), and no line feed or carriage return, so a stored line can
+ * never start a heading or a second line in a briefing. **Nullable, with no backfill**: an
+ * observation recorded before this has none, and its line falls back to its tested claim,
+ * labelled as the claim.
+ *
+ * The contract's `ResultLine` is stricter than this `CHECK` (thin briefing fix 1, L1): it
+ * also refuses C1 controls, U+2028/U+2029 and a line of only invisible characters. The
+ * `CHECK` is not widened to match — the schema gates every new write, and an applied
+ * migration is never edited.
+ */
+const observationResultLine = statements(
+  `ALTER TABLE observations ADD COLUMN result_line TEXT CHECK (
+     result_line IS NULL OR (
+       length(trim(result_line)) > 0
+       AND length(result_line) < 200
+       AND instr(result_line, char(10)) = 0
+       AND instr(result_line, char(13)) = 0
+     )
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2063,6 +2091,7 @@ export const MIGRATIONS: Record<
   "0019_observation_assets": observationAssets,
   "0020_observation_asset_position": observationAssetPosition,
   "0021_round_briefed_at": roundBriefedAt,
+  "0022_observation_result_line": observationResultLine,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

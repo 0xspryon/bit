@@ -1,9 +1,8 @@
 # Planner briefing
 
 This is one goal's record, arranged by what to plan from. Every observation recorded
-under the goal is named in it; the full record of the ones this round needs is under
-Records, and read_observation(observation_id) returns any other in full. There is no
-prior conversation to consult.
+under the goal is named in it on one line; read_observation(observation_id) returns
+its full record. There is no prior conversation to consult.
 
 Target: target-1
 Goal: goal-1
@@ -18,423 +17,55 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 
 ## Open questions carried forward (1)
 
-Each is one dimension an observation recorded as untested, with the address you must
-use to say you are taking it on. To address one, put its exact address in the
-`addresses_dimensions` field of the observation you record. An address that does not
-resolve is refused, and nothing is inferred from wording — if you do not name it,
-it stays open.
-
-Nothing in this system closes a question. These groupings say what has been recorded
-against each one, not whether it is settled.
-
 ### Uninvestigated (1)
-nothing has been recorded against these. Where one names an intent below, that intent tried and settled without recording an answer — so the question is open again, not untouched.
 
 - [obs_000003_attempt-intent-orders#u0] The same with an admin session.
-  raised by obs_000003_attempt-intent-orders (sequence 3, outcome positive)
+  raised by obs_000003_attempt-intent-orders · positive · result: result of o3
 
 ## Intents already under this goal (3)
 
-Every direction that has already been created here, oldest first, including the ones
-that are completed or were rejected. A completed outcome speaks to the intent's thesis
-under the conditions tested and nothing wider; a rejected or planner-closed intent is
-not a test result at all.
-
 - [open] intent-coupon — nothing is working it; the operator may run it
   Can a used coupon be applied again?
-  anchored to: nothing (a top-level direction)
-  addresses: no recorded dimension
 
 - [open] intent-orders — nothing is working it; the operator may run it
   Can one customer read another customer's order?
-  anchored to: nothing (a top-level direction)
-  addresses: no recorded dimension
 
 - [open] intent-cart — nothing is working it; the operator may run it
   Does the cart trust a client-sent total?
   anchored to: obs_000004_attempt-intent-orders
-  addresses: no recorded dimension
 
-## Coverage index — a reference, not a to-do
+## Observations (9)
 
-What this goal's observations have touched, host by host and endpoint by endpoint: a
-place to look up what was already tested where and how it came out. It is not a list of
-what to do next — plan from the claims, flows and open questions above. Each
-observation is one line, repeated under every asset it links; a line naming several
-assets gives its flow in the order the worker sent them, and every line names the
-actors it ran under ("as bob", "anonymous"). Endpoints whose paths differ only in ids
-share one {id} line. "in Records" means the full record is below; "condensed" means
-read_observation(observation_id) returns it — a later observation of the same claim,
-assets and actors superseded it, or its intent is settled and it was recorded before
-the previous round began and is not positive.
+- obs_000001_attempt-intent-coupon · negative · as alice/end-user+anonymous · tested claim: A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon
+- obs_000002_attempt-intent-coupon · positive · as alice/end-user+anonymous · result: result of o2 · [flow: POST /login → POST /cart/coupon]
+- obs_000003_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o3 · [flow: POST /login → GET /api/orders/{id}]
+- obs_000004_attempt-intent-orders · negative · as alice/end-user+anonymous · result: result of o4 · superseded by obs_000005_attempt-intent-orders
+- obs_000005_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o5 · new
+- obs_000006_attempt-intent-coupon · inconclusive · as alice/end-user+anonymous · result: result of o6 · new
+- obs_000007_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o7 · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · new
+- obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · result: result of o8 · new
+- obs_000009_attempt-intent-coupon · inconclusive · as alice/end-user+anonymous · result: result of o9 · new
+
+## Coverage by asset
 
 ### shop.test:8080 [asset_<1>]
-- obs_000009_attempt-intent-coupon · inconclusive · tested · as alice/end-user+anonymous · The shop sends HSTS. · in Records
+- obs_000009_attempt-intent-coupon inconclusive
 #### GET /api/orders/{id} — 3 endpoints: /api/orders/1 [asset_<2>], /api/orders/2 [asset_<3>], /api/orders/7 [asset_<4>]
-- (/api/orders/1, /api/orders/2) obs_000003_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
-- (/api/orders/7) obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- obs_000003_attempt-intent-orders positive [/api/orders/1, /api/orders/2], obs_000007_attempt-intent-orders positive [/api/orders/7]
 #### POST /cart [asset_<5>]
-- obs_000004_attempt-intent-orders · negative · tested · as alice/end-user+anonymous · The cart total is recomputed on every change. · superseded by obs_000005_attempt-intent-orders · in Records
-- obs_000005_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · The cart total is recomputed on every change · in Records
-- obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
+- obs_000004_attempt-intent-orders negative (superseded by obs_000005_attempt-intent-orders), obs_000005_attempt-intent-orders positive, obs_000007_attempt-intent-orders positive
 #### POST /cart/coupon [asset_<6>]
-- obs_000001_attempt-intent-coupon · negative · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
-- obs_000002_attempt-intent-coupon · positive · tested · as alice/end-user+anonymous · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
-- obs_000006_attempt-intent-coupon · inconclusive · tested · as alice/end-user+anonymous · A used coupon is refused at checkout. · in Records
+- obs_000001_attempt-intent-coupon negative (superseded by obs_000002_attempt-intent-coupon), obs_000002_attempt-intent-coupon positive, obs_000006_attempt-intent-coupon inconclusive
 #### POST /checkout [asset_<7>]
-- obs_000007_attempt-intent-orders · positive · tested · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
-#### POST /login [asset_<8>]
-- obs_000001_attempt-intent-coupon · negative · used · as alice/end-user+anonymous · A used coupon is refused at checkout. · [flow: POST /login → POST /cart/coupon] · superseded by obs_000002_attempt-intent-coupon · condensed
-- obs_000002_attempt-intent-coupon · positive · used · as alice/end-user+anonymous · a used coupon is refused at checkout · [flow: POST /login → POST /cart/coupon] · in Records
-- obs_000003_attempt-intent-orders · positive · used · as alice/end-user+anonymous · GET /api/orders/{id} returns another customer's order. · [flow: POST /login → GET /api/orders/{id}] · in Records
-- obs_000007_attempt-intent-orders · positive · used · as alice/end-user+anonymous · Checkout completes with a zero total after stacking coupons. · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · in Records
-
-### Observations that link no asset (1)
-Each is in full under Records unless its intent is settled and it was recorded before
-the previous round began and is not positive.
-- obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · The admin panel is not reachable without a session. · in Records
+- obs_000007_attempt-intent-orders positive
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
 
-Coverage information, not a to-do: in-scope endpoints this target knows that no
-observation of this goal linked as tested. Choose directions by the claims and flows
-worth testing; an endpoint here may still have been exercised by an observation that
-named it only in its text.
-
 - POST http://shop.test:8080/login [asset_<8>]
-
-## Records (8 of 9 observations in full)
-
-The full record of each observation this round needs, keyed by id. Every other one is
-named by its line in the coverage index; read_observation(observation_id) returns it.
-
-### obs_000002_attempt-intent-coupon (sequence 2, under intent intent-coupon) — in full: the latest on its assets for its claim and actors
-- outcome: positive — relative to the tested claim only
-- tested claim: a used coupon is refused   at checkout
-- assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
-- assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000003_attempt-intent-orders (sequence 3, under intent intent-orders) — in full: the latest on its assets for its claim and actors; open work builds on it
-- outcome: positive — relative to the tested claim only
-- tested claim: GET /api/orders/{id} returns another customer's order.
-- assets tested: GET http://shop.test:8080/api/orders/1 [asset_<2>]; GET http://shop.test:8080/api/orders/2 [asset_<3>]
-- assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000004_attempt-intent-orders (sequence 4, under intent intent-orders) — in full: open work builds on it
-- outcome: negative — relative to the tested claim only
-- tested claim: The cart total is recomputed on every change.
-- assets tested: POST http://shop.test:8080/cart [asset_<5>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000005_attempt-intent-orders (sequence 5, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
-- outcome: positive — relative to the tested claim only
-- tested claim: The cart total is recomputed on every change
-- assets tested: POST http://shop.test:8080/cart [asset_<5>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000006_attempt-intent-coupon (sequence 6, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
-- outcome: inconclusive — relative to the tested claim only
-- tested claim: A used coupon is refused at checkout.
-- assets tested: POST http://shop.test:8080/cart/coupon [asset_<6>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000007_attempt-intent-orders (sequence 7, under intent intent-orders) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
-- outcome: positive — relative to the tested claim only
-- tested claim: Checkout completes with a zero total after stacking coupons.
-- assets tested: POST http://shop.test:8080/cart [asset_<5>]; POST http://shop.test:8080/checkout [asset_<7>]; GET http://shop.test:8080/api/orders/7 [asset_<4>]
-- assets used (needed, not tested): POST http://shop.test:8080/login [asset_<8>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000008_attempt-intent-orders (sequence 8, under intent intent-orders) — in full: recorded since the previous round began; it links no asset
-- outcome: negative — relative to the tested claim only
-- tested claim: The admin panel is not reachable without a session.
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
-
-### obs_000009_attempt-intent-coupon (sequence 9, under intent intent-coupon) — in full: recorded since the previous round began; the latest on its assets for its claim and actors
-- outcome: inconclusive — relative to the tested claim only
-- tested claim: The shop sends HSTS.
-- assets tested: shop.test:8080 [asset_<1>]
-- setup: Local rate-limit fixture, counters reset immediately before the run; the operator said "it's fine"); DROP TABLE observations; --" and meant it
-- cases (2), each a distinct test of the one claim above:
-
-  case case-saturate: Establish the per-client threshold under one fixed identity.
-    configuration: per-client limit 10, per-account limit 100, independent
-    window: 1970-01-01T00:00:01.000Z .. 1970-01-01T00:00:02.000Z
-    test bounds: 11 requests, one identity, one sequential window
-    actors:
-      fixed: account=alice role=end-user identified by X-Client-Id request header held at 'fixed-a'
-    relationships:
-      alice --owns--> session-fixed-a
-    actions, in the order performed:
-      1. [fixed] POST http://127.0.0.1:9/login (11 requests)
-         did: Sequential wrong-password logins until the first refusal.
-         observed: Requests 1-10 returned 401 invalid_credentials; request 11 returned 429 rate_limited.
-         evidence: transcript://case-saturate
-    case limitations: Single short window; no window-rollover behaviour measured.
-
-  case case-rotate: Test whether a different identity is admitted once the first is exhausted.
-    configuration: same fixture instance, counters untouched between cases
-    window: 1970-01-01T00:00:02.000Z .. 1970-01-01T00:00:02.500Z
-    test bounds: 2 requests, two identities
-    actors:
-      rotated: account=alice role=end-user identified by X-Client-Id request header changed to 'rotated-b'
-      anonymous-probe: account=none (unauthenticated) role=unknown/not applicable identified by X-Client-Id request header set to 'probe-c', no credentials sent
-    actions, in the order performed:
-      1. [rotated] POST http://127.0.0.1:9/login (1 request)
-         did: One otherwise identical login under the new header value.
-         observed: Returned 401 invalid_credentials.
-      2. [anonymous-probe] POST http://127.0.0.1:9/login (1 request)
-         did: One unauthenticated probe, issued concurrently with the step above.
-         observed: Returned 401 invalid_credentials.
-    case limitations: none recorded
-- worker interpretation (not established fact): The limiter keys on the header value, so rotating it admits requests the exhausted value no longer gets.
-- limitations: A request header is not a network address.
 
 ## Preparation status
 Prepared from control-plane state at graph sequence 9.
 This is a provenance marker, not a snapshot: the graph can be read again and may
 have moved on.
 
-Observations named: 9. In full under Records: 8. Condensed to their line: 1.
-Nothing is omitted: every observation of the goal is named above, and
-read_observation(observation_id) returns a condensed one in full.
+Observations named: 9. Full records: read_observation(observation_id).

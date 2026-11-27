@@ -5,6 +5,7 @@
  * ```
  * <root>/
  *   control.sqlite                 settings and the target registry
+ *   skills/                        bit's own skills, one global read-only copy (`skills/skillStore.ts`)
  *   targets/
  *     <target-id>/
  *       hunt.sqlite                the graph, its events and its outbox
@@ -96,6 +97,8 @@ export const TARGETS_DIRECTORY = "targets";
 export const HUNT_FILE = "hunt.sqlite";
 /** Where content-hashed evidence blobs go. Out of SQLite, by §3. */
 export const EVIDENCE_DIRECTORY = "evidence";
+/** bit's skills; see {@link FleetPaths.skillsDirectory}. */
+export const SKILLS_DIRECTORY = "skills";
 /** Holds one directory per planner round; see {@link FleetPaths.planningDirectory}. */
 export const PLANNING_DIRECTORY = "planning";
 /** Holds one directory per goal agent; see {@link FleetPaths.goalDirectory}. */
@@ -171,6 +174,13 @@ export class UncheckedRoleDirectory {
 export interface FleetPaths {
   readonly root: string;
   readonly controlFile: string;
+  /**
+   * bit's skills (thin briefing D6): one copy for the whole fleet, beside `control.sqlite`.
+   * Never per target and never inside a workspace or a role's directory, so no harness reads
+   * an agent-writable copy as its own; `skills/skillStore.ts` restores it before every
+   * session start.
+   */
+  readonly skillsDirectory: string;
   readonly targetDirectory: (targetId: string) => string;
   readonly huntFile: (targetId: string) => string;
   readonly evidenceDirectory: (targetId: string) => string;
@@ -261,6 +271,7 @@ export const fleetPaths = (root: string): FleetPaths => {
   return {
     root,
     controlFile: `${root}/${CONTROL_FILE}`,
+    skillsDirectory: `${root}/${SKILLS_DIRECTORY}`,
     targetDirectory: (targetId) =>
       `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}`,
     huntFile: (targetId) =>

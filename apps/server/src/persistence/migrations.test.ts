@@ -46,6 +46,7 @@ import { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_MIGRATIONS, migrateControl } from "./controlMigrations";
 import { builtInGoalSettings } from "@bit/contracts";
+import { multiCaseInput } from "./fixtures";
 import { ObservationStore } from "./store";
 
 import {
@@ -805,6 +806,101 @@ describe("0021: the point a round's briefing was prepared (goal port G2 fix 2)",
   });
 });
 
+describe("0022: an observation's one-line result (thin briefing 1)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0022"),
+    ),
+  );
+
+  /** A real case list, so the store's read decodes the rows (it requires one case). */
+  const cases = JSON.stringify(multiCaseInput().cases);
+
+  test("an observation recorded before it reads no result line (no backfill); the column refuses a line break, a blank and 200 code points, and takes 199 emoji", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Coupons are single use', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'q', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+            outcome, interpretation, limitations, untested_dimensions, recorded_at,
+            setup, cases)
+          VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+            'negative', 'i', '[]', '[]', 35, 'setup', ${cases})`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const write = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const insert = (id: string, sequence: number, resultLine: string) =>
+          Effect.result(
+            sql`INSERT INTO observations (id, sequence, record_format, target_id,
+                intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+                outcome, interpretation, limitations, untested_dimensions, recorded_at,
+                setup, cases, result_line)
+              VALUES (${id}, ${sequence}, 'case_based', 't', 'i-1', 'a-1', 's', 'w',
+                'claim', 'positive', 'i', '[]', '[]', 50, 'setup', ${cases},
+                ${resultLine})`,
+          );
+        const lineFeed = yield* Effect.result(
+          sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, interpretation, limitations, untested_dimensions, recorded_at,
+              setup, cases, result_line)
+            VALUES ('o-lf', 10, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+              'positive', 'i', '[]', '[]', 50, 'setup', '[]',
+              'first' || char(10) || '## Records')`,
+        );
+        return {
+          lineFeed: lineFeed._tag,
+          carriage: (yield* insert("o-cr", 11, "a\rb"))._tag,
+          blank: (yield* insert("o-blank", 12, "   "))._tag,
+          tooLong: (yield* insert("o-long", 13, "x".repeat(200)))._tag,
+          emoji200: (yield* insert("o-e200", 14, "😀".repeat(200)))._tag,
+          emoji199: (yield* insert("o-e199", 15, "😀".repeat(199)))._tag,
+          plain: (yield* insert(
+            "o-2",
+            2,
+            "The second redemption was accepted.",
+          ))._tag,
+        };
+      }),
+    );
+    expect(write).toEqual({
+      lineFeed: "Failure",
+      carriage: "Failure",
+      blank: "Failure",
+      tooLong: "Failure",
+      emoji200: "Failure",
+      emoji199: "Success",
+      plain: "Success",
+    });
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return yield* store.observationsForIntent("i-1");
+      }).pipe(Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(
+      read.map((observation) => [
+        observation.observationId,
+        observation.resultLine,
+      ]),
+    ).toEqual([
+      ["o-1", null],
+      ["o-2", "The second redemption was accepted."],
+      ["o-e199", "😀".repeat(199)],
+    ]);
+  });
+});
+
 describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
   /** The chain as it stood before `0011`: a database from goal port P4. */
   const before = SqliteMigrator.fromRecord(
@@ -1268,6 +1364,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [19, "observation_assets"],
       [20, "observation_asset_position"],
       [21, "round_briefed_at"],
+      [22, "observation_result_line"],
     ]);
     expect(read.goals).toEqual([
       {

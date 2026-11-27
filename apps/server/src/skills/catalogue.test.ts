@@ -1,0 +1,61 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+
+import { BIT_SKILLS } from "./catalogue";
+import { makeBitSkills } from "./skillStore";
+
+const base = mkdtempSync(join(tmpdir(), "bit-skills-catalogue-"));
+const unlock = (path: string): void => {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink()) return;
+  chmodSync(path, info.isDirectory() ? 0o755 : 0o644);
+  if (info.isDirectory())
+    for (const name of readdirSync(path)) unlock(join(path, name));
+};
+afterAll(() => {
+  unlock(base);
+  rmSync(base, { recursive: true, force: true });
+});
+
+describe("closing-a-draft (thin briefing 10)", () => {
+  const skill = BIT_SKILLS.find((entry) => entry.name === "closing-a-draft");
+
+  test("is bit's skill for close_draft, saying when to open it", () => {
+    expect(skill?.requiredTools).toEqual(["close_draft"]);
+    expect(skill?.description).toBe(
+      "Use before calling close_draft: how to write a closure reason that closes only this draft.",
+    );
+  });
+
+  test("says what a reason must name, what it must not be, and what a closure is not", () => {
+    const body = skill?.body ?? "";
+    // The instruction itself, not the example ("It does not cover customer accounts…").
+    expect(body).toMatch(
+      /name what the closure \*\*does not cover\*\*: other actors, endpoints, methods, conditions/u,
+    );
+    expect(body).toContain("not promising");
+    expect(body).toContain("not a test result");
+    expect(body).toContain("reopen");
+  });
+
+  test("only the main agent is handed it: no other role can call close_draft", async () => {
+    const skills = await Effect.runPromise(
+      makeBitSkills({ directory: join(base, "skills") }),
+    );
+    const names = async (role: Parameters<typeof skills.forRole>[0]) =>
+      (await Effect.runPromise(skills.forRole(role))).map((s) => s.name);
+    expect(await names("main")).toContain("closing-a-draft");
+    for (const role of ["challenger", "goal", "worker", "importer"] as const)
+      expect(await names(role)).not.toContain("closing-a-draft");
+  });
+});

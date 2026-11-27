@@ -330,6 +330,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000001_att-1",
             intentId: "i-1",
             testedClaim: "A used coupon is refused at checkout.",
+            resultLine: "Checkout answered 409 for the already-used coupon.",
             outcome: "negative",
             untestedDimensions: [],
             attemptId: "att-1",
@@ -352,6 +353,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000002_att-1",
             intentId: "i-1",
             testedClaim: "Recorded without links.",
+            resultLine: null,
             outcome: "inconclusive",
             untestedDimensions: [],
             attemptId: "att-1",
@@ -361,6 +363,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
             observationId: "obs_000003_att-9",
             intentId: "i-other",
             testedClaim: "Another intent's.",
+            resultLine: null,
             outcome: "positive",
             untestedDimensions: [],
             attemptId: "att-9",
@@ -387,9 +390,16 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
       "tested POST http://shop.test:8080/cart/coupon",
     );
     expect(text(section)).toContain("used POST http://shop.test:8080/login");
+    // The worker's line under the claim (thin briefing fix 1, L3); none when it has none.
+    expect(text(section)).toContain(
+      "A used coupon is refused at checkout. Worker's result: Checkout answered 409 for the already-used coupon.",
+    );
     expect(
       text(document.getElementById("observation-obs_000002_att-1")),
     ).toContain("No assets linked.");
+    expect(
+      text(document.getElementById("observation-obs_000002_att-1")),
+    ).not.toContain("Worker's result");
     expect(document.getElementById("observation-obs_000003_att-9")).toBeNull();
     // An asset's link to one observation (goal port G2, G1 review N3): it takes focus.
     app.showIntent("i-1", "obs_000002_att-1");
@@ -597,7 +607,7 @@ describe("Reject… from the menu (H4c)", () => {
     ) as HTMLTextAreaElement | null;
     expect(area).not.toBeNull();
     if (area === null) return;
-    area.value = "Out of scope.";
+    area.value = "Billing writes are out of scope.";
     area.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     (
@@ -607,9 +617,52 @@ describe("Reject… from the menu (H4c)", () => {
     await settle();
     expect(
       fake.calls.find((call) => call.method === "rejectIntent")?.args[3],
-    ).toEqual({ reason: "Out of scope." });
+    ).toEqual({ reason: "Billing writes are out of scope." });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(text(row("i-open"))).toContain("Rejected");
+  });
+});
+
+describe("Reject… asks for a specific reason (thin briefing 4)", () => {
+  test("the dialog says what a good reason names; 'Not promising' is refused with the sentence and nothing is sent", async () => {
+    const { fake } = await openIntents([
+      intentView({ intentId: "i-open", status: "open" }),
+    ]);
+    click(
+      row("i-open").querySelector<HTMLElement>(".row-menu") ?? document.body,
+    );
+    await settle();
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => text(each) === "Reject…",
+      ) ?? document.body,
+    );
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(text(dialog ?? undefined)).toContain(
+      'Good: "Writes to production billing — out of scope per the program rules." Too vague: "Not promising." A reason closes only this intent; to exclude a whole area, add a scope entry.',
+    );
+    const area = document.getElementById(
+      "intent-dialog-text",
+    ) as HTMLTextAreaElement | null;
+    expect(area?.getAttribute("placeholder")).toBe(
+      "What exactly must not be tested, and why",
+    );
+    if (area === null) return;
+    area.value = "Not promising";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    (
+      document.getElementById("intent-dialog-form") as HTMLFormElement | null
+    )?.requestSubmit();
+    await settle();
+    await settle();
+    expect(fake.countOf("rejectIntent")).toBe(0);
+    expect(
+      text(document.querySelector('[role="dialog"]') ?? undefined),
+    ).toContain(
+      "Say what exactly must not be tested and why, in at least four words. The planner reads this reason as closing this intent only, so a vague reason can shut off directions you still want.",
+    );
   });
 });
 

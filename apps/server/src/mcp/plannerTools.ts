@@ -32,8 +32,8 @@
  * ## What the reads are for, and why they exist beside the briefing
  *
  * A round is prompted with the goal briefing: every intent and every observation named,
- * the bodies the round needs in full, the rest condensed to their line (goal port G2) —
- * `read_observation` is the one read that completes the record on demand. Otherwise the
+ * each observation on one line and no body printed (thin briefing 2) — `read_observation`
+ * is the one read that gives an observation's full record on demand. Otherwise the
  * reads are not how the planner learns what happened — they are how it
  * reads the graph **live**, including its own writes within the round (the spec's decision
  * 9). The round row's `started_at_sequence` is provenance and never a snapshot, and a
@@ -68,13 +68,22 @@ import {
   dimensionsOf,
   type Observation,
   type OpenQuestion,
+  SPECIFIC_REASON_REFUSAL,
+  isSpecificReason,
 } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
-import { ReadAttempt, attemptReads } from "./attemptReads";
+import {
+  AttemptReadRefused,
+  READ_ATTEMPT_DESCRIPTION,
+  ReadAttemptArgs,
+  ReadAttemptOutcome,
+  attemptReads,
+} from "./attemptReads";
+import { makeRoundReads, type RoundReads } from "./roundReads";
 import { derivedMessageId } from "../harness/messageId";
 import {
   LoopSignals,
@@ -84,7 +93,10 @@ import {
 } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
-import { observationRecord } from "../briefing/goalBriefing";
+import {
+  CLOSURE_REASON_LINE_MAX,
+  observationRecord,
+} from "../briefing/goalBriefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -155,6 +167,11 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "note_not_in_round",
       "note_resolved",
       "notes_unresolved",
+      /**
+       * `add_intent` anchored to, or `close_draft` cited, a record this session has not
+       * read this round (thin briefing fix 1, M2): the detail names the ids to read.
+       */
+      "unread",
     ]),
     detail: Schema.String,
     /**
@@ -331,6 +348,19 @@ export const plannerHarnessesOf = (
 
 /* ── add_intent ──────────────────────────────────────────────────────────────── */
 
+/**
+ * The read-before-build rule (thin briefing fix 1, M2), one line each, as the tools that
+ * enforce it and the reads that satisfy it state it.
+ */
+export const READ_BEFORE_ANCHOR_RULE =
+  "Every anchor must be an observation read_observation returned to you in this round; an unread anchor refuses the whole call (the briefing line is not the record).";
+/** Points close_draft at bit's closing-a-draft skill (`skills/catalogue.ts`). */
+export const CLOSING_A_DRAFT_SKILL_HINT =
+  "Open the closing-a-draft skill before your first close_draft: it has a worked reason.";
+
+export const READ_BEFORE_CITE_RULE =
+  "Every cited attempt must be one read_attempt returned to you in this round; an unread one refuses the whole call.";
+
 export const ADD_INTENT_DESCRIPTION = [
   "Create one intent: a specific direction to investigate under the goal you are",
   "planning. An intent is a question a bounded test could speak to, not a task list.",
@@ -341,6 +371,7 @@ export const ADD_INTENT_DESCRIPTION = [
   "speculation about speculation. Leave anchor_observation_ids empty for a new",
   "top-level direction, which is legitimate and is how a goal with no evidence yet",
   "starts.",
+  READ_BEFORE_ANCHOR_RULE,
   "",
   "addresses_dimension takes the exact address of an untested dimension, as",
   "list_open_questions and your briefing print it (for example",
@@ -571,6 +602,8 @@ export const PlannerObservationWire = Schema.Struct({
   record_format: Schema.Literals(["caseBased", "summary"]),
   tested_claim: Schema.String,
   outcome: ObservationOutcome,
+  /** The worker's one line (thin briefing 1); null before `0022`. */
+  result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: Schema.Array(Schema.String),
   /** Each with the exact address `add_intent`'s `addresses_dimension` takes. */
@@ -594,8 +627,8 @@ export const ListObservations = Tool.make("list_observations", {
     "untested dimensions it left with their addresses.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
-    "per-action counts — is in your briefing's Records, or one read_observation call",
-    "away for an observation it condensed. Use this tool to read the graph LIVE: to see",
+    "per-action counts — is one read_observation call away. Use this tool to read the",
+    "graph LIVE: to see",
     "an observation a worker recorded after your briefing was built, and to get the",
     "dimension addresses you need for add_intent.",
     "",
@@ -636,10 +669,12 @@ export const ReadObservationOutcome = Schema.Struct({
   goal_id: Schema.String,
   observation_id: Schema.String,
   intent_id: Schema.String,
+  /** The attempt that recorded it (thin briefing 5): read_attempt gives its folder. */
+  attempt_id: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
   /**
-   * The full record, exactly as the briefing's Records section prints one, followed by the
+   * The full record — the same body a worker's intent briefing prints — followed by the
    * untested dimensions it raised, each with its address and where it stands now (goal
    * port G2 fix 2) — or a line saying it raised none.
    */
@@ -649,27 +684,59 @@ export const ReadObservationOutcome = Schema.Struct({
 });
 
 /**
- * One observation of the caller's goal in full (goal port G2): the honest counterpart to
- * the briefing condensing a body to its line. Scoped by the credential's goal: an id of
+ * One observation of the caller's goal in full (goal port G2): the counterpart to the
+ * briefing naming each observation on one line and printing no body (thin briefing 2). Scoped by the credential's goal: an id of
  * another goal — or none at all — is refused the same way, naming nothing of it. A read:
  * not held back by the task gate.
  */
+const READ_OBSERVATION_LINES = [
+  "One observation of the goal you are working on, in full: its claim, outcome, the",
+  "assets it linked, every case with its actors and ordered actions, the worker's",
+  "interpretation and its limitations — then the untested dimensions it raised, each",
+  "with its address and where it stands now (who addressed it, which intents took it",
+  "on).",
+  "",
+  "The briefing names every observation of the goal on one line and prints no full",
+  "record. Read one here before you build on it, close against it or contradict it.",
+  "Only this goal's observations can be read.",
+];
+
 export const ReadObservation = Tool.make("read_observation", {
+  description: READ_OBSERVATION_LINES.join("\n"),
+  parameters: ReadObservationArgs,
+  success: ReadObservationOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/**
+ * The main agent's `read_observation` (thin briefing fix 1, M2): the same read, with the
+ * line saying that `add_intent` accepts only anchors it returned this round. A challenger
+ * keeps {@link ReadObservation}: it adds no intent, so the rule is not its.
+ */
+export const PlannerReadObservation = Tool.make("read_observation", {
   description: [
-    "One observation of the goal you are working on, in full: its claim, outcome, the",
-    "assets it linked, every case with its actors and ordered actions, the worker's",
-    "interpretation and its limitations — exactly as the briefing's Records prints one —",
-    "then the untested dimensions it raised, each with its address and where it stands",
-    "now (who addressed it, which intents took it on).",
-    "",
-    "The briefing names every observation of the goal, but prints the full record only of",
-    "the ones the round needs; the rest are condensed to their line in the coverage index.",
-    "Read one here when it matters to a decision. Only this goal's observations can be",
-    "read.",
+    ...READ_OBSERVATION_LINES,
+    "add_intent accepts an anchor only after this tool returned it to you in this round.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,
   failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/**
+ * The main agent's `read_attempt` (thin briefing fix 1, M2): the same read, with the line
+ * saying that `close_draft` cites only attempts it returned this round.
+ */
+export const PlannerReadAttempt = Tool.make("read_attempt", {
+  description: [
+    READ_ATTEMPT_DESCRIPTION,
+    "close_draft cites an attempt only after this tool returned it to you in this round.",
+  ].join("\n"),
+  parameters: ReadAttemptArgs,
+  success: ReadAttemptOutcome,
+  failure: AttemptReadRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
 
@@ -700,6 +767,7 @@ export const readGoalObservation = (
       goal_id: goalId,
       observation_id: found.observationId,
       intent_id: found.provenance.intentId,
+      attempt_id: found.provenance.attemptId,
       sequence: found.sequence,
       outcome: found.outcome,
       record: [
@@ -818,7 +886,7 @@ export const CloseDraftArgs = Schema.Struct({
       "The conditions those attempts tested under, e.g. 'customer and partner accounts, lab, read-only'.",
   }),
   reason: Schema.NonEmptyString.annotate({
-    description: "Why those attempts answer the draft, in a sentence or two.",
+    description: `Why those attempts answer this draft's question, in a sentence or two: name the attempts and the exact conditions they tested, and what the closure does not cover. At least four words and at most ${String(CLOSURE_REASON_LINE_MAX)} characters; a generic reason ('not promising', 'covered') is refused.`,
   }),
 });
 
@@ -836,6 +904,16 @@ export const CloseDraft = Tool.make("close_draft", {
     "result: it says the existing attempts already speak to it, and the operator can",
     "reopen it. A draft is either promoted or closed, at most once. Closing does not",
     "spend the round's intent limit.",
+    "",
+    "The reason is read by every later round as closing THIS draft's question only, for",
+    "that reason. Say why the cited attempts answer this question under the conditions",
+    "they tested, and name what the closure does not cover (other actors, endpoints,",
+    "conditions). A reason under four words is refused as invalid.",
+    // Claude Code lists a plugin skill by name only once the operator's own skills fill its
+    // listing budget, so the skill's "use before close_draft" description may never reach
+    // the agent; this line does (thin briefing C concern 1, operator 2026-11-27).
+    CLOSING_A_DRAFT_SKILL_HINT,
+    READ_BEFORE_CITE_RULE,
   ].join("\n"),
   parameters: CloseDraftArgs,
   success: CloseDraftOutcome,
@@ -1190,12 +1268,12 @@ export const PlannerToolkit = roleToolkit("main", {
   ask_operator: AskOperator,
   list_intents: ListIntents,
   list_observations: ListObservations,
-  read_observation: ReadObservation,
+  read_observation: PlannerReadObservation,
   list_open_questions: ListOpenQuestions,
   list_harnesses: ListHarnesses,
   steer_attempt: SteerAttempt,
   stop_attempt: StopAttempt,
-  read_attempt: ReadAttempt,
+  read_attempt: PlannerReadAttempt,
 });
 
 /* ── Handlers ────────────────────────────────────────────────────────────────── */
@@ -1253,6 +1331,8 @@ export const readDraftsOf = (
       })),
     };
   });
+
+type RoundCaller = Extract<McpInvocation["Service"], { _tag: "round" }>;
 
 const roundCaller = Effect.fnUntraced(function* () {
   const caller = yield* McpInvocation;
@@ -1471,6 +1551,7 @@ export const observationWire = (
   record_format: observation._tag,
   tested_claim: observation.testedClaim,
   outcome: observation.outcome,
+  result_line: observation.resultLine,
   interpretation: observation.interpretation,
   limitations: observation.limitations,
   untested_dimensions: dimensionsOf(observation).map((entry) => ({
@@ -1584,6 +1665,71 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
   }),
 });
 
+/**
+ * Refuses an `add_intent` whose anchors this session has not read this round (thin
+ * briefing fix 1, M2), naming them.
+ *
+ * Only an id that is one of this goal's observations is held to the rule: anything else
+ * (an intent id, another goal's observation, a typo) cannot be read with
+ * `read_observation` at all, so it goes on to the store, whose anchoring refusal says what
+ * the id is and what to do instead.
+ */
+const refuseUnreadAnchors = (
+  stores: TargetStores["Service"],
+  reads: RoundReads,
+  caller: RoundCaller,
+  anchorIds: readonly string[],
+) =>
+  Effect.gen(function* () {
+    const unread = reads.unread(caller, "observation", anchorIds);
+    if (unread.length === 0) return;
+    const goalObservations = yield* onCallersStore(
+      stores,
+      caller.targetId,
+      (store) => store.observationsForGoal(caller.goalId),
+    );
+    const known = new Set(
+      goalObservations.map((observation) => observation.observationId),
+    );
+    const toRead = unread.filter((id) => known.has(id));
+    if (toRead.length === 0) return;
+    return yield* refused(
+      "unread",
+      `Read ${toRead.join(", ")} with read_observation before building on ${toRead.length === 1 ? "it" : "them"}: the briefing line is not the record. Nothing was added.`,
+    );
+  });
+
+/**
+ * Refuses a `close_draft` citing attempts this session has not read this round (thin
+ * briefing fix 1, M2), naming them. As for anchors, only this goal's attempts are held to
+ * it; any other id goes on to the store's citation refusal.
+ */
+const refuseUnreadCitations = (
+  stores: TargetStores["Service"],
+  reads: RoundReads,
+  caller: RoundCaller,
+  attemptIds: readonly string[],
+) =>
+  Effect.gen(function* () {
+    const unread = reads.unread(caller, "attempt", attemptIds);
+    if (unread.length === 0) return;
+    const toRead = yield* onCallersStore(stores, caller.targetId, (store) =>
+      Effect.filter(unread, (attemptId) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(attemptId, caller.targetId);
+          if (row === undefined) return false;
+          const intent = yield* store.intent(row.intent_id);
+          return intent?.goalId === caller.goalId;
+        }),
+      ),
+    );
+    if (toRead.length === 0) return;
+    return yield* refused(
+      "unread",
+      `Read ${toRead.join(", ")} with read_attempt before citing ${toRead.length === 1 ? "it" : "them"}: a closure rests on what the attempt did, not on its line. Nothing was closed.`,
+    );
+  });
+
 export const PlannerToolkitLayer = PlannerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
@@ -1600,6 +1746,11 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     const read_task = yield* readTaskHandler;
     // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
     const signals = yield* Effect.serviceOption(LoopSignals);
+    // What each round's main agent has read this round (thin briefing fix 1, M2): one set
+    // for this endpoint, in memory. A restart empties it, so the planner reads again.
+    const reads = makeRoundReads();
+    const graph = graphReads(stores);
+    const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
 
     return PlannerToolkit.of(
       // The writes wait for the round's main agent to read its task (goal port slice F);
@@ -1616,6 +1767,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               read_task,
               add_intent: Effect.fn("add_intent")(function* (input) {
                 const caller = yield* roundCaller();
+                // Read before build (thin briefing fix 1, M2): before anything else, so an
+                // unread anchor refuses the whole call and nothing is written.
+                yield* refuseUnreadAnchors(
+                  stores,
+                  reads,
+                  caller,
+                  input.anchor_observation_ids,
+                );
                 // A worker the main agent names must be one of the target's loaded workers
                 // (goal port slice F), refused by name otherwise.
                 if (input.worker_definition !== undefined) {
@@ -1719,6 +1878,30 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
 
               close_draft: Effect.fn("close_draft")(function* (input) {
                 const caller = yield* roundCaller();
+                // A closure reason must be specific (thin briefing 4), checked here rather
+                // than in the parameter schema so the refusal is a tool answer the agent
+                // reads, not a protocol error.
+                if (!isSpecificReason(input.reason)) {
+                  return yield* refused(
+                    "invalid",
+                    `${SPECIFIC_REASON_REFUSAL} A closure reason is read as closing this draft only: cite the attempts and the conditions they tested, and say what it does not cover.`,
+                  );
+                }
+                // Later rounds read the reason cut at this length, and its end is what the
+                // closure does not cover: refuse rather than lose it (D review 2, L2).
+                if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
+                  return yield* refused(
+                    "invalid",
+                    `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two, keeping what the closure does not cover. Nothing was closed.`,
+                  );
+                }
+                // Read before citing (thin briefing fix 1, M2).
+                yield* refuseUnreadCitations(
+                  stores,
+                  reads,
+                  caller,
+                  input.attempt_ids,
+                );
                 const closed = yield* onCallersStore(
                   stores,
                   caller.targetId,
@@ -1825,7 +2008,21 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 };
               }),
 
-              ...graphReads(stores),
+              ...graph,
+
+              // The main agent's reads also mark what it has read this round (M2): marked
+              // only on success, so a refused read never satisfies the gate.
+              read_observation: Effect.fn("read_observation")(
+                function* (input) {
+                  const found = yield* graph.read_observation(input);
+                  const caller = yield* McpInvocation;
+                  if (caller._tag === "round") {
+                    reads.mark(caller, "observation", input.observation_id);
+                    reads.mark(caller, "observation", found.observation_id);
+                  }
+                  return found;
+                },
+              ),
 
               list_harnesses: Effect.fn("list_harnesses")(function* () {
                 // Narrowed first: a tool a round may call is a tool only a round may call, and the
@@ -1848,10 +2045,15 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 };
               }),
 
-              read_attempt: attemptReads(
-                stores,
-                Option.getOrUndefined(resolver),
-              ).read_attempt,
+              read_attempt: Effect.fn("read_attempt")(function* (input) {
+                const found = yield* attempts.read_attempt(input);
+                const caller = yield* McpInvocation;
+                if (caller._tag === "round") {
+                  reads.mark(caller, "attempt", input.attempt_id);
+                  reads.mark(caller, "attempt", found.attempt.attempt_id);
+                }
+                return found;
+              }),
 
               steer_attempt: Effect.fn("steer_attempt")(function* (input) {
                 const caller = yield* McpInvocation;

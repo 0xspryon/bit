@@ -9,10 +9,9 @@
    * headings, indentation and per-case numbering are its own structure, and turning them
    * into HTML would be a second rendering to keep honest.
    *
-   * **It names everything and prints the bodies a round needs** (goal port G2). Every
-   * intent and every observation of the goal is named; the full records of the ones the
-   * round needs are under Records, the rest condensed to their line, one `read_observation`
-   * away for the planner. The counts line says how many are condensed, in a checkable form.
+   * **It names everything, one line per observation** (thin briefing 2). Every intent and
+   * every observation of the goal is named; no observation's full record is printed — each
+   * is one `read_observation` away for the planner. The counts line says so.
    * The text is the same renderer's as a round's task, what changed included; only the
    * round's own "why it started" line is decided when it starts.
    *
@@ -106,10 +105,10 @@
   <p class="hint">
     What every stage of the planner's next round is given, before the earlier
     stages' drafts: no earlier conversation and no summary. Every observation is
-    named; the ones a round needs are printed in full under Records, and the
-    planner reads any other with read_observation. Only the round's "why it
-    started" line is decided when it starts. Each round's actual briefings are
-    kept on the Planner tab, per stage.
+    named on one line; the planner reads any observation's full record with
+    read_observation. Only the round's "why it started" line is decided when it
+    starts. Each round's actual briefings are kept on the Planner tab, per
+    stage.
   </p>
 
   {#if app.goalBriefingState === "failed"}
@@ -149,11 +148,10 @@
       {number.format(briefing.observationCount)} observation{briefing.observationCount ===
       1
         ? ""
-        : "s"}, {number.format(briefing.intentCount)} intent{briefing.intentCount ===
-      1
-        ? ""
-        : "s"}, {briefing.condensedObservationIds.length} condensed to their line,
-      none omitted, prepared at graph sequence {briefing.preparedAtSequence}.
+        : "s"} (one line each; full records via read_observation), {number.format(
+        briefing.intentCount,
+      )} intent{briefing.intentCount === 1 ? "" : "s"}, none omitted, prepared
+      at graph sequence {briefing.preparedAtSequence}.
     </p>
     <pre class="rendered">{briefing.rendered}</pre>
     {#if app.goalBriefingState === "loading"}
@@ -236,8 +234,8 @@
     lines, and a panel that pushed the intent list and the end control off the bottom of
     the goal would make the briefing the page. `white-space: pre-wrap` keeps the server's
     own line breaks and indentation and wraps a long line instead of hiding its end behind
-    a sideways scroll (goal port G2 fix 1): a coverage-index line puts its flow, "superseded
-    by" and "condensed" marks after the claim, 200–350 characters in, and those are what an
+    a sideways scroll (goal port G2 fix 1): an observation's line puts its flow, "superseded
+    by" and "new" marks after the result, 200–350 characters in, and those are what an
     operator reads the line for. A wrapped continuation starts at the left edge, which costs
     a little of an indented case block's look; `overflow-wrap: anywhere` breaks a long URL or
     id that has no space in it.
