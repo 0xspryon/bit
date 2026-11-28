@@ -91,7 +91,7 @@ export const tallySentence = (
     : `${String(tally.entriesIn)} in · ${String(tally.entriesOut)} out · ${String(tally.assets)} ${tally.assets === 1 ? "asset" : "assets"}`;
 
 /**
- * The place a row leads to, or `null` for a row that leads nowhere.
+ * The place a row leads to: every row leads somewhere (A7).
  *
  * One function rather than a destination name the component then turns into an address: the
  * href a row carries and the place a click applies are the same answer, and two functions
@@ -100,20 +100,19 @@ export const tallySentence = (
  * `subjectId` for a goal, because the session is about a goal and the goal is the resource —
  * which is precisely the sort of thing that goes wrong twice if it is decided twice.
  *
- * **A worker attempt leads nowhere, and that is not an oversight.** The grammar has a path
- * for one, `/t/<targetId>/attempts/<attemptId>`, and following it opens that transcript. But
- * the Workers section lists nothing yet, so a row here is the only place an attempt could be
- * clicked from, and the design keeps that row inert rather than let this list become half of
- * the attempt list Flow B owns. The path stays inbound-only: a link to an attempt works, and
- * nothing in the app writes one.
+ * **A worker attempt opens on its surface** (A7: every session opens there; bug-forge 7,
+ * 2026-11-28 — it led nowhere before): its goal's Intents tab with the intent open and the
+ * attempt brought into view, ended or running alike. A worker row whose goal is gone carries
+ * no goal, and opens the attempt's transcript on its own (`/t/<targetId>/attempts/<id>`), as
+ * A7 says of a session whose surface has gone.
  */
 export const placeOfSession = (
   session: Pick<
     AgentSessionView,
-    "kind" | "sessionId" | "subjectId" | "goalSessionId"
+    "kind" | "sessionId" | "subjectId" | "goalSessionId" | "goalId" | "intentId"
   >,
   targetId: string,
-): Place | null => {
+): Place => {
   switch (session.kind) {
     case "importer":
       return { kind: "chat", targetId, sessionId: session.sessionId };
@@ -137,7 +136,16 @@ export const placeOfSession = (
         tab: "planner",
       };
     case "worker":
-      return null;
+      return session.goalId !== undefined && session.intentId !== undefined
+        ? {
+            kind: "goal",
+            targetId,
+            goalId: session.goalId,
+            tab: "intents",
+            intent: session.intentId,
+            attempt: session.subjectId,
+          }
+        : { kind: "attempt", targetId, attemptId: session.subjectId };
   }
 };
 

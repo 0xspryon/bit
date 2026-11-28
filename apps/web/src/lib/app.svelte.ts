@@ -1361,6 +1361,8 @@ export class App {
     readonly intentId: string;
     /** One observation in its details to scroll to (goal port G2, G1 review N3). */
     readonly observationId?: string | undefined;
+    /** One attempt in its details to bring into view (bug-forge 7: Agent sessions' worker row). */
+    readonly attemptId?: string | undefined;
     readonly at: number;
   } | null>(null);
   /**
@@ -5092,12 +5094,12 @@ export class App {
     this.intentShown = { intentId: "", at: Date.now() };
   }
 
-  showIntent(intentId: string, observationId?: string) {
+  showIntent(intentId: string, observationId?: string, attemptId?: string) {
     if (this.openGoalId === "") return;
     this.openGoalTab = "intents";
     this.intentStatusFilter = "all";
     this.intentExpanded = intentId;
-    this.intentShown = { intentId, observationId, at: Date.now() };
+    this.intentShown = { intentId, observationId, attemptId, at: Date.now() };
   }
 
   /**

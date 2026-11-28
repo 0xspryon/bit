@@ -19,7 +19,7 @@ import {
   stateLabel,
   tallySentence,
 } from "../src/lib/agentSessions";
-import { pathOf } from "../src/lib/place";
+import { parsePath, pathOf } from "../src/lib/place";
 
 const TARGET = "acme-corp";
 
@@ -84,15 +84,43 @@ describe("the tally and where a row leads", () => {
     );
   });
 
-  test("a worker leads nowhere, so its row is inert", () => {
-    // The grammar has a path for an attempt and following one opens its transcript; there
-    // is nowhere to click it from, because Workers lists no attempts. Inbound only.
-    expect(
-      placeOfSession(
-        { kind: "worker", sessionId: "ses_3", subjectId: "att_1" },
-        TARGET,
-      ),
-    ).toBeNull();
+  test("a worker opens on its surface: its goal's Intents tab, the intent open and the attempt in view (bug-forge 7)", () => {
+    const place = placeOfSession(
+      {
+        kind: "worker",
+        sessionId: "ses_3",
+        subjectId: "att_1",
+        goalId: "goal_1",
+        intentId: "int_1",
+      },
+      TARGET,
+    );
+    expect(place).toEqual({
+      kind: "goal",
+      targetId: TARGET,
+      goalId: "goal_1",
+      tab: "intents",
+      intent: "int_1",
+      attempt: "att_1",
+    });
+    expect(pathOf(place)).toBe(
+      "/t/acme-corp/goals/goal_1/intents?intent=int_1&attempt=att_1",
+    );
+    // And the path reads back as the same place, so a reload lands there too.
+    expect(parsePath(pathOf(place))).toEqual(place);
+  });
+
+  test("a worker whose goal is gone opens its attempt's transcript on its own (A7)", () => {
+    const place = placeOfSession(
+      { kind: "worker", sessionId: "ses_3", subjectId: "att_1" },
+      TARGET,
+    );
+    expect(place).toEqual({
+      kind: "attempt",
+      targetId: TARGET,
+      attemptId: "att_1",
+    });
+    expect(pathOf(place)).toBe("/t/acme-corp/attempts/att_1");
   });
 
   test("an importer row is addressed by its session and a goal row by its subject", () => {
@@ -126,13 +154,9 @@ describe("the tally and where a row leads", () => {
       { kind: "goal", sessionId: "ses_2", subjectId: "goal_1" },
       TARGET,
     );
-    expect(chat === null ? "" : pathOf(chat)).toBe(
-      "/t/acme-corp/assets/chat/ses_1",
-    );
+    expect(pathOf(chat)).toBe("/t/acme-corp/assets/chat/ses_1");
     // A goal's conversation lands on its Chat tab (A9).
-    expect(goal === null ? "" : pathOf(goal)).toBe(
-      "/t/acme-corp/goals/goal_1/chat",
-    );
+    expect(pathOf(goal)).toBe("/t/acme-corp/goals/goal_1/chat");
   });
 });
 

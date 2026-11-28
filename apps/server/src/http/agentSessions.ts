@@ -49,7 +49,10 @@ import type { PromptRole } from "@bit/contracts";
 
 import { runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
-import type { StoredStageSession } from "../persistence/store";
+import type {
+  SessionProvenance,
+  StoredStageSession,
+} from "../persistence/store";
 
 /**
  * How many planner stage sessions are read (goal port D1): every round adds one per stage,
@@ -145,9 +148,16 @@ export interface AgentSessionSources {
     readonly sessions: readonly {
       readonly attemptId: string;
       readonly question: string;
+      /** The attempt's intent and goal, its surface (bug-forge 7). Absent: no surface known. */
+      readonly intentId?: string | undefined;
+      readonly goalId?: string | undefined;
+      /** Whether the goal is still in the file; false opens the attempt on its own. */
+      readonly goalPresent?: boolean | undefined;
       readonly harnessSessionId: string;
       readonly harnessInstanceId: string | null;
       readonly model: string;
+      /** The recorded halves of {@link model}, for {@link chosenModel}. */
+      readonly provenance?: SessionProvenance | undefined;
       readonly status: string;
       readonly startedAt: number;
       readonly endedAt?: number | null | undefined;
@@ -165,6 +175,7 @@ export interface AgentSessionSources {
           readonly status: string;
           readonly harnessInstanceId: string | null;
           readonly model: string | null;
+          readonly provenance?: SessionProvenance | null | undefined;
           readonly startedAt: number;
           readonly endedAt: number | null;
           readonly disposition: string | null;
@@ -231,6 +242,26 @@ export const unionAgentSessions = (
   const activity = sources.activity ?? (() => undefined);
   const waitingOn = sources.waiting ?? (() => undefined);
   const instanceRun = sources.instanceRun ?? (() => true);
+  /**
+   * A row's model as it was chosen (bug-forge 7), from the provider and model its row recorded:
+   * the harness split it (`modelProvenance`), and the split is the driver's — a Claude Code
+   * instance has one provider and the model is `model_id`; Pi routes `provider/model`. An
+   * instance this server does not configure keeps the recorded join, rather than a guess.
+   */
+  const chosenModel = (
+    instanceId: string | null,
+    provenance: SessionProvenance | null | undefined,
+    recorded: string | null,
+  ): string | null => {
+    if (provenance === null || provenance === undefined) return recorded;
+    const driver =
+      instanceId === null ? undefined : sources.driverOf?.(instanceId);
+    if (driver === "claude-code") return provenance.modelId;
+    if (driver === "pi")
+      return `${provenance.providerId}/${provenance.modelId}`;
+    return recorded;
+  };
+
   const fullAccess = (role: PromptRole, instanceId: string | null) =>
     runsWithFullAccess(
       role,
@@ -396,15 +427,35 @@ export const unionAgentSessions = (
       sessionId: attempt.harnessSessionId,
       subject: attempt.question,
       subjectId: attempt.attemptId,
+      // Its surface (A7: every session opens there): the goal's Intents tab, the intent
+      // open and the attempt in view. A goal no longer in the file leaves the attempt alone.
+      ...(attempt.goalId !== undefined &&
+      attempt.intentId !== undefined &&
+      attempt.goalPresent !== false
+        ? { goalId: attempt.goalId, intentId: attempt.intentId }
+        : {}),
       harnessInstanceId: attempt.harnessInstanceId,
-      model: attempt.model,
+      model:
+        chosenModel(
+          attempt.harnessInstanceId,
+          attempt.provenance,
+          attempt.model,
+        ) ?? attempt.model,
       startedAt: attempt.startedAt,
       // `running` is the only status that still has authority; `uncertain` is terminal for
       // authority too (see `AttemptExecutionStatus`), so it is `ended` with the word beside it.
       state: live ? "live" : "ended",
       detail: attempt.status,
       tally: null,
-      surface: { section: "workers", place: "Attempt", gone: false },
+      // Its goal's Intents tab, struck through when the goal is gone (bug-forge 7).
+      surface:
+        attempt.goalId === undefined
+          ? { section: "workers", place: "Attempt", gone: false }
+          : {
+              section: "goals",
+              place: "Intents",
+              gone: attempt.goalPresent === false,
+            },
       lastActivityAt: Math.max(
         attempt.endedAt ?? attempt.startedAt,
         doing?.at ?? 0,
@@ -434,7 +485,10 @@ export const unionAgentSessions = (
       subject: lineage.goalName,
       subjectId: lineage.goalId,
       harnessInstanceId: round?.harnessInstanceId ?? null,
-      model: round?.model ?? null,
+      model:
+        round === null
+          ? null
+          : chosenModel(round.harnessInstanceId, round.provenance, round.model),
       startedAt: lineage.createdAt,
       // The lineage is resumed by the goal's next round, so between rounds it is not running
       // and nothing ended it for good: dormant, with the last round's status beside it — its
@@ -493,7 +547,11 @@ export const unionAgentSessions = (
       round: stage.roundNumber,
       stageRole: stage.role,
       harnessInstanceId: stage.harnessInstanceId,
-      model: stage.model,
+      model: chosenModel(
+        stage.harnessInstanceId,
+        stage.provenance,
+        stage.model,
+      ),
       startedAt: stage.startedAt,
       state: live ? "live" : "ended",
       detail: stage.status === "done" || live ? null : stage.status,

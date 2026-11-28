@@ -141,11 +141,15 @@
       if (button === null || button === undefined) return;
       row?.scrollIntoView?.({ block: "start" });
       button.focus();
-      if (want.observationId === undefined) {
-        if (app.intentShown === want) app.intentShown = null;
+      if (want.observationId !== undefined) {
+        showObservation(want, want.observationId);
         return;
       }
-      showObservation(want, want.observationId);
+      if (want.attemptId !== undefined) {
+        showAttempt(want, want.attemptId);
+        return;
+      }
+      if (app.intentShown === want) app.intentShown = null;
     });
   });
 
@@ -173,6 +177,34 @@
     }
     item.scrollIntoView?.({ block: "center" });
     item.focus();
+    app.intentShown = null;
+  };
+
+  /**
+   * An attempt from Agent sessions' worker row (bug-forge 7): once the intent's details are
+   * drawn, its attempt card is scrolled to the middle and takes focus. Looked for each frame,
+   * like {@link showObservation}, until it is there or the request is too old.
+   */
+  const showAttempt = (
+    want: NonNullable<typeof app.intentShown>,
+    attemptId: string,
+  ): void => {
+    if (app.intentShown !== want) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.intentShown = null;
+      return;
+    }
+    const card = document.querySelector<HTMLElement>(
+      `li.attempt[data-attempt="${CSS.escape(attemptId)}"]`,
+    );
+    if (card === null) {
+      requestAnimationFrame(() => {
+        showAttempt(want, attemptId);
+      });
+      return;
+    }
+    card.scrollIntoView?.({ block: "center" });
+    card.focus();
     app.intentShown = null;
   };
 

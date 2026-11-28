@@ -44,8 +44,8 @@
    * by the browser, because following the href would reload the document and throw the
    * running app away; `routedInApp` decides which clicks belong to the app.
    *
-   * A worker row still has no destination — see `placeOfSession` — so it stays inert markup
-   * rather than a link to a section that cannot show an attempt.
+   * A worker row opens on its goal's Intents tab, the intent open and the attempt in view
+   * (bug-forge 7) — or, its goal gone, the attempt's transcript — see `placeOfSession`.
    *
    * A session whose harness this server no longer runs is **marked, not hidden**. A surface
    * that is gone is struck through and the row still opens. V2(chat): nothing in this build
@@ -515,30 +515,25 @@
                   {#each section.rows as session (session.key)}
                     {@const place = placeOfSession(session, app.viewTargetId)}
                     <li class="row-item" data-key={session.key}>
-                      {#if place !== null}
-                        <!--
+                      <!--
                   A real href, so the operator can copy it, middle-click it, or open it beside
                   what they are reading. The handler is what keeps an ordinary click from
                   reloading the document; see `routedInApp`.
                 -->
-                        <a
-                          class={[
-                            "row",
-                            "go",
-                            session.waiting !== null && "waiting",
-                          ]}
-                          href={pathOf(place)}
-                          onclick={(event) => follow(place, event)}
-                        >
-                          {@render content(session, true)}
-                        </a>
-                        {#if session.fullAccess}{@render accessOverlay(
-                            session,
-                          )}{/if}
-                      {:else}
-                        <!-- Inert: there is no screen for a worker attempt to open yet. -->
-                        <div class="row">{@render content(session, false)}</div>
-                      {/if}
+                      <a
+                        class={[
+                          "row",
+                          "go",
+                          session.waiting !== null && "waiting",
+                        ]}
+                        href={pathOf(place)}
+                        onclick={(event) => follow(place, event)}
+                      >
+                        {@render content(session, true)}
+                      </a>
+                      {#if session.fullAccess}{@render accessOverlay(
+                          session,
+                        )}{/if}
                     </li>
                   {/each}
                 </ul>

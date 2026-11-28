@@ -253,6 +253,11 @@ describe("the worker sessions of a target", () => {
       harnessSessionId: "ses-a",
       harnessInstanceId: "pi",
       model: "openai/gpt-5.6-sol",
+      // The halves apart, for Agent sessions' spelling, and its surface (bug-forge 7).
+      provenance: { providerId: "openai", modelId: "gpt-5.6-sol" },
+      intentId: "intent-a",
+      goalId: "goal-a",
+      goalPresent: true,
       status: "running",
       endedAt: null,
     });

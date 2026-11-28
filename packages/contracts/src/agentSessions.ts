@@ -162,6 +162,14 @@ export const AgentSessionView = Schema.Struct({
    */
   goalSessionId: Schema.optionalKey(Schema.String),
   /**
+   * A worker row's goal and intent (bug-forge 7): its surface is the goal's Intents tab with
+   * that intent open and the attempt ({@link subjectId}) in view (A7: every session opens on
+   * its surface). Absent on every other kind, and on a worker row whose goal is gone, which
+   * opens the attempt's transcript on its own.
+   */
+  goalId: Schema.optionalKey(Schema.String),
+  intentId: Schema.optionalKey(Schema.String),
+  /**
    * For a planner stage session (slice 6c §7, goal port D1): its round's number within its
    * goal, and whether it is the round's main agent or a challenger. Absent on every other row.
    */
@@ -175,8 +183,11 @@ export const AgentSessionView = Schema.Struct({
    */
   harnessInstanceId: Schema.NullOr(Schema.String),
   /**
-   * The model as `provider/model`, or null when it is not known. Null is a goal conversation
-   * whose row was written before `0030` (`goal_sessions` recorded the session and the
+   * The model as it was chosen — the catalogue's id, as a goal-agent row records it:
+   * `claude-opus-5` on a Claude Code instance, `openai/gpt-5.6-sol` on Pi (bug-forge 7:
+   * worker, planner and stage rows once showed the provenance join `anthropic/claude-…`).
+   * A row on an instance this server does not configure keeps that join. Null when not
+   * known: a goal conversation whose row was written before `0030` (`goal_sessions` recorded the session and the
    * instance and no model until then) and which this process does not hold; those are not
    * backfilled with a guess.
    */

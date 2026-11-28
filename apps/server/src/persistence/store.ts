@@ -8417,6 +8417,9 @@ const makeStore = Effect.fnUntraced(function* () {
   const WorkerSessionListRow = Schema.Struct({
     attempt_id: Schema.String,
     question: Schema.String,
+    intent_id: Schema.String,
+    goal_id: Schema.String,
+    goal_present: Schema.Int,
     worker_id: Schema.String,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
@@ -8431,13 +8434,16 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.Struct({ targetId: Schema.String, limit: Schema.Int }),
     Result: WorkerSessionListRow,
     execute: ({ targetId, limit }) =>
-      sql`SELECT a.id AS attempt_id, i.question AS question, a.worker_id AS worker_id,
+      sql`SELECT a.id AS attempt_id, i.question AS question,
+                 i.id AS intent_id, i.goal_id AS goal_id,
+                 (g.id IS NOT NULL) AS goal_present, a.worker_id AS worker_id,
                  a.harness_session_id AS harness_session_id,
                  a.harness_instance_id AS harness_instance_id,
                  a.provider_id AS provider_id, a.model_id AS model_id,
                  a.status AS status, a.started_at AS started_at, a.ended_at AS ended_at
           FROM attempts a
           JOIN intents i ON i.id = a.intent_id
+          LEFT JOIN goals g ON g.id = i.goal_id
           WHERE a.target_id = ${targetId} AND a.harness_session_id IS NOT NULL
           ORDER BY a.started_at DESC, a.id DESC
           LIMIT ${limit}`,
@@ -8475,10 +8481,14 @@ const makeStore = Effect.fnUntraced(function* () {
       sessions: rows.map((row) => ({
         attemptId: row.attempt_id,
         question: row.question,
+        intentId: row.intent_id,
+        goalId: row.goal_id,
+        goalPresent: row.goal_present === 1,
         workerId: row.worker_id,
         harnessSessionId: row.harness_session_id,
         harnessInstanceId: row.harness_instance_id,
         model: `${row.provider_id}/${row.model_id}`,
+        provenance: { providerId: row.provider_id, modelId: row.model_id },
         status: row.status,
         startedAt: row.started_at,
         endedAt: row.ended_at,
@@ -8555,6 +8565,10 @@ const makeStore = Effect.fnUntraced(function* () {
                 row.provider_id === null || row.model_id === null
                   ? null
                   : `${row.provider_id}/${row.model_id}`,
+              provenance:
+                row.provider_id === null || row.model_id === null
+                  ? null
+                  : { providerId: row.provider_id, modelId: row.model_id },
               startedAt: row.started_at,
               endedAt: row.ended_at,
               disposition: row.disposition,
@@ -8660,6 +8674,10 @@ const makeStore = Effect.fnUntraced(function* () {
         row.provider_id === null || row.model_id === null
           ? null
           : `${row.provider_id}/${row.model_id}`,
+      provenance:
+        row.provider_id === null || row.model_id === null
+          ? null
+          : { providerId: row.provider_id, modelId: row.model_id },
       status: row.status,
       startedAt: row.started_at ?? row.round_started_at,
       endedAt: row.ended_at,
@@ -11344,6 +11362,17 @@ export const decideRecovery = (
   };
 };
 
+/**
+ * Which provider and model a session's row recorded (`provider_id`, `model_id`): the
+ * harness's split of the model it was started on (`AgentHarness.modelProvenance`). Agent
+ * sessions puts it back together as the model was chosen (bug-forge 7): a Claude Code
+ * instance's `model_id` alone, Pi's `provider/model`.
+ */
+export interface SessionProvenance {
+  readonly providerId: string;
+  readonly modelId: string;
+}
+
 /** One planner stage session, as Agent sessions lists it (goal port D1). */
 export interface StoredStageSession {
   readonly roundId: string;
@@ -11357,6 +11386,8 @@ export interface StoredStageSession {
   readonly harnessInstanceId: string | null;
   /** `provider/model`, or null when the stage recorded none. */
   readonly model: string | null;
+  /** The same two halves apart, for Agent sessions' spelling (`chosenModel`). */
+  readonly provenance: SessionProvenance | null;
   /** The stage's own status: running, done, skipped, interrupted. */
   readonly status: string;
   readonly startedAt: number;
@@ -12166,10 +12197,16 @@ export class ObservationStore extends Context.Service<
           readonly sessions: readonly {
             readonly attemptId: string;
             readonly question: string;
+            /** The intent the attempt ran for, and its goal: the row's surface (bug-forge 7). */
+            readonly intentId: string;
+            readonly goalId: string;
+            /** Whether that goal is still in this file; a row whose goal is gone opens the attempt. */
+            readonly goalPresent: boolean;
             readonly workerId: string;
             readonly harnessSessionId: string;
             readonly harnessInstanceId: string | null;
             readonly model: string;
+            readonly provenance: SessionProvenance;
             readonly status: string;
             readonly startedAt: number;
             readonly endedAt: number | null;
@@ -12193,6 +12230,7 @@ export class ObservationStore extends Context.Service<
             readonly status: string;
             readonly harnessInstanceId: string | null;
             readonly model: string | null;
+            readonly provenance: SessionProvenance | null;
             readonly startedAt: number;
             readonly endedAt: number | null;
             readonly disposition: string | null;
