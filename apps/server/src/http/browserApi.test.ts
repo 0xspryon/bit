@@ -7307,13 +7307,17 @@ describe("a target's agent sessions", () => {
       sessionId: "ses_worker_run_main",
       subject: "Does /invoices accept another tenant id?",
       subjectId: "att_run_main",
+      // Its surface: the goal's Intents tab, this intent (bug-forge 7).
+      goalId: "goal_main",
+      intentId: "intent_main",
       harnessInstanceId: null,
+      // No instance recorded, so no driver to spell it by: the recorded join stands.
       model: "anthropic/sonnet-5",
       startedAt: 1_030,
       detail: "running",
       tally: null,
       title: null,
-      surface: { section: "workers", place: "Attempt", gone: false },
+      surface: { section: "goals", place: "Intents", gone: false },
       activity: null,
       waiting: null,
     });
