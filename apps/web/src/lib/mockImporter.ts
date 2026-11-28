@@ -705,7 +705,7 @@ export const mockHarnesses = (): HarnessInstanceView[] => [
     isDefault: true,
     defaultModel: IMPORTER_MODEL,
     models: [
-      // The thinking descriptor `piThinking.ts` builds for a reasoning model: "Pi's default"
+      // The thinking descriptor `piThinking.ts` builds for a reasoning model: "Default"
       // first, then the levels Pi offers for it. So the chip's Reasoning column has
       // something to show while there is no server to ask.
       {
@@ -716,7 +716,7 @@ export const mockHarnesses = (): HarnessInstanceView[] => [
             label: "Thinking",
             type: "select",
             options: [
-              { id: "default", label: "Pi's default", isDefault: true },
+              { id: "default", label: "Default", isDefault: true },
               { id: "off", label: "Off" },
               { id: "low", label: "Low" },
               { id: "medium", label: "Medium" },

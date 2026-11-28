@@ -38,7 +38,7 @@ const PI_LEVELS: ModelOptionDescriptor = {
   label: "Thinking",
   type: "select",
   options: [
-    { id: "default", label: "Pi's default", isDefault: true },
+    { id: "default", label: "Default", isDefault: true },
     { id: "low", label: "Low" },
     { id: "high", label: "High" },
     { id: "max", label: "Maximum" },
@@ -131,7 +131,7 @@ describe("a settings pill read through this server's instances", () => {
     );
   });
 
-  test("Pi's levels by their labels, its default as Pi's default, and the full-access mark", () => {
+  test("Pi's levels by their labels, its default labelled Default, and the full-access mark", () => {
     expect(
       pillText(
         resolvePill(
@@ -146,7 +146,7 @@ describe("a settings pill read through this server's instances", () => {
       INSTANCES,
       "challenger",
     );
-    expect(atDefault.thinkingLabel).toBe("Pi's default");
+    expect(atDefault.thinkingLabel).toBe("Default");
     expect(atDefault.fullAccess).toBe(true);
     // A model Pi does not list offers no level: two segments.
     expect(
@@ -188,7 +188,7 @@ describe("a chat composer's thinking segment", () => {
     expect(thinkingSegment([EFFORT], [{ id: "effort", value: "high" }])).toBe(
       "High",
     );
-    expect(thinkingSegment([PI_LEVELS], [])).toBe("Pi's default");
+    expect(thinkingSegment([PI_LEVELS], [])).toBe("Default");
     expect(thinkingSegment([], [])).toBeUndefined();
   });
 });

@@ -11,8 +11,14 @@
    *
    * **One column for every picker that sends options.** It was the run composer's markup,
    * inline in `HarnessPicker`; the importer's picker sends options too now (S3.5), and a
-   * second copy of the DEFAULT marking, the stale-value rule and the "only what you set is
-   * sent" sentence would be free to drift from the first. The *state* stays each caller's —
+   * second copy of the DEFAULT marking and the stale-value rule would be free to drift from
+   * the first.
+   *
+   * **One heading, "Thinking effort", for both harnesses** (bug-forge 3, 2026-11-28): the
+   * descriptor's own label is not repeated under it while there is one descriptor, and the
+   * harness's id for the option (`effort`, `thinkingLevel`) is not shown — it is the wire's
+   * word, not the operator's. Nor is the paragraph that explained what is sent: the default
+   * choice's label says it. The *state* stays each caller's —
    * a run's options and an import's are kept apart on `App` — so everything arrives as a
    * prop and the one write goes out through {@link onPick}. `@bit/contracts`'s
    * `modelOption.ts` holds the rules for what is shown and what survives a model change.
@@ -54,7 +60,7 @@
   } = $props();
 </script>
 
-<p class="rail-label">Thinking</p>
+<p class="rail-label">Thinking effort</p>
 
 {#if instance === undefined}
   <p class="models-empty">Nothing to choose from.</p>
@@ -77,15 +83,10 @@
 {:else}
   {#each descriptors as descriptor (descriptor.id)}
     {@const shown = displayedModelOption(descriptor, selections)}
-    <p class="option-label">
-      {descriptor.label}
-      <!--
-        The harness's own id for the option, shown rather than hidden: it is what travels
-        with the session, and `effort` against `variant` is the difference between the two
-        harnesses rather than a detail.
-      -->
-      <span class="option-id mono">{descriptor.id}</span>
-    </p>
+    {#if descriptors.length > 1}
+      <!-- Only when there is more than one thing to set: the heading names the one. -->
+      <p class="option-label">{descriptor.label}</p>
+    {/if}
 
     {#if !shown.known}
       <!--
@@ -111,7 +112,8 @@
             onclick={() => onPick(descriptor.id, choice.id)}
           >
             <span class="option-name">{choice.label}</span>
-            {#if choice.isDefault === true}
+            <!-- Not on a choice already called "Default": it would read "Default default". -->
+            {#if choice.isDefault === true && choice.label.toLowerCase() !== "default"}
               <span class="model-tag">default</span>
             {/if}
           </button>
@@ -131,13 +133,6 @@
       <span class="mono">{dropped.join(", ")}</span>.
     </p>
   {/if}
-
-  <p class="models-note">
-    Only what you set here is sent. A model left on its default runs at the
-    harness's own default. When a Pi session resumes, bit asks Pi for that
-    default and passes it on, so the session does not keep a level chosen
-    earlier.
-  </p>
 {/if}
 
 <style>
@@ -160,17 +155,9 @@
     line-height: var(--lh-compact);
   }
   .option-label {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px;
     margin: 6px 0 4px 4px;
     color: var(--text-muted);
     font: 530 11px/var(--lh-compact) var(--font-sans);
-  }
-  .option-id {
-    color: var(--text-faint);
-    font-size: 10px;
   }
   .option-list {
     margin: 0;
@@ -225,12 +212,6 @@
     border-radius: var(--radius-sm);
     background: var(--state-bg-warning);
     color: var(--state-fg-warning);
-    font-size: 11px;
-    line-height: var(--lh-compact);
-  }
-  .models-note {
-    margin: 6px 0 0;
-    color: var(--text-faint);
     font-size: 11px;
     line-height: var(--lh-compact);
   }

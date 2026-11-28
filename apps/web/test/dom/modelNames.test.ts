@@ -73,7 +73,7 @@ const PI: HarnessInstanceView = {
           label: "Thinking",
           type: "select",
           options: [
-            { id: "default", label: "Pi's default", isDefault: true },
+            { id: "default", label: "Default", isDefault: true },
             { id: "low", label: "Low" },
             { id: "high", label: "High" },
             { id: "max", label: "Maximum" },

@@ -31,7 +31,7 @@ const thinking: ModelOptionDescriptor = {
   label: "Thinking",
   type: "select",
   options: [
-    { id: "default", label: "Pi's default", isDefault: true },
+    { id: "default", label: "Default", isDefault: true },
     { id: "low", label: "Low" },
     { id: "high", label: "High" },
     { id: "max", label: "Maximum" },
@@ -320,7 +320,7 @@ describe("the surfaces that word a model take the rule", () => {
         descriptors: (model) =>
           modelDescriptorsIn(HARNESSES, { instanceId: "pi-zai" }, model),
       }),
-    ).toContain("(Thinking: Pi's default)");
+    ).toContain("(Thinking: Default)");
   });
 
   test("a session the harness no longer has is said as gone, not as not asked (follow-ups A review, L4)", () => {
