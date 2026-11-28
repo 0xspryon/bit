@@ -228,7 +228,7 @@
 </script>
 
 <!--
-  The full-access button of a linked row (goal port D1): over the row, in the row's own grid,
+  The full-access button of a row (goal port D1): over the row, in the row's own grid,
   so it lands on the placeholder the link keeps for it. Only the button takes the pointer;
   the rest of the row is still the link's.
 -->
@@ -251,7 +251,8 @@
   </div>
 {/snippet}
 
-{#snippet content(session: AgentSessionView, linked: boolean)}
+<!-- A row's content. Every row is a link (bug-forge 7: `placeOfSession` always has a place). -->
+{#snippet content(session: AgentSessionView)}
   {@const harness = harnessOf(session, app.harnesses, app.harnessesLoaded)}
   {@const line = doingLine(session)}
   {@const SectionGlyph = SECTION_ICON[session.surface.section]}
@@ -340,15 +341,10 @@
       <!-- The one full-access mark (slice 6b, D5): this agent may run any tool without
            asking. Under the agent's name, so the session's name and breadcrumb keep their
            room at 1024. Its explanation is a button (goal port D1), which a link cannot
-           hold: in a linked row this is a placeholder of the same size, and the button sits
+           hold: in the row this is a placeholder of the same size, and the button sits
            over it from the row's overlay (`accessOverlay`). -->
       <span class="access-slot">
-        {#if linked}
-          <span class="access-ghost" aria-hidden="true"><FullAccessMark /></span
-          >
-        {:else}
-          <FullAccessMark explain driver={driverOf(session)} />
-        {/if}
+        <span class="access-ghost" aria-hidden="true"><FullAccessMark /></span>
       </span>
     {/if}
   </span>
@@ -365,7 +361,7 @@
     <span class="time"
       >{lastActivityLabel(session.lastActivityAt, now, live)}</span
     >
-    {#if linked}<span class="open" aria-hidden="true">Open ↗</span>{/if}
+    <span class="open" aria-hidden="true">Open ↗</span>
   </span>
 {/snippet}
 
@@ -529,7 +525,7 @@
                         href={pathOf(place)}
                         onclick={(event) => follow(place, event)}
                       >
-                        {@render content(session, true)}
+                        {@render content(session)}
                       </a>
                       {#if session.fullAccess}{@render accessOverlay(
                           session,
@@ -1083,7 +1079,7 @@
   .access-slot {
     display: flex;
   }
-  /* A linked row's mark is drawn by its overlay (goal port D1); this keeps its room. */
+  /* A row's mark is drawn by its overlay (goal port D1); this keeps its room. */
   .access-ghost {
     visibility: hidden;
   }
