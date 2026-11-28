@@ -11,12 +11,32 @@
  * SQLite as a bound parameter, and a test that only ever stores well-behaved text cannot
  * tell a parameterised statement from a concatenated one.
  */
-import type { RecordObservationInput } from "@bit/contracts";
+import type { OpenGoalInput, RecordObservationInput } from "@bit/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { migrate } from "./migrations";
 import { sqliteLayer } from "./sql";
+import type { HostContext, ObservationStore } from "./store";
+
+/**
+ * Opens a goal and starts it, as the operator's Start does.
+ *
+ * Every goal is created **paused** and never started (bug-forge 5, 2026-11-28): no planner
+ * round opens and no attempt claims an intent under it until the operator starts it. A
+ * suite that needs a goal doing work says so by opening it through this; one that is about
+ * creation itself calls `openGoal` and sees the paused goal.
+ */
+export const openStartedGoal = (
+  store: Pick<ObservationStore["Service"], "openGoal" | "setGoalPaused">,
+  host: HostContext,
+  input: OpenGoalInput,
+) =>
+  Effect.gen(function* () {
+    const opened = yield* store.openGoal(host, input);
+    yield* store.setGoalPaused(host, input.goalId, false);
+    return opened;
+  });
 
 /** Text that breaks a concatenated statement and is harmless as a bound parameter. */
 export const AWKWARD_TEXT = `the operator said "it's fine"); DROP TABLE observations; --" and meant it`;

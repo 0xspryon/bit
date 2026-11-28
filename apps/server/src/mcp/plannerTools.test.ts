@@ -50,7 +50,7 @@ import {
 
 import { dimensionAddress } from "@bit/contracts";
 
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -230,7 +230,7 @@ class Seeded extends Context.Service<
         modelOptions: null,
         harnessSessionId: "ses_other",
       });
-      yield* store.openGoal(HOST, {
+      yield* openStartedGoal(store, HOST, {
         operationId: "op-open-goal-met",
         goalId: GOAL_MET,
         title: "A goal a planner will declare met.",
@@ -332,7 +332,7 @@ class Seeded extends Context.Service<
 
       // A round with a chain (goal-loop slice 4a): one challenger, then the main agent, with
       // two drafts a stage and approval on. Stage 1 is running, with its own credential.
-      yield* store.openGoal(HOST, {
+      yield* openStartedGoal(store, HOST, {
         operationId: "op-open-goal-chain",
         goalId: GOAL_CHAIN,
         title: "A goal planned by a chain.",
@@ -1428,7 +1428,7 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
         Effect.gen(function* () {
           const credentials = yield* McpCredentials;
           const store = yield* ObservationStore;
-          yield* store.openGoal(HOST, {
+          yield* openStartedGoal(store, HOST, {
             operationId: "op-open-goal-pi",
             goalId: GOAL_PI,
             title: "A goal whose challenger runs on Pi.",
@@ -1616,7 +1616,7 @@ describe.skipIf(!hasPi)("the main agent on Pi (goal port P4)", () => {
         Effect.gen(function* () {
           const credentials = yield* McpCredentials;
           const store = yield* ObservationStore;
-          yield* store.openGoal(HOST, {
+          yield* openStartedGoal(store, HOST, {
             operationId: "op-open-goal-pi-main",
             goalId: GOAL_PI_MAIN,
             title: "A goal whose main agent runs on Pi.",
@@ -1793,7 +1793,7 @@ describe.skipIf(!hasPi)("the goal chat on Pi (goal port P4)", () => {
           const credentials = yield* McpCredentials;
           const store = yield* ObservationStore;
           const endpoint = yield* ControlPlaneEndpoint;
-          yield* store.openGoal(HOST, {
+          yield* openStartedGoal(store, HOST, {
             operationId: "op-open-goal-pi-chat",
             goalId: GOAL_PI_CHAT,
             title: "A goal whose chat runs on Pi.",
@@ -3061,7 +3061,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
       Effect.gen(function* () {
         const store = yield* ObservationStore;
         const credentials = yield* McpCredentials;
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-open-goal-none",
           goalId: GOAL_NONE,
           title: "A goal whose planner sends none in every spelling.",

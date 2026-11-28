@@ -17,6 +17,8 @@
    * moving behind a tab. The Planner tab is {@link PlannerTab} (goal-loop slice 4a): the
    * rounds, each round's chain as a stepper, and each stage's transcript, drafts and briefing.
    */
+  import { goalIsOpen } from "@bit/contracts";
+
   import Button from "../components/Button.svelte";
   import GoalAgentChat from "../components/GoalAgentChat.svelte";
   import GoalBriefingPanel from "../components/GoalBriefingPanel.svelte";
@@ -146,7 +148,8 @@
         <PlannerTab {app} />
       {:else if tab === "intents"}
         <div class="narrow stack">
-          {#if goal.status === "running"}
+          <!-- Running and paused alike (bug-forge 5): an intent added while paused waits for Start or Resume. -->
+          {#if goalIsOpen(goal.status)}
             <div class="intent-actions">
               <Button
                 variant="primary"
@@ -235,7 +238,7 @@
     background: var(--state-fg-warning);
   }
   .dot.running {
-    background: var(--text-base);
+    background: var(--running-fg);
     animation: as-pulse 1.6s ease-in-out infinite;
   }
   @keyframes as-pulse {

@@ -901,6 +901,52 @@ describe("0022: an observation's one-line result (thin briefing 1)", () => {
   });
 });
 
+describe("0023: when a goal first started (bug-forge 5)", () => {
+  const before = SqliteMigrator.fromRecord(
+    Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(([key]) => key < "0023"),
+    ),
+  );
+
+  test("every goal written before it has run, so it is backfilled with its creation time; a goal opened after it has not, and reads paused with no start", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, before))._tag).toBe("Success");
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO goals (id, target_id, title, created_at, status)
+          VALUES ('g-run', 't', 'Running', 10, 'running'),
+                 ('g-pause', 't', 'Paused', 20, 'paused'),
+                 ('g-end', 't', 'Ended', 30, 'ended')`,
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const read = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          started_at: number | null;
+        }>`SELECT id, started_at FROM goals ORDER BY id`,
+    );
+    expect(read).toEqual([
+      { id: "g-end", started_at: 30 },
+      { id: "g-pause", started_at: 20 },
+      { id: "g-run", started_at: 10 },
+    ]);
+    const opened = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        yield* store.openGoal(
+          { callerScope: "host/t", targetId: "t" },
+          { operationId: "op-new", goalId: "g-new", title: "New" },
+        );
+        return yield* store.loadGoal("g-new");
+      }).pipe(Effect.provide(ObservationStore.layer(path))),
+    );
+    expect([opened?.status, opened?.startedAt]).toEqual(["paused", null]);
+  });
+});
+
 describe("0011: intent outcomes and the worker chain (goal-loop's 0009, renumbered)", () => {
   /** The chain as it stood before `0011`: a database from goal port P4. */
   const before = SqliteMigrator.fromRecord(
@@ -1365,6 +1411,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [20, "observation_asset_position"],
       [21, "round_briefed_at"],
       [22, "observation_result_line"],
+      [23, "goal_started_at"],
     ]);
     expect(read.goals).toEqual([
       {

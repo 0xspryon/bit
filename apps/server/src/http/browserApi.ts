@@ -665,6 +665,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
   title: goal.title,
   status: goal.status,
   createdAt: goal.createdAt,
+  startedAt: goal.startedAt,
   endedAt: goal.endedAt,
   endedBy: goal.endedBy,
   endReason: goal.endReason,

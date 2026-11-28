@@ -30,7 +30,7 @@ import { stubHarness } from "../harness/stubHarness";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
-import { multiCaseWireArgs } from "../persistence/fixtures";
+import { multiCaseWireArgs, openStartedGoal } from "../persistence/fixtures";
 import { FleetStore } from "../persistence/fleet";
 import { operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -212,7 +212,7 @@ beforeAll(async () => {
       const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
       yield* withTargetStore(resolver, TARGET, (store) =>
         Effect.gen(function* () {
-          yield* store.openGoal(host, {
+          yield* openStartedGoal(store, host, {
             operationId: "op-goal",
             goalId: "goal-1",
             title: "Find whether the login limiter can be bypassed.",

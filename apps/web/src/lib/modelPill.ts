@@ -7,7 +7,7 @@
  * **On instances** (goal port, H1–H3): the harness is the instance's display name, since two
  * Claude Code instances must not both read "cc"; the model is its display name (label, else
  * the provider's own name, never an alias); the thinking level is its choice's label ("High",
- * "Pi's default"). Ids stay what a pill stores and a run sends.
+ * "Default"). Ids stay what a pill stores and a run sends.
  */
 import {
   catalogueEntryOf,
@@ -46,7 +46,7 @@ export const thinkingDescriptor = (
 
 /**
  * The thinking segment for a chat composer: the chosen level's label, or the model's own
- * default's ("Default", "Pi's default"). `undefined` when the model offers no thinking option.
+ * default's ("Default"). `undefined` when the model offers no thinking option.
  */
 export const thinkingSegment = (
   descriptors: readonly ModelOptionDescriptor[],
@@ -73,7 +73,7 @@ export interface ResolvedPill {
   readonly descriptors: readonly ModelOptionDescriptor[];
   /** The thinking level's id: the stored one, else the model's default; none if it offers none. */
   readonly thinking: string | undefined;
-  /** The thinking segment as shown: the level's label ("High", "Pi's default"). */
+  /** The thinking segment as shown: the level's label ("High", "Default"). */
   readonly thinkingLabel: string | undefined;
   /** The pill's role runs with full access on its instance ({@link isFullAccess}). */
   readonly fullAccess: boolean;

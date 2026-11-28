@@ -13,7 +13,11 @@
    * the goal is over, closes the goal agent's session and stops new planner rounds; it does
    * not stop a run already going, which the dialog says rather than promising more.
    */
-  import { goalIsOpen, type GoalOperatorEndStatus } from "@bit/contracts";
+  import {
+    goalIsOpen,
+    goalNeverStarted,
+    type GoalOperatorEndStatus,
+  } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
@@ -69,15 +73,19 @@
       {#if open}
         <div class="actions">
           {#if goal.status === "paused"}
+            <!-- Start on a goal that has never run: every goal is created paused (bug-forge 5). -->
+            {@const start = goalNeverStarted(goal)}
             <Button
               variant="outline"
               size="sm"
               loading={app.goalPausing.includes(goal.goalId)}
-              title="Resume: new planner rounds and attempts may start again"
+              title={start
+                ? "Start: planner rounds and attempts may start"
+                : "Resume: new planner rounds and attempts may start again"}
               onclick={() => void app.pauseGoal(goal.goalId, false)}
             >
               <IconPlay width="11" height="11" />
-              Resume
+              {start ? "Start" : "Resume"}
             </Button>
           {:else}
             <Button
@@ -122,7 +130,11 @@
             Delete
           </Button>
         </div>
-        {#if goal.status === "paused"}
+        {#if goalNeverStarted(goal)}
+          <p class="hint">
+            Not started: no planner rounds or attempts run until you start it.
+          </p>
+        {:else if goal.status === "paused"}
           <p class="hint">
             Paused: no new planner rounds or attempts start. Work that was
             already running is not stopped.

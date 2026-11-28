@@ -620,6 +620,34 @@ describe("the goal chat (H2e)", () => {
     expect(box?.value).toBe("Test the export route's account header.");
   });
 
+  // The goal chat's half of bug-forge 4 (fix 1, L4): it tells Chat a question is docked,
+  // so the log's padding becomes the dock's and the end of the transcript clears it.
+  test("a docked question marks the goal chat docked, and answering it gives the box back", async () => {
+    const { app } = await openGoal("chat", {
+      conversation: {
+        source: "harness",
+        live: true,
+        harnessSessionId: "ses_goal",
+        question: DOCKED,
+      },
+    });
+    const chat = document.querySelector(
+      'section.chat[aria-label="Goal conversation"]',
+    );
+    expect(chat?.classList.contains("docked")).toBe(true);
+    expect(
+      document.querySelector(
+        ".floating-composer.afloat.docked .question-dock",
+      ) !== null,
+    ).toBe(true);
+    await app.answerGoalQuestion({
+      "Send this note to the planner?": ["Edit first"],
+    });
+    await settle();
+    expect(chat?.classList.contains("docked")).toBe(false);
+    expect(document.querySelector(".floating-composer.docked")).toBeNull();
+  });
+
   test("an answer settled with a notice shows it under the box once the dock is gone (slice 6a fix 4, F1)", async () => {
     const { app, fake } = await openGoal("chat", {
       conversation: { live: true, question: DOCKED },

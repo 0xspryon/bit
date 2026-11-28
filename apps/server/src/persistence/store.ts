@@ -930,6 +930,8 @@ export interface StoredGoal {
   readonly title: string;
   readonly status: GoalStatus;
   readonly createdAt: number;
+  /** When the operator first started it; null for a goal that has never run (bug-forge 5). */
+  readonly startedAt: number | null;
   readonly endedAt: number | null;
   readonly endedBy: GoalEndedBy | null;
   readonly endReason: string | null;
@@ -1600,6 +1602,7 @@ const GoalRow = Schema.Struct({
   title: Schema.String,
   status: GoalStatus,
   created_at: Schema.Finite,
+  started_at: Schema.NullOr(Schema.Finite),
   ended_at: Schema.NullOr(Schema.Finite),
   ended_by: Schema.NullOr(GoalEndedBy),
   end_reason: Schema.NullOr(Schema.String),
@@ -1634,7 +1637,8 @@ const GoalRow = Schema.Struct({
  */
 const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     goals.title AS title, goals.status AS status,
-    goals.created_at AS created_at, goals.ended_at AS ended_at,
+    goals.created_at AS created_at, goals.started_at AS started_at,
+    goals.ended_at AS ended_at,
     goals.ended_by AS ended_by, goals.end_reason AS end_reason,
     goals.ended_round_id AS ended_round_id,
     (SELECT COUNT(*) FROM planner_rounds AS earlier, planner_rounds AS ender
@@ -1692,6 +1696,7 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   title: row.title,
   status: row.status,
   createdAt: row.created_at,
+  startedAt: row.started_at,
   endedAt: row.ended_at,
   endedBy: row.ended_by,
   endReason: row.end_reason,
@@ -2523,8 +2528,9 @@ const makeStore = Effect.fnUntraced(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const before = yield* attemptOrFail(input.attemptId);
-          yield* sql`INSERT INTO goals (id, target_id, title, created_at)
-            VALUES (${input.goalId}, ${input.targetId}, ${input.goal}, ${now})
+          // Seeded running by a run the operator started, so it has started (bug-forge 5).
+          yield* sql`INSERT INTO goals (id, target_id, title, created_at, started_at)
+            VALUES (${input.goalId}, ${input.targetId}, ${input.goal}, ${now}, ${now})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -3152,9 +3158,10 @@ const makeStore = Effect.fnUntraced(function* () {
       id: Schema.String,
       target_id: Schema.String,
       status: GoalStatus,
+      started_at: Schema.NullOr(Schema.Finite),
     }),
     execute: (goalId) =>
-      sql`SELECT id, target_id, status FROM goals WHERE id = ${goalId}`,
+      sql`SELECT id, target_id, status, started_at FROM goals WHERE id = ${goalId}`,
   });
 
   /* ── The authority paths ──────────────────────────────────────────────────────
@@ -5543,12 +5550,14 @@ const makeStore = Effect.fnUntraced(function* () {
               ),
             );
 
+          // Paused, never started (bug-forge 5): no planner round and no attempt until the
+          // operator starts it, whose first Resume reads Start (`started_at` is null).
           yield* sql`INSERT INTO goals (
               id, target_id, title, status, created_at,
               settings, settings_origin, settings_baseline, settings_version
             ) VALUES (
               ${input.goalId}, ${host.targetId}, ${input.title},
-              'running', ${createdAt},
+              'paused', ${createdAt},
               ${copied.settings}, ${copied.origin}, ${copied.settings}, 1
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
@@ -5777,6 +5786,11 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * Idempotent: pausing a paused goal, or resuming a running one, writes nothing and answers
    * `changed: false`. An ended goal is refused `conflict`, naming its status.
+   *
+   * **Start is the first resume** (bug-forge 5): a goal is created paused with no
+   * `started_at`, and the first change of status records it — a resume starts the goal, and
+   * a pause can only follow a run. The event says which (`first`), so the log reads "Goal
+   * started" rather than "resumed" for a goal that had never run.
    */
   const setGoalPaused = Effect.fn("ObservationStore.setGoalPaused")(function* (
     host: HostContext,
@@ -5805,8 +5819,10 @@ const makeStore = Effect.fnUntraced(function* () {
           }
           const next = paused ? "paused" : "running";
           if (status === next) return { changed: false };
+          const first = !paused && goal.value.started_at === null;
           const updated = yield* sql<{ id: string }>`UPDATE goals
-              SET status = ${next}, status_changed_at = ${now}
+              SET status = ${next}, status_changed_at = ${now},
+                  started_at = COALESCE(started_at, ${now})
               WHERE id = ${goalId} AND status = ${status}
               RETURNING id`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
@@ -5826,7 +5842,7 @@ const makeStore = Effect.fnUntraced(function* () {
             operation: paused ? "pause_goal" : "resume_goal",
             operationId: null,
             subjectId: goalId,
-            payload: { goalId, from: status, to: next },
+            payload: { goalId, from: status, to: next, first },
             recordedAt: now,
           });
           return { changed: true };
@@ -8401,6 +8417,10 @@ const makeStore = Effect.fnUntraced(function* () {
   const WorkerSessionListRow = Schema.Struct({
     attempt_id: Schema.String,
     question: Schema.String,
+    intent_id: Schema.String,
+    goal_id: Schema.String,
+    goal_present: Schema.Int,
+    goal_title: Schema.NullOr(Schema.String),
     worker_id: Schema.String,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
@@ -8415,13 +8435,17 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.Struct({ targetId: Schema.String, limit: Schema.Int }),
     Result: WorkerSessionListRow,
     execute: ({ targetId, limit }) =>
-      sql`SELECT a.id AS attempt_id, i.question AS question, a.worker_id AS worker_id,
+      sql`SELECT a.id AS attempt_id, i.question AS question,
+                 i.id AS intent_id, i.goal_id AS goal_id,
+                 (g.id IS NOT NULL) AS goal_present, g.title AS goal_title,
+                 a.worker_id AS worker_id,
                  a.harness_session_id AS harness_session_id,
                  a.harness_instance_id AS harness_instance_id,
                  a.provider_id AS provider_id, a.model_id AS model_id,
                  a.status AS status, a.started_at AS started_at, a.ended_at AS ended_at
           FROM attempts a
           JOIN intents i ON i.id = a.intent_id
+          LEFT JOIN goals g ON g.id = i.goal_id
           WHERE a.target_id = ${targetId} AND a.harness_session_id IS NOT NULL
           ORDER BY a.started_at DESC, a.id DESC
           LIMIT ${limit}`,
@@ -8459,10 +8483,15 @@ const makeStore = Effect.fnUntraced(function* () {
       sessions: rows.map((row) => ({
         attemptId: row.attempt_id,
         question: row.question,
+        intentId: row.intent_id,
+        goalId: row.goal_id,
+        goalPresent: row.goal_present === 1,
+        goalName: row.goal_title,
         workerId: row.worker_id,
         harnessSessionId: row.harness_session_id,
         harnessInstanceId: row.harness_instance_id,
         model: `${row.provider_id}/${row.model_id}`,
+        provenance: { providerId: row.provider_id, modelId: row.model_id },
         status: row.status,
         startedAt: row.started_at,
         endedAt: row.ended_at,
@@ -8539,6 +8568,10 @@ const makeStore = Effect.fnUntraced(function* () {
                 row.provider_id === null || row.model_id === null
                   ? null
                   : `${row.provider_id}/${row.model_id}`,
+              provenance:
+                row.provider_id === null || row.model_id === null
+                  ? null
+                  : { providerId: row.provider_id, modelId: row.model_id },
               startedAt: row.started_at,
               endedAt: row.ended_at,
               disposition: row.disposition,
@@ -8644,6 +8677,10 @@ const makeStore = Effect.fnUntraced(function* () {
         row.provider_id === null || row.model_id === null
           ? null
           : `${row.provider_id}/${row.model_id}`,
+      provenance:
+        row.provider_id === null || row.model_id === null
+          ? null
+          : { providerId: row.provider_id, modelId: row.model_id },
       status: row.status,
       startedAt: row.started_at ?? row.round_started_at,
       endedAt: row.ended_at,
@@ -11328,6 +11365,17 @@ export const decideRecovery = (
   };
 };
 
+/**
+ * Which provider and model a session's row recorded (`provider_id`, `model_id`): the
+ * harness's split of the model it was started on (`AgentHarness.modelProvenance`). Agent
+ * sessions puts it back together as the model was chosen (bug-forge 7): a Claude Code
+ * instance's `model_id` alone, Pi's `provider/model`.
+ */
+export interface SessionProvenance {
+  readonly providerId: string;
+  readonly modelId: string;
+}
+
 /** One planner stage session, as Agent sessions lists it (goal port D1). */
 export interface StoredStageSession {
   readonly roundId: string;
@@ -11341,6 +11389,8 @@ export interface StoredStageSession {
   readonly harnessInstanceId: string | null;
   /** `provider/model`, or null when the stage recorded none. */
   readonly model: string | null;
+  /** The same two halves apart, for Agent sessions' spelling (`chosenModel`). */
+  readonly provenance: SessionProvenance | null;
   /** The stage's own status: running, done, skipped, interrupted. */
   readonly status: string;
   readonly startedAt: number;
@@ -12150,10 +12200,18 @@ export class ObservationStore extends Context.Service<
           readonly sessions: readonly {
             readonly attemptId: string;
             readonly question: string;
+            /** The intent the attempt ran for, and its goal: the row's surface (bug-forge 7). */
+            readonly intentId: string;
+            readonly goalId: string;
+            /** Whether that goal is still in this file; a row whose goal is gone opens the attempt. */
+            readonly goalPresent: boolean;
+            /** That goal's title, the row's crumb (bug-forge A fix 1, L2); null when it is gone. */
+            readonly goalName: string | null;
             readonly workerId: string;
             readonly harnessSessionId: string;
             readonly harnessInstanceId: string | null;
             readonly model: string;
+            readonly provenance: SessionProvenance;
             readonly status: string;
             readonly startedAt: number;
             readonly endedAt: number | null;
@@ -12177,6 +12235,7 @@ export class ObservationStore extends Context.Service<
             readonly status: string;
             readonly harnessInstanceId: string | null;
             readonly model: string | null;
+            readonly provenance: SessionProvenance | null;
             readonly startedAt: number;
             readonly endedAt: number | null;
             readonly disposition: string | null;

@@ -39,7 +39,7 @@ const piLevels = {
   label: "Thinking",
   type: "select" as const,
   options: [
-    { id: "default", label: "Pi's default", isDefault: true },
+    { id: "default", label: "Default", isDefault: true },
     { id: "low", label: "Low" },
     { id: "high", label: "High" },
     { id: "max", label: "Maximum" },
@@ -177,7 +177,7 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     );
   });
 
-  test("Pi's levels are offered, and picking Pi's default stores null", async () => {
+  test("Pi's levels are offered, and picking Pi's default (labelled Default) stores null", async () => {
     const changes: ModelPill[] = [];
     const chip = mount(
       { harness: "pi-zai", model: "zai/glm-5.3-flash", thinking: "high" },
@@ -189,7 +189,7 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       ...document.querySelectorAll<HTMLButtonElement>(".option-row"),
     ];
     expect(rows.map((row) => said(row))).toEqual([
-      "Pi's default default",
+      "Default",
       "Low",
       "High",
       "Maximum",
@@ -224,7 +224,7 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     expect(minWidth(short)).toBe("7ch");
   });
 
-  test('squeezed, the level keeps its whole label: a chain row at 1024 reads "Pi\'s default" (goal port P2 review)', () => {
+  test('squeezed, the level keeps its whole label: a chain row at 1024 reads "Default" (goal port P2 review; bug-forge 3)', () => {
     const levelMinWidth = (chip: Element) =>
       chip.querySelector<HTMLElement>(".thinking")?.style.minWidth;
     const atDefault = mount({
@@ -232,8 +232,8 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       model: "zai/glm-5.3-flash",
       thinking: null,
     });
-    expect(said(atDefault.querySelector(".thinking"))).toBe("Pi's default");
-    expect(levelMinWidth(atDefault)).toBe("12ch");
+    expect(said(atDefault.querySelector(".thinking"))).toBe("Default");
+    expect(levelMinWidth(atDefault)).toBe("7ch");
     const high = mount({
       harness: "pi-zai",
       model: "zai/glm-5.3-flash",

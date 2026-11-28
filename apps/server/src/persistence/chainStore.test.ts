@@ -15,7 +15,7 @@ import { SqlClient } from "effect/sql";
 
 import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { roundChainOf, type RoundChain } from "./chainStore";
-import { multiCaseInput } from "./fixtures";
+import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import {
   ObservationStore,
@@ -107,7 +107,7 @@ const challengerCaller = (
 });
 
 const openGoal = (store: Store, goalId: string) =>
-  store.openGoal(HOST, {
+  openStartedGoal(store, HOST, {
     operationId: `op-${goalId}`,
     goalId,
     title: "Check that a coupon applies once per order",
@@ -147,6 +147,60 @@ const concludedRound = (
     );
     return yield* store.settleRound(roundId, "settled", { _tag: "supervisor" });
   });
+
+describe("a new goal (bug-forge 5)", () => {
+  test("starts paused: it takes intents, but no round opens and no intent is claimed until it is started", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* store.openGoal(HOST, {
+          operationId: "op-new",
+          goalId: "g",
+          title: "Check that a coupon applies once per order",
+        });
+        const created = yield* store.loadGoal("g");
+        const added = yield* Effect.result(
+          store.addIntent(HOST, {
+            operationId: "op-int",
+            goalId: "g",
+            intentId: "int-1",
+            question: "Is the coupon bound to one cart?",
+            anchorObservationIds: [],
+            addressesDimension: null,
+          }),
+        );
+        const round = yield* Effect.result(
+          openRound(store, "g", "r1", withChallenger()),
+        );
+        const claim = yield* Effect.result(
+          store.claimIntent(HOST, "int-1", "att-1"),
+        );
+        yield* store.setGoalPaused(HOST, "g", false);
+        const started = yield* store.loadGoal("g");
+        const roundAfter = yield* Effect.result(
+          openRound(store, "g", "r1", withChallenger()),
+        );
+        return {
+          created,
+          added: added._tag,
+          round: round._tag,
+          claim: claim._tag,
+          started,
+          roundAfter: roundAfter._tag,
+        };
+      }),
+    );
+    expect([read.created?.status, read.created?.startedAt]).toEqual([
+      "paused",
+      null,
+    ]);
+    // An intent added while paused waits for Start.
+    expect(read.added).toBe("Success");
+    expect(read.round).toBe("Failure");
+    expect(read.claim).toBe("Failure");
+    expect(read.started?.status).toBe("running");
+    expect(read.roundAfter).toBe("Success");
+  });
+});
 
 describe("a round's stages", () => {
   test("are written with the round, all waiting, and closed when it settles", async () => {

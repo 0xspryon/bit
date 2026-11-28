@@ -21,7 +21,8 @@
  *
  * ## The default choice
  *
- * "Pi's default" is what Pi starts a session at when told nothing: its settings'
+ * Pi's default — the choice labelled "Default" (bug-forge 3: the pill reads `Pi › model ›
+ * Default`) — is what Pi starts a session at when told nothing: its settings'
  * per-model level, else its default level, else `medium`, clamped to what the model offers.
  * bit never reads Pi's settings, so it cannot name that level; a new session's start simply
  * passes no `--thinking`. A resume and a live switch back to it ask Pi itself
@@ -98,7 +99,7 @@ export const piThinkingDescriptor = (
           // Never sent as a level: see this module's header.
           {
             id: MODEL_OPTION_DEFAULT_CHOICE,
-            label: "Pi's default",
+            label: "Default",
             isDefault: true,
           },
           ...levels.map((level) => ({ id: level, label: LABELS[level] })),

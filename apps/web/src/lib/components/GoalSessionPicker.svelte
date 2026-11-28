@@ -303,7 +303,7 @@
     background: var(--state-fg-warning);
   }
   .dot.is-running {
-    background: var(--text-base);
+    background: var(--running-fg);
   }
   .dot.is-ended {
     background: transparent;
@@ -397,6 +397,10 @@
   }
   .state.is-needs_attention {
     color: var(--state-fg-warning);
+  }
+  /* Running: green, the word as well as its dot (bug-forge 6). */
+  .state.is-running {
+    color: var(--running-fg);
   }
   .end {
     flex: none;

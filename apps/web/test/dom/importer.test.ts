@@ -616,17 +616,23 @@ describe("D6: the model chip is the picker the operator already has", () => {
     await settle();
 
     const dialog = document.querySelector('[role="dialog"]');
-    // D6's third column: the descriptor's label and its harness id, every choice, the
-    // default marked, and the sentence about what is sent.
-    expect(dialog?.textContent).toContain("Thinking");
-    expect(dialog?.textContent).toContain("thinkingLevel");
+    // D6's third column (bug-forge 3): one "Thinking effort" heading, no harness id for
+    // the option, every choice with Pi's default called "Default", and no paragraph.
+    const headings = [...(dialog?.querySelectorAll(".rail-label") ?? [])].map(
+      (node) => node.textContent?.trim(),
+    );
+    expect(headings).toContain("Thinking effort");
+    expect(headings).not.toContain("Thinking");
+    expect(dialog?.querySelectorAll(".option-label").length).toBe(0);
+    expect(dialog?.querySelector(".option-id")).toBeNull();
+    expect(dialog?.textContent).not.toContain("thinkingLevel");
     const rows = [
       ...(dialog?.querySelectorAll<HTMLButtonElement>(".option-row") ?? []),
     ];
     expect(
       rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim()),
     ).toEqual([
-      "Pi's default default",
+      "Default",
       "Off",
       "Low",
       "Medium",
@@ -636,7 +642,9 @@ describe("D6: the model chip is the picker the operator already has", () => {
     ]);
     // Nothing set, so the model's own default is the one shown as current.
     expect(rows[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(dialog?.textContent).toContain("Only what you set here is sent.");
+    expect(dialog?.textContent).not.toContain(
+      "Only what you set here is sent.",
+    );
 
     const high = rows.find((row) => row.textContent?.trim() === "High");
     if (high === undefined) throw new Error("no High row");
@@ -666,7 +674,7 @@ describe("D6: the model chip is the picker the operator already has", () => {
     expect(chip?.textContent).toContain("openai/gpt-5.6-sol");
     // The name holds the pill's visible words (WCAG 2.5.3: label in name).
     expect(chip?.getAttribute("aria-label")).toBe(
-      "This session's harness, model and thinking: Pi › openai/gpt-5.6-sol › Pi's default (full access)",
+      "This session's harness, model and thinking: Pi › openai/gpt-5.6-sol › Default (full access)",
     );
     // D3's caption beside it.
     expect(text()).toContain("Pi for this session · any of its models");

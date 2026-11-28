@@ -209,7 +209,7 @@ describe("U3: switching a started session's model", () => {
     // Staged, not sent: the chip behind still says the session's model.
     expect(fake.countOf("switchImporterModel")).toBe(0);
     // The pill: instance › model › thinking, the session's own, each by its name.
-    expect(said(sessionChip())).toBe(`Pi › ${SOL} › Pi's default full access`);
+    expect(said(sessionChip())).toBe(`Pi › ${SOL} › Default full access`);
 
     // The chip follows the switch's answer, not a later reading of the list.
     const releaseList = fake.hold("importerSessions");

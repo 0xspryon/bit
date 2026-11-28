@@ -251,6 +251,9 @@
     height: 14px;
     color: var(--icon-muted);
   }
+  .mark[data-status="running"] {
+    color: var(--running-fg);
+  }
   .mark[data-status="finished"] {
     color: var(--text-base);
   }
@@ -262,7 +265,8 @@
     height: 10px;
     box-sizing: border-box;
     border: 1.5px solid var(--border-strong);
-    border-top-color: var(--text-base);
+    /* The mark's colour: green while running (bug-forge 6). */
+    border-top-color: currentColor;
     border-radius: 50%;
     animation: spin 0.9s linear infinite;
   }

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   CHALLENGER_DEFINITION_ID,
   GoalNotFound,
+  GoalRefused,
   GoalSettingsConflict,
   GoalSettingsInvalid,
   builtInGoalSettings,
@@ -198,6 +199,14 @@ const PAUSED = goalView({
   status: "paused",
   updatedAt: NOW - 2 * 60 * 60_000,
 });
+/** Just created: every goal starts paused, and this one has never run (bug-forge 5). */
+const FRESH = goalView({
+  goalId: "goal_fresh",
+  title: "Map which admin routes answer without a session.",
+  status: "paused",
+  startedAt: null,
+  updatedAt: NOW - 60_000,
+});
 const REFUND = goalView({
   goalId: "goal_refund",
   title: "Confirm a refund restores the coupon it was paid with.",
@@ -277,6 +286,30 @@ describe("the Goals list (A8)", () => {
     );
     expect(text(document.querySelectorAll("tr.row")[0] ?? document)).toContain(
       "Paused",
+    );
+  });
+
+  test("a goal that has never run offers Start where Resume would be, and Start asks the server to resume it (bug-forge 5)", async () => {
+    const { fake } = await open([FRESH, PAUSED]);
+    const slotOf = (goal: GoalView) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '.row-actions [data-goal-action="pause"]',
+        ),
+      ]
+        .find((each) => each.dataset["goalId"] === goal.goalId)
+        ?.getAttribute("aria-label");
+    expect(slotOf(FRESH)).toBe(`Start ${FRESH.title}`);
+    expect(slotOf(PAUSED)).toBe(`Resume ${PAUSED.title}`);
+    // Its status is Paused all the same.
+    expect(text(document.querySelectorAll("tr.row")[0] ?? document)).toContain(
+      "Paused",
+    );
+    click(button(`Start ${FRESH.title}`));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "pauseGoal");
+    expect(JSON.stringify(sent?.args.slice(1))).toBe(
+      JSON.stringify(["acme-corp", "goal_fresh", { paused: false }]),
     );
   });
 
@@ -594,10 +627,10 @@ describe("the goal page (A9)", () => {
       "Archive(disabled)",
       "Delete(disabled)",
     ]);
-    // A running goal shows no status chip in the title bar.
-    expect(
-      text(document.querySelector(".titlebar .right") ?? document),
-    ).not.toContain("Running");
+    // A running goal's chip says so in the title bar, in green (bug-forge 6).
+    const chip = document.querySelector(".titlebar .right .chip.running");
+    expect(text(chip ?? document.createElement("span"))).toBe("Running");
+    expect(chip?.querySelector(".dot") !== null).toBe(true);
     click(button("End goal…"));
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
@@ -625,6 +658,72 @@ describe("the goal page (A9)", () => {
     expect(
       text(document.querySelector(".titlebar .right") ?? document),
     ).toContain("Paused");
+  });
+
+  test("Overview offers Start on a goal that has never run, and Resume once it has (bug-forge 5)", async () => {
+    await open([FRESH, PAUSED], { goal: "goal_fresh" });
+    const actions = () =>
+      [
+        ...(document
+          .querySelector("#goal-actions")
+          ?.parentElement?.querySelectorAll("button") ?? []),
+      ].map((each) => (each.textContent ?? "").trim());
+    expect(actions()).toContain("Start");
+    expect(actions()).not.toContain("Resume");
+  });
+
+  test("a goal that has never run is described as not started, one that ran as paused (bug-forge A fix 1, L1)", async () => {
+    // Overview, Planner and an empty Intents tab, for the never-run goal and the paused one.
+    const words = async (
+      goal: GoalView,
+      tab: "overview" | "planner" | "intents",
+    ) => {
+      for (const each of mounted.splice(0)) each.destroy();
+      // The fake reads no intents, so the Intents tab shows its empty state.
+      await open([goal], { goal: goal.goalId, tab });
+      return text();
+    };
+    const fresh = await words(FRESH, "overview");
+    expect(fresh).toContain(
+      "Not started: no planner rounds or attempts run until you start it.",
+    );
+    expect(fresh).not.toContain("Paused: no new planner rounds");
+    expect(await words(PAUSED, "overview")).toContain(
+      "Paused: no new planner rounds or attempts start.",
+    );
+
+    const freshPlanner = await words(FRESH, "planner");
+    expect(freshPlanner).toContain(
+      "This goal has not started: it opens no rounds until you start it.",
+    );
+    expect(freshPlanner).not.toContain("until it is resumed");
+    expect(await words(PAUSED, "planner")).toContain(
+      "This goal is paused: it starts no new rounds until it is resumed.",
+    );
+
+    const freshIntents = await words(FRESH, "intents");
+    expect(freshIntents).toContain(
+      "add one, and it can run once you start the goal.",
+    );
+    expect(freshIntents).not.toContain("then run it");
+    expect(await words(PAUSED, "intents")).toContain(
+      "add one, and it can run once you resume the goal.",
+    );
+  });
+
+  test("New intent is offered on a paused goal as on a running one, and not on an ended one (bug-forge 5)", async () => {
+    const newIntent = () =>
+      [...document.querySelectorAll("button")].some(
+        (each) => (each.textContent ?? "").trim() === "New intent",
+      );
+    await open([FRESH], { goal: "goal_fresh", tab: "intents" });
+    expect(newIntent()).toBe(true);
+    for (const each of mounted.splice(0)) each.destroy();
+    await open([COUPON], { goal: "goal_coupon", tab: "intents" });
+    expect(newIntent()).toBe(true);
+    for (const each of mounted.splice(0)) each.destroy();
+    await open([REFUND], { goal: "goal_refund", tab: "intents" });
+    expect(newIntent()).toBe(false);
   });
 
   test("“Mark as complete instead” ends it as met", async () => {
@@ -1270,6 +1369,28 @@ describe("fix round 3: row action failures, per-row busy, one source of warnings
     expect(text(document.querySelector(".row-action-status") ?? document)).toBe(
       "",
     );
+  });
+
+  test("a refused Start on a goal that never ran says start, a refused Resume says resume (bug-forge A fix 1, L1)", async () => {
+    const { fake } = await open([FRESH, PAUSED]);
+    fake.onPauseGoal = (_b, targetId, goalId) =>
+      refused(
+        new GoalRefused({
+          reason: "already_ended",
+          goalId,
+          detail: `goal ${goalId} in ${targetId} has ended`,
+        }),
+      );
+    const line = () =>
+      text(
+        document.querySelector('.row-action-status[role="status"]') ?? document,
+      );
+    click(button(`Start ${FRESH.title}`));
+    await settle();
+    expect(line()).toContain("Could not start “Map which admin routes");
+    click(button(`Resume ${PAUSED.title}`));
+    await settle();
+    expect(line()).toContain("Could not resume “Compare the public GraphQL");
   });
 
   test("while one row's Pin is out, another row's Pin and Pause stay usable", async () => {

@@ -32,7 +32,7 @@ import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
 import { PlanRefused } from "@bit/contracts";
 
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -352,12 +352,12 @@ class Seeded extends Context.Service<
         modelOptions: null,
         harnessSessionId: "ses_elsewhere",
       });
-      yield* store.openGoal(HOST, {
+      yield* openStartedGoal(store, HOST, {
         operationId: "op-open-endable",
         goalId: GOAL_TO_END,
         title: "A goal the agent will end.",
       });
-      yield* store.openGoal(HOST, {
+      yield* openStartedGoal(store, HOST, {
         operationId: "op-open-oversized",
         goalId: GOAL_TOO_BIG,
         title: OVERSIZED_OBJECTIVE,

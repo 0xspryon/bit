@@ -158,7 +158,7 @@ const openPlanner = async (
                 label: "Thinking",
                 type: "select" as const,
                 options: [
-                  { id: "default", label: "Pi's default", isDefault: true },
+                  { id: "default", label: "Default", isDefault: true },
                   { id: "high", label: "High" },
                 ],
               },
@@ -369,8 +369,8 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(steps).toEqual([
       // What each ran on (else asked for), in the app's words: instance, model label,
       // level label (goal port P3).
-      "Challenger 1 challenger Pi › GPT-5.6 Luna › Pi's default (full access) · done",
-      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Pi's default (full access) · skipped after a failure",
+      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default (full access) · done",
+      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Default (full access) · skipped after a failure",
       "Main agent main-agent Claude Code › Claude Opus 5 › High (full access) · done",
     ]);
     // The main agent is selected by default (the last stage, none running).
@@ -408,7 +408,7 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(promoted).toContain("Kept it, narrowed to checkout.");
     expect(promoted).toContain("Needs your approval: it changes an order.");
     expect(promoted).toContain(
-      "Worker: Pi › GPT-5.6 Luna › Pi's default (full access) (as stage 1 ran).",
+      "Worker: Pi › GPT-5.6 Luna › Default (full access) (as stage 1 ran).",
     );
     expect(promoted).toContain(
       "Attempt att_6, Attempt att_7 · under: customer and partner accounts, lab, read-only",

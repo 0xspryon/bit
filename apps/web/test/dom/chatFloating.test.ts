@@ -1,7 +1,8 @@
 /**
  * The floating composer: the log fills the space and runs under the box, its bottom padding
  * the box's resting height; scrolled up, "↓ Latest" brings the newest message back with
- * focus in the box; a docked question hides the heading and footnote it covers.
+ * focus in the box; a docked question sets the padding to its own height, so the end of
+ * the transcript scrolls clear above it, and is capped at half the stage (bug-forge 4).
  *
  * happy-dom does no layout, so the log is given geometry by hand, as `chatFollow.test.ts`
  * does, and the box's height is stubbed. The component CSS is compiled and applied where a
@@ -47,8 +48,12 @@ const reply = (n: number): LiveItem => ({
   outcome: null,
 });
 
-/** The box reports `height` as its `clientHeight` until the test ends. */
-const composerHeight = (height: number): void => {
+/**
+ * The box reports `height` as its `clientHeight` until the test ends; the setter returned
+ * changes it, as the box growing into a dock would.
+ */
+const composerHeight = (height: number): ((next: number) => void) => {
+  let current = height;
   const real = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "clientHeight",
@@ -57,7 +62,7 @@ const composerHeight = (height: number): void => {
     configurable: true,
     get(this: HTMLElement) {
       return this.classList.contains("floating-composer")
-        ? height
+        ? current
         : (real?.get?.call(this) ?? 0);
     },
   });
@@ -65,6 +70,49 @@ const composerHeight = (height: number): void => {
     if (real !== undefined)
       Object.defineProperty(HTMLElement.prototype, "clientHeight", real);
   });
+  return (next) => {
+    current = next;
+  };
+};
+
+/**
+ * A `ResizeObserver` a test fires by hand (happy-dom's observes nothing), installed before
+ * a chat mounts; `resize()` calls every live observer back, as a layout would, or only
+ * those watching an element that matches `only` — what a layout does when one box changed
+ * size and the rest did not.
+ */
+const resizes = (): ((only?: string) => void) => {
+  const real = globalThis.ResizeObserver;
+  const live = new Set<FakeResizeObserver>();
+  class FakeResizeObserver {
+    readonly watched: Element[] = [];
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element): void {
+      this.watched.push(target);
+      live.add(this);
+    }
+    unobserve(): void {}
+    disconnect(): void {
+      live.delete(this);
+    }
+    fire(): void {
+      this.callback([], this as unknown as ResizeObserver);
+    }
+  }
+  globalThis.ResizeObserver =
+    FakeResizeObserver as unknown as typeof ResizeObserver;
+  cleanups.push(() => {
+    globalThis.ResizeObserver = real;
+  });
+  return (only) => {
+    for (const observer of live)
+      if (
+        only === undefined ||
+        observer.watched.some((each) => each.matches(only))
+      )
+        observer.fire();
+    flushSync();
+  };
 };
 
 /** `Chat`'s own CSS, compiled and applied: the DOM suite injects none. */
@@ -142,10 +190,16 @@ describe("the floating composer", () => {
     expect(getComputedStyle(box).paddingBottom).toBe("calc(120px + 12px)");
   });
 
-  test("a box that is not at rest is not taken as the padding", () => {
-    composerHeight(300);
-    const { stage } = floating("panel", true);
-    expect(stage.style.getPropertyValue("--rest")).toBe("0px");
+  test("a long draft is not taken as the padding: it covers the log", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, stage } = floating("thread");
+    expect(stage.style.getPropertyValue("--rest")).toBe("120px");
+    chat.setLongDraft(true);
+    grow(300);
+    resize();
+    expect(stage.style.getPropertyValue("--rest")).toBe("120px");
+    expect(stage.querySelector(".floating-composer.docked")).toBeNull();
   });
 
   test("scrolled up, a new message leaves the view where it is and ↓ Latest brings it back", () => {
@@ -179,26 +233,129 @@ describe("the floating composer", () => {
     expect(short()).toBe(0);
   });
 
-  test("the dock opening in the composer's place does not move the log", () => {
+  test("scrolled up, the dock opening leaves the view where it is, its height the padding", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
     const { chat, box, geometry, stage } = floating("thread");
     chat.write([reply(1), reply(2)]);
     flushSync();
     box.scrollTop = 250;
     box.dispatchEvent(new Event("scroll"));
     const before = box.scrollTop;
-    const padding = stage.style.getPropertyValue("--rest");
     chat.setDock(true);
     flushSync();
     expect(
-      stage.querySelector(".floating-composer.grown .question-dock") !== null,
+      stage.querySelector(".floating-composer.docked .question-dock") !== null,
     ).toBe(true);
+    grow(260);
+    resize();
     expect(geometry.top).toBe(before);
-    expect(stage.style.getPropertyValue("--rest")).toBe(padding);
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+  });
+
+  test("at the bottom, the dock opening keeps the last line in view above it, and closing gives the box's padding back", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, geometry, short, stage } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    expect(short()).toBe(0);
+    expect(stage.style.getPropertyValue("--rest")).toBe("120px");
+
+    // The dock replaces the box and is taller: the padding grows by the difference.
+    chat.setDock(true);
+    flushSync();
+    geometry.content += 140;
+    grow(260);
+    resize();
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+    expect(short()).toBe(0);
+
+    // It grows again (a second field, a longer answer): followed again.
+    geometry.content += 40;
+    grow(300);
+    resize();
+    expect(stage.style.getPropertyValue("--rest")).toBe("300px");
+    expect(short()).toBe(0);
+
+    // Answered: the box comes back, and so does its resting padding.
+    chat.setDock(false);
+    flushSync();
+    geometry.content -= 180;
+    grow(120);
+    resize();
+    expect(stage.style.getPropertyValue("--rest")).toBe("120px");
+  });
+});
+
+describe("the view follows the padding (bug-forge A fix 1, L4)", () => {
+  // Live, a dock opening or growing resizes the box and nothing in the log: the rows'
+  // observer stays quiet, so only the padding's own follow keeps the last line in view.
+  test("at the bottom, only the dock's height changing still keeps the last line in view", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, geometry, short, stage } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    expect(short()).toBe(0);
+
+    chat.setDock(true);
+    flushSync();
+    // The padding grows by 140 px: so does the log's scroll height.
+    geometry.content += 140;
+    grow(260);
+    resize(".floating-composer");
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+    expect(short()).toBe(0);
+  });
+
+  test("scrolled up, the same change leaves the view where it is", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, box, geometry, stage } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    box.scrollTop = 250;
+    box.dispatchEvent(new Event("scroll"));
+    chat.setDock(true);
+    flushSync();
+    geometry.content += 140;
+    grow(260);
+    resize(".floating-composer");
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+    expect(geometry.top).toBe(250);
+  });
+});
+
+describe("a capped dock keeps its header and Send in view (bug-forge A fix 1, L3)", () => {
+  test("the dock's header sticks to the top of the box that scrolls, its footer to the bottom", async () => {
+    await applyChatCss();
+    const { chat, target } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    chat.setDock(true);
+    flushSync();
+    const head = target.querySelector(
+      ".floating-composer.afloat.docked .question-dock > .head",
+    );
+    const foot = target.querySelector(
+      ".floating-composer.afloat.docked .question-dock > .foot",
+    );
+    if (head === null || foot === null)
+      throw new Error("no dock header or footer");
+    expect(getComputedStyle(head).position).toBe("sticky");
+    expect(getComputedStyle(head).top).toBe("0px");
+    expect(getComputedStyle(foot).position).toBe("sticky");
+    expect(getComputedStyle(foot).bottom).toBe("0px");
+    // The box itself is what scrolls, so that is what they stick to.
+    const afloat = target.querySelector(".floating-composer.afloat.docked");
+    if (afloat === null) throw new Error("no docked box");
+    expect(getComputedStyle(afloat).overflowY).toBe("auto");
   });
 });
 
 describe("a docked question over the log", () => {
-  test("hides the heading and footnote it covers, and ↓ Latest", async () => {
+  test("is capped at half the stage and scrolls inside; the heading stays, and so does ↓ Latest", async () => {
     await applyChatCss();
     const { chat, target, box, geometry } = floating();
     chat.write([reply(1), reply(2)]);
@@ -209,24 +366,24 @@ describe("a docked question over the log", () => {
     expect(target.querySelector("button.latest") !== null).toBe(true);
     const section = target.querySelector("section.chat");
     const head = target.querySelector("section.chat > .head");
-    const footnote = target.querySelector("section.chat > .footnote");
-    if (head === null || footnote === null) throw new Error("no heading");
+    if (head === null) throw new Error("no heading");
     expect(section?.classList.contains("docked")).toBe(false);
-    expect(getComputedStyle(head).visibility).not.toBe("hidden");
 
     chat.setDock(true);
     flushSync();
     expect(section?.classList.contains("docked")).toBe(true);
-    expect(getComputedStyle(head).visibility).toBe("hidden");
-    expect(getComputedStyle(footnote).visibility).toBe("hidden");
-    // Hidden, not removed: still laid out, so the dock's reach is unchanged.
-    expect(head.isConnected && footnote.isConnected).toBe(true);
-    expect(target.querySelector("button.latest")).toBeNull();
+    const afloat = target.querySelector(".floating-composer.afloat.docked");
+    if (afloat === null) throw new Error("no docked box");
+    expect(getComputedStyle(afloat).maxHeight).toBe("50%");
+    expect(getComputedStyle(afloat).overflowY).toBe("auto");
+    // Half the stage leaves the heading uncovered: it is not hidden any more.
+    expect(getComputedStyle(head).visibility).not.toBe("hidden");
+    expect(target.querySelector("button.latest") !== null).toBe(true);
 
     chat.setDock(false);
     flushSync();
     expect(section?.classList.contains("docked")).toBe(false);
-    expect(getComputedStyle(head).visibility).not.toBe("hidden");
+    expect(target.querySelector(".floating-composer.docked")).toBeNull();
     expect(target.querySelector("button.latest") !== null).toBe(true);
   });
 });
@@ -264,7 +421,7 @@ describe("the chat shell, floating", () => {
 
   test("a question docks inside the floating box, which is then not at rest", async () => {
     const { root } = await shell(true);
-    const afloat = root.querySelector(".floating-composer.afloat.grown");
+    const afloat = root.querySelector(".floating-composer.afloat.docked");
     expect(afloat?.querySelector("section.question-dock") !== null).toBe(true);
     expect(root.querySelector("textarea#fake-message")).toBeNull();
     expect(root.querySelector(".chat")?.classList.contains("docked")).toBe(

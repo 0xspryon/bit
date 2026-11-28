@@ -27,6 +27,7 @@
   import {
     bareToolName,
     bitMcpServerName,
+    goalNeverStarted,
     steerNotDeliveredWords,
   } from "@bit/contracts";
   import { tick, untrack } from "svelte";
@@ -322,6 +323,10 @@
           >
         </Button>
         <span class="hint">uses the planner chain in Settings</span>
+      {:else if goal !== undefined && goalNeverStarted(goal)}
+        <span class="hint"
+          >This goal has not started: it opens no rounds until you start it.</span
+        >
       {:else if goal !== undefined && goal.status === "paused"}
         <span class="hint"
           >This goal is paused: it starts no new rounds until it is resumed.</span
@@ -917,7 +922,7 @@
     color: var(--text-muted);
   }
   .round-status.running {
-    color: var(--state-fg-info);
+    color: var(--running-fg);
   }
   .when {
     margin-left: auto;
@@ -939,7 +944,7 @@
     background: var(--state-fg-success);
   }
   .segment.running {
-    background: var(--state-fg-info);
+    background: var(--running-fg);
     animation: pulse 1.4s ease-in-out infinite;
   }
   .segment.waiting,
@@ -1127,8 +1132,8 @@
     border-radius: 50%;
   }
   .glyph.running {
-    border-color: var(--state-fg-info);
-    background: var(--state-fg-info);
+    border-color: var(--running-fg);
+    background: var(--running-fg);
   }
   .glyph.skipped {
     border-style: dashed;
@@ -1152,7 +1157,7 @@
     overflow-wrap: anywhere;
   }
   .step.running .step-model {
-    color: var(--state-fg-info);
+    color: var(--running-fg);
   }
   .stage-tabs {
     display: inline-flex;

@@ -2052,6 +2052,22 @@ const observationResultLine = statements(
 );
 
 /**
+ * `0023`: **when a goal first started** (bug-forge 5, 2026-11-28).
+ *
+ * Every new goal is created Paused, and the operator starts it; until then its Resume reads
+ * **Start**. Whether a goal has ever run is recorded here rather than inferred from its
+ * rounds or attempts, which a goal started a moment ago may not have yet (and a goal that
+ * plans only by hand never has rounds at all). Null until the first start.
+ *
+ * **Backfilled with `created_at`**: before this every goal was created running, so every
+ * existing goal — running, paused, or ended — has run since it was made.
+ */
+const goalStartedAt = statements(
+  `ALTER TABLE goals ADD COLUMN started_at INTEGER`,
+  `UPDATE goals SET started_at = created_at`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2092,6 +2108,7 @@ export const MIGRATIONS: Record<
   "0020_observation_asset_position": observationAssetPosition,
   "0021_round_briefed_at": roundBriefedAt,
   "0022_observation_result_line": observationResultLine,
+  "0023_goal_started_at": goalStartedAt,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

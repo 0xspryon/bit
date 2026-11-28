@@ -61,6 +61,7 @@ import {
   type AgentDefinitionView,
   type GoalGlanceView,
   goalGlance,
+  goalNeverStarted,
   WORKER_DEFINITION_ID,
   type LiveRetry,
   type LiveFrame,
@@ -1361,6 +1362,8 @@ export class App {
     readonly intentId: string;
     /** One observation in its details to scroll to (goal port G2, G1 review N3). */
     readonly observationId?: string | undefined;
+    /** One attempt in its details to bring into view (bug-forge 7: Agent sessions' worker row). */
+    readonly attemptId?: string | undefined;
     readonly at: number;
   } | null>(null);
   /**
@@ -3978,7 +3981,10 @@ export class App {
     if (targetId === "" || this.goalPausing.includes(goalId)) return;
     this.goalPausing = [...this.goalPausing, goalId];
     this.goalPauseDetail = "";
-    const verb = paused ? "pause" : "resume";
+    // A goal that has never run is started, not resumed (bug-forge A fix 1, L1).
+    const known = this.goals.find((goal) => goal.goalId === goalId);
+    const starting = !paused && known !== undefined && goalNeverStarted(known);
+    const verb = paused ? "pause" : starting ? "start" : "resume";
     try {
       const call = await this.client.pauseGoal(
         this.serverUrl,
@@ -4001,7 +4007,9 @@ export class App {
           call.error,
           paused
             ? "That goal could not be paused."
-            : "That goal could not be resumed.",
+            : starting
+              ? "That goal could not be started."
+              : "That goal could not be resumed.",
         );
         this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
         await this.refreshGoal(goalId);
@@ -4533,7 +4541,12 @@ export class App {
       this.planRoundsGoalId === this.openGoalId ? this.planRounds : [];
     return {
       view,
-      state: noteState(view, this.openGoalView?.status, rounds),
+      state: noteState(
+        view,
+        this.openGoalView?.status,
+        rounds,
+        this.openGoalView !== undefined && goalNeverStarted(this.openGoalView),
+      ),
       intents: (view.resolution?.intentIds ?? []).map(
         (id) =>
           this.intents.find((intent) => intent.intentId === id)?.question ?? id,
@@ -5092,12 +5105,12 @@ export class App {
     this.intentShown = { intentId: "", at: Date.now() };
   }
 
-  showIntent(intentId: string, observationId?: string) {
+  showIntent(intentId: string, observationId?: string, attemptId?: string) {
     if (this.openGoalId === "") return;
     this.openGoalTab = "intents";
     this.intentStatusFilter = "all";
     this.intentExpanded = intentId;
-    this.intentShown = { intentId, observationId, at: Date.now() };
+    this.intentShown = { intentId, observationId, attemptId, at: Date.now() };
   }
 
   /**
@@ -7121,18 +7134,20 @@ export class App {
   }
 
   /**
-   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a pause, a resume
-   * or an end made over the API or in another tab reaches an open chat's note card and
-   * Overview, which read the goal's status, without a reload.
+   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a start, a pause,
+   * a resume or an end made over the API or in another tab reaches an open chat's note
+   * card and Overview, which read the goal's status, without a reload.
+   *
+   * Keyed on the item's kind and its `goalStatus` field, never on its headline: the
+   * headline is display text, and matching it lost the first Start when that got its own
+   * words (bug-forge A fix 1, M1). A pause or start of another goal re-reads nothing.
    */
   #refreshGoalStatusFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
     if (this.openGoalId === "") return;
     const moved =
       frame.kind === "goal.ended" ||
-      (frame.kind === "record.other" &&
-        (frame.headline === "Goal paused" ||
-          frame.headline === "Goal resumed"));
+      frame.goalStatus?.goalId === this.openGoalId;
     if (!moved) return;
     void this.refreshGoal(this.openGoalId);
     void this.loadPlannerChannels(this.openGoalId);

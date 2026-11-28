@@ -475,6 +475,7 @@
       layout="thread"
       {floating}
       composerResting={composerResting(session)}
+      questionDocked={question !== undefined}
       note={session.note}
       detail={session.connection}
       status={session.status ?? ""}

@@ -307,6 +307,34 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     expect(words.toLowerCase()).not.toContain("not vulnerable");
   });
 
+  test("a link to one attempt opens its intent and brings the attempt into view, focused (bug-forge 7)", async () => {
+    const { app } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        attemptList: [
+          attempt({}),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "running",
+            endedAt: null,
+            result: null,
+          }),
+        ],
+      }),
+    ]);
+    app.showIntent("i-1", undefined, "att-1");
+    await settle();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(app.intentExpanded).toBe("i-1");
+    const focused = document.activeElement;
+    expect(focused?.getAttribute("data-attempt") ?? "").toBe("att-1");
+    expect(focused?.getAttribute("aria-label") ?? "").toBe("Attempt 1");
+    expect(app.intentShown).toBeNull();
+  });
+
   test("its observations are listed with the assets each tested and used, read from the goal's observations (goal port G1)", async () => {
     const fake = new FakeServer();
     fake.onHarnesses = () => ok([...INSTANCES]);

@@ -76,6 +76,7 @@
     layout = "panel",
     floating = false,
     composerResting = true,
+    questionDocked = false,
     subagent,
     questionLive,
   }: {
@@ -176,8 +177,9 @@
     /**
      * The composer floats over the log: it sits on a solid surface at the bottom of a log
      * that fills the space, the log keeps a bottom padding equal to the composer's
-     * **resting** height, and growing — the question dock, a draft of several lines —
-     * covers more of the log and never moves a message. The view follows new messages only
+     * **resting** height, and a draft of several lines covers more of the log and never
+     * moves a message. A question dock is the exception ({@link questionDocked}): the
+     * padding follows its height, so nothing is ever hidden under it for good. The view follows new messages only
      * while it is at the bottom; scrolled up, "↓ Latest" brings it back.
      *
      * Either layout. A panel puts its footnote above the log; a thread keeps it under the
@@ -190,6 +192,16 @@
      * taken as the log's bottom padding. Floating only; `true` when absent.
      */
     composerResting?: boolean;
+    /**
+     * Whether a question holds the composer's slot now (A7-Q's dock). Floating only.
+     *
+     * While it does, the log's bottom padding is the **dock's** height rather than the
+     * resting box's, so the end of the transcript can always be scrolled clear above it, and
+     * the dock is capped at about half the stage, its content scrolling inside it
+     * (bug-forge 4, 2026-11-28: a taller dock covered the last lines for good). A long
+     * draft still covers more of the log rather than moving it.
+     */
+    questionDocked?: boolean;
     /**
      * Draws a sub-agent's row in place of {@link ChatItem}'s entry (A7-S's cards, E7).
      *
@@ -322,33 +334,51 @@
    */
   let float = $derived(floating && (!thread || anything));
 
-  /** The composer's height now, and at rest: the log's bottom padding. */
+  /** The composer's height now, and at rest. */
   let composerHeight = $state(0);
   let restHeight = $state(0);
   $effect(() => {
-    if (float && composerResting && composerHeight > 0)
+    if (float && composerResting && !questionDocked && composerHeight > 0)
       restHeight = composerHeight;
   });
+  /** A question holds the floating box's slot now ({@link questionDocked}). */
+  let docked = $derived(float && questionDocked);
+  /**
+   * The log's bottom padding (`--rest`): the dock's height while a question is docked, so
+   * the end of the transcript scrolls clear above it, else the resting box's.
+   */
+  let padHeight = $derived(
+    docked && composerHeight > 0 ? composerHeight : restHeight,
+  );
   /*
-   * The resting padding is measured after the first rows are drawn, so a view that was
-   * following is short of the bottom by it once it lands: follow again while pinned.
+   * The padding is measured after the first rows are drawn, and changes when a dock opens,
+   * grows or closes, so a view that was following is short of the bottom by the change once
+   * it lands: follow again while pinned. A reader at the bottom when a question arrives
+   * keeps the transcript's last line in view, just above the dock.
    */
   $effect(() => {
-    const rest = restHeight;
-    if (!float || rest === 0 || list == null) return;
+    const pad = padHeight;
+    if (!float || pad === 0 || list == null) return;
     if (untrack(() => pinned)) follow();
   });
 
+  /**
+   * Keeps {@link composerHeight} the floating box's height. An observer of its own rather
+   * than `bind:clientHeight`, so a test can drive it: the DOM suite's `ResizeObserver` does
+   * nothing, and Svelte's binding shares one observer made the first time any binds.
+   */
+  function measureComposer(node: HTMLElement) {
+    composerHeight = node.clientHeight;
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      composerHeight = node.clientHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }
+
   /** The floating composer, for ↓ Latest to hand focus back to. */
   let floatingComposer = $state<HTMLDivElement | undefined>(undefined);
-  /** The stage, and how far below the chat's own top it starts (its heading, footnote). */
-  let stage = $state<HTMLDivElement | undefined>(undefined);
-  let above = $state(0);
-  $effect(() => {
-    void composerHeight;
-    void composerResting;
-    if (float && stage !== undefined) above = stage.offsetTop;
-  });
 
   /** "↓ Latest": back to the newest message, following again, focus in the box. */
   function toLatest(): void {
@@ -366,8 +396,8 @@
     thread && "thread",
     thread && !anything && "idle",
     float && "floating",
-    // A question docked over the log: the heading and footnote it covers are hidden.
-    float && !composerResting && "docked",
+    // A question docked in the floating box's slot.
+    docked && "docked",
   ]}
   aria-label={label}
 >
@@ -421,10 +451,8 @@
   {/if}
 
   <div
-    bind:this={stage}
     class={["stage", float && "floating-stage"]}
-    style:--rest="{restHeight}px"
-    style:--above="{above}px"
+    style:--rest="{padHeight}px"
   >
     <ol
       bind:this={list}
@@ -550,10 +578,11 @@
     {/if}
 
     {#if floating}
-      {#if float && !pinned && anything && composerResting}
+      {#if float && !pinned && anything && (composerResting || docked)}
         <!--
-          Centred just above the composer. Not while a question is docked: the dock covers
-          the log, so there is nothing below it to bring into view.
+          Centred just above the composer, or the dock: the log runs on above a docked
+          question (its padding is the dock's), so there is something to bring into view.
+          Not over a long draft, which covers the log.
         -->
         <button
           type="button"
@@ -564,13 +593,9 @@
       {/if}
       {#if (!readonly && composer !== undefined) || controls !== undefined || (thread && anything)}
         <div
-          class={[
-            "floating-composer",
-            float && "afloat",
-            float && !composerResting && "grown",
-          ]}
+          class={["floating-composer", float && "afloat", docked && "docked"]}
           bind:this={floatingComposer}
-          bind:clientHeight={composerHeight}
+          {@attach measureComposer}
         >
           {#if controls !== undefined}
             <div class="controls">{@render controls()}</div>
@@ -771,8 +796,9 @@
    *
    * The log fills the space and scrolls; the composer sits over its bottom edge on a solid
    * surface. The log's bottom padding is the composer's resting height (`--rest`), so at
-   * the bottom the last message rests just above the box, and a box that grows — the dock,
-   * a long draft — covers more of the log instead of moving it.
+   * the bottom the last message rests just above the box, and a box that grows with a long
+   * draft covers more of the log instead of moving it. A docked question sets the padding
+   * to its own height instead (`questionDocked`).
    */
   .chat.floating {
     position: relative;
@@ -805,22 +831,30 @@
     background: var(--bg-base);
   }
   /*
-   * A question docked: the dock may use the whole log, so every choice, the own-words field
-   * and Send show at once, and in a panel the chat's heading and footnote above it too
-   * (`--above`) — never what is above the chat.
+   * A question docked: at most about half the log, its content scrolling inside it, so the
+   * transcript above it stays readable and its end scrolls clear of it (`--rest` is the
+   * dock's height meanwhile; bug-forge 4).
    */
-  .floating-composer.afloat.grown {
-    max-height: calc(100% + var(--above, 0px));
+  .floating-composer.afloat.docked {
+    max-height: 50%;
     padding-top: 0;
   }
   /*
-   * What a docked question covers is hidden, not left to peek out under its top edge: the
-   * chat's heading and footnote. Still laid out, so the dock's reach (`--above`) is
-   * unchanged.
+   * Capped, the dock's own header (counter, Previous/Next, Jump to…, Dismiss) and footer
+   * (Send) stay in view while its body scrolls between them (bug-forge A fix 1, L3): both
+   * stick to the edges of the box that scrolls, over the body, on opaque bands.
    */
-  .chat.floating.docked > .head,
-  .chat.floating.docked > .footnote {
-    visibility: hidden;
+  .floating-composer.afloat.docked :global(.question-dock > .head) {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  .floating-composer.afloat.docked :global(.question-dock > .foot) {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    border-radius: 0 0 10px 10px;
+    background: var(--bg-layer-01);
   }
   /* Messages running on under the box dissolve just above its top edge. */
   .floating-composer.afloat::before {
@@ -975,16 +1009,12 @@
   /*
    * A floating thread. The stage spans the page, as the log does, so the log's bar stays on
    * the window's edge; the floating box is the column, centred over it. Its gaps are the
-   * thread's. What is above a thread's log is its note and the connection alert, never a
-   * heading, so a docked question takes the log and nothing above it.
+   * thread's.
    */
   .thread .floating-composer {
     gap: 10px;
   }
   .thread.floating .groups {
     padding-bottom: calc(var(--rest, 0px) + 12px);
-  }
-  .thread .floating-composer.afloat.grown {
-    max-height: 100%;
   }
 </style>

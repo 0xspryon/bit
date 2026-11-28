@@ -113,6 +113,15 @@
   --state-bg-info: #021945;
   --state-fg-info: #7698fd;
   --state-border-info: #2c47c8;
+
+  /*
+    A live "running" state, wherever it is drawn (bug-forge 6, 2026-11-28): dot and label in
+    green. One set of names so the goal status, an attempt's Running chip, Agent sessions'
+    mark, the session picker's dot and the planner's running round all say it the same way.
+  */
+  --running-fg: var(--state-fg-success);
+  --running-bg: var(--state-bg-success);
+  --running-border: var(--state-border-success);
 }
 
 /* ── Light ── */
@@ -155,11 +164,20 @@
   --state-fg-warning: #8e7231;
   --state-border-warning: #f7e5b5;
   --state-bg-success: #e7f9ea;
-  --state-fg-success: #198b43;
+  /*
+    #157a3a, not #198b43 (4.4:1 on white, 4.0:1 on the success tint): success and running
+    text is small, so it needs 4.5:1 on every light surface (bug-forge A fix 1).
+  */
+  --state-fg-success: #157a3a;
   --state-border-success: #b8e9c1;
   --state-bg-info: #ecf1fe;
   --state-fg-info: #3250df;
   --state-border-info: #c3d4fd;
+
+  /* The success colours, as on dark: --state-fg-success reads at 4.5:1 here too. */
+  --running-fg: var(--state-fg-success);
+  --running-bg: var(--state-bg-success);
+  --running-border: var(--state-border-success);
 }
 
 /* ── Base ── */

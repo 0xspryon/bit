@@ -9,7 +9,7 @@
    * - **Model** is the model's display name — its configured label, else the provider's own
    *   name, never an alias (`modelDisplayName`, follow-ups A); the id when the caller has no
    *   name for it. `""` reads "No model".
-   * - **Thinking** is the chosen level's label ("High", "Pi's default"), when the model
+   * - **Thinking** is the chosen level's label ("High", "Default"), when the model
    *   offers one. A model with no such option shows two segments.
    * - **Full access** marks a pill whose role runs any tool without asking on its instance
    *   (the one mark, goal port P8: every role on Pi, which has no permission gate, D5; on
@@ -25,11 +25,11 @@
   /** How much of a long model name stays readable when the pill is squeezed. */
   const MODEL_MIN_CHARACTERS = 16;
   /**
-   * How much of the thinking level stays readable: every level's label whole ("Pi's
-   * default" is 12), so a chain row at 1024 reads "Pi's default", not "Pi…" (goal port P2
-   * review).
+   * How much of the thinking level stays readable: every level's label whole ("Extra high",
+   * the longest, is 10), so a chain row at 1024 reads "Extra high", not "Ext…" (goal port P2
+   * review). Was 12 for "Pi's default", now labelled "Default" (bug-forge 3).
    */
-  const THINKING_MIN_CHARACTERS = 12;
+  const THINKING_MIN_CHARACTERS = 10;
 
   let {
     harness,

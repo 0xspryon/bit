@@ -779,6 +779,141 @@ describe("the full-access mark (slice 6b, goal port P8)", () => {
   });
 });
 
+describe("a worker's surface and every row's model spelling (bug-forge 7)", () => {
+  const DRIVERS: Record<string, string> = {
+    "claude-code": "claude-code",
+    pi: "pi",
+  };
+  const driverOf = (instanceId: string) => DRIVERS[instanceId];
+
+  test("a worker row carries its goal and intent and lives on the goal's Intents tab; with its goal gone, neither, struck through", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        workers: {
+          sessions: [
+            {
+              ...ATTEMPT("w-here", "succeeded"),
+              goalId: "goal_1",
+              intentId: "int_1",
+              goalPresent: true,
+              goalName: "Map the billing API",
+            },
+            {
+              ...ATTEMPT("w-gone", "failed"),
+              goalId: "goal_x",
+              intentId: "int_x",
+              goalPresent: false,
+            },
+          ],
+          total: 2,
+        },
+      }),
+    ).rows;
+    const here = rows.find((row) => row.subjectId === "w-here");
+    expect([here?.goalId, here?.intentId]).toEqual(["goal_1", "int_1"]);
+    // The crumb names the goal, as a planner stage row's does (bug-forge A fix 1, L2).
+    expect(here?.surface).toEqual({
+      section: "goals",
+      place: "Map the billing API",
+      gone: false,
+    });
+    const gone = rows.find((row) => row.subjectId === "w-gone");
+    // No title to name once the goal is gone: the tab's name, struck through.
+    expect(gone?.surface).toEqual({
+      section: "goals",
+      place: "Intents",
+      gone: true,
+    });
+    expect(gone?.goalId).toBeUndefined();
+    expect(gone?.intentId).toBeUndefined();
+    expect(gone?.surface.gone).toBe(true);
+  });
+
+  test("worker, planner and stage rows spell the model as it was chosen: Claude Code's id alone, Pi's provider/model, an unknown instance's join kept", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        goals: [{ ...GOAL, model: "claude-opus-5" }],
+        workers: {
+          sessions: [
+            {
+              ...ATTEMPT("w-cc", "running"),
+              harnessInstanceId: "claude-code",
+              model: "anthropic/claude-opus-5",
+              provenance: { providerId: "anthropic", modelId: "claude-opus-5" },
+            },
+            {
+              ...ATTEMPT("w-pi", "succeeded"),
+              harnessInstanceId: "pi",
+              model: "openai/gpt-5.6-sol",
+              provenance: { providerId: "openai", modelId: "gpt-5.6-sol" },
+            },
+            {
+              ...ATTEMPT("w-old", "succeeded"),
+              harnessInstanceId: "retired",
+              model: "zai/glm-5.3",
+              provenance: { providerId: "zai", modelId: "glm-5.3" },
+            },
+          ],
+          total: 3,
+        },
+        planners: [
+          {
+            goalId: "g1",
+            goalName: "Map auth",
+            harnessSessionId: "p1",
+            createdAt: 1,
+            round: {
+              roundId: "r1",
+              status: "settled",
+              harnessInstanceId: "claude-code",
+              model: "anthropic/claude-haiku-4-5",
+              provenance: {
+                providerId: "anthropic",
+                modelId: "claude-haiku-4-5",
+              },
+              startedAt: 1,
+              endedAt: 2,
+              disposition: null,
+            },
+          },
+        ],
+        stages: [
+          {
+            roundId: "rnd_1",
+            roundNumber: 1,
+            roundStatus: "settled",
+            stage: 1,
+            role: "main",
+            definitionId: "main-agent",
+            harnessSessionId: "ses_main",
+            harnessInstanceId: "claude-code",
+            model: "anthropic/claude-haiku-4-5",
+            provenance: {
+              providerId: "anthropic",
+              modelId: "claude-haiku-4-5",
+            },
+            status: "done",
+            startedAt: 1,
+            endedAt: 2,
+            goalId: "g1",
+            goalName: "Map auth",
+          },
+        ],
+      }),
+    ).rows;
+    const model = (key: string) => rows.find((row) => row.key === key)?.model;
+    // The goal-agent row's own spelling, which the others now match.
+    expect(model("goal:goal_1")).toBe("claude-opus-5");
+    expect(model("worker:w-cc")).toBe("claude-opus-5");
+    expect(model("worker:w-pi")).toBe("openai/gpt-5.6-sol");
+    expect(model("worker:w-old")).toBe("zai/glm-5.3");
+    expect(model("planner:g1")).toBe("claude-haiku-4-5");
+    expect(model("stage:rnd_1:1")).toBe("claude-haiku-4-5");
+  });
+});
+
 describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
   const STAGE = (
     over: Partial<NonNullable<AgentSessionSources["stages"]>[number]> = {},
@@ -792,6 +927,7 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
     harnessSessionId: "ses_main",
     harnessInstanceId: "claude-code",
     model: "anthropic/claude-haiku-4-5",
+    provenance: { providerId: "anthropic", modelId: "claude-haiku-4-5" },
     status: "done",
     startedAt: 10,
     endedAt: 20,

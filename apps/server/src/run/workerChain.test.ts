@@ -44,7 +44,7 @@ import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -511,7 +511,7 @@ const seed = async (world: World, extra = 1, goalId = "goal-1") => {
   await onStore(world, (store) =>
     Effect.gen(function* () {
       const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
-      yield* store.openGoal(host, {
+      yield* openStartedGoal(store, host, {
         operationId: `op-${goalId}`,
         goalId,
         title: "Coupons are single use.",

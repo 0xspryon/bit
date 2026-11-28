@@ -332,6 +332,27 @@ describe("projecting the record", () => {
     expect(item.body).toBe("Probe the account limiter.");
   });
 
+  test("a goal's first resume reads as its start; a later one as a resume (bug-forge 5)", () => {
+    const resumed = (first: boolean | undefined) =>
+      projectEvent(
+        event({
+          kind: "goal.resumed",
+          attemptId: null,
+          subjectId: "goal-1",
+          payload: {
+            goalId: "goal-1",
+            from: "paused",
+            to: "running",
+            ...(first === undefined ? {} : { first }),
+          },
+        }),
+      ).headline;
+    expect(resumed(true)).toBe("Goal started");
+    expect(resumed(false)).toBe("Goal resumed");
+    // Logged before the flag existed: a resume.
+    expect(resumed(undefined)).toBe("Goal resumed");
+  });
+
   test("an unknown kind with no caller attempt does not borrow its subject either", () => {
     const item = projectEvent(
       event({
@@ -692,6 +713,21 @@ describe("projecting the record", () => {
     );
     expect(paused.headline).toBe("Goal paused");
     expect(paused.body).toContain("no new planner rounds or attempts start");
+    // The stable half a reader keys on (bug-forge A fix 1, M1), not the headline.
+    expect(paused.goalStatus).toEqual({ goalId: "goal-7", status: "paused" });
+    for (const first of [true, false]) {
+      const resumed = projectEvent(
+        event({
+          kind: "goal.resumed",
+          subjectId: "goal-7",
+          payload: { goalId: "goal-7", first },
+        }),
+      );
+      expect(resumed.goalStatus).toEqual({
+        goalId: "goal-7",
+        status: "running",
+      });
+    }
     const saved = projectEvent(
       event({
         kind: "goal.defaults.saved",
@@ -701,6 +737,7 @@ describe("projecting the record", () => {
     );
     expect(saved.headline).toBe("Goal defaults saved");
     expect(saved.body).toContain("v3");
+    expect(saved.goalStatus).toBeUndefined();
   });
 
   test("a goal being ended says how, by whom and why, in the status's words", () => {

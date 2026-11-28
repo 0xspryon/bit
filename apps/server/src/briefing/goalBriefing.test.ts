@@ -18,7 +18,7 @@ import { join } from "node:path";
 
 import { Effect, Result } from "effect";
 
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -108,7 +108,7 @@ const withGoal = <A, E>(
     Effect.scoped(
       Effect.gen(function* () {
         const store = yield* ObservationStore;
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "open-goal-1",
           goalId: GOAL,
           title: OBJECTIVE,

@@ -788,11 +788,24 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       return {
         ...base,
         kind: "record.other",
-        headline: event.kind === "goal.paused" ? "Goal paused" : "Goal resumed",
+        // What a reader re-reads the goal on; the headline below is display text only.
+        goalStatus: {
+          goalId: event.subjectId,
+          status: event.kind === "goal.paused" ? "paused" : "running",
+        },
+        // A goal's first resume is its start (bug-forge 5): created paused, never run.
+        headline:
+          event.kind === "goal.paused"
+            ? "Goal paused"
+            : (event.payload as { first?: unknown } | null)?.first === true
+              ? "Goal started"
+              : "Goal resumed",
         body:
           event.kind === "goal.paused"
             ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
-            : "The goal was resumed: planner rounds and attempts may start again.",
+            : (event.payload as { first?: unknown } | null)?.first === true
+              ? "The goal was started: planner rounds and attempts may start."
+              : "The goal was resumed: planner rounds and attempts may start again.",
         outcome: null,
       };
     case "goal.defaults.saved":

@@ -109,6 +109,7 @@ import {
 import { SessionTasks } from "../agent/sessionTasks";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
 import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
+import { openStartedGoal } from "../persistence/fixtures";
 
 /** The operator's words after bit's tag, as the replay splits them. */
 const operatorTextOf = (text: string): string | undefined =>
@@ -589,7 +590,8 @@ const world = (options?: {
       yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       yield* withTargetStore(targets, TARGET, (store) =>
-        store.openGoal(
+        openStartedGoal(
+          store,
           { callerScope: operatorScope(TARGET), targetId: TARGET },
           {
             operationId: "op_goal",
@@ -2304,7 +2306,8 @@ describe("when a conversation may not be had", () => {
     await first.runtime.runPromise(
       Effect.flatMap(TargetStores, (targets) =>
         withTargetStore(targets, TARGET, (store) =>
-          store.openGoal(
+          openStartedGoal(
+            store,
             { callerScope: operatorScope(TARGET), targetId: TARGET },
             { operationId: "op_goal_2", goalId: OTHER, title: "Another goal." },
           ),

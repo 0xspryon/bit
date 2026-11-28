@@ -93,6 +93,7 @@ import {
   roundOpeningSection,
   taskReadyMessage,
 } from "@bit/prompts";
+import { openStartedGoal } from "../persistence/fixtures";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -637,7 +638,8 @@ const goal = (
   Effect.gen(function* () {
     const stores = yield* TargetStores;
     yield* withTargetStore(stores, TARGET, (store) =>
-      store.openGoal(
+      openStartedGoal(
+        store,
         { callerScope: operatorScope(TARGET), targetId: TARGET },
         {
           operationId: `op_${goalId}`,

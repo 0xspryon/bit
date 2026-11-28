@@ -2757,7 +2757,9 @@ describe("a target's goals", () => {
     expect(created.body).toMatchObject({
       targetId: first,
       title: "Can the login limiter be bypassed?",
-      status: "running",
+      // Created paused, never started (bug-forge 5).
+      status: "paused",
+      startedAt: null,
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -2778,7 +2780,7 @@ describe("a target's goals", () => {
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(opened.status).toBe(200);
-    expect(opened.body).toMatchObject({ goalId, status: "running" });
+    expect(opened.body).toMatchObject({ goalId, status: "paused" });
 
     const ended = await read(
       await signedIn(`/targets/${first}/goals/${goalId}/end`, {
@@ -2810,7 +2812,7 @@ describe("a target's goals", () => {
     ]);
   });
 
-  test("a new goal is running, unpinned and needs nothing, and can start from the built-in defaults", async () => {
+  test("a new goal is paused and never started, unpinned and needs nothing, and can start from the built-in defaults", async () => {
     const created = await read(
       await create(first, {
         title: "Map the unauthenticated surface.",
@@ -2819,7 +2821,8 @@ describe("a target's goals", () => {
     );
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
-      status: "running",
+      status: "paused",
+      startedAt: null,
       pinned: false,
       attention: { needed: false, reasons: [] },
     });
@@ -2899,7 +2902,7 @@ describe("a target's goals", () => {
     }
   });
 
-  test("pause and resume flip a goal between running and paused, and an ended goal refuses both", async () => {
+  test("Start is the first resume; pause and resume then flip a goal between running and paused, and an ended goal refuses both", async () => {
     const created = await read(
       await create(first, { title: "Pause me, then carry on." }),
     );
@@ -2910,6 +2913,12 @@ describe("a target's goals", () => {
         body: { paused },
       });
 
+    expect(created.body).toMatchObject({ status: "paused", startedAt: null });
+    const started = await read(await pause(false));
+    expect(started.status).toBe(200);
+    expect(started.body).toMatchObject({ goalId, status: "running" });
+    expect(started.body["startedAt"]).toBeNumber();
+
     const paused = await read(await pause(true));
     expect(paused.status).toBe(200);
     expect(paused.body).toMatchObject({ goalId, status: "paused" });
@@ -2919,6 +2928,8 @@ describe("a target's goals", () => {
     });
     const resumed = await read(await pause(false));
     expect(resumed.body).toMatchObject({ goalId, status: "running" });
+    // The first start stands.
+    expect(resumed.body["startedAt"]).toBe(started.body["startedAt"]);
 
     await signedIn(`/targets/${first}/goals/${goalId}/end`, {
       method: "POST",
@@ -3550,7 +3561,8 @@ describe("a target's goals", () => {
     const untouched = await read(
       await signedIn(`/targets/${second}/goals/${String(mine.body["goalId"])}`),
     );
-    expect(untouched.body["status"]).toBe("running");
+    // As created: paused (bug-forge 5), and not ended from the other target.
+    expect(untouched.body["status"]).toBe("paused");
   });
 
   test("a goal nobody created is a 404 that names it", async () => {
@@ -3651,6 +3663,7 @@ describe("what a goal refusal is allowed to claim", () => {
     title: "d",
     status,
     createdAt: 1,
+    startedAt: 1,
     endedAt: status === "running" ? null : 2,
     endedBy: status === "running" ? null : "operator",
     endReason: status === "running" ? null : "",
@@ -3761,7 +3774,17 @@ describe("a goal's intents", () => {
         body: { title: "Can the login limiter be bypassed?" },
       }),
     );
-    return String(created.body["goalId"]);
+    const goalId = String(created.body["goalId"]);
+    // Started, as the operator's Start does: a new goal is created paused (bug-forge 5).
+    const started = await signedIn(
+      `/targets/${targetId}/goals/${goalId}/pause`,
+      {
+        method: "POST",
+        body: { paused: false },
+      },
+    );
+    expect(started.status).toBe(200);
+    return goalId;
   };
 
   const addIntent = (targetId: string, goalId: string, body: unknown) =>
@@ -4594,7 +4617,17 @@ describe("a goal's planner briefing", () => {
       }),
     );
     expect(created.status).toBe(201);
-    return String(created.body["goalId"]);
+    const goalId = String(created.body["goalId"]);
+    // Started, as the operator's Start does: a new goal is created paused (bug-forge 5).
+    const started = await signedIn(
+      `/targets/${targetId}/goals/${goalId}/pause`,
+      {
+        method: "POST",
+        body: { paused: false },
+      },
+    );
+    expect(started.status).toBe(200);
+    return goalId;
   };
 
   /** The target's own file through a store of our own, for what no route writes. */
@@ -4836,6 +4869,11 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
       }),
     );
     const goalId = String(created.body["goalId"]);
+    // Started: a new goal is created paused, and opens no round (bug-forge 5).
+    await signedIn(`/targets/${targetId}/goals/${goalId}/pause`, {
+      method: "POST",
+      body: { paused: false },
+    });
     const roundId = `rnd_${goalId}`;
     const ids = await withHunt((store) =>
       Effect.gen(function* () {
@@ -4889,6 +4927,11 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
       }),
     );
     const goalId = String(created.body["goalId"]);
+    // Started: a paused goal opens no round (bug-forge 5).
+    await signedIn(`/targets/${targetId}/goals/${goalId}/pause`, {
+      method: "POST",
+      body: { paused: false },
+    });
     await withHunt((store) =>
       Effect.forEach([1, 2, 3], (n) =>
         Effect.gen(function* () {
@@ -5151,7 +5194,17 @@ describe("opening a planner round over HTTP", () => {
       }),
     );
     expect(created.status).toBe(201);
-    return String(created.body["goalId"]);
+    const goalId = String(created.body["goalId"]);
+    // Started, as the operator's Start does: a new goal is created paused (bug-forge 5).
+    const started = await signedIn(
+      `/targets/${targetId}/goals/${goalId}/pause`,
+      {
+        method: "POST",
+        body: { paused: false },
+      },
+    );
+    expect(started.status).toBe(200);
+    return goalId;
   };
 
   test("there is no payload: the route takes a target and a goal and nothing else", async () => {
@@ -7254,13 +7307,18 @@ describe("a target's agent sessions", () => {
       sessionId: "ses_worker_run_main",
       subject: "Does /invoices accept another tenant id?",
       subjectId: "att_run_main",
+      // Its surface: the goal's Intents tab, this intent (bug-forge 7).
+      goalId: "goal_main",
+      intentId: "intent_main",
       harnessInstanceId: null,
+      // No instance recorded, so no driver to spell it by: the recorded join stands.
       model: "anthropic/sonnet-5",
       startedAt: 1_030,
       detail: "running",
       tally: null,
       title: null,
-      surface: { section: "workers", place: "Attempt", gone: false },
+      // The crumb names the goal (bug-forge A fix 1, L2), read from the store's join.
+      surface: { section: "goals", place: "Billing auth main", gone: false },
       activity: null,
       waiting: null,
     });

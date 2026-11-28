@@ -35,9 +35,10 @@ const EpochMillis = Schema.Finite.annotate({
  * Where a goal is in its life (A8).
  *
  * - `running` — open, and the agent loop may start planner rounds and attempts under it.
- *   Every goal starts here.
  * - `paused` — open, and **nothing new starts**: no planner round, no attempt. Work already
  *   running is not interrupted by this slice; Resume puts the goal back to `running`.
+ *   **Every goal starts here** (bug-forge 5, 2026-11-28), never having run: the operator
+ *   starts it, and that first Resume reads Start (`GoalView.startedAt` is null until then).
  * - `completed_met` — the objective was established, by the planner (`objective_met`) or by
  *   the operator's Mark as complete. Terminal.
  * - `completed_not_met` — the planner found nothing new for the configured number of rounds
@@ -213,6 +214,11 @@ export const GoalView = Schema.Struct({
   title: Schema.String,
   status: GoalStatus,
   createdAt: EpochMillis,
+  /**
+   * When the operator first started the goal. Null for a goal that has never run — every
+   * goal is created paused — whose Resume reads **Start** (bug-forge 5).
+   */
+  startedAt: Schema.NullOr(EpochMillis),
   /** When the goal was ended. Null while it is open, and only then. */
   endedAt: Schema.NullOr(EpochMillis),
   /** Who ended it. Null while it is open, and only then. */
@@ -301,3 +307,18 @@ export type GoalEndDraft = typeof GoalEndDraft.Type;
 /** Pauses a running goal (`paused: true`) or resumes a paused one (`paused: false`). */
 export const GoalPauseDraft = Schema.Struct({ paused: Schema.Boolean });
 export type GoalPauseDraft = typeof GoalPauseDraft.Type;
+
+/**
+ * Whether a goal has never run: created paused and not yet started (bug-forge 5). Its
+ * Resume reads **Start** everywhere Resume appears.
+ */
+export const goalNeverStarted = (goal: {
+  readonly status: GoalStatus;
+  readonly startedAt: number | null;
+}): boolean => goal.status === "paused" && goal.startedAt === null;
+
+/** The word on a paused goal's resume action: Start until it has run, then Resume. */
+export const goalResumeWord = (goal: {
+  readonly status: GoalStatus;
+  readonly startedAt: number | null;
+}): "Start" | "Resume" => (goalNeverStarted(goal) ? "Start" : "Resume");

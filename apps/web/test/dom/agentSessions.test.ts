@@ -406,7 +406,7 @@ describe("the Agent sessions list", () => {
     const rows = rowTexts();
     expect(rows[0]).toContain("full access");
     expect(rows[1]).not.toContain("full access");
-    // A worker row opens nothing, so the mark is the button itself, in the tab order.
+    // A linked row's mark is the overlay button, in the tab order after the row's link.
     const marks = [...document.querySelectorAll("button.full-access")];
     expect(marks).toHaveLength(1);
     const mark = marks[0] as HTMLButtonElement;
@@ -986,16 +986,45 @@ describe("a row that leads somewhere", () => {
     ]);
   });
 
-  test("a worker row is inert: not a link, and a click changes nothing", async () => {
-    // There is a path for an attempt, and nothing to click it from until Workers lists
-    // attempts. A row that linked there would lead to a section that shows the operator
-    // their own transcript and nothing else.
-    const { app } = await openList([WORKER]);
-    expect(document.querySelector(".rows .row.go")).toBeNull();
-    expect(document.querySelector(".rows a")).toBeNull();
-    click(document.querySelector(".rows .row") as Element);
+  test("a worker row opens on its surface, ended or running: the goal's Intents tab, the intent open, the attempt in view (bug-forge 7)", async () => {
+    const ended = {
+      ...WORKER,
+      goalId: "goal_1",
+      intentId: "int_1",
+      surface: { section: "goals" as const, place: "Intents", gone: false },
+    };
+    const running = {
+      ...ended,
+      key: "worker:att_2",
+      subjectId: "att_2",
+      state: "live" as const,
+      detail: "running",
+      outcome: null,
+      group: "running",
+    };
+    const { app } = await openList([running, ended]);
+    const links = [
+      ...document.querySelectorAll<HTMLAnchorElement>(".rows a.row.go"),
+    ];
+    expect(links.map((each) => each.getAttribute("href"))).toEqual([
+      "/t/acme-corp/goals/goal_1/intents?intent=int_1&attempt=att_2",
+      "/t/acme-corp/goals/goal_1/intents?intent=int_1&attempt=att_1",
+    ]);
+    // Open ↗ on hover, as every linked row has.
+    expect(links[1]?.querySelector(".open")?.textContent).toBe("Open ↗");
+    click(links[1] as Element);
     await settle();
-    expect(app.navItem).toBe("agent-sessions");
+    expect(app.navItem).toBe("goals");
+    expect(app.openGoalId).toBe("goal_1");
+    expect(app.openGoalTab).toBe("intents");
+    expect(app.intentExpanded).toBe("int_1");
+    expect(app.intentShown?.attemptId).toBe("att_1");
+  });
+
+  test("a worker row whose goal is gone opens the attempt's transcript on its own (A7)", async () => {
+    await openList([WORKER]);
+    const link = document.querySelector<HTMLAnchorElement>(".rows a.row.go");
+    expect(link?.getAttribute("href")).toBe("/t/acme-corp/attempts/att_1");
   });
 });
 

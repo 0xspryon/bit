@@ -231,7 +231,7 @@ export const BETWEEN_TURNS_EXIT_HEADLINE = "process ended between turns";
  */
 export const outcomeTint = (
   outcome: string,
-): "danger" | "success" | "warning" | "plain" => {
+): "danger" | "success" | "warning" | "running" | "plain" => {
   // A goal ending's chip reads in its status's words (`goal.ended`'s outcome). Completed ·
   // Met is the one success; Not met and Ended by operator are plain, as the goal status
   // chips are, since neither is a failure of anything.
@@ -245,6 +245,9 @@ export const outcomeTint = (
     case "finished":
     case "Completed · Met":
       return "success";
+    // A sub-agent's task still at work: a live running state, green (bug-forge 6).
+    case "running":
+      return "running";
     case "Completed · Not met":
     case "Ended by operator":
       return "plain";

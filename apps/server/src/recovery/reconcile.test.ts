@@ -43,7 +43,7 @@ import {
 } from "../harness/identity";
 import { HarnessTransportError } from "../harness/errors";
 import { McpCredentials } from "../mcp/credentials";
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { projectEvent } from "../run/liveTranscript";
 import {
   MutationError,
@@ -1454,7 +1454,7 @@ describe("an intent claim a dead process left behind", () => {
   /** A goal and one open intent under it, written and then left behind by "the old process". */
   const operatorMadeIntent = (store: ObservationStore["Service"]) =>
     Effect.gen(function* () {
-      yield* store.openGoal(HOST, {
+      yield* openStartedGoal(store, HOST, {
         operationId: "open-goal",
         goalId: "goal-1",
         title: "Determine whether authentication rate limits can be bypassed.",
@@ -2425,7 +2425,7 @@ describe("the startup sweep and this process's own rounds (slice 4a review 3, ca
       Effect.gen(function* () {
         // This process opens a round on another goal and queues a steer into it while
         // its own sweep has not run yet.
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-goal-2",
           goalId: "goal-2",
           title: "A second goal.",

@@ -161,6 +161,12 @@ export type Place =
        */
       readonly observation?: string | undefined;
       /**
+       * With {@link intent}, one attempt in its details to bring into view (bug-forge 7):
+       * Agent sessions' worker row opens on its surface, the intent with the attempt in view.
+       * `…/intents?intent=<i>&attempt=<a>`.
+       */
+      readonly attempt?: string | undefined;
+      /**
        * On the Chat tab, the goal-agent session that is open (goal-loop slice 6a), in the
        * query string: `…/goals/<g>/chat?session=<id>`. Switching sessions replaces the entry.
        */
@@ -226,6 +232,8 @@ const FILTER_PARAM = "filter";
 /** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
 const INTENT_PARAM = "intent";
 const OBSERVATION_PARAM = "observation";
+/** An attempt to bring into view on the open intent (bug-forge 7). */
+const ATTEMPT_PARAM = "attempt";
 /** The Chat tab's open goal-agent session (goal-loop slice 6a). */
 const SESSION_PARAM = "session";
 
@@ -391,6 +399,10 @@ export const pathOf = (place: Place): string => {
                   place.observation !== undefined && place.observation !== ""
                     ? `&${OBSERVATION_PARAM}=${encodeURIComponent(place.observation)}`
                     : ""
+                }${
+                  place.attempt !== undefined && place.attempt !== ""
+                    ? `&${ATTEMPT_PARAM}=${encodeURIComponent(place.attempt)}`
+                    : ""
                 }`
               : place.tab === "chat" &&
                   place.session !== undefined &&
@@ -461,6 +473,10 @@ export const parsePath = (path: string): Place => {
       intent === ""
         ? ""
         : (new URLSearchParams(query).get(OBSERVATION_PARAM) ?? "");
+    const attempt =
+      intent === ""
+        ? ""
+        : (new URLSearchParams(query).get(ATTEMPT_PARAM) ?? "");
     const session =
       tab === "chat"
         ? (new URLSearchParams(query).get(SESSION_PARAM) ?? "")
@@ -472,6 +488,7 @@ export const parsePath = (path: string): Place => {
       tab,
       ...(intent === "" ? {} : { intent }),
       ...(observation === "" ? {} : { observation }),
+      ...(attempt === "" ? {} : { attempt }),
       ...(session === "" ? {} : { session }),
     };
   }
@@ -609,9 +626,10 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         if (
           place.intent !== undefined &&
           (app.intentExpanded !== place.intent ||
-            place.observation !== undefined)
+            place.observation !== undefined ||
+            place.attempt !== undefined)
         )
-          app.showIntent(place.intent, place.observation);
+          app.showIntent(place.intent, place.observation, place.attempt);
         if (place.session !== undefined && app.goalSessionId !== place.session)
           app.openGoalSession(place.session);
         return SETTLED;
@@ -620,7 +638,7 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       app.openGoal(place.goalId, place.tab, place.session);
       // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
       if (place.intent !== undefined)
-        app.showIntent(place.intent, place.observation);
+        app.showIntent(place.intent, place.observation, place.attempt);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

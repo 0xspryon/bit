@@ -38,7 +38,11 @@
    */
   import { tick } from "svelte";
 
-  import type { IntentView } from "@bit/contracts";
+  import {
+    goalIsOpen,
+    goalNeverStarted,
+    type IntentView,
+  } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import IntentDetails from "./IntentDetails.svelte";
@@ -141,11 +145,15 @@
       if (button === null || button === undefined) return;
       row?.scrollIntoView?.({ block: "start" });
       button.focus();
-      if (want.observationId === undefined) {
-        if (app.intentShown === want) app.intentShown = null;
+      if (want.observationId !== undefined) {
+        showObservation(want, want.observationId);
         return;
       }
-      showObservation(want, want.observationId);
+      if (want.attemptId !== undefined) {
+        showAttempt(want, want.attemptId);
+        return;
+      }
+      if (app.intentShown === want) app.intentShown = null;
     });
   });
 
@@ -173,6 +181,34 @@
     }
     item.scrollIntoView?.({ block: "center" });
     item.focus();
+    app.intentShown = null;
+  };
+
+  /**
+   * An attempt from Agent sessions' worker row (bug-forge 7): once the intent's details are
+   * drawn, its attempt card is scrolled to the middle and takes focus. Looked for each frame,
+   * like {@link showObservation}, until it is there or the request is too old.
+   */
+  const showAttempt = (
+    want: NonNullable<typeof app.intentShown>,
+    attemptId: string,
+  ): void => {
+    if (app.intentShown !== want) return;
+    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
+      app.intentShown = null;
+      return;
+    }
+    const card = document.querySelector<HTMLElement>(
+      `li.attempt[data-attempt="${CSS.escape(attemptId)}"]`,
+    );
+    if (card === null) {
+      requestAnimationFrame(() => {
+        showAttempt(want, attemptId);
+      });
+      return;
+    }
+    card.scrollIntoView?.({ block: "center" });
+    card.focus();
     app.intentShown = null;
   };
 
@@ -235,7 +271,8 @@
       );
     }),
   );
-  let goalActive = $derived(goal?.status === "running");
+  // Open, running or paused: a paused goal takes new intents too (bug-forge 5).
+  let goalActive = $derived(goal !== undefined && goalIsOpen(goal.status));
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
   let dimensionChoices = $derived(
     app.goalObservations.flatMap((observation) =>
@@ -364,6 +401,12 @@
     <p class="hint" role="status">
       {#if app.intentsState === "loading" || app.intentsState === "idle"}
         Reading this goal's intents…
+      {:else if goal !== undefined && goalNeverStarted(goal)}
+        No intents yet. An intent is a specific question to investigate under
+        this goal; add one, and it can run once you start the goal.
+      {:else if goal !== undefined && goal.status === "paused"}
+        No intents yet. An intent is a specific question to investigate under
+        this goal; add one, and it can run once you resume the goal.
       {:else if goalActive}
         No intents yet. An intent is a specific question to investigate under
         this goal; add one, then run it.

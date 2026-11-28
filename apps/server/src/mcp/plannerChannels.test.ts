@@ -23,6 +23,7 @@ import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { openStartedGoal } from "../persistence/fixtures";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-planner-channels-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -58,7 +59,7 @@ class Seeded extends Context.Service<
       const store = yield* ObservationStore;
       const credentials = yield* McpCredentials;
       for (const goalId of [GOAL, OTHER_GOAL]) {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: `op-open-${goalId}`,
           goalId,
           title: `The goal ${goalId}.`,

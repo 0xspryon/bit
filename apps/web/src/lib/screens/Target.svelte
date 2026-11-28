@@ -222,8 +222,16 @@
   }
   .search-wrap {
     position: relative;
-    display: block;
+    display: flex;
+    align-items: center;
     width: 240px;
+  }
+  /* The icon sits inside the input, over its 32 px left padding. */
+  .search-wrap :global(.search-icon) {
+    position: absolute;
+    left: 11px;
+    color: var(--icon-muted);
+    pointer-events: none;
   }
   .search {
     width: 100%;
