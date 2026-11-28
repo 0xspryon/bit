@@ -238,7 +238,7 @@
     background: var(--state-fg-warning);
   }
   .dot.running {
-    background: var(--text-base);
+    background: var(--running-fg);
     animation: as-pulse 1.6s ease-in-out infinite;
   }
   @keyframes as-pulse {

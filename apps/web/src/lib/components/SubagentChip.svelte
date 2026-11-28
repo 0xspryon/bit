@@ -112,6 +112,9 @@
   .count.failed {
     color: var(--state-fg-danger);
   }
+  .count.running .dot {
+    background: var(--running-fg);
+  }
   .count.failed .dot {
     background: var(--state-fg-danger);
   }

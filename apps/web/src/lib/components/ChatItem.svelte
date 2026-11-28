@@ -741,6 +741,11 @@
     background: var(--state-bg-success);
     color: var(--state-fg-success);
   }
+  .chip[data-tint="running"] {
+    border-color: var(--running-border);
+    background: var(--running-bg);
+    color: var(--running-fg);
+  }
   .chip[data-tint="warning"] {
     border-color: var(--state-border-warning);
     background: var(--state-bg-warning);

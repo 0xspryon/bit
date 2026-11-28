@@ -517,7 +517,8 @@
     color: var(--text-muted);
   }
   .pill[data-tone="running"] {
-    border-color: var(--border-focus);
+    border-color: var(--running-border);
+    color: var(--running-fg);
   }
   .pill[data-tone="adopted"] {
     border: 0;

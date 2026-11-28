@@ -303,7 +303,7 @@
     background: var(--state-fg-warning);
   }
   .dot.is-running {
-    background: var(--text-base);
+    background: var(--running-fg);
   }
   .dot.is-ended {
     background: transparent;

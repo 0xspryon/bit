@@ -874,6 +874,10 @@
     border-radius: 50%;
     background: var(--text-base);
   }
+  /* A live running session: green (bug-forge 6). */
+  .mark.is-running .dot {
+    background: var(--running-fg);
+  }
   .mark.is-idle .dot {
     background: transparent;
     box-shadow: inset 0 0 0 1.5px var(--icon-muted);

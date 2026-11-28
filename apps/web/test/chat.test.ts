@@ -244,6 +244,8 @@ describe("labels", () => {
     expect(outcomeTint("Ended by operator")).toBe("plain");
     expect(outcomeTint("uncertain")).toBe("warning");
     expect(outcomeTint("unheard-of")).toBe("plain");
+    // A task still at work is a live running state: green (bug-forge 6).
+    expect(outcomeTint("running")).toBe("running");
   });
 });
 

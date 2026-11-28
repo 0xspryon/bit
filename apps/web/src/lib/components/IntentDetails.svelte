@@ -790,10 +790,11 @@
     border-radius: 99px;
     font: 530 11px/18px var(--font-sans);
   }
+  /* Running is green, as every live running state is (bug-forge 6). */
   .state-chip.running {
-    border-color: var(--state-border-info);
-    background: var(--state-bg-info);
-    color: var(--state-fg-info);
+    border-color: var(--running-border);
+    background: var(--running-bg);
+    color: var(--running-fg);
   }
   .state-chip.positive {
     border-color: var(--state-border-success);

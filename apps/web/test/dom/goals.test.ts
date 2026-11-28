@@ -626,10 +626,10 @@ describe("the goal page (A9)", () => {
       "Archive(disabled)",
       "Delete(disabled)",
     ]);
-    // A running goal shows no status chip in the title bar.
-    expect(
-      text(document.querySelector(".titlebar .right") ?? document),
-    ).not.toContain("Running");
+    // A running goal's chip says so in the title bar, in green (bug-forge 6).
+    const chip = document.querySelector(".titlebar .right .chip.running");
+    expect(text(chip ?? document.createElement("span"))).toBe("Running");
+    expect(chip?.querySelector(".dot") !== null).toBe(true);
     click(button("End goal…"));
     await settle();
     const dialog = document.querySelector('[role="dialog"]');

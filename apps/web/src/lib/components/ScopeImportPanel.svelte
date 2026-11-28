@@ -221,7 +221,7 @@
     background: var(--text-faint);
   }
   .pip.live {
-    background: var(--text-base);
+    background: var(--running-fg);
     box-shadow: 0 0 0 3px var(--overlay-pressed);
   }
   .target {

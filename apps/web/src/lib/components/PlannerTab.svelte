@@ -917,7 +917,7 @@
     color: var(--text-muted);
   }
   .round-status.running {
-    color: var(--state-fg-info);
+    color: var(--running-fg);
   }
   .when {
     margin-left: auto;
@@ -939,7 +939,7 @@
     background: var(--state-fg-success);
   }
   .segment.running {
-    background: var(--state-fg-info);
+    background: var(--running-fg);
     animation: pulse 1.4s ease-in-out infinite;
   }
   .segment.waiting,
@@ -1127,8 +1127,8 @@
     border-radius: 50%;
   }
   .glyph.running {
-    border-color: var(--state-fg-info);
-    background: var(--state-fg-info);
+    border-color: var(--running-fg);
+    background: var(--running-fg);
   }
   .glyph.skipped {
     border-style: dashed;
@@ -1152,7 +1152,7 @@
     overflow-wrap: anywhere;
   }
   .step.running .step-model {
-    color: var(--state-fg-info);
+    color: var(--running-fg);
   }
   .stage-tabs {
     display: inline-flex;

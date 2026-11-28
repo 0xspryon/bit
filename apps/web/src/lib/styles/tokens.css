@@ -113,6 +113,15 @@
   --state-bg-info: #021945;
   --state-fg-info: #7698fd;
   --state-border-info: #2c47c8;
+
+  /*
+    A live "running" state, wherever it is drawn (bug-forge 6, 2026-11-28): dot and label in
+    green. One set of names so the goal status, an attempt's Running chip, Agent sessions'
+    mark, the session picker's dot and the planner's running round all say it the same way.
+  */
+  --running-fg: var(--state-fg-success);
+  --running-bg: var(--state-bg-success);
+  --running-border: var(--state-border-success);
 }
 
 /* ── Light ── */
@@ -160,6 +169,14 @@
   --state-bg-info: #ecf1fe;
   --state-fg-info: #3250df;
   --state-border-info: #c3d4fd;
+
+  /*
+    Darker than --state-fg-success (#198b43), which is 4.4:1 on this theme's base and under
+    4.5:1 on its success tint: a running label is small text, so it needs 4.5:1 on both.
+  */
+  --running-fg: #157a3a;
+  --running-bg: var(--state-bg-success);
+  --running-border: var(--state-border-success);
 }
 
 /* ── Base ── */

@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * A goal's status as a chip (A9 H1): the title bar shows it for a goal that is not running
-   * — "Paused", "Completed · Met" with a check, "Completed · Not met" and "Ended by operator"
-   * with a flag. A running goal shows none: its tabs already say so.
+   * A goal's status as a chip (A9 H1), in the title bar: "Running" with a dot, "Paused",
+   * "Completed · Met" with a check, "Completed · Not met" and "Ended by operator" with a flag.
    *
-   * Monochrome, and the word carries the meaning. Colour stays with what needs the operator.
+   * The word carries the meaning. **Running is green**, dot and word, as every live running
+   * state is (bug-forge 6, 2026-11-28: it was monochrome and absent while running); the
+   * other statuses stay monochrome.
    */
   import type { GoalStatus } from "@bit/contracts";
   import { IconCheck, IconFlag, IconPause } from "../icons";
@@ -14,7 +15,9 @@
 </script>
 
 <span class={["chip", status]}>
-  {#if status === "paused"}
+  {#if status === "running"}
+    <span class="dot" aria-hidden="true"></span>
+  {:else if status === "paused"}
     <IconPause width="10" height="10" />
   {:else if status === "completed_met"}
     <IconCheck width="11" height="11" />
@@ -37,5 +40,16 @@
     color: var(--text-base);
     font: 500 12px/1 var(--font-sans);
     white-space: nowrap;
+  }
+  .chip.running {
+    border-color: var(--running-border);
+    background: var(--running-bg);
+    color: var(--running-fg);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
   }
 </style>

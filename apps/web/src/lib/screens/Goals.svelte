@@ -1091,6 +1091,10 @@
   .state {
     color: var(--text-base);
   }
+  /* Running is green, dot and word (bug-forge 6). */
+  .state.running {
+    color: var(--running-fg);
+  }
   .ended .state {
     color: var(--text-muted);
   }
@@ -1103,7 +1107,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--text-base);
+    background: var(--running-fg);
   }
   .updated {
     color: var(--text-faint);

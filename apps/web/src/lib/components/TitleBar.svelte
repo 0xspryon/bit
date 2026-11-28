@@ -388,7 +388,13 @@
                   {attentionLine(row)}
                 </span>
               {:else}
-                <span class={["goal-state", ended && "dim"]}>
+                <span
+                  class={[
+                    "goal-state",
+                    ended && "dim",
+                    row.status === "running" && "running",
+                  ]}
+                >
                   {#if row.status === "running"}
                     <span class="state-dot" aria-hidden="true"></span>
                   {:else if row.status === "paused"}
@@ -457,8 +463,8 @@
   {/if}
 
   <div class="right">
-    {#if goal !== undefined && goal.status !== "running"}
-      <!-- Only a goal that is not running shows its status here (A9 H1). -->
+    {#if goal !== undefined}
+      <!-- The goal's status, running included: a running goal's chip is green (bug-forge 6). -->
       <GoalStatusChip status={goal.status} />
     {/if}
     {#if importerShown}
@@ -760,11 +766,15 @@
   .goal-state.attention {
     color: var(--state-fg-warning);
   }
+  /* Running is green, dot and word (bug-forge 6). */
+  .goal-state.running {
+    color: var(--running-fg);
+  }
   .state-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-base);
+    background: var(--running-fg);
   }
   .all-goals {
     justify-content: space-between;
