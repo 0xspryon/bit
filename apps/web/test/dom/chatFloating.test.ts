@@ -77,14 +77,18 @@ const composerHeight = (height: number): ((next: number) => void) => {
 
 /**
  * A `ResizeObserver` a test fires by hand (happy-dom's observes nothing), installed before
- * a chat mounts; `resize()` calls every live observer back, as a layout would.
+ * a chat mounts; `resize()` calls every live observer back, as a layout would, or only
+ * those watching an element that matches `only` — what a layout does when one box changed
+ * size and the rest did not.
  */
-const resizes = (): (() => void) => {
+const resizes = (): ((only?: string) => void) => {
   const real = globalThis.ResizeObserver;
   const live = new Set<FakeResizeObserver>();
   class FakeResizeObserver {
+    readonly watched: Element[] = [];
     constructor(private readonly callback: ResizeObserverCallback) {}
-    observe(): void {
+    observe(target: Element): void {
+      this.watched.push(target);
       live.add(this);
     }
     unobserve(): void {}
@@ -100,8 +104,13 @@ const resizes = (): (() => void) => {
   cleanups.push(() => {
     globalThis.ResizeObserver = real;
   });
-  return () => {
-    for (const observer of live) observer.fire();
+  return (only) => {
+    for (const observer of live)
+      if (
+        only === undefined ||
+        observer.watched.some((each) => each.matches(only))
+      )
+        observer.fire();
     flushSync();
   };
 };
@@ -276,6 +285,72 @@ describe("the floating composer", () => {
     grow(120);
     resize();
     expect(stage.style.getPropertyValue("--rest")).toBe("120px");
+  });
+});
+
+describe("the view follows the padding (bug-forge A fix 1, L4)", () => {
+  // Live, a dock opening or growing resizes the box and nothing in the log: the rows'
+  // observer stays quiet, so only the padding's own follow keeps the last line in view.
+  test("at the bottom, only the dock's height changing still keeps the last line in view", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, geometry, short, stage } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    expect(short()).toBe(0);
+
+    chat.setDock(true);
+    flushSync();
+    // The padding grows by 140 px: so does the log's scroll height.
+    geometry.content += 140;
+    grow(260);
+    resize(".floating-composer");
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+    expect(short()).toBe(0);
+  });
+
+  test("scrolled up, the same change leaves the view where it is", () => {
+    const grow = composerHeight(120);
+    const resize = resizes();
+    const { chat, box, geometry, stage } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    box.scrollTop = 250;
+    box.dispatchEvent(new Event("scroll"));
+    chat.setDock(true);
+    flushSync();
+    geometry.content += 140;
+    grow(260);
+    resize(".floating-composer");
+    expect(stage.style.getPropertyValue("--rest")).toBe("260px");
+    expect(geometry.top).toBe(250);
+  });
+});
+
+describe("a capped dock keeps its header and Send in view (bug-forge A fix 1, L3)", () => {
+  test("the dock's header sticks to the top of the box that scrolls, its footer to the bottom", async () => {
+    await applyChatCss();
+    const { chat, target } = floating("thread");
+    chat.write([reply(1), reply(2)]);
+    flushSync();
+    chat.setDock(true);
+    flushSync();
+    const head = target.querySelector(
+      ".floating-composer.afloat.docked .question-dock > .head",
+    );
+    const foot = target.querySelector(
+      ".floating-composer.afloat.docked .question-dock > .foot",
+    );
+    if (head === null || foot === null)
+      throw new Error("no dock header or footer");
+    expect(getComputedStyle(head).position).toBe("sticky");
+    expect(getComputedStyle(head).top).toBe("0px");
+    expect(getComputedStyle(foot).position).toBe("sticky");
+    expect(getComputedStyle(foot).bottom).toBe("0px");
+    // The box itself is what scrolls, so that is what they stick to.
+    const afloat = target.querySelector(".floating-composer.afloat.docked");
+    if (afloat === null) throw new Error("no docked box");
+    expect(getComputedStyle(afloat).overflowY).toBe("auto");
   });
 });
 

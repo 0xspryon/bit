@@ -49,7 +49,12 @@
 {/snippet}
 {#snippet composer()}
   {#if dock}
-    <section class="question-dock" tabindex="-1">A question for you</section>
+    <!-- The dock's shape: a header band, its body, a footer band (with Send). -->
+    <section class="question-dock" tabindex="-1">
+      <header class="head">Question 1 of 3</header>
+      <p>A question for you</p>
+      <footer class="foot"><button type="button">Send</button></footer>
+    </section>
   {:else}
     <textarea id="box"></textarea>
   {/if}

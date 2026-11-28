@@ -839,6 +839,23 @@
     max-height: 50%;
     padding-top: 0;
   }
+  /*
+   * Capped, the dock's own header (counter, Previous/Next, Jump to…, Dismiss) and footer
+   * (Send) stay in view while its body scrolls between them (bug-forge A fix 1, L3): both
+   * stick to the edges of the box that scrolls, over the body, on opaque bands.
+   */
+  .floating-composer.afloat.docked :global(.question-dock > .head) {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  .floating-composer.afloat.docked :global(.question-dock > .foot) {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    border-radius: 0 0 10px 10px;
+    background: var(--bg-layer-01);
+  }
   /* Messages running on under the box dissolve just above its top edge. */
   .floating-composer.afloat::before {
     content: "";
