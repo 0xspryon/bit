@@ -618,9 +618,9 @@ describe("D6: the model chip is the picker the operator already has", () => {
     const dialog = document.querySelector('[role="dialog"]');
     // D6's third column (bug-forge 3): one "Thinking effort" heading, no harness id for
     // the option, every choice with Pi's default called "Default", and no paragraph.
-    const headings = [
-      ...(dialog?.querySelectorAll(".rail-label") ?? []),
-    ].map((node) => node.textContent?.trim());
+    const headings = [...(dialog?.querySelectorAll(".rail-label") ?? [])].map(
+      (node) => node.textContent?.trim(),
+    );
     expect(headings).toContain("Thinking effort");
     expect(headings).not.toContain("Thinking");
     expect(dialog?.querySelectorAll(".option-label").length).toBe(0);
@@ -642,7 +642,9 @@ describe("D6: the model chip is the picker the operator already has", () => {
     ]);
     // Nothing set, so the model's own default is the one shown as current.
     expect(rows[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(dialog?.textContent).not.toContain("Only what you set here is sent.");
+    expect(dialog?.textContent).not.toContain(
+      "Only what you set here is sent.",
+    );
 
     const high = rows.find((row) => row.textContent?.trim() === "High");
     if (high === undefined) throw new Error("no High row");

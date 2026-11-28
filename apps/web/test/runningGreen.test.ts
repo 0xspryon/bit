@@ -8,10 +8,41 @@
  * Intent Claimed is not a running state of its own and keeps its info tint.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 
-const source = (path: string): string =>
-  readFileSync(new URL(`../src/lib/${path}`, import.meta.url), "utf8");
+/** Every file the tests read, read once up front: the suite's reads are synchronous. */
+const FILES = [
+  "styles/tokens.css",
+  "screens/Goals.svelte",
+  "screens/Goal.svelte",
+  "components/GoalStatusChip.svelte",
+  "components/TitleBar.svelte",
+  "components/IntentDetails.svelte",
+  "screens/AgentSessions.svelte",
+  "components/GoalSessionPicker.svelte",
+  "components/PlannerTab.svelte",
+  "components/PlannerChannels.svelte",
+  "components/SubagentChip.svelte",
+  "components/SubagentCard.svelte",
+  "components/ChatItem.svelte",
+  "components/IntentList.svelte",
+] as const;
+const texts = new Map<string, string>(
+  await Promise.all(
+    FILES.map(
+      async (path) =>
+        [
+          path,
+          await Bun.file(new URL(`../src/lib/${path}`, import.meta.url)).text(),
+        ] as const,
+    ),
+  ),
+);
+
+const source = (path: string): string => {
+  const text = texts.get(path);
+  if (text === undefined) throw new Error(`not read: ${path}`);
+  return text;
+};
 
 const styleOf = (path: string): string =>
   /<style>([\s\S]*)<\/style>/.exec(source(path))?.[1] ?? "";

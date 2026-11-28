@@ -8,12 +8,10 @@
  * DOM suite does not lay out.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 
-const source = readFileSync(
+const source = await Bun.file(
   new URL("../src/lib/screens/Target.svelte", import.meta.url),
-  "utf8",
-);
+).text();
 const style = /<style>([\s\S]*)<\/style>/.exec(source)?.[1] ?? "";
 
 /** The declarations of the one rule whose selector is exactly `selector`. */
