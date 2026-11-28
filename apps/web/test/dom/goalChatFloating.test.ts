@@ -110,7 +110,7 @@ describe("the floating composer (A9 H2c/H2d)", () => {
     expect(short()).toBe(0);
   });
 
-  test("the dock opening in the composer's place does not move the log", () => {
+  test("the dock opening in the composer's place leaves a scrolled-up view where it is", () => {
     const { chat, target, box, geometry } = floating();
     chat.write([reply(1), reply(2)]);
     flushSync();
@@ -127,7 +127,8 @@ describe("the floating composer (A9 H2c/H2d)", () => {
     ).toBe(true);
     expect(box.scrollTop).toBe(before);
     expect(geometry.top).toBe(before);
-    // The log's bottom padding is the resting height, unchanged by the dock.
+    // Measured by the box's own height; happy-dom reports 0 for both, so it is unchanged
+    // here. `chatFloating.test.ts` drives a dock taller than the box (bug-forge 4).
     expect(
       (
         target.querySelector(".floating-stage") as HTMLElement
@@ -355,8 +356,8 @@ describe("a long critical message (fix 2)", () => {
   });
 });
 
-describe("a docked question over the log (fix 2)", () => {
-  test("hides the heading and footnote it covers, and ↓ Latest", () => {
+describe("a docked question over the log (fix 2; bug-forge 4)", () => {
+  test("marks the chat docked, and keeps ↓ Latest: the log runs on above the dock", () => {
     const { chat, target, box, geometry } = floating();
     chat.write([reply(1), reply(2)]);
     flushSync();
@@ -369,7 +370,7 @@ describe("a docked question over the log (fix 2)", () => {
     chat.setDock(true);
     flushSync();
     expect(section?.classList.contains("docked")).toBe(true);
-    expect(target.querySelector("button.latest")).toBeNull();
+    expect(target.querySelector("button.latest") !== null).toBe(true);
     chat.setDock(false);
     flushSync();
     expect(section?.classList.contains("docked")).toBe(false);

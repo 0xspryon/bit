@@ -294,6 +294,7 @@
     floating
     composerResting={question === undefined &&
       app.goalMessage.split("\n").length <= 3}
+    questionDocked={question !== undefined}
     readonly={!active}
     count={app.goalTurns.length === 0
       ? ""

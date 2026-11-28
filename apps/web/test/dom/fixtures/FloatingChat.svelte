@@ -2,7 +2,7 @@
   /**
    * A `Chat` with the floating composer: one turn whose rows a test replaces through
    * `write`, and a composer whose box gives way to a dock stand-in on `setDock(true)`, which
-   * is also when the box stops resting.
+   * is also when the box stops resting; `setLongDraft(true)` stops it resting with no dock.
    */
   import type { LiveItem } from "@bit/contracts";
 
@@ -19,6 +19,11 @@
   let dock = $state(docked);
   export const setDock = (open: boolean): void => {
     dock = open;
+  };
+  /** A long draft in the box: not at rest, and no question docked. */
+  let long = $state(false);
+  export const setLongDraft = (on: boolean): void => {
+    long = on;
   };
 
   let items = $state<readonly LiveItem[]>([]);
@@ -58,7 +63,8 @@
   {composer}
   {layout}
   floating
-  composerResting={!dock}
+  composerResting={!dock && !long}
+  questionDocked={dock}
   readonly={false}
   empty="Nothing yet."
 />
