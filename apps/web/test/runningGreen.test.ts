@@ -65,18 +65,21 @@ const theme = (name: "dark" | "light"): string => {
 };
 
 describe("the running tokens", () => {
-  test("are the success colours on dark, and a darker green for small text on light", () => {
+  test("are the success colours on both themes, the light green dark enough for small text", () => {
     const dark = theme("dark");
     expect(dark).toContain("--running-fg: var(--state-fg-success);");
     expect(dark).toContain("--running-bg: var(--state-bg-success);");
     expect(dark).toContain("--running-border: var(--state-border-success);");
     const light = theme("light");
-    expect(light).toContain("--running-fg: #157a3a;");
+    expect(light).toContain("--state-fg-success: #157a3a;");
+    expect(light).toContain("--running-fg: var(--state-fg-success);");
+    // Dark is unchanged (bug-forge A fix 1).
+    expect(dark).toContain("--state-fg-success: #6bd586;");
     expect(light).toContain("--running-bg: var(--state-bg-success);");
     expect(light).toContain("--running-border: var(--state-border-success);");
   });
 
-  test("the light green reads at 4.5:1 or better on the page and on the success tint", () => {
+  test("the light green reads at 4.5:1 or better on every light surface and the success tint", () => {
     const luminance = (hex: string): number => {
       const channel = (at: number): number => {
         const value = parseInt(hex.slice(at, at + 2), 16) / 255;
@@ -90,7 +93,14 @@ describe("the running tokens", () => {
       const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return ((high ?? 0) + 0.05) / ((low ?? 0) + 0.05);
     };
-    for (const background of ["#ffffff", "#fafafa", "#e7f9ea"]) {
+    // Light: base, deep/layer-01, layer-02, layer-03, and the success tint.
+    for (const background of [
+      "#ffffff",
+      "#fafafa",
+      "#f2f2f2",
+      "#eeeeee",
+      "#e7f9ea",
+    ]) {
       expect(contrast("#157a3a", background)).toBeGreaterThanOrEqual(4.5);
     }
     // Dark: the success green on the base and on its tint.

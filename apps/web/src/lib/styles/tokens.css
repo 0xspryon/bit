@@ -164,17 +164,18 @@
   --state-fg-warning: #8e7231;
   --state-border-warning: #f7e5b5;
   --state-bg-success: #e7f9ea;
-  --state-fg-success: #198b43;
+  /*
+    #157a3a, not #198b43 (4.4:1 on white, 4.0:1 on the success tint): success and running
+    text is small, so it needs 4.5:1 on every light surface (bug-forge A fix 1).
+  */
+  --state-fg-success: #157a3a;
   --state-border-success: #b8e9c1;
   --state-bg-info: #ecf1fe;
   --state-fg-info: #3250df;
   --state-border-info: #c3d4fd;
 
-  /*
-    Darker than --state-fg-success (#198b43), which is 4.4:1 on this theme's base and under
-    4.5:1 on its success tint: a running label is small text, so it needs 4.5:1 on both.
-  */
-  --running-fg: #157a3a;
+  /* The success colours, as on dark: --state-fg-success reads at 4.5:1 here too. */
+  --running-fg: var(--state-fg-success);
   --running-bg: var(--state-bg-success);
   --running-border: var(--state-border-success);
 }
