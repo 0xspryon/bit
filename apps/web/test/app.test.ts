@@ -1032,20 +1032,64 @@ describe("intents", () => {
     expect(app.plannerChannelsStale).toBe(false);
   });
 
-  test("a pause made elsewhere re-reads the open goal (4b L4)", async () => {
+  // A start, a pause and a resume made elsewhere each re-read the open goal (4b L4), keyed
+  // on the item's `goalStatus`, not its words: the first Start's headline "Goal started"
+  // was missed when the match was on the headline (bug-forge A fix 1, M1).
+  for (const [moved, headline, status] of [
+    ["start", "Goal started", "running"],
+    ["pause", "Goal paused", "paused"],
+    ["resume", "Goal resumed", "running"],
+  ] as const) {
+    test(`a ${moved} made elsewhere re-reads the open goal and its planner channels (4b L4)`, async () => {
+      const [, fake] = await onGoal([{ intentId: "intent-a" }]);
+      fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+      await settle();
+      const goals = fake.countOf("goal");
+      const channels = fake.countOf("plannerChannels");
+      fake.watch.send(
+        liveItem({
+          id: "record:e9",
+          sequence: 9,
+          kind: "record.other",
+          attemptId: null,
+          headline,
+          goalStatus: { goalId: "goal_1", status },
+        }),
+      );
+      await settle();
+      expect(fake.countOf("goal")).toBe(goals + 1);
+      expect(fake.countOf("plannerChannels")).toBe(channels + 1);
+    });
+  }
+
+  test("a goal status item re-reads only its own goal, and words alone re-read nothing", async () => {
     const [, fake] = await onGoal([{ intentId: "intent-a" }]);
     fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
     const before = fake.countOf("goal");
+    // Another goal of the same target started.
     fake.watch.send(
       liveItem({
         id: "record:e9",
         sequence: 9,
         kind: "record.other",
+        attemptId: null,
+        headline: "Goal started",
+        goalStatus: { goalId: "goal_2", status: "running" },
+      }),
+    );
+    // An item that only reads like one is not one.
+    fake.watch.send(
+      liveItem({
+        id: "record:e10",
+        sequence: 10,
+        kind: "record.other",
+        attemptId: null,
         headline: "Goal paused",
       }),
     );
     await settle();
-    expect(fake.countOf("goal")).toBe(before + 1);
+    expect(fake.countOf("goal")).toBe(before);
   });
 
   test("Reject… asks first: nothing is sent until it is confirmed, and the reason goes with it", async () => {

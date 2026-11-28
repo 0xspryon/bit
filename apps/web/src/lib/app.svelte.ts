@@ -7123,18 +7123,20 @@ export class App {
   }
 
   /**
-   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a pause, a resume
-   * or an end made over the API or in another tab reaches an open chat's note card and
-   * Overview, which read the goal's status, without a reload.
+   * Re-reads the open goal when its status moved anywhere (slice 4b L4): a start, a pause,
+   * a resume or an end made over the API or in another tab reaches an open chat's note
+   * card and Overview, which read the goal's status, without a reload.
+   *
+   * Keyed on the item's kind and its `goalStatus` field, never on its headline: the
+   * headline is display text, and matching it lost the first Start when that got its own
+   * words (bug-forge A fix 1, M1). A pause or start of another goal re-reads nothing.
    */
   #refreshGoalStatusFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
     if (this.openGoalId === "") return;
     const moved =
       frame.kind === "goal.ended" ||
-      (frame.kind === "record.other" &&
-        (frame.headline === "Goal paused" ||
-          frame.headline === "Goal resumed"));
+      frame.goalStatus?.goalId === this.openGoalId;
     if (!moved) return;
     void this.refreshGoal(this.openGoalId);
     void this.loadPlannerChannels(this.openGoalId);

@@ -713,6 +713,21 @@ describe("projecting the record", () => {
     );
     expect(paused.headline).toBe("Goal paused");
     expect(paused.body).toContain("no new planner rounds or attempts start");
+    // The stable half a reader keys on (bug-forge A fix 1, M1), not the headline.
+    expect(paused.goalStatus).toEqual({ goalId: "goal-7", status: "paused" });
+    for (const first of [true, false]) {
+      const resumed = projectEvent(
+        event({
+          kind: "goal.resumed",
+          subjectId: "goal-7",
+          payload: { goalId: "goal-7", first },
+        }),
+      );
+      expect(resumed.goalStatus).toEqual({
+        goalId: "goal-7",
+        status: "running",
+      });
+    }
     const saved = projectEvent(
       event({
         kind: "goal.defaults.saved",
@@ -722,6 +737,7 @@ describe("projecting the record", () => {
     );
     expect(saved.headline).toBe("Goal defaults saved");
     expect(saved.body).toContain("v3");
+    expect(saved.goalStatus).toBeUndefined();
   });
 
   test("a goal being ended says how, by whom and why, in the status's words", () => {
