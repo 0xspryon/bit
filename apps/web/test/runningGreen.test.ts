@@ -157,6 +157,11 @@ describe("each running surface takes its colour from them", () => {
       '.chip[data-tint="running"]',
       "var(--running-fg)",
     ],
+    [
+      "components/GoalSessionPicker.svelte",
+      ".state.is-running",
+      "var(--running-fg)",
+    ],
     // The run strip under Goals: "Running for 21s" and its pulse.
     ["components/ComposeBox.svelte", ".status-text", "var(--running-fg)"],
     ["components/ComposeBox.svelte", ".pulse", "var(--running-fg)"],
