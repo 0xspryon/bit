@@ -7317,7 +7317,8 @@ describe("a target's agent sessions", () => {
       detail: "running",
       tally: null,
       title: null,
-      surface: { section: "goals", place: "Intents", gone: false },
+      // The crumb names the goal (bug-forge A fix 1, L2), read from the store's join.
+      surface: { section: "goals", place: "Billing auth main", gone: false },
       activity: null,
       waiting: null,
     });

@@ -11,6 +11,7 @@
  * and the bound hold.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,14 +33,15 @@ afterEach(() => {
 });
 
 const withStore = <A, E>(
-  use: (store: Store) => Effect.Effect<A, E>,
+  use: (store: Store, file: string) => Effect.Effect<A, E>,
 ): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), "bit-agent-sessions-"));
   directories.push(directory);
+  const file = join(directory, "hunt.sqlite");
   return Effect.runPromise(
     Effect.scoped(
-      Effect.flatMap(ObservationStore, use).pipe(
-        Effect.provide(ObservationStore.layer(join(directory, "hunt.sqlite"))),
+      Effect.flatMap(ObservationStore, (store) => use(store, file)).pipe(
+        Effect.provide(ObservationStore.layer(file)),
       ),
     ),
   );
@@ -258,8 +260,49 @@ describe("the worker sessions of a target", () => {
       intentId: "intent-a",
       goalId: "goal-a",
       goalPresent: true,
+      // The goal's title, the row's crumb (bug-forge A fix 1, L2).
+      goalName: "Objective a",
       status: "running",
       endedAt: null,
+    });
+  });
+
+  test("a goal seeded by a run has started: it reads Pause, not Start (bug-forge A fix 1, L4)", async () => {
+    const goal = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed("a"));
+        return yield* store.loadGoal("goal-a");
+      }),
+    );
+    expect(goal?.status).toBe("running");
+    expect(goal?.startedAt).toEqual(expect.any(Number));
+  });
+
+  // Goals cannot be deleted today (Delete is disabled), so a goal goes missing only by a
+  // hand edit of the file, which this does with foreign keys off. The read still lists the
+  // attempt, with no goal to name (bug-forge A fix 1, L4: the LEFT JOIN).
+  test("an attempt whose goal is gone from the file is still listed, without its goal", async () => {
+    const listed = await withStore((store, file) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed("a"));
+        yield* Effect.sync(() => {
+          const database = new Database(file);
+          try {
+            database.run("PRAGMA foreign_keys = OFF");
+            database.run("DELETE FROM goals WHERE id = ?", ["goal-a"]);
+          } finally {
+            database.close();
+          }
+        });
+        return yield* store.workerSessionsForTarget("target-1", 10);
+      }),
+    );
+    expect(listed.total).toBe(1);
+    expect(listed.sessions[0]).toMatchObject({
+      attemptId: "attempt-a",
+      goalId: "goal-a",
+      goalPresent: false,
+      goalName: null,
     });
   });
 

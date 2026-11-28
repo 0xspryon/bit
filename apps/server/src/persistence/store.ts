@@ -8420,6 +8420,7 @@ const makeStore = Effect.fnUntraced(function* () {
     intent_id: Schema.String,
     goal_id: Schema.String,
     goal_present: Schema.Int,
+    goal_title: Schema.NullOr(Schema.String),
     worker_id: Schema.String,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
@@ -8436,7 +8437,8 @@ const makeStore = Effect.fnUntraced(function* () {
     execute: ({ targetId, limit }) =>
       sql`SELECT a.id AS attempt_id, i.question AS question,
                  i.id AS intent_id, i.goal_id AS goal_id,
-                 (g.id IS NOT NULL) AS goal_present, a.worker_id AS worker_id,
+                 (g.id IS NOT NULL) AS goal_present, g.title AS goal_title,
+                 a.worker_id AS worker_id,
                  a.harness_session_id AS harness_session_id,
                  a.harness_instance_id AS harness_instance_id,
                  a.provider_id AS provider_id, a.model_id AS model_id,
@@ -8484,6 +8486,7 @@ const makeStore = Effect.fnUntraced(function* () {
         intentId: row.intent_id,
         goalId: row.goal_id,
         goalPresent: row.goal_present === 1,
+        goalName: row.goal_title,
         workerId: row.worker_id,
         harnessSessionId: row.harness_session_id,
         harnessInstanceId: row.harness_instance_id,
@@ -12202,6 +12205,8 @@ export class ObservationStore extends Context.Service<
             readonly goalId: string;
             /** Whether that goal is still in this file; a row whose goal is gone opens the attempt. */
             readonly goalPresent: boolean;
+            /** That goal's title, the row's crumb (bug-forge A fix 1, L2); null when it is gone. */
+            readonly goalName: string | null;
             readonly workerId: string;
             readonly harnessSessionId: string;
             readonly harnessInstanceId: string | null;

@@ -797,6 +797,7 @@ describe("a worker's surface and every row's model spelling (bug-forge 7)", () =
               goalId: "goal_1",
               intentId: "int_1",
               goalPresent: true,
+              goalName: "Map the billing API",
             },
             {
               ...ATTEMPT("w-gone", "failed"),
@@ -811,12 +812,19 @@ describe("a worker's surface and every row's model spelling (bug-forge 7)", () =
     ).rows;
     const here = rows.find((row) => row.subjectId === "w-here");
     expect([here?.goalId, here?.intentId]).toEqual(["goal_1", "int_1"]);
+    // The crumb names the goal, as a planner stage row's does (bug-forge A fix 1, L2).
     expect(here?.surface).toEqual({
       section: "goals",
-      place: "Intents",
+      place: "Map the billing API",
       gone: false,
     });
     const gone = rows.find((row) => row.subjectId === "w-gone");
+    // No title to name once the goal is gone: the tab's name, struck through.
+    expect(gone?.surface).toEqual({
+      section: "goals",
+      place: "Intents",
+      gone: true,
+    });
     expect(gone?.goalId).toBeUndefined();
     expect(gone?.intentId).toBeUndefined();
     expect(gone?.surface.gone).toBe(true);

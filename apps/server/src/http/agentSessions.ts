@@ -153,6 +153,8 @@ export interface AgentSessionSources {
       readonly goalId?: string | undefined;
       /** Whether the goal is still in the file; false opens the attempt on its own. */
       readonly goalPresent?: boolean | undefined;
+      /** The goal's title, which the crumb names as a planner stage row's does. */
+      readonly goalName?: string | null | undefined;
       readonly harnessSessionId: string;
       readonly harnessInstanceId: string | null;
       readonly model: string;
@@ -447,13 +449,20 @@ export const unionAgentSessions = (
       state: live ? "live" : "ended",
       detail: attempt.status,
       tally: null,
-      // Its goal's Intents tab, struck through when the goal is gone (bug-forge 7).
+      // Its goal's Intents tab, struck through when the goal is gone (bug-forge 7). The crumb
+      // names the goal, as a planner stage row's does (fix 1, L2): two goals' workers must
+      // not read as one place. "Intents" only when no title is known (a gone goal).
       surface:
         attempt.goalId === undefined
           ? { section: "workers", place: "Attempt", gone: false }
           : {
               section: "goals",
-              place: "Intents",
+              place:
+                attempt.goalName === undefined ||
+                attempt.goalName === null ||
+                attempt.goalName === ""
+                  ? "Intents"
+                  : attempt.goalName,
               gone: attempt.goalPresent === false,
             },
       lastActivityAt: Math.max(
