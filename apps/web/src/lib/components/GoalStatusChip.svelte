@@ -21,7 +21,7 @@
     <IconPause width="10" height="10" />
   {:else if status === "completed_met"}
     <IconCheck width="11" height="11" />
-  {:else if status !== "running"}
+  {:else}
     <IconFlag width="11" height="11" />
   {/if}
   {statusLabel(status)}
