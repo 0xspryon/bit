@@ -413,6 +413,24 @@ const BIT_ROUND_HEARTBEAT_MS = entry<number, true>({
   bitOnly: true,
 });
 
+/**
+ * How long a goal's running agents get to wind down (slice 6d, bug-forge B): after Pause, End
+ * goal, Mark as complete or the planner's Met / Not met, every running worker attempt and a
+ * planner round's running stage are asked to wrap up, and each is force-stopped this long
+ * after it was asked. Five minutes is the operator's decision; a shorter window is for tests
+ * and live checks. The clock is counted from the moment recorded in the target's database,
+ * so a restart does not restart it.
+ */
+const GOAL_WIND_DOWN_MS = entry<number, true>({
+  name: "GOAL_WIND_DOWN_MS",
+  type: positiveInteger,
+  default: 300_000,
+  description:
+    "How long a paused or ended goal's running agents get to wind down before they are force-stopped, in milliseconds (five minutes).",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -494,6 +512,7 @@ export const CATALOGUE = {
   plannerRoundBudget: PLANNER_ROUND_BUDGET,
   goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
   roundHeartbeatMs: BIT_ROUND_HEARTBEAT_MS,
+  windDownMs: GOAL_WIND_DOWN_MS,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

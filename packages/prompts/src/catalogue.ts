@@ -116,20 +116,28 @@ import {
 import {
   HANDOFF_BRIEF,
   HANDOFF_BRIEF_SPEC,
+  RESUME_AFTER_PAUSE_BRIEF,
+  RESUME_AFTER_PAUSE_SPEC,
   SUMMARY_REQUEST_BRIEF,
   SUMMARY_REQUEST_SPEC,
   WORKER_BRIEF,
   WORKER_BRIEF_SPEC,
   WORKER_OPENING,
   WORKER_OPENING_SPEC,
+  WIND_DOWN_REQUEST_BRIEF,
+  WIND_DOWN_REQUEST_SPEC,
   attemptSteerText,
   attemptStopText,
   goalAgentMessageText,
   handoffBriefValues,
+  resumeAfterPauseValues,
   summaryRequestValues,
+  windDownRequestValues,
   workerBriefValues,
   type HandoffBriefInput,
+  type ResumeAfterPauseInput,
   type SummaryRequestInput,
+  type WindDownRequestInput,
   type WorkerBriefInput,
 } from "./worker";
 
@@ -366,6 +374,32 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     kind: "handoff-summary-request",
     builtIn: SUMMARY_REQUEST_BRIEF,
     ...SUMMARY_REQUEST_SPEC,
+  },
+  {
+    id: "pause-wind-down-request",
+    name: "Pause wind-down request",
+    description:
+      "Asks every running worker, and a planner round's running stage, to wrap up: record what it has not recorded, then answer with a handoff summary (a worker) or a note of what it recorded (a stage). The session is stopped when the time is up.",
+    sentWhen:
+      "You pause or end the goal, mark it complete, or the planner records it Met or Not met, while an agent of it is running",
+    fromTo: "App → running worker or planner stage",
+    to: "worker",
+    kind: "wind-down-request",
+    builtIn: WIND_DOWN_REQUEST_BRIEF,
+    ...WIND_DOWN_REQUEST_SPEC,
+  },
+  {
+    id: "resume-after-pause",
+    name: "Resume after pause",
+    description:
+      "What a new attempt on an intent the pause held is told: how the attempt before it ended, its handoff summary and last requests, and that it can read every earlier attempt.",
+    sentWhen:
+      "You resume a paused goal and an intent whose work the pause held starts again",
+    fromTo: "App → resuming Worker",
+    to: "worker",
+    kind: "worker-resume",
+    builtIn: RESUME_AFTER_PAUSE_BRIEF,
+    ...RESUME_AFTER_PAUSE_SPEC,
   },
 ];
 
@@ -1004,6 +1038,34 @@ export const summaryRequestMessage = (
       summaryRequestValues(input),
     ),
   });
+
+/**
+ * The wind-down request (slice 6d): into a running worker's or planner stage's session when
+ * its goal is paused, ended or completed, in its own bit-only tag.
+ */
+export const windDownRequestMessage = (
+  template: PromptTemplate,
+  input: WindDownRequestInput,
+): string =>
+  wrapBitMessage({
+    kind: "wind-down-request",
+    framing: render(
+      template,
+      briefSpec("pause-wind-down-request"),
+      windDownRequestValues(input),
+    ),
+  });
+
+/** The "Resume after pause" brief alone, untagged: a resumed attempt's briefing (slice 6d). */
+export const resumeAfterPauseBriefText = (
+  template: PromptTemplate,
+  input: ResumeAfterPauseInput,
+): string =>
+  render(
+    template,
+    briefSpec("resume-after-pause"),
+    resumeAfterPauseValues(input),
+  );
 
 /**
  * The main agent's stop message into the attempt it stops (goal-loop slice 6c), in its own
