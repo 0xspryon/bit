@@ -471,9 +471,10 @@
     align-items: center;
     gap: 10px;
   }
+  /* A run going: green, dot and words, as every live running state is (bug-forge 6). */
   .status-text {
     font-size: 13px;
-    color: var(--text-base);
+    color: var(--running-fg);
   }
   .attempt {
     flex: 1;
@@ -488,7 +489,7 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--accent-base, currentColor);
+    background: var(--running-fg);
     animation: pulse 1.6s ease-in-out infinite;
   }
   /* Respects a reduced-motion preference: the dot is still there, it just stops. */
