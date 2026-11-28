@@ -550,6 +550,107 @@ describe("what is refused", () => {
   });
 });
 
+/* ── How a worker's parameters take "none" (optional nulls, 2026-11-27) ─────────────── */
+
+describe("none values on the worker's tools", () => {
+  const schemas = async () =>
+    (
+      (await rpc("tools/list", {})).body?.["result"] as {
+        tools?: Array<{
+          name: string;
+          inputSchema: {
+            properties: Record<string, { anyOf?: unknown[] }>;
+            required?: string[];
+          };
+        }>;
+      }
+    )?.tools ?? [];
+
+  test("record_observation reads assets: null exactly as leaving it out", async () => {
+    // A worker must link at least one asset, so both are refused — by the handler's
+    // instruction, not by the decoder: null is no longer a schema error.
+    const observe = async (
+      operationId: string,
+      extra: Record<string, unknown>,
+    ) =>
+      outcomeOf(
+        (
+          await rpc("tools/call", {
+            name: "record_observation",
+            arguments: {
+              ...multiCaseWireArgs({ operation_id: operationId }),
+              ...extra,
+            },
+          })
+        ).body,
+      );
+    const absentArgs = multiCaseWireArgs({
+      operation_id: "op-none-assets-absent",
+    });
+    delete (absentArgs as Record<string, unknown>)["assets"];
+    const absent = outcomeOf(
+      (
+        await rpc("tools/call", {
+          name: "record_observation",
+          arguments: absentArgs,
+        })
+      ).body,
+    );
+    const nulled = await observe("op-none-assets-null", { assets: null });
+    expect(absent.data["reason"]).toBe("invalid");
+    expect(nulled.text).not.toContain("Expected");
+    expect(nulled.data["reason"]).toBe(absent.data["reason"]);
+    expect(nulled.data["detail"]).toBe(absent.data["detail"]);
+  });
+
+  test("record_observation advertises assets as optional, null named once", async () => {
+    const tool = (await schemas()).find(
+      (each) => each.name === "record_observation",
+    );
+    expect(tool?.inputSchema.required ?? []).not.toContain("assets");
+    expect(
+      (tool?.inputSchema.properties["assets"]?.anyOf ?? []).filter(
+        (branch) => JSON.stringify(branch) === '{"type":"null"}',
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("record_asset's method keeps its own null: required, null for a host, and absent is refused", async () => {
+    // Null is the host marker, paired with kind by the contract's cross-field check; an
+    // endpoint that left it out must be told, not recorded as a host.
+    const tool = (await schemas()).find((each) => each.name === "record_asset");
+    expect(tool?.inputSchema.required ?? []).toContain("method");
+    const absent = await record({
+      operation_id: "op-none-method-absent",
+      kind: "host",
+      url: "https://none.acme.test/",
+      note: "A host with its method left out rather than null.",
+    });
+    expect(absent.isError).toBe(true);
+    expect(absent.text).toContain("method");
+    // z.ai sends JSON null as the word "null": no HTTP method is spelled so, so it is the
+    // host marker (operator, 2026-11-27) and the host is recorded.
+    const word = await record({
+      operation_id: "op-none-method-word",
+      kind: "host",
+      url: "https://none.acme.test/",
+      method: " NULL ",
+      note: "A host with the word null as its method.",
+    });
+    expect(word.isError).toBe(false);
+    // And an endpoint that sends the word has sent no method: refused, not recorded.
+    const endpoint = await record({
+      operation_id: "op-none-method-word-endpoint",
+      kind: "endpoint",
+      url: "https://none.acme.test/login",
+      method: "null",
+      note: "An endpoint with the word null as its method.",
+    });
+    expect(endpoint.isError).toBe(true);
+    expect(endpoint.text).toContain("method");
+  });
+});
+
 /* ── Reading back what the hunt has found ────────────────────────────────────────── */
 
 /* ── What the tool tells the agent about scope ───────────────────────────────────── */

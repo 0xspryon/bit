@@ -70,6 +70,8 @@ import {
   type OpenQuestion,
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
+  optionalNone,
+  optionalNoneId,
 } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
@@ -379,7 +381,8 @@ export const ADD_INTENT_DESCRIPTION = [
   "'scheduled' so a later round can tell 'nobody has looked' from 'work is out', an",
   "observation recorded under this intent may close that question even though",
   "another intent raised it, and this server can refuse a second live intent on the",
-  "same dimension. Send null when this direction answers no recorded question.",
+  "same dimension. Leave it out (or send null) when this direction answers no",
+  "recorded question.",
   "",
   "YOUR BUDGET IS FINITE AND IS A PROPERTY OF THIS ROUND. The result tells you how",
   "many intents you have added and how many remain. When it is spent this tool is",
@@ -428,31 +431,34 @@ export const AddIntentArgs = Schema.Struct({
     description:
       "Observations under this goal that this direction came out of, in order. Empty means a new top-level direction.",
   }),
-  addresses_dimension: Schema.NullOr(Schema.String).annotate({
+  // How each "none" is read is shared (`optionalNone`, `@bit/contracts`): absent and null
+  // mean the same, and an address also takes z.ai's "null" (optional nulls, 2026-11-27).
+  addresses_dimension: optionalNoneId(Schema.String, {
     description:
-      "The exact address of the untested dimension this intent answers, or null.",
+      "The exact address of the untested dimension this intent answers. Omit it (or null) for none.",
   }),
-  suggested_instance_id: Schema.optional(Schema.NonEmptyString),
-  suggested_model: Schema.optional(Schema.NonEmptyString),
-  suggested_model_options: Schema.optional(Schema.Array(ModelOptionSelection)),
-  from_draft_id: Schema.optional(Schema.NonEmptyString).annotate({
+  // Names, never spelled "null": the word is none (optional-nulls review L1).
+  suggested_instance_id: optionalNoneId(Schema.NonEmptyString),
+  suggested_model: optionalNoneId(Schema.NonEmptyString),
+  suggested_model_options: optionalNone(Schema.Array(ModelOptionSelection)),
+  from_draft_id: optionalNoneId(Schema.NonEmptyString, {
     description:
       "The draft this intent promotes, from read_drafts. Omit for a direction no draft named.",
   }),
-  note: Schema.optional(Schema.String).annotate({
+  note: optionalNone(Schema.String, {
     description:
       "What you kept or changed from the draft, in a sentence or two.",
   }),
-  needs_approval: Schema.optional(Schema.Boolean).annotate({
+  needs_approval: optionalNone(Schema.Boolean, {
     description:
       "True holds it as proposed until the operator approves it. Say why in approval_reason.",
   }),
-  approval_reason: Schema.optional(Schema.String),
-  worker_stages: Schema.optional(Schema.Array(Schema.Int)).annotate({
+  approval_reason: optionalNone(Schema.String),
+  worker_stages: optionalNone(Schema.Array(Schema.Int), {
     description:
       "Chain stage numbers whose harness and model run it, in order. Empty: the goal's default worker.",
   }),
-  worker_definition: Schema.optional(Schema.NonEmptyString).annotate({
+  worker_definition: optionalNoneId(Schema.NonEmptyString, {
     description:
       "The worker its workers run as, by name, from list_harnesses' worker_definitions. Omit for the goal's default worker.",
   }),
@@ -564,7 +570,7 @@ export const PlannerIntentWire = Schema.Struct({
 });
 
 export const ListIntentsArgs = Schema.Struct({
-  include_finished: Schema.optional(Schema.Boolean),
+  include_finished: optionalNone(Schema.Boolean),
 });
 
 export const ListIntentsOutcome = Schema.Struct({
@@ -995,16 +1001,12 @@ export const AskOperatorArgs = Schema.Struct({
     description:
       "The question, in one or two sentences the operator can answer.",
   }),
-  // `optionalKey` over `NullOr`: null and absent are both accepted, and the JSON schema
-  // names null once (slice 4b nits).
-  suggested_answers: Schema.optionalKey(
-    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
-  ).annotate({
+  // Null and absent are both accepted, and the JSON schema names null once (slice 4b
+  // nits); the handler sees absent for either (optional nulls, 2026-11-27).
+  suggested_answers: optionalNone(Schema.Array(Schema.NonEmptyString), {
     description: "Short answers the operator can pick, in order. May be empty.",
   }),
-  intent_ids: Schema.optionalKey(
-    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
-  ).annotate({
+  intent_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
     description: "Intents of this goal the question concerns. May be empty.",
   }),
   why: Schema.NonEmptyString.annotate({
@@ -1064,9 +1066,7 @@ export const ResolveNoteArgs = Schema.Struct({
     description:
       "Why. Required for declined; for adopted, how the note was taken up.",
   }),
-  intent_ids: Schema.optionalKey(
-    Schema.NullOr(Schema.Array(Schema.NonEmptyString)),
-  ).annotate({
+  intent_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
     description:
       "For adopted: the intents of this goal the note became, at least one.",
   }),
@@ -1811,7 +1811,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                           ),
                           question: input.question,
                           anchorObservationIds: input.anchor_observation_ids,
-                          addressesDimension: input.addresses_dimension,
+                          addressesDimension: input.addresses_dimension ?? null,
                           // Forwarded only when present, so an absent suggestion stays absent in the
                           // store rather than becoming an empty opinion.
                           ...(input.suggested_instance_id === undefined

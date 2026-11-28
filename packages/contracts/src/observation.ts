@@ -29,6 +29,7 @@
  * Browser-safe: Effect Schema only, no server, Bun, Node or persistence imports.
  */
 import { Schema } from "effect";
+import { nullableWord, optionalNone } from "./none";
 
 /**
  * Outcome relative to the recorded `testedClaim` only.
@@ -70,11 +71,12 @@ const stringList = (description: string) =>
 export const ObservationActor = Schema.Struct({
   /** Referenced by this case's actions. Unique within the case. */
   id: required("Short id for this actor, referenced by this case's actions."),
-  account: Schema.NullOr(Schema.String).annotate({
+  // z.ai sends null as the word "null"; read back as null (operator, 2026-11-27).
+  account: nullableWord(Schema.String, {
     description:
       "Account this actor acted as, or null when unauthenticated. Never a credential.",
   }),
-  role: Schema.NullOr(Schema.String).annotate({
+  role: nullableWord(Schema.String, {
     description:
       "Role or privilege level, or null when unknown or not applicable.",
   }),
@@ -327,7 +329,7 @@ export const ObservationAssetInput = Schema.Struct({
       "The asset as an absolute URL, as you called it, for example http://127.0.0.1:8080/api/cart. Query and fragment are not part of its identity.",
   }),
   method: Schema.optionalKey(
-    Schema.NullOr(Schema.NonEmptyString).annotate({
+    nullableWord(Schema.NonEmptyString, {
       description:
         "The HTTP method, for an endpoint. Leave it out (or null) to link the whole host.",
     }),
@@ -472,15 +474,14 @@ const recordObservationInputFields = {
   /**
    * The endpoints and hosts this observation tested and the ones it needed (goal port G1),
    * linked in the same write. Optional while the links are measured: absent and empty both
-   * mean none. Like `addressesDimensions` it is a relationship, persisted as
+   * mean none, and so does null. Like `addressesDimensions` it is a relationship, persisted as
    * `observation_assets` rows rather than as a field of the record.
    */
-  assets: Schema.optionalKey(
-    Schema.Array(ObservationAssetInput).annotate({
-      description:
-        "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
-    }),
-  ),
+  // Null reads as absent too (optional nulls, 2026-11-27): see `optionalNone`.
+  assets: optionalNone(Schema.Array(ObservationAssetInput), {
+    description:
+      "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
+  }),
 };
 
 export const RecordObservationInput = Schema.Struct(

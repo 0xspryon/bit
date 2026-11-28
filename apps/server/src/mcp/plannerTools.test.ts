@@ -3039,3 +3039,208 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
     expect(accepted.isError).toBe(false);
   });
 });
+
+/* ── How a parameter takes "none" (optional nulls, operator 2026-11-27) ──────────── */
+
+describe('none values: absent, null and, for an address, the word "null" (optional nulls)', () => {
+  const GOAL_NONE = "goal-none";
+  const ROUND_NONE = "rnd-none";
+  let grantScope: Scope.Closeable;
+  let noneToken = "";
+
+  const intentOf = (intentId: string) =>
+    runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) => store.intent(intentId)).pipe(
+        Effect.orDie,
+      ),
+    );
+
+  beforeAll(async () => {
+    grantScope = await Effect.runPromise(Scope.make());
+    noneToken = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* store.openGoal(HOST, {
+          operationId: "op-open-goal-none",
+          goalId: GOAL_NONE,
+          title: "A goal whose planner sends none in every spelling.",
+        });
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_NONE,
+          roundId: ROUND_NONE,
+          budget: 10,
+          harnessInstanceId: "pi",
+          providerId: "zai",
+          modelId: "glm-5.3-flash",
+          harnessSessionId: "ses_none",
+        });
+        const issued = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_NONE,
+            roundId: ROUND_NONE,
+            roundFence: round.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return Redacted.value(issued.token);
+      }),
+    );
+  });
+
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(grantScope, Exit.void));
+  });
+
+  const topLevel = (operationId: string, extra: Record<string, unknown>) =>
+    callPlanner(
+      "add_intent",
+      {
+        operation_id: operationId,
+        question: `A new top-level direction, sent as ${operationId}.`,
+        anchor_observation_ids: [],
+        ...extra,
+      },
+      noneToken,
+    );
+
+  test.each([
+    ["absent", {}],
+    ["null", { addresses_dimension: null }],
+    ['"null" (z.ai\'s spelling of null)', { addresses_dimension: "null" }],
+    ['" NULL "', { addresses_dimension: " NULL " }],
+  ] as const)(
+    "add_intent takes a top-level direction with addresses_dimension %s",
+    async (label, extra) => {
+      const outcome = await topLevel(`op-none-address-${label.length}`, extra);
+      // The refusal's own words on failure, rather than a bare boolean.
+      expect(outcome.isError ? outcome.text : "accepted").toBe("accepted");
+      expect(outcome.data["top_level"]).toBe(true);
+      expect(outcome.data["addresses_dimension_id"]).toBeNull();
+      const intent = await intentOf(String(outcome.data["intent_id"]));
+      expect(intent?.addressesDimension).toBeNull();
+    },
+  );
+
+  test("every optional add_intent parameter takes null as none", async () => {
+    const outcome = await topLevel("op-none-all-null", {
+      addresses_dimension: null,
+      suggested_instance_id: null,
+      suggested_model: null,
+      suggested_model_options: null,
+      from_draft_id: null,
+      note: null,
+      needs_approval: null,
+      approval_reason: null,
+      worker_stages: null,
+      worker_definition: null,
+    });
+    expect(outcome.isError ? outcome.text : "accepted").toBe("accepted");
+    // Each none reads exactly as leaving it out: open, no draft, no note, default worker.
+    expect(outcome.data["status"]).toBe("open");
+    const intent = await intentOf(String(outcome.data["intent_id"]));
+    expect(intent?.promotion?.draftId).toBeNull();
+    expect(intent?.promotion?.note).toBeNull();
+    expect(intent?.promotion?.approvalReason).toBeNull();
+    expect(intent?.workers).toEqual([]);
+    expect(intent?.suggestion).toEqual({
+      instanceId: null,
+      model: null,
+      modelOptions: null,
+    });
+  });
+
+  test('from_draft_id "null" promotes no draft; note "null" is kept as the text it is', async () => {
+    const outcome = await topLevel("op-none-draft-word", {
+      from_draft_id: " Null ",
+      note: "null",
+    });
+    expect(outcome.isError).toBe(false);
+    const intent = await intentOf(String(outcome.data["intent_id"]));
+    expect(intent?.promotion?.draftId).toBeNull();
+    // Free text: "null" may be meant, so it is never read as none.
+    expect(intent?.promotion?.note).toBe("null");
+  });
+
+  test('suggested_instance_id, suggested_model and worker_definition "null" suggest nothing (review L1)', async () => {
+    const outcome = await topLevel("op-none-suggest-word", {
+      suggested_instance_id: "null",
+      suggested_model: " NULL ",
+      worker_definition: "Null",
+    });
+    // Before, "null" was kept as a harness name and every Run was refused harness_not_ready.
+    expect(outcome.isError ? outcome.text : "accepted").toBe("accepted");
+    const intent = await intentOf(String(outcome.data["intent_id"]));
+    expect(intent?.suggestion).toEqual({
+      instanceId: null,
+      model: null,
+      modelOptions: null,
+    });
+    expect(intent?.workers).toEqual([]);
+  });
+
+  test("an address that is a real word other than null is still refused as no address", async () => {
+    const outcome = await topLevel("op-none-bad-address", {
+      addresses_dimension: "none",
+    });
+    expect(outcome.isError).toBe(true);
+    // The refusal names the way out a model on z.ai has: leave the address out.
+    expect(String(outcome.data["detail"])).toContain("send no address at all");
+  });
+
+  test("list_intents takes include_finished: null as leaving it out", async () => {
+    const outcome = await callPlanner(
+      "list_intents",
+      { include_finished: null },
+      noneToken,
+    );
+    expect(outcome.isError).toBe(false);
+    expect(outcome.data["goal_id"]).toBe(GOAL_NONE);
+  });
+
+  test("what add_intent and list_intents advertise is what they accept: optional, null named once", async () => {
+    const response = await rpc(plannerUrl, "tools/list", {}, noneToken);
+    const tools =
+      (
+        response.body?.["result"] as
+          | {
+              tools?: Array<{
+                name: string;
+                inputSchema: {
+                  properties: Record<string, { anyOf?: unknown[] }>;
+                  required?: string[];
+                };
+              }>;
+            }
+          | undefined
+      )?.tools ?? [];
+    const schemaOf = (name: string) =>
+      tools.find((each) => each.name === name)?.inputSchema;
+    const nulls = (name: string, field: string) =>
+      (schemaOf(name)?.properties[field]?.anyOf ?? []).filter(
+        (branch) => JSON.stringify(branch) === '{"type":"null"}',
+      ).length;
+    const addIntent = schemaOf("add_intent");
+    expect(addIntent?.required ?? []).toEqual([
+      "operation_id",
+      "question",
+      "anchor_observation_ids",
+    ]);
+    for (const field of [
+      "addresses_dimension",
+      "suggested_instance_id",
+      "suggested_model",
+      "suggested_model_options",
+      "from_draft_id",
+      "note",
+      "needs_approval",
+      "approval_reason",
+      "worker_stages",
+      "worker_definition",
+    ])
+      expect([field, nulls("add_intent", field)]).toEqual([field, 1]);
+    expect(nulls("list_intents", "include_finished")).toBe(1);
+    expect(schemaOf("list_intents")?.required ?? []).toEqual([]);
+  });
+});

@@ -4820,7 +4820,7 @@ const makeStore = Effect.fnUntraced(function* () {
         if (parsed === undefined) {
           return yield* new MutationError({
             reason: "invalid",
-            detail: `'${input.addressesDimension}' is not an untested-dimension address; use the exact address from the briefing, e.g. obs_000003_attempt-x#u1`,
+            detail: `'${input.addressesDimension}' is not an untested-dimension address; use the exact address from the briefing, e.g. obs_000003_attempt-x#u1, or send no address at all for a direction that answers no recorded question`,
           });
         }
         const dimension = yield* findDimensionByPosition({

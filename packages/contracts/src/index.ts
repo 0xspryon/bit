@@ -33,3 +33,4 @@ export * from "./subagent";
 export * from "./narrationCaps";
 export * from "./mcpToolName";
 export * from "./unknownField";
+export * from "./none";

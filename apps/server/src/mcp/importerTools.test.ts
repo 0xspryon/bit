@@ -722,6 +722,43 @@ describe("record_imported_asset", () => {
   });
 });
 
+describe("none values on the importer's tools (optional nulls, 2026-11-27)", () => {
+  test("record_imported_asset's method keeps its own null: required, and absent is refused, not read as a host", async () => {
+    const listed = await rpc(importerUrl, "tools/list", {}, importerToken);
+    const tool = (
+      listed.body?.["result"] as
+        | {
+            readonly tools?: readonly {
+              readonly name: string;
+              readonly inputSchema: { readonly required?: readonly string[] };
+            }[];
+          }
+        | undefined
+    )?.tools?.find((each) => each.name === "record_imported_asset");
+    expect(tool?.inputSchema.required ?? []).toContain("method");
+    const called = await rpc(
+      importerUrl,
+      "tools/call",
+      {
+        name: "record_imported_asset",
+        arguments: {
+          operation_id: "op-import-none-method",
+          kind: "host",
+          url: "https://none.acme.com",
+          source_url: PAGE_A,
+          note: "a host with its method left out",
+        },
+      },
+      importerToken,
+    );
+    // Refused at the decoder (a JSON-RPC error) or as a tool error; never recorded.
+    const error = called.body?.["error"] as { message?: string } | undefined;
+    const result = called.body?.["result"] as { isError?: boolean } | undefined;
+    expect(error !== undefined || result?.isError === true).toBe(true);
+    expect(JSON.stringify(called.body)).toContain("method");
+  });
+});
+
 describe("read_scope", () => {
   test("it reads back what has been written, with each entry's coverage spelled out", async () => {
     const called = await callTool(importerUrl, importerToken, "read_scope", {});
