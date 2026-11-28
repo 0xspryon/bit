@@ -198,6 +198,14 @@ const PAUSED = goalView({
   status: "paused",
   updatedAt: NOW - 2 * 60 * 60_000,
 });
+/** Just created: every goal starts paused, and this one has never run (bug-forge 5). */
+const FRESH = goalView({
+  goalId: "goal_fresh",
+  title: "Map which admin routes answer without a session.",
+  status: "paused",
+  startedAt: null,
+  updatedAt: NOW - 60_000,
+});
 const REFUND = goalView({
   goalId: "goal_refund",
   title: "Confirm a refund restores the coupon it was paid with.",
@@ -277,6 +285,30 @@ describe("the Goals list (A8)", () => {
     );
     expect(text(document.querySelectorAll("tr.row")[0] ?? document)).toContain(
       "Paused",
+    );
+  });
+
+  test("a goal that has never run offers Start where Resume would be, and Start asks the server to resume it (bug-forge 5)", async () => {
+    const { fake } = await open([FRESH, PAUSED]);
+    const slotOf = (goal: GoalView) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '.row-actions [data-goal-action="pause"]',
+        ),
+      ]
+        .find((each) => each.dataset["goalId"] === goal.goalId)
+        ?.getAttribute("aria-label");
+    expect(slotOf(FRESH)).toBe(`Start ${FRESH.title}`);
+    expect(slotOf(PAUSED)).toBe(`Resume ${PAUSED.title}`);
+    // Its status is Paused all the same.
+    expect(text(document.querySelectorAll("tr.row")[0] ?? document)).toContain(
+      "Paused",
+    );
+    click(button(`Start ${FRESH.title}`));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "pauseGoal");
+    expect(JSON.stringify(sent?.args.slice(1))).toBe(
+      JSON.stringify(["acme-corp", "goal_fresh", { paused: false }]),
     );
   });
 
@@ -625,6 +657,33 @@ describe("the goal page (A9)", () => {
     expect(
       text(document.querySelector(".titlebar .right") ?? document),
     ).toContain("Paused");
+  });
+
+  test("Overview offers Start on a goal that has never run, and Resume once it has (bug-forge 5)", async () => {
+    await open([FRESH, PAUSED], { goal: "goal_fresh" });
+    const actions = () =>
+      [
+        ...(document
+          .querySelector("#goal-actions")
+          ?.parentElement?.querySelectorAll("button") ?? []),
+      ].map((each) => (each.textContent ?? "").trim());
+    expect(actions()).toContain("Start");
+    expect(actions()).not.toContain("Resume");
+  });
+
+  test("New intent is offered on a paused goal as on a running one, and not on an ended one (bug-forge 5)", async () => {
+    const newIntent = () =>
+      [...document.querySelectorAll("button")].some(
+        (each) => (each.textContent ?? "").trim() === "New intent",
+      );
+    await open([FRESH], { goal: "goal_fresh", tab: "intents" });
+    expect(newIntent()).toBe(true);
+    for (const each of mounted.splice(0)) each.destroy();
+    await open([COUPON], { goal: "goal_coupon", tab: "intents" });
+    expect(newIntent()).toBe(true);
+    for (const each of mounted.splice(0)) each.destroy();
+    await open([REFUND], { goal: "goal_refund", tab: "intents" });
+    expect(newIntent()).toBe(false);
   });
 
   test("“Mark as complete instead” ends it as met", async () => {

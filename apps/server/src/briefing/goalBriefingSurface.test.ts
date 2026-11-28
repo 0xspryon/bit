@@ -14,7 +14,7 @@ import type { ObservationAssetInput } from "@bit/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -92,7 +92,7 @@ const withGoal = <A, E>(
     Effect.scoped(
       Effect.gen(function* () {
         const store = yield* ObservationStore;
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "open-goal-1",
           goalId: GOAL,
           title: OBJECTIVE,

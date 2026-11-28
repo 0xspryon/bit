@@ -12,7 +12,7 @@ import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { capacityWaits, pausedForOperator } from "../http/intentViews";
-import { multiCaseInput } from "./fixtures";
+import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import { ObservationStore } from "./store";
 
@@ -88,7 +88,7 @@ describe("which open intents the loop may start", () => {
   test("open ones, oldest first; never proposed, rejected, closed, claimed, or one its chain left open — until it is approved or reopened again", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -130,14 +130,14 @@ describe("which open intents the loop may start", () => {
   test("in flight counts a running attempt and a claimed intent; the running goals are listed for the startup arm", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
         });
         yield* seedRunning(store, "i-r", "att-r");
         yield* sql`UPDATE intents SET status = 'claimed' WHERE id = 'i-r'`;
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-h",
           goalId: "h",
           title: "Another goal.",
@@ -158,12 +158,12 @@ describe("an Open intent held only by a cap (goal port D1, W1 review N2)", () =>
   test("says goal_at_capacity, then target_at_capacity; nothing with Plan automatically off, when paused, or for one its chain left open", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
         });
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-h",
           goalId: "h",
           title: "Another goal.",
@@ -246,7 +246,7 @@ describe("the loop's refusals", () => {
   test("a refused automatic round is what the round list shows until a round of the goal starts; an intent's goes in its history", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -299,7 +299,7 @@ describe("a planner's stop", () => {
   test("is recorded on a running attempt once, found again by its message id, refused when not running or already stopped", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -360,7 +360,7 @@ describe("what changed since the goal's previous round", () => {
   test("intents that reached an outcome, attempts that ended and observations recorded after that round ended, each with its id", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -428,7 +428,7 @@ describe("what changed since the goal's previous round", () => {
   test("measured from when the previous round's planner was briefed, not from its end: what was recorded and finished while it ran is listed (G2 fix 2, G2 review 2 M1)", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -503,7 +503,7 @@ describe("what changed since the goal's previous round", () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",
@@ -568,7 +568,7 @@ describe("what changed since the goal's previous round", () => {
   test("a round from before 0021 records no briefing point and is measured from its start", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "op-g",
           goalId: "g",
           title: "Coupons are single use.",

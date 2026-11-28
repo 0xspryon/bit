@@ -87,7 +87,7 @@ import {
 } from "../harness/userScopes";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
-import { multiCaseInput } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
@@ -880,7 +880,7 @@ const seed = async (
   await onStore(world, (store) =>
     Effect.gen(function* () {
       const host = { callerScope: `${TARGET}/operator`, targetId: TARGET };
-      yield* store.openGoal(host, {
+      yield* openStartedGoal(store, host, {
         operationId: "op-goal",
         goalId: "goal-1",
         title: "Coupons are single use.",

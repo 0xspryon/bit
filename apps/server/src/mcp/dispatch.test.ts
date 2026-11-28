@@ -49,7 +49,7 @@ import { stubHarness } from "../harness/stubHarness";
 import { RunNarrations } from "../run/narration";
 import { RunSupervisor, WorkerEndpoints } from "../run/supervisor";
 
-import { multiCaseWireArgs } from "../persistence/fixtures";
+import { multiCaseWireArgs, openStartedGoal } from "../persistence/fixtures";
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
@@ -479,7 +479,7 @@ describe("one endpoint, two targets", () => {
         yield* withTargetStore(opened, "alpha", (store) =>
           Effect.gen(function* () {
             const host = { callerScope: "alpha/operator", targetId: "alpha" };
-            yield* store.openGoal(host, {
+            yield* openStartedGoal(store, host, {
               operationId: "op-goal-supervised",
               goalId: "goal-supervised",
               title: "Work out what alpha does under load.",

@@ -930,6 +930,8 @@ export interface StoredGoal {
   readonly title: string;
   readonly status: GoalStatus;
   readonly createdAt: number;
+  /** When the operator first started it; null for a goal that has never run (bug-forge 5). */
+  readonly startedAt: number | null;
   readonly endedAt: number | null;
   readonly endedBy: GoalEndedBy | null;
   readonly endReason: string | null;
@@ -1600,6 +1602,7 @@ const GoalRow = Schema.Struct({
   title: Schema.String,
   status: GoalStatus,
   created_at: Schema.Finite,
+  started_at: Schema.NullOr(Schema.Finite),
   ended_at: Schema.NullOr(Schema.Finite),
   ended_by: Schema.NullOr(GoalEndedBy),
   end_reason: Schema.NullOr(Schema.String),
@@ -1634,7 +1637,8 @@ const GoalRow = Schema.Struct({
  */
 const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     goals.title AS title, goals.status AS status,
-    goals.created_at AS created_at, goals.ended_at AS ended_at,
+    goals.created_at AS created_at, goals.started_at AS started_at,
+    goals.ended_at AS ended_at,
     goals.ended_by AS ended_by, goals.end_reason AS end_reason,
     goals.ended_round_id AS ended_round_id,
     (SELECT COUNT(*) FROM planner_rounds AS earlier, planner_rounds AS ender
@@ -1692,6 +1696,7 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   title: row.title,
   status: row.status,
   createdAt: row.created_at,
+  startedAt: row.started_at,
   endedAt: row.ended_at,
   endedBy: row.ended_by,
   endReason: row.end_reason,
@@ -2523,8 +2528,9 @@ const makeStore = Effect.fnUntraced(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const before = yield* attemptOrFail(input.attemptId);
-          yield* sql`INSERT INTO goals (id, target_id, title, created_at)
-            VALUES (${input.goalId}, ${input.targetId}, ${input.goal}, ${now})
+          // Seeded running by a run the operator started, so it has started (bug-forge 5).
+          yield* sql`INSERT INTO goals (id, target_id, title, created_at, started_at)
+            VALUES (${input.goalId}, ${input.targetId}, ${input.goal}, ${now}, ${now})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -3152,9 +3158,10 @@ const makeStore = Effect.fnUntraced(function* () {
       id: Schema.String,
       target_id: Schema.String,
       status: GoalStatus,
+      started_at: Schema.NullOr(Schema.Finite),
     }),
     execute: (goalId) =>
-      sql`SELECT id, target_id, status FROM goals WHERE id = ${goalId}`,
+      sql`SELECT id, target_id, status, started_at FROM goals WHERE id = ${goalId}`,
   });
 
   /* ── The authority paths ──────────────────────────────────────────────────────
@@ -5543,12 +5550,14 @@ const makeStore = Effect.fnUntraced(function* () {
               ),
             );
 
+          // Paused, never started (bug-forge 5): no planner round and no attempt until the
+          // operator starts it, whose first Resume reads Start (`started_at` is null).
           yield* sql`INSERT INTO goals (
               id, target_id, title, status, created_at,
               settings, settings_origin, settings_baseline, settings_version
             ) VALUES (
               ${input.goalId}, ${host.targetId}, ${input.title},
-              'running', ${createdAt},
+              'paused', ${createdAt},
               ${copied.settings}, ${copied.origin}, ${copied.settings}, 1
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
@@ -5777,6 +5786,11 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * Idempotent: pausing a paused goal, or resuming a running one, writes nothing and answers
    * `changed: false`. An ended goal is refused `conflict`, naming its status.
+   *
+   * **Start is the first resume** (bug-forge 5): a goal is created paused with no
+   * `started_at`, and the first change of status records it — a resume starts the goal, and
+   * a pause can only follow a run. The event says which (`first`), so the log reads "Goal
+   * started" rather than "resumed" for a goal that had never run.
    */
   const setGoalPaused = Effect.fn("ObservationStore.setGoalPaused")(function* (
     host: HostContext,
@@ -5805,8 +5819,10 @@ const makeStore = Effect.fnUntraced(function* () {
           }
           const next = paused ? "paused" : "running";
           if (status === next) return { changed: false };
+          const first = !paused && goal.value.started_at === null;
           const updated = yield* sql<{ id: string }>`UPDATE goals
-              SET status = ${next}, status_changed_at = ${now}
+              SET status = ${next}, status_changed_at = ${now},
+                  started_at = COALESCE(started_at, ${now})
               WHERE id = ${goalId} AND status = ${status}
               RETURNING id`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
@@ -5826,7 +5842,7 @@ const makeStore = Effect.fnUntraced(function* () {
             operation: paused ? "pause_goal" : "resume_goal",
             operationId: null,
             subjectId: goalId,
-            payload: { goalId, from: status, to: next },
+            payload: { goalId, from: status, to: next, first },
             recordedAt: now,
           });
           return { changed: true };

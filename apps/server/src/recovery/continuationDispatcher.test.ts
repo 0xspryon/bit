@@ -48,6 +48,7 @@ import {
   type HarnessObservedStatus,
 } from "./harnessStatus";
 import { reconcileUnsettledAttempts, type Reconciliation } from "./reconcile";
+import { openStartedGoal } from "../persistence/fixtures";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -687,7 +688,7 @@ describe("the conversations a restart interrupted", () => {
       before: (store) =>
         Effect.gen(function* () {
           for (const goalId of ["goal_busy", "goal_idle"]) {
-            yield* store.openGoal(host, {
+            yield* openStartedGoal(store, host, {
               operationId: `op_${goalId}`,
               goalId,
               title: `Objective ${goalId}.`,
@@ -745,7 +746,7 @@ describe("the conversations a restart interrupted", () => {
       routing: recordingRouting().make,
       before: (store) =>
         Effect.gen(function* () {
-          yield* store.openGoal(host, {
+          yield* openStartedGoal(store, host, {
             operationId: "op_goal_many",
             goalId: "goal_many",
             title: "Objective goal_many.",
@@ -821,7 +822,7 @@ describe("the conversations a restart interrupted", () => {
       routing: recordingRouting().make,
       before: (store) =>
         Effect.gen(function* () {
-          yield* store.openGoal(host, {
+          yield* openStartedGoal(store, host, {
             operationId: "op_goal_swap",
             goalId: "goal_swap",
             title: "Objective goal_swap.",
@@ -904,7 +905,7 @@ describe("the conversations a restart interrupted", () => {
       before: (store) =>
         Effect.gen(function* () {
           held = store;
-          yield* store.openGoal(host, {
+          yield* openStartedGoal(store, host, {
             operationId: "op_goal_bound",
             goalId: "goal_bound",
             title: "Objective goal_bound.",
@@ -969,7 +970,7 @@ describe("the conversations a restart interrupted", () => {
           };
           for (let at = 0; at < total; at += 1) {
             const goalId = `goal_${String(at).padStart(3, "0")}`;
-            yield* store.openGoal(host, {
+            yield* openStartedGoal(store, host, {
               operationId: `op_${goalId}`,
               goalId,
               title: `Objective ${String(at)}.`,
@@ -1022,7 +1023,7 @@ describe("the conversations a restart interrupted", () => {
           };
           for (let at = 0; at < total; at += 1) {
             const goalId = `goal_${String(at).padStart(3, "0")}`;
-            yield* store.openGoal(host, {
+            yield* openStartedGoal(store, host, {
               operationId: `op_${goalId}`,
               goalId,
               title: `Objective ${String(at)}.`,

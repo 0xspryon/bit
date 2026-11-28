@@ -332,6 +332,27 @@ describe("projecting the record", () => {
     expect(item.body).toBe("Probe the account limiter.");
   });
 
+  test("a goal's first resume reads as its start; a later one as a resume (bug-forge 5)", () => {
+    const resumed = (first: boolean | undefined) =>
+      projectEvent(
+        event({
+          kind: "goal.resumed",
+          attemptId: null,
+          subjectId: "goal-1",
+          payload: {
+            goalId: "goal-1",
+            from: "paused",
+            to: "running",
+            ...(first === undefined ? {} : { first }),
+          },
+        }),
+      ).headline;
+    expect(resumed(true)).toBe("Goal started");
+    expect(resumed(false)).toBe("Goal resumed");
+    // Logged before the flag existed: a resume.
+    expect(resumed(undefined)).toBe("Goal resumed");
+  });
+
   test("an unknown kind with no caller attempt does not borrow its subject either", () => {
     const item = projectEvent(
       event({

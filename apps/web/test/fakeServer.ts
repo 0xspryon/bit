@@ -450,6 +450,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   title: "Find out whether the login limiter can be bypassed.",
   status: "running",
   createdAt: AT,
+  startedAt: AT,
   endedAt: null,
   endedBy: null,
   endReason: null,

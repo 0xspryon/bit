@@ -46,6 +46,7 @@ import {
   SUMMARY_OBSERVATION_ID,
   multiCaseInput,
   multiCaseWireArgs,
+  openStartedGoal,
   writeSummaryFormatDatabase,
 } from "./fixtures";
 import * as identifier from "./identifier";
@@ -3308,7 +3309,7 @@ describe("goals", () => {
     return result.failure as MutationError;
   };
 
-  test("opening a goal writes the goal and a goal.added event together", async () => {
+  test("opening a goal writes the goal, paused and never started, and a goal.added event together", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         const opened = yield* store.openGoal(HOST, openInput());
@@ -3327,7 +3328,9 @@ describe("goals", () => {
       goalId: "goal-new",
       targetId: "target-1",
       title: "Determine whether the login limiter can be bypassed.",
-      status: "running",
+      // Every goal starts paused, and has never run (bug-forge 5).
+      status: "paused",
+      startedAt: null,
       endedAt: null,
       endedBy: null,
       endReason: null,
@@ -3618,7 +3621,8 @@ describe("goals", () => {
     const refusal = refusalOf(outcome.crossed);
     expect(refusal.reason).toBe("invalid");
     expect(refusal.detail).toContain("belongs to target target-1");
-    expect(outcome.goal?.status).toBe("running");
+    // As it was created: paused, unchanged by the refused ending.
+    expect(outcome.goal?.status).toBe("paused");
     expect(outcome.events).toHaveLength(1);
   });
 
@@ -3776,7 +3780,7 @@ describe("the intent lifecycle", () => {
   ) =>
     withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
-        yield* store.openGoal(HOST, {
+        yield* openStartedGoal(store, HOST, {
           operationId: "open-goal",
           goalId: "goal-L",
           title: "Work out how the limiter behaves.",
@@ -4085,7 +4089,7 @@ describe("the intent lifecycle", () => {
       // A settlement whose event write raises must leave the claim held, not freed.
       await withStore(path, (store) =>
         Effect.gen(function* () {
-          yield* store.openGoal(HOST, {
+          yield* openStartedGoal(store, HOST, {
             operationId: "open-goal",
             goalId: "goal-L",
             title: "g",
@@ -4393,7 +4397,7 @@ describe("the intent lifecycle", () => {
       const path = newDatabasePath();
       await withStore(path, (store) =>
         Effect.gen(function* () {
-          yield* store.openGoal(HOST, {
+          yield* openStartedGoal(store, HOST, {
             operationId: "open-goal",
             goalId: "goal-L",
             title: "g",

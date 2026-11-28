@@ -38,7 +38,7 @@
    */
   import { tick } from "svelte";
 
-  import type { IntentView } from "@bit/contracts";
+  import { goalIsOpen, type IntentView } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import IntentDetails from "./IntentDetails.svelte";
@@ -235,7 +235,8 @@
       );
     }),
   );
-  let goalActive = $derived(goal?.status === "running");
+  // Open, running or paused: a paused goal takes new intents too (bug-forge 5).
+  let goalActive = $derived(goal !== undefined && goalIsOpen(goal.status));
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
   let dimensionChoices = $derived(
     app.goalObservations.flatMap((observation) =>

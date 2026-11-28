@@ -20,7 +20,7 @@
    * in it. And a filtered list that matches nothing says so with what it filtered by, so a
    * short list never reads as an empty target.
    */
-  import { goalIsOpen, type GoalView } from "@bit/contracts";
+  import { goalIsOpen, goalResumeWord, type GoalView } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
   import Banner from "../components/Banner.svelte";
@@ -182,10 +182,13 @@
     });
   };
 
-  /** The row's Pause/Resume slot: Pause on running, Resume on paused, disabled once over. */
+  /**
+   * The row's Pause/Resume slot: Pause on running, Resume on paused — Start on a goal that
+   * has never run (bug-forge 5) — disabled once over.
+   */
   const pauseSlot = (goal: GoalView) =>
     goal.status === "paused"
-      ? { label: "Resume", pause: false, disabled: false }
+      ? { label: goalResumeWord(goal), pause: false, disabled: false }
       : { label: "Pause", pause: true, disabled: goal.status !== "running" };
 
   /**

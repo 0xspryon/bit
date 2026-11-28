@@ -105,6 +105,7 @@ import {
   chooseHarness,
   type RunInput,
 } from "./supervisor";
+import { openStartedGoal } from "../persistence/fixtures";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -430,12 +431,13 @@ const world = (
 };
 
 /**
- * How many events making a run's goal and intent writes: `goal.added`, then `intent.added`.
+ * How many events making a run's goal and intent writes: `goal.added`, the operator's
+ * Start (`goal.resumed`: a goal is created paused, bug-forge 5), then `intent.added`.
  *
  * Named so that an assertion about an attempt's position in the log reads as "after the
- * fixture" rather than as a bare number that happens to be 3.
+ * fixture" rather than as a bare number that happens to be 4.
  */
-const FIXTURE_EVENTS = 2;
+const FIXTURE_EVENTS = 3;
 
 /** A target's `attempt.*` events: the run's own, without the fixture's. */
 const attemptEventsOf = (
@@ -509,7 +511,7 @@ const draft = (
     yield* withTargetStore(stores, targetId, (store) =>
       Effect.gen(function* () {
         const host = { callerScope: `${targetId}/operator`, targetId };
-        yield* store.openGoal(host, {
+        yield* openStartedGoal(store, host, {
           operationId: `op_${goalId}`,
           goalId,
           title: `Work out what ${targetId} does under load.`,

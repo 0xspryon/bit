@@ -88,6 +88,13 @@ const open = (
     ...(settingsFrom === undefined ? {} : { settingsFrom }),
   });
 
+/** {@link open}, then the operator's Start: a goal is created paused (bug-forge 5). */
+const openStarted = (store: Store, goalId: string) =>
+  Effect.gen(function* () {
+    yield* open(store, goalId);
+    yield* store.setGoalPaused(HOST, goalId, false);
+  });
+
 /** The built-in record with one challenger before the main agent, on a named model. */
 const withChallenger = (brief: string): GoalSettingsType => {
   const base = builtInGoalSettings();
@@ -357,7 +364,7 @@ describe("the list's facts", () => {
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
-        yield* open(store, "g1");
+        yield* openStarted(store, "g1");
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
           VALUES ('i1', 'g1', ${TARGET}, 'Does a second checkout reuse the coupon?', 9000000000000, 'proposed'),
@@ -974,10 +981,15 @@ describe("a pill's shape", () => {
 });
 
 describe("pause and resume", () => {
-  test("a running goal pauses and resumes, each change logged once, and an ended goal refuses both", async () => {
+  test("a new goal is paused until started; a running goal pauses and resumes, each change logged once, and an ended goal refuses both", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         yield* open(store, "g1");
+        const created = yield* store.loadGoal("g1");
+        // Pausing a goal that has never run changes nothing and does not start it.
+        const pausedNew = yield* store.setGoalPaused(HOST, "g1", true);
+        const started = yield* store.setGoalPaused(HOST, "g1", false);
+        const afterStart = yield* store.loadGoal("g1");
         const paused = yield* store.setGoalPaused(HOST, "g1", true);
         const again = yield* store.setGoalPaused(HOST, "g1", true);
         const whilePaused = yield* store.loadGoal("g1");
@@ -997,8 +1009,13 @@ describe("pause and resume", () => {
         const sql = yield* SqlClient.SqlClient;
         const kinds = yield* sql<{
           kind: string;
-        }>`SELECT kind FROM events ORDER BY sequence`;
+          payload: string | null;
+        }>`SELECT kind, payload FROM events ORDER BY sequence`;
         return {
+          created,
+          pausedNew,
+          started,
+          afterStart,
           paused,
           again,
           whilePaused,
@@ -1007,9 +1024,25 @@ describe("pause and resume", () => {
           refused,
           missing,
           kinds: kinds.map((row) => row.kind),
+          firsts: kinds
+            .filter((row) => row.kind === "goal.resumed")
+            .map(
+              (row) =>
+                (JSON.parse(row.payload ?? "{}") as { first?: boolean }).first,
+            ),
         };
       }),
     );
+    expect(outcome.created?.status).toBe("paused");
+    expect(outcome.created?.startedAt).toBeNull();
+    expect(outcome.pausedNew).toEqual({ changed: false });
+    expect(outcome.started).toEqual({ changed: true });
+    expect(outcome.afterStart?.status).toBe("running");
+    const startedAt = outcome.afterStart?.startedAt;
+    expect(typeof startedAt).toBe("number");
+    // Recorded once: a later resume keeps the first start.
+    expect(outcome.afterResume?.startedAt).toBe(startedAt);
+    expect(outcome.whilePaused?.startedAt).toBe(startedAt);
     expect(outcome.paused).toEqual({ changed: true });
     expect(outcome.again).toEqual({ changed: false });
     expect(outcome.whilePaused?.status).toBe("paused");
@@ -1019,10 +1052,13 @@ describe("pause and resume", () => {
     expect(outcome.missing).toMatchObject({ reason: "invalid" });
     expect(outcome.kinds).toEqual([
       "goal.added",
+      "goal.resumed",
       "goal.paused",
       "goal.resumed",
       "goal.ended",
     ]);
+    // The first resume is the start; the log tells them apart.
+    expect(outcome.firsts).toEqual([true, false]);
   });
 
   test("a paused goal takes settings changes, and its intents are not claimed", async () => {
