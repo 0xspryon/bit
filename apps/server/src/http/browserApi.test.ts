@@ -3670,6 +3670,7 @@ describe("what a goal refusal is allowed to claim", () => {
     endedRoundId: null,
     endedRoundNumber: 0,
     endedRoundStreak: null,
+    windDown: null,
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,

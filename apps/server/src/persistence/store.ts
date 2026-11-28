@@ -141,6 +141,10 @@ import {
   makeGoalSessionOperations,
   type GoalSessionOperations,
 } from "./goalSessionStore";
+import {
+  makeWindDownOperations,
+  type WindDownOperations,
+} from "./windDownStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -955,6 +959,18 @@ export interface StoredGoal {
   readonly endedRoundNumber: number;
   /** That round's nothing-new streak, when there is one. */
   readonly endedRoundStreak: number | null;
+  /**
+   * The goal's wind-down while it is in progress (slice 6d), or null: when it started — its
+   * clock — why, and the round it does not ask (the one that recorded Met).
+   */
+  readonly windDown: StoredWindDown | null;
+}
+
+/** A goal's wind-down in progress (slice 6d, migration 0024). */
+export interface StoredWindDown {
+  readonly startedAt: number;
+  readonly why: "paused" | "ended" | "completed";
+  readonly roundId: string | null;
 }
 
 /**
@@ -1624,6 +1640,11 @@ const GoalRow = Schema.Struct({
   pending_critical_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
+  /** The wind-down (slice 6d, migration 0024): in progress while started and not finished. */
+  wind_down_started_at: Schema.NullOr(Schema.Finite),
+  wind_down_why: Schema.NullOr(Schema.Literals(["paused", "ended", "completed"])),
+  wind_down_round_id: Schema.NullOr(Schema.String),
+  wind_down_finished_at: Schema.NullOr(Schema.Finite),
 });
 
 /**
@@ -1675,6 +1696,10 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     (SELECT COUNT(*) FROM goal_critical_actions WHERE goal_critical_actions.goal_id = goals.id
        AND goal_critical_actions.state = 'pending') AS pending_critical_count,
     goals.pinned AS pinned,
+    goals.wind_down_started_at AS wind_down_started_at,
+    goals.wind_down_why AS wind_down_why,
+    goals.wind_down_round_id AS wind_down_round_id,
+    goals.wind_down_finished_at AS wind_down_finished_at,
     MAX(
       goals.created_at,
       COALESCE(goals.ended_at, 0),
@@ -1706,6 +1731,16 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   intentCount: row.intent_count,
   attemptCount: row.attempt_count,
   observationCount: row.observation_count,
+  windDown:
+    row.wind_down_started_at !== null &&
+    row.wind_down_finished_at === null &&
+    row.wind_down_why !== null
+      ? {
+          startedAt: row.wind_down_started_at,
+          why: row.wind_down_why,
+          roundId: row.wind_down_round_id,
+        }
+      : null,
   ...goalStatusFacts(row),
 });
 
@@ -1935,6 +1970,16 @@ const AttemptRow = Schema.Struct({
    * of its own, whose attempts run in the server's workspace root.
    */
   folder: Schema.NullOr(Schema.String),
+  /**
+   * The wind-down (slice 6d, migration 0024): when the attempt was asked to wind down, why,
+   * and the full message it was sent; when the window ran out and it was force-stopped; and
+   * the tool call in flight at that moment, an uncertain outcome.
+   */
+  wind_down_at: Schema.NullOr(Schema.Finite),
+  wind_down_why: Schema.NullOr(Schema.String),
+  wind_down_message: Schema.NullOr(Schema.String),
+  force_stopped_at: Schema.NullOr(Schema.Finite),
+  uncertain_call: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2795,6 +2840,8 @@ const makeStore = Effect.fnUntraced(function* () {
   });
   /** What the goal loop reads and the planner's stops (`goalLoopStore.ts`, slice 6c). */
   const goalLoopOperations = yield* makeGoalLoopOperations({ appendEvent });
+  /** Pause's and End's wind-down (`windDownStore.ts`, slice 6d). */
+  const windDownOperations = yield* makeWindDownOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -5637,6 +5684,35 @@ const makeStore = Effect.fnUntraced(function* () {
    * appending an event describing a change that did not happen.
    */
   /**
+   * Starts a goal's wind-down, or escalates the one in progress (slice 6d), inside the
+   * caller's transaction. A new one starts its clock now; one already running — a Pause's,
+   * then End — takes the new `why` and keeps its clock, so ending never buys the agents more
+   * time. The round that recorded the goal Met is kept as the one not asked.
+   */
+  const startWindDownWithin = (
+    goalId: string,
+    now: number,
+    input: {
+      readonly why: "paused" | "ended" | "completed";
+      readonly roundId: string | null;
+    },
+  ) =>
+    sql`UPDATE goals SET
+          wind_down_started_at = CASE
+            WHEN wind_down_started_at IS NULL OR wind_down_finished_at IS NOT NULL
+              THEN ${now} ELSE wind_down_started_at END,
+          wind_down_round_id = CASE
+            WHEN wind_down_started_at IS NULL OR wind_down_finished_at IS NOT NULL
+              THEN ${input.roundId}
+            ELSE COALESCE(${input.roundId}, wind_down_round_id) END,
+          wind_down_why = ${input.why},
+          wind_down_finished_at = NULL
+        WHERE id = ${goalId}`.pipe(
+      Effect.asVoid,
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+
+  /**
    * Ending a goal, as the body of a transaction somebody else may already have opened.
    *
    * Extracted for one caller: {@link recordRoundDisposition}, where a planner's
@@ -5715,6 +5791,12 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `goal ${input.goalId} was ended by another call before this one could be recorded`,
         });
       }
+      // The wind-down (slice 6d), in the same transaction: what runs is asked to wrap up.
+      // Ending during a pause's wind-down escalates it and keeps its clock.
+      yield* startWindDownWithin(input.goalId, endedAt, {
+        why: input.status === "ended" ? "ended" : "completed",
+        roundId: input.endedBy === "planner" ? (input.roundId ?? null) : null,
+      });
 
       const result: EndGoalResult = {
         goalId: input.goalId,
@@ -5833,6 +5915,13 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `goal ${goalId} changed while it was being ${paused ? "paused" : "resumed"}; nothing was changed`,
             });
           }
+          // Pausing starts the wind-down (slice 6d) in the same transaction: what runs is asked
+          // to wrap up. A pause while an earlier wind-down still runs keeps its clock.
+          if (paused)
+            yield* startWindDownWithin(goalId, now, {
+              why: "paused",
+              roundId: null,
+            });
           yield* appendEvent({
             kind: paused ? "goal.paused" : "goal.resumed",
             targetId: host.targetId,
@@ -11206,6 +11295,7 @@ const makeStore = Effect.fnUntraced(function* () {
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
     ...goalLoopOperations,
+    ...windDownOperations,
     ...goalSessionOperations,
     closeDraft,
     reopenIntent,
@@ -11407,6 +11497,7 @@ export class ObservationStore extends Context.Service<
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &
     GoalLoopOperations &
+    WindDownOperations &
     GoalSessionOperations & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice

@@ -2068,6 +2068,45 @@ const goalStartedAt = statements(
 );
 
 /**
+ * `0024`: **the wind-down** (slice 6d, bug-forge B, 2026-11-29).
+ *
+ * Pause, End goal, Mark as complete and the planner's Met / Not met ask every running worker
+ * attempt and a planner round's running stage to wind down, give each the window
+ * (`GOAL_WIND_DOWN_MS`, five minutes), then force-stop what is left and end every worker and
+ * planner session. What has to survive a restart is recorded here, so a server that stops
+ * mid-wind-down still settles it at its next start:
+ *
+ * - `goals.wind_down_*` — one wind-down per goal at a time: when it started (its clock; End
+ *   during a pause's wind-down escalates `why` and keeps `started_at`), why, the round that
+ *   is not asked (the main agent that recorded Met is finishing its own turn) and when it
+ *   finished. In progress exactly while `started_at` is set and `finished_at` is not.
+ * - `attempts.wind_down_*` — when an attempt was asked, why and the full message it got (the
+ *   intent page shows it); `force_stopped_at` when the window ran out on it; `uncertain_call`
+ *   the tool call that was in flight at the force-stop, an uncertain outcome said as one.
+ * - `planner_rounds.wind_down_*` / `force_stopped_at` — the same for a round's running stage.
+ *
+ * Nullable, no backfill: nothing wound down before this.
+ */
+const goalWindDown = statements(
+  `ALTER TABLE goals ADD COLUMN wind_down_started_at INTEGER`,
+  `ALTER TABLE goals ADD COLUMN wind_down_why TEXT
+     CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed'))`,
+  `ALTER TABLE goals ADD COLUMN wind_down_round_id TEXT`,
+  `ALTER TABLE goals ADD COLUMN wind_down_finished_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN wind_down_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN wind_down_why TEXT
+     CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed'))`,
+  `ALTER TABLE attempts ADD COLUMN wind_down_message TEXT`,
+  `ALTER TABLE attempts ADD COLUMN force_stopped_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN uncertain_call TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN wind_down_at INTEGER`,
+  `ALTER TABLE planner_rounds ADD COLUMN wind_down_why TEXT
+     CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed'))`,
+  `ALTER TABLE planner_rounds ADD COLUMN wind_down_message TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN force_stopped_at INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2109,6 +2148,7 @@ export const MIGRATIONS: Record<
   "0021_round_briefed_at": roundBriefedAt,
   "0022_observation_result_line": observationResultLine,
   "0023_goal_started_at": goalStartedAt,
+  "0024_goal_wind_down": goalWindDown,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
