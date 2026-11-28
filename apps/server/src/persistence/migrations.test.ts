@@ -911,13 +911,13 @@ describe("0023: when a goal first started (bug-forge 5)", () => {
   test("every goal written before it has run, so it is backfilled with its creation time; a goal opened after it has not, and reads paused with no start", async () => {
     const path = newDatabasePath();
     expect((await runChain(path, before))._tag).toBe("Success");
-    await withSql(path, (sql) =>
-      Effect.gen(function* () {
-        yield* sql`INSERT INTO goals (id, target_id, title, created_at, status)
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO goals (id, target_id, title, created_at, status)
           VALUES ('g-run', 't', 'Running', 10, 'running'),
                  ('g-pause', 't', 'Paused', 20, 'paused'),
-                 ('g-end', 't', 'Ended', 30, 'ended')`;
-      }),
+                 ('g-end', 't', 'Ended', 30, 'ended')`,
     );
     expect((await runChain(path, migrationLoader))._tag).toBe("Success");
     const read = await withSql(
