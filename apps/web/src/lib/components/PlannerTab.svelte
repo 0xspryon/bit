@@ -27,6 +27,7 @@
   import {
     bareToolName,
     bitMcpServerName,
+    goalNeverStarted,
     steerNotDeliveredWords,
   } from "@bit/contracts";
   import { tick, untrack } from "svelte";
@@ -322,6 +323,10 @@
           >
         </Button>
         <span class="hint">uses the planner chain in Settings</span>
+      {:else if goal !== undefined && goalNeverStarted(goal)}
+        <span class="hint"
+          >This goal has not started: it opens no rounds until you start it.</span
+        >
       {:else if goal !== undefined && goal.status === "paused"}
         <span class="hint"
           >This goal is paused: it starts no new rounds until it is resumed.</span

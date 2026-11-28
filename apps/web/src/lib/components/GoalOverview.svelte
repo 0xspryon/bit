@@ -130,7 +130,11 @@
             Delete
           </Button>
         </div>
-        {#if goal.status === "paused"}
+        {#if goalNeverStarted(goal)}
+          <p class="hint">
+            Not started: no planner rounds or attempts run until you start it.
+          </p>
+        {:else if goal.status === "paused"}
           <p class="hint">
             Paused: no new planner rounds or attempts start. Work that was
             already running is not stopped.

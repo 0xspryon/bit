@@ -491,6 +491,8 @@ export const attemptsText = (attempts: number): string =>
 export const notRunnableBecause = (
   intent: Pick<IntentView, "status" | "claimedByAttemptId">,
   goalStatus: GoalStatus | undefined,
+  /** The goal is paused because it has never run (bug-forge 5): "start", not "resume". */
+  neverStarted = false,
 ): string | null => {
   if (intent.status === "claimed") {
     return `Its workers are running it${
@@ -513,7 +515,9 @@ export const notRunnableBecause = (
   if (intent.status === "proposed")
     return "It waits for your approval before it can run.";
   if (goalStatus === "paused") {
-    return "This goal is paused, and nothing new runs under it until it is resumed.";
+    return neverStarted
+      ? "This goal has not started, and nothing runs under it until you start it."
+      : "This goal is paused, and nothing new runs under it until it is resumed.";
   }
   if (goalStatus !== undefined && goalStatus !== "running") {
     return `This goal is ${statusLabel(goalStatus)}, and nothing new runs under a goal that has ended.`;

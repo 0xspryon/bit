@@ -88,6 +88,8 @@ export const noteState = (
   note: PlannerNoteView,
   goalStatus: GoalStatus | undefined,
   rounds: readonly PlanRoundView[],
+  /** The goal is paused because it has never run (bug-forge 5): "start", not "resume". */
+  neverStarted = false,
 ): NoteState => {
   if (note.resolution !== null) {
     return note.resolution.outcome === "adopted"
@@ -131,7 +133,9 @@ export const noteState = (
           ? `Round ${String(busy.number)} is running and did not take it; it waits for the round after round ${String(busy.number)}.`
           : "Start one with Plan next."
         : goalStatus === "paused"
-          ? "The goal is paused, so no round starts until it is resumed."
+          ? neverStarted
+            ? "The goal has not started, so no round starts until you start it."
+            : "The goal is paused, so no round starts until it is resumed."
           : "",
   };
 };

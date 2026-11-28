@@ -38,7 +38,11 @@
    */
   import { tick } from "svelte";
 
-  import { goalIsOpen, type IntentView } from "@bit/contracts";
+  import {
+    goalIsOpen,
+    goalNeverStarted,
+    type IntentView,
+  } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import IntentDetails from "./IntentDetails.svelte";
@@ -397,6 +401,12 @@
     <p class="hint" role="status">
       {#if app.intentsState === "loading" || app.intentsState === "idle"}
         Reading this goal's intents…
+      {:else if goal !== undefined && goalNeverStarted(goal)}
+        No intents yet. An intent is a specific question to investigate under
+        this goal; add one, and it can run once you start the goal.
+      {:else if goal !== undefined && goal.status === "paused"}
+        No intents yet. An intent is a specific question to investigate under
+        this goal; add one, and it can run once you resume the goal.
       {:else if goalActive}
         No intents yet. An intent is a specific question to investigate under
         this goal; add one, then run it.

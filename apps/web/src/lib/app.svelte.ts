@@ -61,6 +61,7 @@ import {
   type AgentDefinitionView,
   type GoalGlanceView,
   goalGlance,
+  goalNeverStarted,
   WORKER_DEFINITION_ID,
   type LiveRetry,
   type LiveFrame,
@@ -3980,7 +3981,10 @@ export class App {
     if (targetId === "" || this.goalPausing.includes(goalId)) return;
     this.goalPausing = [...this.goalPausing, goalId];
     this.goalPauseDetail = "";
-    const verb = paused ? "pause" : "resume";
+    // A goal that has never run is started, not resumed (bug-forge A fix 1, L1).
+    const known = this.goals.find((goal) => goal.goalId === goalId);
+    const starting = !paused && known !== undefined && goalNeverStarted(known);
+    const verb = paused ? "pause" : starting ? "start" : "resume";
     try {
       const call = await this.client.pauseGoal(
         this.serverUrl,
@@ -4003,7 +4007,9 @@ export class App {
           call.error,
           paused
             ? "That goal could not be paused."
-            : "That goal could not be resumed.",
+            : starting
+              ? "That goal could not be started."
+              : "That goal could not be resumed.",
         );
         this.#rowActionFailed(goalId, verb, this.goalPauseDetail);
         await this.refreshGoal(goalId);
@@ -4535,7 +4541,12 @@ export class App {
       this.planRoundsGoalId === this.openGoalId ? this.planRounds : [];
     return {
       view,
-      state: noteState(view, this.openGoalView?.status, rounds),
+      state: noteState(
+        view,
+        this.openGoalView?.status,
+        rounds,
+        this.openGoalView !== undefined && goalNeverStarted(this.openGoalView),
+      ),
       intents: (view.resolution?.intentIds ?? []).map(
         (id) =>
           this.intents.find((intent) => intent.intentId === id)?.question ?? id,

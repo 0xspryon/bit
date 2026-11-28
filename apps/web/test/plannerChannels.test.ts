@@ -120,6 +120,15 @@ describe("a note's state in words (fix 1, M1)", () => {
     expect(noteState(note(), undefined, []).detail).toBe("");
   });
 
+  test("a waiting note on a goal that never ran says start, not resume (bug-forge A fix 1, L1)", () => {
+    expect(noteState(note(), "paused", [], true).detail).toBe(
+      "The goal has not started, so no round starts until you start it.",
+    );
+    expect(noteState(note(), "paused", [], false).detail).toBe(
+      "The goal is paused, so no round starts until it is resumed.",
+    );
+  });
+
   test("an ended goal's waiting note was never resolved", () => {
     for (const status of [
       "ended",
