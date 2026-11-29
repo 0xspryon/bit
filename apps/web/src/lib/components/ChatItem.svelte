@@ -445,6 +445,18 @@
         copy of what the tool returned, still one disclosure away under "Full call". A
         record with no body falls back to the result's line, then to the chip alone.
       -->
+      {#if call !== null && write === "recorded" && item.kind === "intent.chain"}
+        <!--
+          The intent a worker write was about, by its question (bug-forge C2 fix 1, build 2),
+          on one line with the whole of it on hover (fix 2, N1): the call's signature says
+          which attempt, and only the record says which intent that is.
+        -->
+        <div class="sig mono one-line about">
+          <span class="headline-line" title={item.headline}
+            ><MarkedText text={item.headline} code /></span
+          >
+        </div>
+      {/if}
       {#if write === "recorded"}
         <div class="ret mono">
           → <MarkedText
@@ -1065,6 +1077,9 @@
     display: flex;
     align-items: baseline;
     min-width: 0;
+  }
+  .sig.about {
+    color: var(--text-muted);
   }
   .sig.one-line .what {
     flex: none;

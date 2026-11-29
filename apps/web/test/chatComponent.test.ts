@@ -544,11 +544,10 @@ describe("the separator, which the caller owns", () => {
    */
   const labels = (html: string): string[] =>
     [
-      ...html
-        .replace(/<!--[^]*?-->/g, "")
-        .matchAll(
-          /<span class="what[^"]*">[^<]*<\/span>\s*([^<\s][^<]*?)\s*</g,
-        ),
+      ...html.replace(/<!--[^]*?-->/g, "").matchAll(
+        // The word sits in the one-line headline's own span (fix 2, N1).
+        /<span class="what[^"]*">[^<]*<\/span>\s*(?:<span class="headline-line[^"]*"[^>]*>)?\s*([^<\s][^<]*?)\s*</g,
+      ),
     ].map((match) => match[1] ?? "");
 
   test("a thread labels every harness entry but the agent's own words", () => {
@@ -1033,7 +1032,7 @@ describe("the goal agent's own half of the chat", () => {
     // The thread's rows (bug-forge C2: the goal chat draws the shared thread): one `<li>`
     // each in a turn's list. The operator's message is its turn's bubble, not a row.
     const rowCount = (html: string): number =>
-      [...html.matchAll(/<li class="(?!group)/g)].length;
+      [...html.matchAll(/<li class="(?!group|run)/g)].length;
 
     test("a steer is one row, carrying the record and the call it came from", async () => {
       const { html } = await withLive([
