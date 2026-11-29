@@ -446,7 +446,14 @@ describe("a scan", () => {
     await w.refresh("acme");
     renameSync(join(w.root, "race.md"), join(agents, "race.md"));
     await w.refresh("beta");
-    // acme's record is file missing (its last scan), so Delete is offered there…
+    // acme's record is file missing (its last scan), so Delete is offered there; the dialog
+    // names beta, which reads the same folder (A10 T7b).
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "race"),
+    );
+    expect(`${String(plan.deletable)}:${plan.otherTargets.join(",")}`).toBe(
+      "true:beta",
+    );
     const deleted = await w.run((fleet, stores) =>
       deleteAgent(fleet, stores, "acme", "race"),
     );
