@@ -102,9 +102,7 @@ export const attemptUserEntries = (
         push(
           entry,
           piece.text,
-          operatorNext
-            ? { as: "message", headline: "You" }
-            : { as: "bit" },
+          operatorNext ? { as: "message", headline: "You" } : { as: "bit" },
           keep,
         );
         operatorNext = false;

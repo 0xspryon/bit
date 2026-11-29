@@ -175,10 +175,7 @@ export const agentUnavailableDetail = (
  * Why a session whose importer was deleted from its target is not continued (bug-forge C3,
  * phase D review 2 L-A): the send and the replay say the same.
  */
-export const agentDeletedDetail = (
-  importId: string,
-  agentId: string,
-): string =>
+export const agentDeletedDetail = (importId: string, agentId: string): string =>
   `Import ${importId}'s session runs as the importer '${agentId}', which was deleted from this target's agents, so it cannot be continued. Start a new session to carry on.`;
 
 /**

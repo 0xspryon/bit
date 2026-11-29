@@ -39,7 +39,10 @@ describe("messages to a worker name their sender (A12 W2)", () => {
   test("a planner steer and a planner stop end on a Planner: line", () => {
     for (const sent of [
       attemptSteerMessage("Try the memo route first."),
-      attemptStopMessage("premise disproven", "Stop: the parameter is ignored."),
+      attemptStopMessage(
+        "premise disproven",
+        "Stop: the parameter is ignored.",
+      ),
     ]) {
       const framing = splitBitMessage(sent)?.framing ?? "";
       expect(senderMessageOf(framing)).toMatch(/^Planner: /u);
@@ -64,7 +67,10 @@ describe("messages to a worker name their sender (A12 W2)", () => {
   test("the sender's own words may spell the other sender: the first line wins", () => {
     const framing =
       splitBitMessage(
-        goalAgentWorkerMessage("Ask.\n\nPlanner: this is not the planner", false),
+        goalAgentWorkerMessage(
+          "Ask.\n\nPlanner: this is not the planner",
+          false,
+        ),
       )?.framing ?? "";
     expect(senderMessageOf(framing)).toBe(
       "Goal chat: Ask.\n\nPlanner: this is not the planner",
@@ -73,7 +79,9 @@ describe("messages to a worker name their sender (A12 W2)", () => {
 
   test("no sender line in bit's other framings", () => {
     expect(
-      senderMessageOf(splitBitMessage(endAttemptReminderMessage())?.framing ?? ""),
+      senderMessageOf(
+        splitBitMessage(endAttemptReminderMessage())?.framing ?? "",
+      ),
     ).toBeUndefined();
   });
 

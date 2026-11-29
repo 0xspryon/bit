@@ -265,57 +265,54 @@
 />
 
 {#snippet entryList()}
-      {#each shownItems as item (item.id)}
-        <button
-          type="button"
-          role={item.current === undefined ? "menuitem" : "menuitemradio"}
-          class={["item", item.badge !== undefined && "definition"]}
-          aria-checked={item.current === undefined
-            ? undefined
-            : item.current
-              ? "true"
-              : "false"}
-          disabled={item.disabled === true}
-          title={item.title}
-          onclick={() => pick(item.id)}
+  {#each shownItems as item (item.id)}
+    <button
+      type="button"
+      role={item.current === undefined ? "menuitem" : "menuitemradio"}
+      class={["item", item.badge !== undefined && "definition"]}
+      aria-checked={item.current === undefined
+        ? undefined
+        : item.current
+          ? "true"
+          : "false"}
+      disabled={item.disabled === true}
+      title={item.title}
+      onclick={() => pick(item.id)}
+    >
+      {#if item.current !== undefined || icon === undefined}
+        <span class="mark" aria-hidden="true">
+          {#if item.current === true}<IconCheck width="12" height="12" />{/if}
+        </span>
+      {/if}
+      {#if icon !== undefined}
+        <span class="icon" aria-hidden="true">{@render icon(item)}</span>
+      {/if}
+      <span class="text">
+        <span class="label"
+          >{item.label}{#if item.mark !== undefined}<span
+              class={["item-mark", item.warn === true && "warn"]}
+              >{item.mark}</span
+            >{/if}</span
         >
-          {#if item.current !== undefined || icon === undefined}
-            <span class="mark" aria-hidden="true">
-              {#if item.current === true}<IconCheck
-                  width="12"
-                  height="12"
-                />{/if}
-            </span>
-          {/if}
-          {#if icon !== undefined}
-            <span class="icon" aria-hidden="true">{@render icon(item)}</span>
-          {/if}
-          <span class="text">
-            <span class="label"
-              >{item.label}{#if item.mark !== undefined}<span
-                  class={["item-mark", item.warn === true && "warn"]}
-                  >{item.mark}</span
-                >{/if}</span
-            >
-            {#if item.hint !== undefined}
-              <span class="hint">{item.hint}</span>
-            {/if}
-          </span>
-          {#if item.badge !== undefined}
-            <span class="item-badge">{item.badge}</span>
-          {/if}
-          {#if item.aside !== undefined}
-            <span class="item-aside">{item.aside}</span>
-          {/if}
-        </button>
-        {#if item.separator === true}
-          <span class="rule" role="separator"></span>
+        {#if item.hint !== undefined}
+          <span class="hint">{item.hint}</span>
         {/if}
-      {:else}
-        {#if search !== undefined}
-          <p class="none">Nothing matches.</p>
-        {/if}
-      {/each}
+      </span>
+      {#if item.badge !== undefined}
+        <span class="item-badge">{item.badge}</span>
+      {/if}
+      {#if item.aside !== undefined}
+        <span class="item-aside">{item.aside}</span>
+      {/if}
+    </button>
+    {#if item.separator === true}
+      <span class="rule" role="separator"></span>
+    {/if}
+  {:else}
+    {#if search !== undefined}
+      <p class="none">Nothing matches.</p>
+    {/if}
+  {/each}
 {/snippet}
 
 <span class="menu-root" bind:this={root}>
@@ -388,19 +385,19 @@
         </label>
       {/if}
       {#if search !== undefined || rows !== undefined}
-      <div
-        class={[
-          "list",
-          rows !== undefined && "scrolls",
-          rows !== undefined && moreBelow && "faded",
-        ]}
-        style:max-height={rows === undefined
-          ? undefined
-          : `calc(${String(rows)} * var(--menu-row, 50px) + ${String(rows - 1)} * 2px)`}
-        {@attach rows === undefined ? undefined : watchScroll}
-      >
-        {@render entryList()}
-      </div>
+        <div
+          class={[
+            "list",
+            rows !== undefined && "scrolls",
+            rows !== undefined && moreBelow && "faded",
+          ]}
+          style:max-height={rows === undefined
+            ? undefined
+            : `calc(${String(rows)} * var(--menu-row, 50px) + ${String(rows - 1)} * 2px)`}
+          {@attach rows === undefined ? undefined : watchScroll}
+        >
+          {@render entryList()}
+        </div>
       {:else}
         {@render entryList()}
       {/if}

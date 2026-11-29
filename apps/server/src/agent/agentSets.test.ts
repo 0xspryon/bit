@@ -606,7 +606,10 @@ describe("a file still in the folder is never missing (fix 1, M1)", () => {
       view.agents
         .filter((agent) => agent.name === "racer" || agent.name === "worker")
         .map(row),
-    ).toEqual(["racer:custom:-:file_missing", "worker:default:-:claimed_twice"]);
+    ).toEqual([
+      "racer:custom:-:file_missing",
+      "worker:default:-:claimed_twice",
+    ]);
     await w.runtime.dispose();
   });
 

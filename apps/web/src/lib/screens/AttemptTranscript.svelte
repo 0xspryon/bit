@@ -106,7 +106,9 @@
     const roundId = intent?.promotion?.roundId;
     if (roundId === undefined) return undefined;
     const round = app.planRounds.find((each) => each.roundId === roundId);
-    return round === undefined ? "a planner round" : `Round ${String(round.number)}`;
+    return round === undefined
+      ? "a planner round"
+      : `Round ${String(round.number)}`;
   });
 
   /**
@@ -120,12 +122,15 @@
     const worker = intent.chain[index];
     if (worker === undefined) return undefined;
     const ran = intent.attemptList.find(
-      (each) => each.chainIndex === index && each.startedAt >= attempt.startedAt,
+      (each) =>
+        each.chainIndex === index && each.startedAt >= attempt.startedAt,
     );
     const parts = pillParts(ran?.pill ?? worker.pill, app.harnesses);
     return {
       name: `Worker ${String(index + 1)}`,
-      pill: [parts.harness, parts.model].filter((part) => part !== "").join(" · "),
+      pill: [parts.harness, parts.model]
+        .filter((part) => part !== "")
+        .join(" · "),
       state:
         ran === undefined
           ? intent.status === "claimed" || intent.status === "open"
@@ -142,7 +147,11 @@
     if (attempt === undefined || chip === undefined) return "";
     if (attempt.stop?.by === "planner")
       return attempt.stop.reason ?? "Stopped by planner";
-    if (ended !== undefined && ended.verdict !== "positive" && next !== undefined)
+    if (
+      ended !== undefined &&
+      ended.verdict !== "positive" &&
+      next !== undefined
+    )
       return next.state.startsWith("queued")
         ? `${next.name} queued next`
         : `${next.name} continued from it`;
@@ -166,7 +175,9 @@
         ...(fromRound === undefined ? [] : [`intent from ${fromRound}`]),
       ].join(" · ");
     return [
-      ...(attempt.endedAt === null ? [] : [`ended ${clockLabel(attempt.endedAt)}`]),
+      ...(attempt.endedAt === null
+        ? []
+        : [`ended ${clockLabel(attempt.endedAt)}`]),
       ...(endedWhy === "" ? [] : [endedWhy]),
     ].join(" · ");
   });
@@ -189,7 +200,9 @@
           {
             id: "resume",
             label: "Resume in another worker…",
-            disabled: !(resumable?.attemptId === attempt.attemptId && goalRunning),
+            disabled: !(
+              resumable?.attemptId === attempt.attemptId && goalRunning
+            ),
             hint: `A new worker continues from where this attempt left off${resumable?.attemptId === attempt.attemptId ? ` (Worker ${String(resumeWorkerIndex(intent, attempt) + 1)} by default)` : ""}.`,
             ...(resumable?.attemptId === attempt.attemptId && goalRunning
               ? {}
@@ -501,12 +514,15 @@
                 <span class="summary-title">Handoff summary</span>
                 <span class="faint">· for the next worker</span>
               </summary>
-              <div class="summary-text"><MarkedText text={ended.summary} /></div>
+              <div class="summary-text">
+                <MarkedText text={ended.summary} />
+              </div>
             </details>
             {#if next !== undefined}
               <p class="next">
-                Next: {next.name}{next.pill === "" ? "" : ` · ${next.pill}`}{next.state ===
-                ""
+                Next: {next.name}{next.pill === ""
+                  ? ""
+                  : ` · ${next.pill}`}{next.state === ""
                   ? ""
                   : ` · ${next.state}`}
               </p>

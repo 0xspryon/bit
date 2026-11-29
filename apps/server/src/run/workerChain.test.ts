@@ -5759,7 +5759,8 @@ const refusalOf = (
     ? (result.failure as unknown as { reason: string; detail: string })
     : undefined;
 
-const SUMMARY = "Tried GET /api/v2/export with an altered token: 200. Next: no token.";
+const SUMMARY =
+  "Tried GET /api/v2/export with an altered token: 200. Next: no token.";
 
 describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
   test("Positive over a positive observation completes the intent: no reminder, no summary, no next worker", async () => {
@@ -6108,9 +6109,13 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       expect(rows[0]?.status).toBe("interrupted");
       expect(rows[0]?.end_verdict).toBeNull();
       expect(rows[0]?.handoff_summary).toBe(SUMMARY);
-      expect(await onStore(world, (store) => store.pauseHeld(intentId))).toEqual(
-        { resumeFrom: started.attemptId, workerIndex: 0, woundDown: true },
-      );
+      expect(
+        await onStore(world, (store) => store.pauseHeld(intentId)),
+      ).toEqual({
+        resumeFrom: started.attemptId,
+        workerIndex: 0,
+        woundDown: true,
+      });
     } finally {
       await world.runtime.dispose();
     }
@@ -6281,7 +6286,8 @@ const printedWhile = async (body: () => Promise<void>): Promise<string> => {
 };
 
 describe("the operator's message to a running worker (bug-forge C3, A12 W2)", () => {
-  const WORDS = "C3-OPERATOR-WORDS: try PATCH /api/v2/invoices/inv_8812/memo first.";
+  const WORDS =
+    "C3-OPERATOR-WORDS: try PATCH /api/v2/invoices/inv_8812/memo first.";
 
   test("goes into the running attempt's session on top of its step, as a live bubble, and is stored nowhere — not in the database, not in a log line", async () => {
     const world = newWorld();
@@ -6316,11 +6322,13 @@ describe("the operator's message to a running worker (bug-forge C3, A12 W2)", ()
         urgency: "preemptive",
       });
       const bubble = await live;
-      expect(bubble._tag === "Some" && bubble.value.entry.detail).toMatchObject({
-        _tag: "sent",
-        sender: "operator",
-        text: WORDS,
-      });
+      expect(bubble._tag === "Some" && bubble.value.entry.detail).toMatchObject(
+        {
+          _tag: "sent",
+          sender: "operator",
+          text: WORDS,
+        },
+      );
       // The worker keeps its claim: the intent is still its, and it runs on.
       expect((await intentOf(world, intentId))?.status).toBe("claimed");
       await observe(world, started.attemptId, "inconclusive");
@@ -6380,9 +6388,9 @@ describe("the operator's message to a running worker (bug-forge C3, A12 W2)", ()
       await pauseGoal(world);
       await askWindDown(world, started.attemptId);
       const winding = await messageWorker(world, started.attemptId, WORDS);
-      expect(
-        winding._tag === "Failure" ? winding.failure.reason : "sent",
-      ).toBe("winding_down");
+      expect(winding._tag === "Failure" ? winding.failure.reason : "sent").toBe(
+        "winding_down",
+      );
       // Finished: nothing runs under it any more.
       await release(world, started.harnessSessionId);
       await until(

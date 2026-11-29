@@ -59,7 +59,9 @@ const open = async (
       ondefinition: (action: { kind: string }) => settings.push(action.kind),
     }),
   );
-  document.querySelector<HTMLButtonElement>("button.worker-definition")?.click();
+  document
+    .querySelector<HTMLButtonElement>("button.worker-definition")
+    ?.click();
   await settle();
   return { picked, settings };
 };
@@ -73,9 +75,8 @@ const rowNames = (): string[] =>
 describe("an agent-definition menu (bug-forge C3)", () => {
   test("opens on Search agents, with no header row; rows as Agents lists them, the current one checked", async () => {
     await open();
-    const search = menu()?.querySelector<HTMLInputElement>(
-      "input[type=search]",
-    );
+    const search =
+      menu()?.querySelector<HTMLInputElement>("input[type=search]");
     expect(search?.getAttribute("placeholder")).toBe("Search agents");
     expect(document.activeElement === search).toBe(true);
     expect(menu()?.querySelector(".heading")).toBeNull();
@@ -117,9 +118,8 @@ describe("an agent-definition menu (bug-forge C3)", () => {
 
   test("typing filters by name and description; the pinned entry stays; Enter picks the first match", async () => {
     const { picked } = await open();
-    const search = menu()?.querySelector<HTMLInputElement>(
-      "input[type=search]",
-    );
+    const search =
+      menu()?.querySelector<HTMLInputElement>("input[type=search]");
     if (search === null || search === undefined) throw new Error("no search");
     search.value = "object ids";
     search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -140,9 +140,8 @@ describe("an agent-definition menu (bug-forge C3)", () => {
 
   test("a search that matches nothing says so", async () => {
     await open();
-    const search = menu()?.querySelector<HTMLInputElement>(
-      "input[type=search]",
-    );
+    const search =
+      menu()?.querySelector<HTMLInputElement>("input[type=search]");
     if (search === null || search === undefined) throw new Error("no search");
     search.value = "zzz";
     search.dispatchEvent(new Event("input", { bubbles: true }));

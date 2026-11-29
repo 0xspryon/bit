@@ -200,34 +200,34 @@ export const readOnlyChat = (
   input: ReadOnlyChatInput,
 ): ChatSession<ThreadTurn> => {
   const session: ChatSession<ThreadTurn> = {
-  label: input.label,
-  get empty() {
-    return typeof input.empty === "string" ? input.empty : input.empty();
-  },
-  get groups() {
-    return input.groups();
-  },
-  get note() {
-    return input.marker?.() ?? "";
-  },
-  get connection() {
-    return input.connection?.() ?? "";
-  },
-  get turn() {
-    return input.turn();
-  },
-  ...(input.stop === undefined ? {} : { stop: input.stop }),
-  ...(input.closed === undefined || input.composer !== undefined
-    ? {}
-    : { composer: { closed: input.closed } }),
-  words: input.words,
-  get footer() {
-    return input.footer();
-  },
-  // Nothing in a read-only transcript is sent now: no bubble carries the mark.
-  sentNowTitle: "",
-  ...(input.loadFile === undefined ? {} : { loadFile: input.loadFile }),
-};
+    label: input.label,
+    get empty() {
+      return typeof input.empty === "string" ? input.empty : input.empty();
+    },
+    get groups() {
+      return input.groups();
+    },
+    get note() {
+      return input.marker?.() ?? "";
+    },
+    get connection() {
+      return input.connection?.() ?? "";
+    },
+    get turn() {
+      return input.turn();
+    },
+    ...(input.stop === undefined ? {} : { stop: input.stop }),
+    ...(input.closed === undefined || input.composer !== undefined
+      ? {}
+      : { composer: { closed: input.closed } }),
+    words: input.words,
+    get footer() {
+      return input.footer();
+    },
+    // Nothing in a read-only transcript is sent now: no bubble carries the mark.
+    sentNowTitle: "",
+    ...(input.loadFile === undefined ? {} : { loadFile: input.loadFile }),
+  };
   // A getter, so the box follows the state it reads (spreading one would freeze it).
   const composer = input.composer;
   if (composer !== undefined)

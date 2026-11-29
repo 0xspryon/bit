@@ -252,8 +252,8 @@ beforeAll(async () => {
                 endOf !== undefined
               ? await endOf(attemptId)
               : refusal !== undefined
-              ? { reason: "task_unread", detail: refusal }
-              : { ok: true };
+                ? { reason: "task_unread", detail: refusal }
+                : { ok: true };
         toolCalls.push({ attemptId, name, refused: refusal !== undefined });
         return Response.json({
           jsonrpc: "2.0",

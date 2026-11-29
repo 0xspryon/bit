@@ -2027,7 +2027,9 @@ const AttemptRow = Schema.Struct({
    * a positive verdict) and the call's operation id.
    */
   end_at: Schema.NullOr(Schema.Finite),
-  end_verdict: Schema.NullOr(Schema.Literals(["positive", "negative", "inconclusive"])),
+  end_verdict: Schema.NullOr(
+    Schema.Literals(["positive", "negative", "inconclusive"]),
+  ),
   end_reason: Schema.NullOr(Schema.String),
   end_summary: Schema.NullOr(Schema.String),
   end_operation_id: Schema.NullOr(Schema.String),

@@ -283,10 +283,7 @@
           intentId: of,
         };
   const openTranscript = (attemptId: string, of?: string): void => {
-    void applyPlace(
-      app,
-      transcriptPlace(attemptId, of ?? intent.intentId),
-    );
+    void applyPlace(app, transcriptPlace(attemptId, of ?? intent.intentId));
   };
 
   /** What an attempt's ⋯ menu offers (H4g), View transcript first. */
@@ -518,7 +515,9 @@
               >
               <a
                 class="transcript-link"
-                href={pathOf(transcriptPlace(each.attemptId, each.of?.intentId))}
+                href={pathOf(
+                  transcriptPlace(each.attemptId, each.of?.intentId),
+                )}
                 aria-label="Transcript of the cited {each.attempt === undefined
                   ? 'attempt'
                   : `attempt ${String(each.attempt.number)}`}"

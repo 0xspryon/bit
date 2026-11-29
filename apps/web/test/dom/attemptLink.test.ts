@@ -333,9 +333,9 @@ describe("the stream (A12 W1–W3)", () => {
     expect(bubbles[0]).toMatch(
       /^Planner: Stopping you now: the root page says nothing about orders\. \d\d:\d\d/u,
     );
-    expect(
-      thread().indexOf("Planner: Stopping you now"),
-    ).toBeGreaterThan(thread().indexOf("Probing the root page."));
+    expect(thread().indexOf("Planner: Stopping you now")).toBeGreaterThan(
+      thread().indexOf("Probing the root page."),
+    );
   });
 
   test("end_attempt is one card, last: verdict, reason, the handoff summary and the worker that continues (W4)", async () => {
@@ -390,17 +390,18 @@ describe("the stream (A12 W1–W3)", () => {
     expect(said).toContain("Next: Worker 2");
     expect(said).toContain("queued, continues from this summary");
     // Last in the stream, after the reply that followed the call; the call is not a row.
-    const all = (page()?.querySelector(".log, ol.groups")?.parentElement
-      ?.textContent ?? "").replace(/\s+/g, " ");
+    const all = (
+      page()?.querySelector(".log, ol.groups")?.parentElement?.textContent ?? ""
+    ).replace(/\s+/g, " ");
     expect(all.lastIndexOf("Ended the attempt")).toBeGreaterThan(
       all.lastIndexOf("Done."),
     );
     // The call's own row is not drawn: its name appears once, in the card.
     expect(thread().split("end_attempt").length - 1).toBe(1);
     expect(thread()).not.toContain("Tool result");
-    expect(
-      card?.querySelector("details")?.hasAttribute("open") ?? false,
-    ).toBe(true);
+    expect(card?.querySelector("details")?.hasAttribute("open") ?? false).toBe(
+      true,
+    );
   });
 
   test("a Positive card has no handoff summary", async () => {

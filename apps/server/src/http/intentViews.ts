@@ -180,7 +180,7 @@ export const historyLine = (
             : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${verdict === "positive" ? ", which completes the intent." : "."}`,
       };
     }
-        case "intent.worker_failed":
+    case "intent.worker_failed":
       return {
         at,
         who: "loop",

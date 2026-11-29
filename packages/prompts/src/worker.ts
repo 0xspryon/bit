@@ -116,9 +116,7 @@ export const senderMessageOf = (framing: string): string | undefined => {
   const found = [PLANNER_SENDER, GOAL_CHAT_SENDER]
     .map((sender) => framing.indexOf(`\n\n${sender}: `))
     .filter((at) => at >= 0);
-  return found.length === 0
-    ? undefined
-    : framing.slice(Math.min(...found) + 2);
+  return found.length === 0 ? undefined : framing.slice(Math.min(...found) + 2);
 };
 
 /**

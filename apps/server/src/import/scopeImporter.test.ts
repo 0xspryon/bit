@@ -66,10 +66,7 @@ import {
   agentById,
   type AgentDefinition,
 } from "../agent/registry";
-import {
-  agentDeletedDetail,
-  agentUnavailableDetail,
-} from "./importerHistory";
+import { agentDeletedDetail, agentUnavailableDetail } from "./importerHistory";
 import {
   IMPORTER_OPENING,
   IMPORTER_RESUME,
@@ -3576,7 +3573,9 @@ describe("a reopen that resumes", () => {
     await runtime.dispose();
     // The target's records hold agents, and no importer of the name the session runs as:
     // it was deleted from Target settings › Agents.
-    const database = new Database(join(built.root, "targets", TARGET, HUNT_FILE));
+    const database = new Database(
+      join(built.root, "targets", TARGET, HUNT_FILE),
+    );
     try {
       database.run("DELETE FROM agent_records WHERE name = 'importer'");
       database.run(

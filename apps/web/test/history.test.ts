@@ -410,7 +410,12 @@ describe("a section entry with a transcript read behind it", () => {
     });
 
     const page = "/t/alpha/goals/goal_1/intents/int_1/attempts/att_7";
-    expect(history.entries).toEqual(["/", "/t/alpha", "/t/alpha/workers", page]);
+    expect(history.entries).toEqual([
+      "/",
+      "/t/alpha",
+      "/t/alpha/workers",
+      page,
+    ]);
 
     await traverse(-1);
 

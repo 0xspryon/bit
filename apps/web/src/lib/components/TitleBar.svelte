@@ -188,9 +188,7 @@
       : 0,
   );
   let SectionGlyph = $derived(navGlyphs[section?.icon ?? ""]);
-  let goal = $derived(
-    app.navItem === "goals" ? app.openGoalView : undefined,
-  );
+  let goal = $derived(app.navItem === "goals" ? app.openGoalView : undefined);
   let goalName = $derived(goal === undefined ? "" : goalTitle(goal));
 
   /** The second line of a target row: what needs attention, or when it last moved. */
