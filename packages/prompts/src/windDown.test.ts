@@ -32,7 +32,7 @@ describe("the Pause wind-down request", () => {
     expect(split?.kind).toBe("wind-down-request");
     expect(split?.operatorText).toBeUndefined();
     expect(message).toContain("The operator paused this goal");
-    expect(message).toContain("at\nmost 5 minutes");
+    expect(message).toContain("at\nmost 5 minutes;");
     expect(message).toContain("record_observation");
     expect(message).toContain("handoff summary");
     expect(message).not.toContain("Draft nothing new");
@@ -46,8 +46,8 @@ describe("the Pause wind-down request", () => {
       role: "planner",
     });
     expect(message).toContain("The operator ended this goal");
-    // Never "0 minutes": a shortened window still says one.
-    expect(message).toContain("at\nmost 1 minutes");
+    // Never "0 minutes": a shortened window still says one, in the singular.
+    expect(message).toContain("at\nmost 1 minute;");
     expect(message).toContain("Draft nothing new");
     expect(message).not.toContain("record_observation");
   });

@@ -435,11 +435,11 @@ export const WIND_DOWN_REQUEST_SPEC: TemplateSpec = {
       mock: "The operator paused this goal",
     },
     {
-      name: "minutes_left",
+      name: "time_left",
       required: true,
       description:
-        "Whole minutes the session has before bit stops it (five by default)",
-      mock: "5",
+        "How long the session has before bit stops it, in whole minutes (5 minutes by default)",
+      mock: "5 minutes",
     },
   ],
   blocks: [
@@ -453,7 +453,7 @@ export const WIND_DOWN_REQUEST_SPEC: TemplateSpec = {
 
 export const WIND_DOWN_REQUEST_BRIEF = [
   text(`{{ V.goal_event }}, so the work in this session is winding down now. You have at
-most {{ V.minutes_left }} minutes; after that bit stops this session, whatever it is doing.
+most {{ V.time_left }}; after that bit stops this session, whatever it is doing.
 `),
   block("wind_down_steps"),
   text(`Then stop: start no new request, command or tool call beyond these. Your tools stay
@@ -482,7 +482,10 @@ const PLANNER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, 
 export const windDownRequestValues = (input: WindDownRequestInput) => ({
   variables: {
     goal_event: windDownEventWords(input.why),
-    minutes_left: String(Math.max(1, Math.round(input.minutes))),
+    time_left: (() => {
+      const minutes = Math.max(1, Math.round(input.minutes));
+      return `${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}`;
+    })(),
   },
   blocks: {
     wind_down_steps:
