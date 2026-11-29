@@ -132,6 +132,7 @@
         tab === "planner" && "flush",
         tab === "chat" && "chat",
         tab === "intents" && "intents",
+        tab === "briefing" && "briefing",
       ]}
       role="tabpanel"
       aria-labelledby="goal-tab-{tab}"
@@ -242,6 +243,13 @@
     padding-bottom: 20px;
     overflow: hidden;
   }
+  /* The Briefing tab (A9 H5): its toolbar, then the briefing filling the rest. */
+  .panel.briefing {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 20px;
+    overflow: hidden;
+  }
   .panel.settings {
     padding-bottom: 0;
   }
@@ -251,12 +259,12 @@
     padding: 0;
     overflow: hidden;
   }
-  /* The Chat tab (slice 6a): its own scroller, the composer floating at its foot. */
+  /* The Chat tab (A9 H2): the session bar under the tabs, edge to edge, then the thread with
+     its own scroller and the composer floating at its foot. */
   .panel.chat {
     display: flex;
     flex-direction: column;
-    padding-top: 12px;
-    padding-bottom: 16px;
+    padding: 0;
     overflow: hidden;
   }
   .chat-column {

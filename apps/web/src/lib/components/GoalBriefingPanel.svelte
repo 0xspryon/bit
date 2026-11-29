@@ -32,6 +32,7 @@
    * secure context and the browser's leave — with what to do instead.
    */
   import Button from "./Button.svelte";
+  import { IconCopy } from "../icons";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -76,19 +77,35 @@
   );
 </script>
 
-<section aria-labelledby="briefing-heading" class="briefing">
+<section aria-label="Planner briefing" class="briefing">
+  <!-- A9 H5's toolbar: what this is, its size against the ceiling with a bar, and Copy. -->
   <div class="head">
-    <h2 id="briefing-heading">Planner briefing</h2>
+    <p class="about">
+      Exactly what every stage of the planner's next round is given, before the
+      earlier stages' drafts. Each round's actual briefings are kept on the
+      Planner tab, per stage.
+    </p>
     {#if briefing !== undefined}
-      <span class="size">
-        {number.format(briefing.sizeChars)} of {number.format(
+      <span class="size"
+        ><span class="figure">{number.format(briefing.sizeChars)}</span> / {number.format(
           briefing.maxChars,
-        )}
-        characters{usedPercent === undefined
-          ? ""
-          : ` (${String(usedPercent)}%)`}
-      </span>
-      <Button size="sm" variant="outline" onclick={copy}>Copy</Button>
+        )} characters · ceiling set by the server</span
+      >
+      <span
+        class="meter"
+        role="meter"
+        aria-label="Briefing size against the ceiling"
+        aria-valuemin={0}
+        aria-valuemax={briefing.maxChars}
+        aria-valuenow={briefing.sizeChars}
+        title={usedPercent === undefined ? "" : `${String(usedPercent)}%`}
+        ><span class="fill" style:width="{usedPercent ?? 0}%"></span></span
+      >
+      <span class="copy"
+        ><Button size="sm" variant="outline" onclick={copy}
+          ><IconCopy width="12" height="12" aria-hidden="true" />Copy</Button
+        ></span
+      >
     {/if}
     <span
       class={["copy-status", copyStatus === "failed" && "error"]}
@@ -101,15 +118,6 @@
           : ""}
     </span>
   </div>
-
-  <p class="hint">
-    What every stage of the planner's next round is given, before the earlier
-    stages' drafts: no earlier conversation and no summary. Every observation is
-    named on one line; the planner reads any observation's full record with
-    read_observation. Only the round's "why it started" line is decided when it
-    starts. Each round's actual briefings are kept on the Planner tab, per
-    stage.
-  </p>
 
   {#if app.goalBriefingState === "failed"}
     <!--
@@ -133,8 +141,7 @@
         </dd>
       </dl>
       <p class="hint">
-        No briefing was built. The server never shortens one: a planner given a
-        shorter brief would reason from a gap it could not see.
+        Too large to send — the planner never reasons from a gap it can't see.
       </p>
     {/if}
   {:else if briefing === undefined}
@@ -144,16 +151,17 @@
         : "The briefing has not been read yet."}
     </p>
   {:else}
-    <p class="counts">
-      {number.format(briefing.observationCount)} observation{briefing.observationCount ===
-      1
-        ? ""
-        : "s"} (one line each; full records via read_observation), {number.format(
+    <pre
+      class="rendered"
+      title="{number.format(
+        briefing.observationCount,
+      )} observation{briefing.observationCount === 1
+        ? ''
+        : 's'}, {number.format(
         briefing.intentCount,
-      )} intent{briefing.intentCount === 1 ? "" : "s"}, none omitted, prepared
-      at graph sequence {briefing.preparedAtSequence}.
-    </p>
-    <pre class="rendered">{briefing.rendered}</pre>
+      )} intent{briefing.intentCount === 1
+        ? ''
+        : 's'}, none omitted, prepared at graph sequence {briefing.preparedAtSequence}">{briefing.rendered}</pre>
     {#if app.goalBriefingState === "loading"}
       <p class="hint" role="status">Re-reading…</p>
     {/if}
@@ -161,24 +169,58 @@
 </section>
 
 <style>
+  /* A9 H5: the toolbar, then the briefing filling the tab. */
   .briefing {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    gap: 8px;
+    gap: 14px;
+    min-height: 0;
   }
   .head {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 8px 16px;
   }
-  h2 {
+  .about {
+    flex: 1 1 420px;
+    max-width: 680px;
     margin: 0;
-    font: 600 11px/var(--lh-compact) var(--font-sans);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-faint);
+    color: var(--text-muted);
+    font: 400 13px/18px var(--font-sans);
+  }
+  .size {
+    margin-left: auto;
+    max-width: 270px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .figure {
+    color: var(--text-base);
+  }
+  .meter {
+    flex: none;
+    width: 92px;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--border-base);
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    background: var(--text-base);
+  }
+  .copy :global(.btn) {
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-color: var(--border-base);
+    border-radius: 5px;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
   }
   .copy-status {
     flex-basis: 100%;
@@ -187,12 +229,6 @@
   }
   .copy-status:empty {
     display: contents;
-  }
-  .size {
-    margin-left: auto;
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
   }
   p {
     margin: 0;
@@ -203,11 +239,6 @@
     font-size: 12px;
     line-height: var(--lh-compact);
     color: var(--text-muted);
-  }
-  .counts {
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
   }
   .error {
     color: var(--state-fg-danger);
@@ -230,32 +261,22 @@
     font-variant-numeric: tabular-nums;
   }
   /*
-    A tall scroll box rather than the whole page: a briefing is routinely thousands of
-    lines, and a panel that pushed the intent list and the end control off the bottom of
-    the goal would make the briefing the page. `white-space: pre-wrap` keeps the server's
-    own line breaks and indentation and wraps a long line instead of hiding its end behind
-    a sideways scroll (goal port G2 fix 1): an observation's line puts its flow, "superseded
-    by" and "new" marks after the result, 200–350 characters in, and those are what an
-    operator reads the line for. A wrapped continuation starts at the left edge, which costs
-    a little of an indented case block's look; `overflow-wrap: anywhere` breaks a long URL or
-    id that has no space in it.
-
-    No `tabindex`, matching the transcript panels: Svelte's `a11y_no_noninteractive_tabindex`
-    rejects a focusable `pre`, and there is no role that both satisfies it and is true of
-    this element. The consequence is real and worth naming rather than papering over — the
-    inner box is scrollable with the pointer and, in browsers that implement it, with
-    caret browsing, but it is not in the tab order.
+    The briefing fills the tab and scrolls inside (A9 H5). `white-space: pre-wrap` keeps the
+    server's own line breaks and wraps a long line instead of hiding its end behind a sideways
+    scroll (goal port G2 fix 1); `overflow-wrap: anywhere` breaks a long URL or id. No
+    `tabindex`: Svelte rejects a focusable `pre`, so it scrolls with the pointer only.
   */
   .rendered {
-    max-height: 60dvh;
+    flex: 1;
+    min-height: 0;
     overflow: auto;
     margin: 0;
-    padding: 12px 14px;
+    padding: 18px 20px;
     border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    background: var(--bg-layer-01);
-    color: var(--text-base);
-    font: 400 12px/1.55 var(--font-mono);
+    border-radius: 8px;
+    background: var(--bg-deep);
+    color: var(--text-muted);
+    font: 400 12px/20px var(--font-mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     tab-size: 2;

@@ -435,15 +435,16 @@ describe("the Briefing tab's what changed (slice 6c §6, goal port D1; one text 
     );
     expect(document.querySelector("#briefing-changed")).toBeNull();
     // Thin briefing 2: no Records section to point to.
-    expect(text(document.querySelector(".hint") ?? undefined)).not.toContain(
+    // A9 H5's one line over the text (bug-forge C2); the counts ride the text's title.
+    expect(text(document.querySelector(".about") ?? undefined)).not.toContain(
       "Records",
     );
-    expect(text(document.querySelector(".hint") ?? undefined)).toContain(
-      "Every observation is named on one line",
+    expect(text(document.querySelector(".about") ?? undefined)).toContain(
+      "Exactly what every stage of the planner's next round is given",
     );
-    expect(text(document.querySelector(".counts") ?? undefined)).toContain(
-      "2 observations (one line each; full records via read_observation), 0 intents, none omitted",
-    );
+    expect(
+      document.querySelector("pre.rendered")?.getAttribute("title"),
+    ).toContain("2 observations, 0 intents, none omitted");
   });
 });
 
