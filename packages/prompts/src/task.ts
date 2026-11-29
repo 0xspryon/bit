@@ -45,3 +45,75 @@ export const taskRevisionMessage = (revision: number): string =>
 /** The refusal a gated write tool answers with, in the agent's words. */
 export const taskUnreadRefusal = (revision: number): string =>
   `Read your task with bit_read_task first: revision ${String(revision)} is the current one and you have not read it. Nothing was written.`;
+
+/* ── What `bit_read_task` returns (bug-forge D) ─────────────────────────────────
+ * The task bodies, built here so the server's `taskContent.ts` and Target settings' preview
+ * of what bit sends (A10 T6) build the same shape from their own inputs: the server from
+ * bit's state, the preview from mock data.
+ */
+
+/** A goal as a task names it. */
+export interface TaskGoal {
+  readonly id: string;
+  readonly objective: string | null;
+  readonly status: string | null;
+}
+
+/** An intent as a task lists it. */
+export interface TaskIntent {
+  readonly id: string;
+  readonly question: string;
+  readonly status: string;
+  readonly anchored_to: readonly string[];
+}
+
+/** A worker's task: its intent, its neighbours and its briefing. */
+export const workerTaskBody = (input: {
+  readonly goal: TaskGoal;
+  readonly intent: TaskIntent | null;
+  readonly briefing: string;
+  readonly neighbours: readonly TaskIntent[];
+}) => ({
+  role: "worker",
+  goal: input.goal,
+  intent: input.intent,
+  briefing: input.briefing,
+  graph: { neighbours: input.neighbours },
+});
+
+/** A planner stage's task: the whole graph's intents and the stage's briefing. */
+export const plannerTaskBody = (input: {
+  readonly role: "main" | "challenger";
+  readonly goal: TaskGoal;
+  readonly roundId: string;
+  readonly stage: number;
+  readonly briefing: string;
+  readonly intents: readonly TaskIntent[];
+}) => ({
+  role: input.role,
+  goal: input.goal,
+  round: { id: input.roundId, stage: input.stage },
+  briefing: input.briefing,
+  graph: { intents: input.intents },
+});
+
+/** What a goal agent's task says it is for. */
+export const GOAL_TASK_BRIEFING =
+  "You hold this goal's long view with the operator. Read the record with your tools before you answer; the intents below are where the goal stands now.";
+
+/** A goal agent's task: its goal, and the goal's intents. */
+export const goalTaskBody = (input: {
+  readonly targetName: string;
+  readonly goal: TaskGoal;
+  readonly intents: readonly TaskIntent[];
+}) => ({
+  role: "goal",
+  target: input.targetName,
+  goal: input.goal,
+  briefing: GOAL_TASK_BRIEFING,
+  graph: { intents: input.intents },
+});
+
+/** `bit_read_task`'s answer as text: what the session reads. */
+export const readTaskText = (revision: number, task: unknown): string =>
+  JSON.stringify({ revision, task }, null, 2);

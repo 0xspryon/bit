@@ -17,9 +17,13 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  SEEDED_COMMENT,
   WORKER_DEFINITION_ID,
+  type AgentLabel,
   type PromptRole,
 } from "@bit/contracts";
+
+import { hashText } from "./template";
 
 /** One agent file's fields. */
 export interface AgentFileSpec {
@@ -111,3 +115,78 @@ export const TASK_ROLES: readonly PromptRole[] = [
   "main",
   "goal",
 ];
+
+/* ── Files and hashes (A10 T2, T4, T5; bug-forge D) ──────────────────────────── */
+
+/** One agent as a file's text: front matter, then the body. `comment` goes in as YAML comments. */
+export const agentFileText = (
+  agent: AgentFileSpec,
+  comment?: readonly string[],
+): string =>
+  [
+    "---",
+    ...(comment ?? []).map((line) => `# ${line}`),
+    `name: ${agent.name}`,
+    `role: ${agent.role}`,
+    `description: ${JSON.stringify(agent.description)}`,
+    "---",
+    "",
+    agent.persona.trim(),
+    "",
+  ].join("\n");
+
+/** A default definition as bit seeds it: its file text with the `# Seeded by bit` line. */
+export const seededAgentText = (agent: AgentFileSpec): string =>
+  agentFileText(agent, [SEEDED_COMMENT]);
+
+/** The line bit seeds, as it stands in a file. */
+const SEEDED_LINE = `# ${SEEDED_COMMENT}`;
+
+/**
+ * A file's text as the hashes see it: no byte-order mark, `\n` line ends, no trailing blanks
+ * at line ends or the end, and **without the `# Seeded by bit` line** — removing it does not
+ * make a default file edited (A10 decision).
+ */
+export const normalisedAgentText = (text: string): string =>
+  (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim() !== SEEDED_LINE)
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .trim();
+
+/** A file's display hash: drives the new/changed marks and default/edited, never what runs. */
+export const agentTextHash = (text: string): string =>
+  hashText(normalisedAgentText(text));
+
+/** bit's default definition of this name, if it is one of bit's default names. */
+export const builtInAgent = (name: string): AgentFileSpec | undefined =>
+  BUILT_IN_AGENTS.find((agent) => agent.name === name);
+
+/**
+ * The revision of bit's default text for a name: the hash of the file bit would seed now.
+ * Recorded per seeded file, so a later build can say "bit's default changed since this file
+ * was seeded" (A10 T5).
+ */
+export const defaultAgentRevision = (name: string): string | undefined => {
+  const agent = builtInAgent(name);
+  return agent === undefined ? undefined : agentTextHash(seededAgentText(agent));
+};
+
+/**
+ * `default`, `edited` or `custom` (A10 T2): a default name whose file hashes equal to bit's
+ * default text — now, or as it was when the file was seeded — is `default`; a default name
+ * whose file differs is `edited`; any other name is `custom`.
+ */
+export const agentLabel = (input: {
+  readonly name: string;
+  readonly textHash: string;
+  readonly seededRevision: string | undefined;
+}): AgentLabel => {
+  const current = defaultAgentRevision(input.name);
+  if (current === undefined) return "custom";
+  return input.textHash === current || input.textHash === input.seededRevision
+    ? "default"
+    : "edited";
+};

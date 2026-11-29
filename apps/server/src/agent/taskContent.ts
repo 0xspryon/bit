@@ -15,6 +15,7 @@
  *
  * Every read is bit's state now, read outside any transaction.
  */
+import { goalTaskBody, plannerTaskBody, workerTaskBody } from "@bit/prompts";
 import type { StoredGoal, StoredIntent } from "../persistence/store";
 import type { ObservationStore } from "../persistence/store";
 import { Effect } from "effect";
@@ -53,13 +54,12 @@ export const workerTask = (
       (intent) => intent.intentId !== input.intentId,
     );
     return {
-      task: {
-        role: "worker",
+      task: workerTaskBody({
         goal: goalView(goal, input.goalId),
         intent: own === undefined ? null : intentView(own),
         briefing: input.briefing,
-        graph: { neighbours: neighbours.map(intentView) },
-      },
+        neighbours: neighbours.map(intentView),
+      }),
       fingerprint: fingerprintOf({
         question: own?.question ?? null,
         intents: intents
@@ -84,13 +84,14 @@ export const plannerTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     return {
-      task: {
+      task: plannerTaskBody({
         role: input.role,
         goal: goalView(goal, input.goalId),
-        round: { id: input.roundId, stage: input.stage },
+        roundId: input.roundId,
+        stage: input.stage,
         briefing: input.briefing,
-        graph: { intents: intents.map(intentView) },
-      },
+        intents: intents.map(intentView),
+      }),
       fingerprint: fingerprintOf(
         intents
           .map((intent) => [intent.intentId, intent.question, intent.status])
@@ -108,14 +109,11 @@ export const goalAgentTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     return {
-      task: {
-        role: "goal",
-        target: input.targetName,
+      task: goalTaskBody({
+        targetName: input.targetName,
         goal: goalView(goal, input.goalId),
-        briefing:
-          "You hold this goal's long view with the operator. Read the record with your tools before you answer; the intents below are where the goal stands now.",
-        graph: { intents: intents.map(intentView) },
-      },
+        intents: intents.map(intentView),
+      }),
       fingerprint: fingerprintOf([goal?.title ?? null, goal?.status ?? null]),
     };
   });
