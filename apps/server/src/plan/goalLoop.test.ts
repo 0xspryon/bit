@@ -45,6 +45,8 @@ interface FakeIntent {
   status: "open" | "claimed" | "proposed" | "rejected" | "closed_by_planner";
   /** Left open by its own chain: waits for the operator's Resume, never for the loop. */
   leftOpenByChain?: boolean;
+  /** Held by its goal's pause at this attempt and worker (slice 6d): the loop resumes it. */
+  pauseHeld?: { readonly resumeFrom: string; readonly workerIndex: number };
   /** When it was added, across the target's goals; its place in its goal's list if unset. */
   createdAt?: number;
 }
@@ -77,6 +79,9 @@ const makeWorld = (
   const limit = { maxConcurrent: options.targetMax ?? 20 };
   const opened: RoundRequest[] = [];
   const started: RunInput[] = [];
+  /** Every resume the loop asked for (slice 6d), with where from. */
+  const resumed: { intentId: string; fromAttemptId: string; workerIndex: number }[] =
+    [];
   const refusals: {
     readonly goalId: string;
     readonly intentId?: string | undefined;
@@ -127,6 +132,10 @@ const makeWorld = (
           .map((intent, index) => ({
             intentId: intent.intentId,
             createdAt: intent.createdAt ?? index,
+            resume:
+              intent.pauseHeld === undefined
+                ? undefined
+                : { ...intent.pauseHeld, woundDown: true },
           })),
       ),
     runningGoals: () =>
@@ -276,6 +285,37 @@ const makeWorld = (
               goalId,
             } as unknown as RunStarted;
           }),
+        resume: (input: {
+          readonly intentId: string;
+          readonly fromAttemptId: string;
+          readonly workerIndex: number;
+        }) =>
+          Effect.gen(function* () {
+            resumed.push({
+              intentId: input.intentId,
+              fromAttemptId: input.fromAttemptId,
+              workerIndex: input.workerIndex,
+            });
+            const goalId =
+              Object.entries(goals).find(([, goal]) =>
+                goal.intents.some(
+                  (intent) => intent.intentId === input.intentId,
+                ),
+              )?.[0] ?? "";
+            const intent = goals[goalId]?.intents.find(
+              (each) => each.intentId === input.intentId,
+            );
+            if (intent !== undefined) intent.status = "claimed";
+            attempts += 1;
+            const attemptId = `att-${String(attempts)}`;
+            active.push({ intentId: input.intentId, goalId, attemptId });
+            return {
+              attemptId,
+              targetId: TARGET,
+              intentId: input.intentId,
+              goalId,
+            } as unknown as RunStarted;
+          }),
         active: Effect.sync(() =>
           active.map((run) => ({ ...run, targetId: TARGET })),
         ),
@@ -288,6 +328,7 @@ const makeWorld = (
     limit,
     opened,
     started,
+    resumed,
     refusals,
     running,
     active,
@@ -1073,6 +1114,69 @@ describe("triggers kept and dropped (goal port W1, B1 review test gaps)", () => 
           startedBy: "heartbeat",
           intentIds: [],
         });
+      }),
+    );
+  });
+});
+
+/* ── Pause and Start (slice 6d, bug-forge B) ────────────────────────────────── */
+
+describe("the first Start and a pause's held intents (slice 6d)", () => {
+  test("the first Start opens the goal's first round at once, as the operator's Plan next; it waits for no heartbeat", async () => {
+    const world = makeWorld({ g1: goal() });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* signal({ _tag: "goalStarted", targetId: TARGET, goalId: "g1" });
+        yield* advance(1);
+        expect(world.opened.map((each) => each.trigger.startedBy)).toEqual([
+          "plan_next",
+        ]);
+        // A second goalStarted while that round runs opens nothing more.
+        yield* signal({ _tag: "goalStarted", targetId: TARGET, goalId: "g1" });
+        yield* advance(1);
+        expect(world.opened).toHaveLength(1);
+      }),
+    );
+  });
+
+  test("a Start with Plan automatically off opens nothing: the operator plans by hand", async () => {
+    const world = makeWorld({ g1: goal({ planAutomatically: false }) });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal({ _tag: "goalStarted", targetId: TARGET, goalId: "g1" });
+        yield* advance(DEBOUNCE + 1);
+        expect(world.opened).toHaveLength(0);
+      }),
+    );
+  });
+
+  test("an intent the pause held is resumed from its attempt and worker, never started fresh; a plain open intent starts as before", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 2,
+        intents: [
+          {
+            intentId: "int-held",
+            status: "open",
+            pauseHeld: { resumeFrom: "att-old", workerIndex: 1 },
+          },
+          { intentId: "int-new", status: "open" },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.resumed).toEqual([
+          { intentId: "int-held", fromAttemptId: "att-old", workerIndex: 1 },
+        ]);
+        expect(world.started.map((each) => each.intentId)).toEqual([
+          "int-new",
+        ]);
       }),
     );
   });

@@ -3620,7 +3620,7 @@ const make = Effect.fnUntraced(function* (options?: {
     const heldBy =
       current.status === "claimed" ? current.claimedByAttemptId : null;
     if (
-      refusal.reason === "goal_not_active" &&
+      (refusal.reason === "goal_not_active" || refusal.reason === "stopped") &&
       goalStatus === "paused" &&
       heldBy !== null &&
       worker !== undefined
@@ -4545,8 +4545,35 @@ const make = Effect.fnUntraced(function* (options?: {
           by: "chain",
           why: `stopped while it started, because the goal was ${why === "paused" ? "paused" : why === "ended" ? "ended" : "completed"}`,
         });
-      if (!supervised.has(attemptId)) releasingStarts.add(attemptId);
+      const held = supervised.get(attemptId);
+      if (held === undefined) releasingStarts.add(attemptId);
+      else {
+        // Its opening prompt may be accepted before the interrupt lands: then it is a run
+        // that started, and it settles as one its wind-down stopped (1b in the chain step),
+        // never as one the server stopped.
+        held.windingDown = { why, at: Date.now() };
+        yield* Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.recordAttemptWindDown({ attemptId, why, message: "" }),
+          ),
+        ).pipe(Effect.ignore);
+      }
+      // Answered once its start's cleanup has run, as a Stop on a start is (5a review 4, L3).
+      const answered = Deferred.makeUnsafe<void>();
+      stopAnswers.set(attemptId, answered);
       yield* Effect.forkDetach(Fiber.interrupt(fiber.value));
+      yield* Effect.raceFirst(
+        Deferred.await(answered),
+        Effect.asVoid(Fiber.await(fiber.value)),
+      ).pipe(
+        Effect.timeout(askTimeout),
+        Effect.ignore,
+        Effect.ensuring(
+          Effect.sync(() => {
+            stopAnswers.delete(attemptId);
+          }),
+        ),
+      );
       return true;
     });
 

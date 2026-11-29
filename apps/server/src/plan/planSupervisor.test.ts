@@ -50,7 +50,7 @@ import {
   Stream,
   type Duration,
 } from "effect";
-import { MAIN_AGENT_DEFINITION_ID } from "@bit/contracts";
+import { MAIN_AGENT_DEFINITION_ID, STAGE_FORCE_STOPPED } from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -3915,6 +3915,142 @@ describe("a round's planner notes", () => {
     ]);
     expect(outcome.nextTaken.map((note) => note.number)).toEqual([1, 2]);
     expect(outcome.nextMessage).toContain("DURING: try the admin page.");
+    await runtime.dispose();
+  });
+});
+
+/* ── The wind-down of a round in flight (slice 6d, bug-forge B) ──────────────── */
+
+describe("a round in flight winds down with its goal", () => {
+  test("a running challenger gets the request as a preemptive steer; once it answers no later stage starts, its drafts are kept, and the round settles interrupted", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "200 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_wind");
+        yield* withOneChallenger("goal_wind");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const asked = yield* planner.windDown({
+          roundId: started.roundId,
+          why: "paused",
+          minutes: 5,
+        });
+        // Asked once: a second ask keeps the first clock and sends nothing more.
+        const again = yield* planner.windDown({
+          roundId: started.roundId,
+          why: "ended",
+          minutes: 5,
+        });
+        const steersAfterAsk = recorder.steers.length;
+        yield* release(started.harnessSessionId);
+        yield* awaitSettled(started.roundId);
+        const read = yield* onStore((store) =>
+          Effect.all({
+            stages: store.roundStages(started.roundId),
+            round: store.loadRound(started.roundId),
+            wind: store.roundWindDown(started.roundId),
+          }),
+        );
+        return { started, asked, again, steersAfterAsk, ...read };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.asked).toBeNumber();
+    expect(outcome.again).toBe(outcome.asked);
+    expect(outcome.steersAfterAsk).toBe(1);
+    const steer = recorder.steers[0];
+    expect(steer?.sessionId).toBe(outcome.started.harnessSessionId ?? "");
+    expect(steer?.urgency).toBe("preemptive");
+    expect(steer?.text).toContain('kind="wind-down-request"');
+    expect(steer?.text).toContain("Draft nothing new");
+    expect(outcome.wind.why).toBe("paused");
+    expect(outcome.wind.message).toBe(steer?.text ?? null);
+    expect(outcome.round?.status).toBe("interrupted");
+    expect(outcome.stages.map((stage) => stage.status)).toEqual([
+      "done",
+      "skipped",
+    ]);
+    expect(outcome.stages[1]?.failure).toContain(
+      "its goal was paused before this stage started",
+    );
+    // The main agent never had a session.
+    expect(recorder.ended).toEqual([outcome.started.harnessSessionId ?? ""]);
+    await runtime.dispose();
+  });
+
+  test("a running main agent is asked the same way, and a round that settles during it counts as it would have", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "200 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_main_wind");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.windDown({
+          roundId: started.roundId,
+          why: "ended",
+          minutes: 5,
+        });
+        yield* release(started.harnessSessionId);
+        yield* awaitSettled(started.roundId);
+        return {
+          started,
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.steers[0]?.text).toContain("The operator ended this goal");
+    expect(recorder.steers[0]?.text).toContain("this round's disposition");
+    // Its main stage ran to its end: the round settles as it would have.
+    expect(outcome.round?.status).toBe("settled");
+    await runtime.dispose();
+  });
+
+  test("a stage that outlasts its window is force-stopped and reads so", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: undefined });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_force");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.windDown({
+          roundId: started.roundId,
+          why: "paused",
+          minutes: 5,
+        });
+        yield* planner.forceStop(started.roundId);
+        return yield* onStore((store) =>
+          Effect.all({
+            stages: store.roundStages(started.roundId),
+            round: store.loadRound(started.roundId),
+            wind: store.roundWindDown(started.roundId),
+          }),
+        );
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.round?.status).toBe("interrupted");
+    expect(outcome.stages[0]?.status).toBe("interrupted");
+    expect(outcome.stages[0]?.failure).toBe(STAGE_FORCE_STOPPED);
+    expect(outcome.wind.forceStoppedAt).not.toBeNull();
     await runtime.dispose();
   });
 });

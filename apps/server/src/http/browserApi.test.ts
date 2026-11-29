@@ -2898,6 +2898,45 @@ describe("a target's goals", () => {
     });
   });
 
+  test("the first Start tells the goal loop the goal started (its first round opens at once); a later Resume does not; a Pause reads its wind-down (bug-forge B)", async () => {
+    const created = await read(
+      await create(first, { title: "Start me and plan at once." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const pause = (paused: boolean) =>
+      signedIn(`/targets/${first}/goals/${goalId}/pause`, {
+        method: "POST",
+        body: { paused },
+      });
+    const heard = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* LoopSignals;
+          const subscription = yield* PubSub.subscribe(signals.published);
+          const paused = yield* Effect.promise(async () => {
+            await read(await pause(false));
+            const each = await read(await pause(true));
+            await read(await pause(false));
+            return each;
+          });
+          const all = yield* PubSub.takeAll(subscription);
+          return { paused, all: [...all] as LoopSignal[] };
+        }),
+      ),
+    );
+    const started = heard.all.filter(
+      (signal) => signal._tag === "goalStarted" && signal.goalId === goalId,
+    );
+    expect(started).toEqual([
+      { _tag: "goalStarted", targetId: first, goalId },
+    ]);
+    // Nothing of it runs in this suite, so its wind-down reads no agents, with its window.
+    expect(heard.paused.body["windDown"]).toMatchObject({
+      why: "paused",
+      agents: 0,
+    });
+  });
+
   test("an end status other than met or abandoned is not accepted", async () => {
     const created = await read(
       await create(first, { title: "A goal that stays open." }),

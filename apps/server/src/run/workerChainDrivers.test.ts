@@ -2987,3 +2987,149 @@ describe.skipIf(!hasPi)(
     }, 90_000);
   },
 );
+
+/* ── The wind-down on each harness (slice 6d, bug-forge B) ───────────────────── */
+
+const windDownAs = (world: World, attemptId: string) =>
+  world.run(
+    Effect.flatMap(RunSupervisor, (supervisor) =>
+      supervisor.windDown({
+        targetId: TARGET,
+        goalId: "goal-1",
+        attemptId,
+        why: "paused",
+        minutes: 5,
+      }),
+    ),
+  );
+
+const pauseGoal = (world: World) =>
+  onStore(world, (store) =>
+    Effect.asVoid(
+      store.setGoalPaused(
+        { callerScope: `${TARGET}/operator`, targetId: TARGET },
+        "goal-1",
+        true,
+      ),
+    ),
+  );
+
+describe.skipIf(!hasPi)("the wind-down on each harness (slice 6d)", () => {
+  test("on Pi: the request goes in as a Pi steer while a tool runs, is taken after it, the worker's answer is its handoff, its process is ended, and the chain holds", async () => {
+    const world = await newWorld({});
+    try {
+      const intentId = await seed(
+        world,
+        `Can a voucher be applied twice? ${S([
+          { tool: "bash", args: { command: "sleep 3" } },
+          { text: "WOUND-PI: tried POST /voucher twice; next, two sessions." },
+        ])}`,
+        [
+          { harness: PI, model: "fake/fake-1" },
+          { harness: PI, model: "fake/fake-1" },
+        ],
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(input(world, intentId)),
+        ),
+      );
+      expect(started.instanceId).toBe(PI);
+      await until(
+        async () => requestsWith("Can a voucher be applied twice").length,
+        (count) => count > 0,
+      );
+      await pauseGoal(world);
+      const asked = await windDownAs(world, started.attemptId);
+      expect(asked._tag).toBe("delivered");
+      expect(
+        world.calls.some(
+          (call) =>
+            call.startsWith("steer:pi:") && call.includes("wind-down-request"),
+        ),
+      ).toBe(true);
+      // Pi takes it after the running bash returns, in the same session.
+      await until(
+        async () => requestsWith("The operator paused this goal").length,
+        (count) => count > 0,
+        30_000,
+      );
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+        30_000,
+      );
+      expect(done?.completedAt).toBeNull();
+      const rows = await attemptsOf(world, intentId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.status).toBe("interrupted");
+      expect(rows[0]?.handoff_summary).toContain("WOUND-PI");
+      expect(world.calls).toContain("ended:pi");
+      for (const pid of piPids(world)) expect(alive(pid)).toBe(false);
+      expect(
+        (await onStore(world, (store) => store.pauseHeld(intentId)))
+          ?.workerIndex,
+      ).toBe(0);
+    } finally {
+      await world.dispose();
+    }
+  }, 90_000);
+
+  test("on Claude Code: the request goes in as a Send now, which cuts the running turn; the answer to it is the handoff, and the CLI is closed", async () => {
+    const world = await newWorld({
+      ccHangs: (content) => content.includes("worker-attempt"),
+      ccAct: async ({ content }) =>
+        content.includes("wind-down-request")
+          ? "WOUND-CC: read GET /cart; next, a second cart."
+          : undefined,
+    });
+    try {
+      const intentId = await seed(
+        world,
+        "Is the cart bound to one buyer?",
+        [{ harness: CC, model: "claude-haiku-4-5" }],
+        { instanceId: CC, model: "claude-haiku-4-5" },
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (supervisor) =>
+          supervisor.start(input(world, intentId)),
+        ),
+      );
+      expect(started.instanceId).toBe(CC);
+      await until(
+        async () => world.cli.sent.length,
+        (count) => count > 0,
+      );
+      await pauseGoal(world);
+      expect((await windDownAs(world, started.attemptId))._tag).toBe(
+        "delivered",
+      );
+      // The CLI reads its input stream on its own: the Send now lands a moment later.
+      const now = await until(
+        async () =>
+          world.cli.trail.findIndex(
+            (each) =>
+              each.startsWith("now:") && each.includes("wind-down-request"),
+          ),
+        (index) => index >= 0,
+      );
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+        30_000,
+      );
+      expect(done?.completedAt).toBeNull();
+      const rows = await attemptsOf(world, intentId);
+      expect(rows[0]?.status).toBe("interrupted");
+      expect(rows[0]?.handoff_summary).toBe(
+        "WOUND-CC: read GET /cart; next, a second cart.",
+      );
+      await until(
+        async () => world.cli.trail.indexOf("close"),
+        (index) => index > now,
+      );
+    } finally {
+      await world.dispose();
+    }
+  }, 60_000);
+});

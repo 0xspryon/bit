@@ -991,6 +991,10 @@ const make = Effect.fnUntraced(function* (options?: {
       });
 
     const body = Effect.gen(function* () {
+      // The goal is winding down (slice 6d): a stage not started yet opens nothing. (Checked
+      // again right before its prompt, for a wind-down that lands while it is being built.)
+      if (ctx.wind.asked !== undefined)
+        return yield* skip(windDownSkip(ctx.wind.asked.why));
       // 1. bit's opening for its role (code), and its agent from the target's loaded set
       // (goal port slice F): the persona goes into its system prompt. A name the set no
       // longer holds is skipped by name, never replaced by another agent.
