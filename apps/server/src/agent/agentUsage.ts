@@ -363,9 +363,7 @@ export const planAgentDelete = (
         write.suggestedWorkers.length === 0
       );
     });
-    const questions = emptied.map(
-      (intent) => `${goalName(intent.question)}`,
-    );
+    const questions = emptied.map((intent) => `${goalName(intent.question)}`);
     places.push({
       where: `${count(intents.length, "intent")} · worker lists`,
       what: `Its entries are dropped.${

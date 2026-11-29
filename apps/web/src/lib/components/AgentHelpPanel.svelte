@@ -38,7 +38,8 @@
   let shown = $derived(name.trim() === "" ? "my-agent" : name.trim());
   let message = $derived.by(() => {
     const typed = name.trim();
-    if (typed === "") return { tone: "quiet", text: "Type a name to check it." };
+    if (typed === "")
+      return { tone: "quiet", text: "Type a name to check it." };
     if (!AGENT_NAME.test(typed))
       return {
         tone: "bad",
@@ -80,8 +81,8 @@
   </header>
   <div class="scroll">
     <p class="lead">
-      A definition is one Markdown file in the folder. bit has no editor for it: write
-      it in yours.
+      A definition is one Markdown file in the folder. bit has no editor for it:
+      write it in yours.
     </p>
 
     <section class="step">
@@ -92,8 +93,8 @@
         >
       </div>
       <p class="note">
-        Any file name ending in <span class="mono">.md</span>. The name inside the file
-        is what bit uses.
+        Any file name ending in <span class="mono">.md</span>. The name inside
+        the file is what bit uses.
       </p>
     </section>
 
@@ -115,8 +116,8 @@
         {/each}
       </div>
       <p class="note">
-        The role decides what the agent may do — its tools and its credential — and
-        where it can be picked.
+        The role decides what the agent may do — its tools and its credential —
+        and where it can be picked.
       </p>
       <label class="label" for="{fieldId}-name">Name</label>
       <input
@@ -129,13 +130,21 @@
         bind:value={name}
         aria-describedby="{fieldId}-check"
       />
-      <p id="{fieldId}-check" class={["check", message.tone]} aria-live="polite">
+      <p
+        id="{fieldId}-check"
+        class={["check", message.tone]}
+        aria-live="polite"
+      >
         {message.text}
       </p>
       <div class="template">
         <div class="template-head">
           <span class="mono">{shown}.md</span>
-          <CopyButton text={template} label="Copy template" words="Copy template" />
+          <CopyButton
+            text={template}
+            label="Copy template"
+            words="Copy template"
+          />
         </div>
         <pre class="mono">{template}</pre>
       </div>
@@ -143,8 +152,8 @@
         <div>
           <dt class="mono">name</dt>
           <dd>
-            a name is a–z, 0–9 and hyphens, at most 64, with no hyphen first or last;
-            unique in the folder.
+            a name is a–z, 0–9 and hyphens, at most 64, with no hyphen first or
+            last; unique in the folder.
           </dd>
         </div>
         <div>
@@ -165,11 +174,11 @@
           type="button"
           class="refresh"
           disabled={checking}
-          onclick={onrefresh}
-          >{checking ? "Checking…" : "Refresh"}</button
+          onclick={onrefresh}>{checking ? "Checking…" : "Refresh"}</button
         >
         <p class="note">
-          bit also checks 10 s after launch. A file that breaks a rule shows under
+          bit also checks 10 s after launch. A file that breaks a rule shows
+          under
           <em>not offered</em>, with the reason.
         </p>
       </div>

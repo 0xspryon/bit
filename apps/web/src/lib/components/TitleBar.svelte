@@ -489,7 +489,8 @@
         <span class="crumb-leaf mono-leaf">{app.openAgentName}</span>
       {:else}
         <span class="crumb-leaf"
-          >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
+          >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ??
+            "Goal defaults"}</span
         >
       {/if}
     {/if}

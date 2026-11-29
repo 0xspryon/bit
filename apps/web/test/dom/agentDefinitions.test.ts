@@ -62,7 +62,11 @@ const open = async (fake: FakeServer) => {
 };
 
 const boundary = loadedAgent(
-  { name: "boundary", role: "challenger", description: "Tests each draft at its limits." },
+  {
+    name: "boundary",
+    role: "challenger",
+    description: "Tests each draft at its limits.",
+  },
   {
     state: "file_missing",
     usedBy: ["Goal defaults · planner chain", "2 goals · planner chain"],
@@ -76,7 +80,9 @@ const folderWith = (targetId: string) =>
     folder: "/home/me/agents",
     agents: [
       ...agentFolderView().agents.map((agent) =>
-        agent.name === "main-agent" ? { ...agent, label: "edited" as const } : agent,
+        agent.name === "main-agent"
+          ? { ...agent, label: "edited" as const }
+          : agent,
       ),
       boundary,
       loadedAgent(
@@ -88,11 +94,18 @@ const folderWith = (targetId: string) =>
         { mark: "changed" },
       ),
     ],
-    summary: { new: 1, changed: 1, fileMissing: 1, claimedTwice: 0, notOffered: 1 },
+    summary: {
+      new: 1,
+      changed: 1,
+      fileMissing: 1,
+      claimedTwice: 0,
+      notOffered: 1,
+    },
     problems: [
       {
         file: "scanner.md",
-        problem: "role 'scanner': a role is importer, goal, main, challenger or worker",
+        problem:
+          "role 'scanner': a role is importer, goal, main, challenger or worker",
       },
     ],
   });
@@ -107,19 +120,27 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     );
     expect(input?.value).toBe("/home/me/agents");
     const page = text();
-    expect(page).toContain("Since the last scan 1 new 1 changed 1 file missing 1 not offered");
+    expect(page).toContain(
+      "Since the last scan 1 new 1 changed 1 file missing 1 not offered",
+    );
     expect(text(rowOf("main-agent"))).toBe(
       "main-agent Reads the briefing and every stage's drafts, closes the round and promotes its intents. edited main-agent.md",
     );
-    expect(text(rowOf("resource-limits"))).toBe("resource-limits new Limits. custom resource-limits.md");
-    expect(text(rowOf("timing"))).toBe("timing changed Races steps. custom timing.md");
+    expect(text(rowOf("resource-limits"))).toBe(
+      "resource-limits new Limits. custom resource-limits.md",
+    );
+    expect(text(rowOf("timing"))).toBe(
+      "timing changed Races steps. custom timing.md",
+    );
     expect(text(rowOf("boundary"))).toContain(
       "boundary file missing boundary.md · Used by Goal defaults · 2 goals · they run on the stored text",
     );
     expect(page).toContain(
       "1 file not offered · pickers don't list them. Fix the file, then Refresh.",
     );
-    expect(page).toContain("scanner.md role 'scanner': a role is importer, goal, main, challenger or worker");
+    expect(page).toContain(
+      "scanner.md role 'scanner': a role is importer, goal, main, challenger or worker",
+    );
     expect(
       [...document.querySelectorAll(".group-head")].map((head) => text(head)),
     ).toEqual([
@@ -135,17 +156,33 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     const fake = new FakeServer();
     fake.onAgentFolder = (_b, targetId) => ok(folderWith(targetId));
     await open(fake);
-    expect(rowOf("boundary").querySelector(".inline-delete") === null).toBe(false);
+    expect(rowOf("boundary").querySelector(".inline-delete") === null).toBe(
+      false,
+    );
     expect(rowOf("timing").querySelector(".inline-delete") === null).toBe(true);
-    click(rowOf("timing").querySelector<HTMLElement>("button[aria-haspopup='menu']") ?? document.body);
+    click(
+      rowOf("timing").querySelector<HTMLElement>(
+        "button[aria-haspopup='menu']",
+      ) ?? document.body,
+    );
     await settle();
     const items = () =>
-      [...document.querySelectorAll("[role^='menuitem']")].map((item) => text(item));
+      [...document.querySelectorAll("[role^='menuitem']")].map((item) =>
+        text(item),
+      );
     expect(items()).toEqual(["Open definition", "Copy file path"]);
     // Close it before the next one opens.
-    click(rowOf("timing").querySelector<HTMLElement>("button[aria-haspopup='menu']") ?? document.body);
+    click(
+      rowOf("timing").querySelector<HTMLElement>(
+        "button[aria-haspopup='menu']",
+      ) ?? document.body,
+    );
     await settle();
-    click(rowOf("boundary").querySelector<HTMLElement>("button[aria-haspopup='menu']") ?? document.body);
+    click(
+      rowOf("boundary").querySelector<HTMLElement>(
+        "button[aria-haspopup='menu']",
+      ) ?? document.body,
+    );
     await settle();
     expect(items()).toEqual(["Open definition", "Copy file path", "Delete…"]);
   });
@@ -172,10 +209,17 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         refusal: null,
       });
     await open(fake);
-    click(rowOf("boundary").querySelector<HTMLElement>(".inline-delete") ?? document.body);
+    click(
+      rowOf("boundary").querySelector<HTMLElement>(".inline-delete") ??
+        document.body,
+    );
     await settle();
     await settle();
-    const dialog = () => text(document.querySelector("[role='dialog']") ?? document.createElement("div"));
+    const dialog = () =>
+      text(
+        document.querySelector("[role='dialog']") ??
+          document.createElement("div"),
+      );
     expect(dialog()).toContain("Delete boundary?");
     expect(dialog()).toContain(
       "bit removes boundary from its database. boundary.md is already gone from /home/me/agents/agents, so nothing on disk changes.",
@@ -187,7 +231,9 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     await settle();
     await settle();
     expect(
-      fake.calls.filter((call) => call.method === "deleteAgent").map((call) => String(call.args[2])),
+      fake.calls
+        .filter((call) => call.method === "deleteAgent")
+        .map((call) => String(call.args[2])),
     ).toEqual(["boundary"]);
     expect(document.querySelector("[role='dialog']") === null).toBe(true);
 
@@ -202,25 +248,34 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         places: [],
         refusal: {
           reason: "Deleting it would leave these settings with no main agent.",
-          places: [{ where: "Goal defaults · Main agent", what: "Uses main-agent." }],
+          places: [
+            { where: "Goal defaults · Main agent", what: "Uses main-agent." },
+          ],
         },
       });
     await app_askDelete(fake, "boundary");
     expect(dialog()).toContain("Can't delete boundary");
-    expect(dialog()).toContain("Refused · no default to fall back to Goal defaults · Main agent Uses main-agent.");
+    expect(dialog()).toContain(
+      "Refused · no default to fall back to Goal defaults · Main agent Uses main-agent.",
+    );
     expect(
-      [...document.querySelectorAll("[role='dialog'] button")].map((each) => text(each)).filter((each) => each !== ""),
+      [...document.querySelectorAll("[role='dialog'] button")]
+        .map((each) => text(each))
+        .filter((each) => each !== ""),
     ).toEqual(["Close"]);
   });
 
   test("Refresh scans again; a typed path is scanned with Refresh; a scan in flight says Checking…", async () => {
     const fake = new FakeServer();
     let scanning = false;
-    fake.onAgentFolder = (_b, targetId) => ok(agentFolderView({ targetId, scanning }));
+    fake.onAgentFolder = (_b, targetId) =>
+      ok(agentFolderView({ targetId, scanning }));
     await open(fake);
     click(button("Refresh"));
     await settle();
-    expect(fake.calls.filter((call) => call.method === "refreshAgents")).toHaveLength(1);
+    expect(
+      fake.calls.filter((call) => call.method === "refreshAgents"),
+    ).toHaveLength(1);
     const input = document.querySelector<HTMLInputElement>(
       "input[aria-label='Agent definitions folder']",
     );
@@ -231,11 +286,15 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     click(button("Refresh"));
     await settle();
     await settle();
-    expect(fake.calls.find((call) => call.method === "setAgentFolder")?.args[2]).toBe("/srv/defs");
+    expect(
+      fake.calls.find((call) => call.method === "setAgentFolder")?.args[2],
+    ).toBe("/srv/defs");
     scanning = true;
     const app = await open(fake);
     void app;
-    expect(text()).toContain("Checking the folder… · the list below stays in use until it ends");
+    expect(text()).toContain(
+      "Checking the folder… · the list below stays in use until it ends",
+    );
     expect(text()).toContain("Checking…");
   });
 
@@ -246,11 +305,21 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     await settle();
     const name = document.querySelector<HTMLInputElement>(".panel input.name");
     if (name === null) throw new Error("no name field");
-    const check = () => text(document.querySelector(".panel .check") ?? document.body);
+    const check = () =>
+      text(document.querySelector(".panel .check") ?? document.body);
     for (const [typed, said] of [
-      ["Bad Name", "a name is a–z, 0–9 and hyphens, at most 64, with no hyphen first or last"],
-      ["worker", "worker is taken: bit holds a definition of that name. Pick another, or both files are not offered."],
-      ["pagination-caps", "pagination-caps is free. bit offers it after the next Refresh."],
+      [
+        "Bad Name",
+        "a name is a–z, 0–9 and hyphens, at most 64, with no hyphen first or last",
+      ],
+      [
+        "worker",
+        "worker is taken: bit holds a definition of that name. Pick another, or both files are not offered.",
+      ],
+      [
+        "pagination-caps",
+        "pagination-caps is free. bit offers it after the next Refresh.",
+      ],
     ] as const) {
       name.value = typed;
       name.dispatchEvent(new Event("input", { bubbles: true }));
@@ -261,7 +330,9 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       '--- name: pagination-caps role: challenger description: "What it looks for, in one line." --- The agent\'s standing instructions, in your words. bit appends it to the system prompt, as written.',
     );
     expect(
-      [...document.querySelectorAll(".panel .role .mono")].map((each) => text(each)),
+      [...document.querySelectorAll(".panel .role .mono")].map((each) =>
+        text(each),
+      ),
     ).toEqual(["importer", "goal", "main", "challenger", "worker"]);
   });
 
@@ -278,27 +349,44 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         }),
       );
     const app = await open(fake);
-    click(rowOf("boundary").querySelector<HTMLElement>("a.row-link") ?? document.body);
+    click(
+      rowOf("boundary").querySelector<HTMLElement>("a.row-link") ??
+        document.body,
+    );
     await settle();
     await settle();
     expect(app.openAgentName).toBe("boundary");
-    expect(app.agentHref("boundary")).toBe("/t/acme-corp/settings/agents/boundary");
+    expect(app.agentHref("boundary")).toBe(
+      "/t/acme-corp/settings/agents/boundary",
+    );
     const page = text();
     expect(page).toContain("boundary Challenger custom file missing");
     expect(page).toContain("/home/me/agents/agents/boundary.md");
-    expect(page).toContain("# Seeded by bit. This file is yours: bit never edits it.");
+    expect(page).toContain(
+      "# Seeded by bit. This file is yours: bit never edits it.",
+    );
     expect(page).toContain("BOUNDARY body.");
     expect(
       [...document.querySelectorAll(".side .tool")].map((each) => text(each)),
     ).toEqual([...ROLE_TOOLS.challenger]);
-    expect(page).toContain("Used by Goal defaults · planner chain2 goals · planner chain");
+    expect(page).toContain(
+      "Used by Goal defaults · planner chain2 goals · planner chain",
+    );
     // Delete… in the header: its file is missing.
     expect(page).toContain("Delete…");
     click(button("What bit sends"));
     await settle();
-    const parts = [...document.querySelectorAll(".part .part-title")].map((each) => text(each));
-    expect(parts).toEqual(["System prompt", "Opening message", "The task, read with read_task"]);
-    expect(text(document.querySelector(".part") ?? document.body)).toContain("BOUNDARY body.");
+    const parts = [...document.querySelectorAll(".part .part-title")].map(
+      (each) => text(each),
+    );
+    expect(parts).toEqual([
+      "System prompt",
+      "Opening message",
+      "The task, read with read_task",
+    ]);
+    expect(text(document.querySelector(".part") ?? document.body)).toContain(
+      "BOUNDARY body.",
+    );
     expect(text()).toContain('<bit_message kind="planner-challenger">');
     expect(text()).toContain("/ 320,000");
   });
@@ -308,11 +396,14 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
 const app_askDelete = async (fake: FakeServer, name: string) => {
   void fake;
   const row = rowOf(name);
-  click(row.querySelector<HTMLElement>("button[aria-haspopup='menu']") ?? document.body);
-  await settle();
-  const del = [...document.querySelectorAll<HTMLElement>("[role^='menuitem']")].find(
-    (each) => text(each) === "Delete…",
+  click(
+    row.querySelector<HTMLElement>("button[aria-haspopup='menu']") ??
+      document.body,
   );
+  await settle();
+  const del = [
+    ...document.querySelectorAll<HTMLElement>("[role^='menuitem']"),
+  ].find((each) => text(each) === "Delete…");
   if (del === undefined) {
     // A loaded row offers no Delete: open it the way a missing row would.
     throw new Error(`no Delete… for ${name}`);

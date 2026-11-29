@@ -138,7 +138,8 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
         challenger: challenger
           ? {
               stage,
-              challengerBrief: "Look for limits the earlier stages did not test.",
+              challengerBrief:
+                "Look for limits the earlier stages did not test.",
             }
           : undefined,
         drafts: challenger ? SAMPLE_DRAFTS : "",
@@ -182,7 +183,10 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
                 label: "Chain row brief",
                 value: "Look for limits the earlier stages did not test.",
               },
-              { label: "Earlier stages", value: "Stage 1 · 1 draft, 1 suggestion" },
+              {
+                label: "Earlier stages",
+                value: "Stage 1 · 1 draft, 1 suggestion",
+              },
             ]
           : []),
       ],
@@ -216,7 +220,10 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
         ),
         briefing,
       },
-      samples: [...goalSamples, { label: "Intent", value: `int-8 · ${question}` }],
+      samples: [
+        ...goalSamples,
+        { label: "Intent", value: `int-8 · ${question}` },
+      ],
     };
   }
   if (role === "goal") {

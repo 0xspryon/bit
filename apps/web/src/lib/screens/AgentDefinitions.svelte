@@ -89,7 +89,8 @@
 
   const LABEL_TITLES: Record<LoadedAgentView["label"], string> = {
     default: "One of bit's defaults; the file matches bit's default text",
-    edited: "One of bit's default names; the file differs from bit's default text",
+    edited:
+      "One of bit's default names; the file differs from bit's default text",
     custom: "A definition you added",
   };
 
@@ -116,7 +117,9 @@
     `${/^[aeiou]/u.test(word) ? "an" : "a"} ${word}`;
 
   /** Names already held, for the help panel's check. */
-  let names = $derived(new Set((view?.agents ?? []).map((agent) => agent.name)));
+  let names = $derived(
+    new Set((view?.agents ?? []).map((agent) => agent.name)),
+  );
 </script>
 
 <div class="page">
@@ -124,10 +127,10 @@
     <div class="titles">
       <h1>Agents</h1>
       <p class="lead">
-        Each agent's standing instructions: bit appends the file's body, with its
-        role's rules, to the harness's own system prompt; the task comes separately,
-        read with read_task. Edit or add files in the folder below in your own
-        editor, then Refresh.
+        Each agent's standing instructions: bit appends the file's body, with
+        its role's rules, to the harness's own system prompt; the task comes
+        separately, read with read_task. Edit or add files in the folder below
+        in your own editor, then Refresh.
       </p>
       <p class="faint">
         The folder is a setting of {targetName}. Point other targets at the same
@@ -185,7 +188,12 @@
             />
           </div>
           {#if checking}
-            <button type="button" class="refresh busy" disabled aria-busy="true">
+            <button
+              type="button"
+              class="refresh busy"
+              disabled
+              aria-busy="true"
+            >
               <span class="spin" aria-hidden="true"></span>Checking…
             </button>
           {:else}
@@ -222,7 +230,9 @@
             <span class="status-left">
               <span class="spin small-spin" aria-hidden="true"></span>
               <span class="base">Checking the folder…</span>
-              <span class="faint">· the list below stays in use until it ends</span>
+              <span class="faint"
+                >· the list below stays in use until it ends</span
+              >
             </span>
           </div>
         {:else if empty && view.loadedAt === null}
@@ -236,9 +246,10 @@
           <p class="explain">
             Type or paste an absolute path, then Refresh. If the folder has no <span
               class="mono">.md</span
-            > files, the scan writes bit's five default definitions into it — on any scan,
-            not only the first. A folder holding any <span class="mono">.md</span> file
-            is never seeded.
+            >
+            files, the scan writes bit's five default definitions into it — on any
+            scan, not only the first. A folder holding any
+            <span class="mono">.md</span> file is never seeded.
           </p>
         {:else}
           <div class="status" role="status">
@@ -256,9 +267,10 @@
               {:else if view.seeded !== null}
                 <IconCheck width="12" height="12" class="ok-icon" />
                 <span class="base"
-                  >Seeded {view.seeded.count} default definitions into <span
-                    class="mono">{view.agentsFolder}</span
-                  > · <span title={fullDateText(view.seeded.at)}
+                  >Seeded {view.seeded.count} default definitions into
+                  <span class="mono">{view.agentsFolder}</span>
+                  ·
+                  <span title={fullDateText(view.seeded.at)}
                     >{dayText(view.seeded.at)}</span
                   ></span
                 >
@@ -266,37 +278,43 @@
                 <span class="base" title={fullDateText(view.loadedAt)}
                   >Loaded {dayText(view.loadedAt)}</span
                 >
-                <span class="faint">· checked automatically 10 s after launch</span>
+                <span class="faint"
+                  >· checked automatically 10 s after launch</span
+                >
               {/if}
             </span>
             <span class="chips">
               <span class="faint">Since the last scan</span>
               {#if view.summary.new > 0}
                 <span class="chip solid"
-                  ><span class="dot" aria-hidden="true"></span>{view.summary.new} new</span
+                  ><span class="dot" aria-hidden="true"></span>{view.summary
+                    .new} new</span
                 >
               {/if}
               {#if view.summary.changed > 0}
                 <span class="chip ring"
-                  ><span class="ring-dot" aria-hidden="true"></span>{view.summary
-                    .changed} changed</span
+                  ><span class="ring-dot" aria-hidden="true"></span>{view
+                    .summary.changed} changed</span
                 >
               {/if}
               {#if view.summary.fileMissing > 0}
                 <span class="chip warning"
-                  ><IconWarning width="11" height="11" />{view.summary.fileMissing}
+                  ><IconWarning width="11" height="11" />{view.summary
+                    .fileMissing}
                   {view.summary.fileMissing === 1 ? "file" : "files"} missing</span
                 >
               {/if}
               {#if view.summary.claimedTwice > 0}
                 <span class="chip warning"
-                  ><IconWarning width="11" height="11" />{view.summary.claimedTwice}
+                  ><IconWarning width="11" height="11" />{view.summary
+                    .claimedTwice}
                   {view.summary.claimedTwice === 1 ? "name" : "names"} claimed twice</span
                 >
               {/if}
               {#if view.summary.notOffered > 0}
                 <span class="chip warning"
-                  ><IconWarning width="11" height="11" />{view.summary.notOffered} not offered</span
+                  ><IconWarning width="11" height="11" />{view.summary
+                    .notOffered} not offered</span
                 >
               {/if}
               {#if view.summary.new + view.summary.changed + view.summary.fileMissing + view.summary.claimedTwice + view.summary.notOffered === 0}
@@ -320,18 +338,18 @@
           <section class="own" aria-labelledby="{fieldId}-own">
             <h2 id="{fieldId}-own">Agent definitions are files you own</h2>
             <p>
-              bit reads every <span class="mono">.md</span> file in the folder as one
-              definition: front matter with its name, role and description, then the
-              agent's standing instructions — its system prompt. Each scan stores what
-              it read in bit's database. Point bit at a folder with no <span
-                class="mono">.md</span
-              > files and the scan seeds it with bit's five defaults; after that the files
-              are yours: change them in your editor, then Refresh.
+              bit reads every <span class="mono">.md</span> file in the folder
+              as one definition: front matter with its name, role and
+              description, then the agent's standing instructions — its system
+              prompt. Each scan stores what it read in bit's database. Point bit
+              at a folder with no <span class="mono">.md</span> files and the scan
+              seeds it with bit's five defaults; after that the files are yours: change
+              them in your editor, then Refresh.
             </p>
             <p class="git">
               <strong>Keep the folder in git.</strong> Several targets can point at
-              the same folder and share its definitions; history, review and undo are
-              git's, not bit's.
+              the same folder and share its definitions; history, review and undo
+              are git's, not bit's.
             </p>
           </section>
         {/if}
@@ -371,7 +389,9 @@
                         <span class="sub"
                           ><span class="mono struck">{agent.file}</span>
                           {#if agent.usedByShort !== null}
-                            · <span class="warn">Used by {agent.usedByShort}</span>
+                            · <span class="warn"
+                              >Used by {agent.usedByShort}</span
+                            >
                             · {agent.usedBy.length > 0 ? "they run" : "it runs"} on
                             the stored text, loaded {dayText(agent.loadedAt)}
                           {:else}
@@ -472,9 +492,9 @@
       <p class="foot">
         <IconLock width="12" height="12" class="foot-icon" />
         <span
-          >What an agent may do — its tools and its credential — comes from its role,
-          never from its file. Its model is the pill's: <span class="mono nowrap"
-            >instance › model › thinking</span
+          >What an agent may do — its tools and its credential — comes from its
+          role, never from its file. Its model is the pill's: <span
+            class="mono nowrap">instance › model › thinking</span
           >, picked where a chain uses the definition.</span
         >
       </p>
@@ -484,14 +504,13 @@
       <AgentHelpPanel
         folder={view.agentsFolder}
         {names}
-        checking={checking}
+        {checking}
         onrefresh={() => void refresh()}
         onclose={() => (helpOpen = false)}
       />
     {/if}
   {/if}
 </div>
-
 
 <style>
   .page {

@@ -1375,16 +1375,17 @@ describe("the goal agent's worker tools", () => {
     const again = await callGoal("message_worker", critical);
     expect(
       [first, again].map(
-        (call) => `${String(call.data["status"])}:${String(call.data["replayed"])}`,
+        (call) =>
+          `${String(call.data["status"])}:${String(call.data["replayed"])}`,
       ),
     ).toEqual(["awaiting_operator:false", "awaiting_operator:true"]);
     expect(workerCalls.critical).toHaveLength(1);
     // Once the operator answered, a repeat says so: answered, replayed.
     answeredOperations.add("op-critical-repeat");
     const settled = await callGoal("message_worker", critical);
-    expect(`${String(settled.data["status"])}:${String(settled.data["replayed"])}`).toBe(
-      "answered:true",
-    );
+    expect(
+      `${String(settled.data["status"])}:${String(settled.data["replayed"])}`,
+    ).toBe("answered:true");
     const plain = {
       operation_id: "op-plain-repeat",
       attempt_id: ATTEMPT.attemptId,

@@ -2569,7 +2569,13 @@ describe("0026: agent definitions as records (A10, bug-forge D)", () => {
         file: "boundary.md",
       },
       // Not a role this build has: left out rather than failing the migration.
-      { name: "x", role: "hacker", description: "d", persona: "p", file: "x.md" },
+      {
+        name: "x",
+        role: "hacker",
+        description: "d",
+        persona: "p",
+        file: "x.md",
+      },
     ]);
     await withSql(path, (sql) =>
       Effect.gen(function* () {
@@ -2584,11 +2590,15 @@ describe("0026: agent definitions as records (A10, bug-forge D)", () => {
     const after = await withSql(path, (sql) =>
       Effect.gen(function* () {
         return {
-          records: yield* sql<Record<string, unknown>>`SELECT target_id, name, role,
+          records: yield* sql<
+            Record<string, unknown>
+          >`SELECT target_id, name, role,
               description, body, file, file_text, text_hash, loaded_at, first_seen_at,
               mark, state, claimed_by, seeded_revision
             FROM agent_records ORDER BY target_id, name`,
-          sets: yield* sql<Record<string, unknown>>`SELECT target_id, agents, seeded_at,
+          sets: yield* sql<
+            Record<string, unknown>
+          >`SELECT target_id, agents, seeded_at,
               seeded_count FROM agent_sets ORDER BY target_id`,
         };
       }),

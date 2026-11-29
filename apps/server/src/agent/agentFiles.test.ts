@@ -228,9 +228,9 @@ describe("seeding", () => {
     const notes = join(scratch(), "agents");
     mkdirSync(notes);
     writeFileSync(join(notes, "README.txt"), "notes");
-    expect(seedAgentFolder(notes, [{ file: "w.md", text: "seeded" }])).toEqual(
-      ["w.md"],
-    );
+    expect(seedAgentFolder(notes, [{ file: "w.md", text: "seeded" }])).toEqual([
+      "w.md",
+    ]);
     expect(readdirSync(notes).sort()).toEqual(["README.txt", "w.md"]);
   });
 

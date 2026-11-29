@@ -85,8 +85,7 @@ export interface AgentUsageSnapshot {
   readonly records: readonly StoredAgent[];
   /** The saved defaults, or `undefined` while the target uses the built-in record. */
   readonly defaults:
-    | { readonly settings: GoalSettings; readonly version: number }
-    | undefined;
+    { readonly settings: GoalSettings; readonly version: number } | undefined;
   /** Every goal still running or paused: an ended goal keeps the settings it ended with. */
   readonly goals: readonly {
     readonly goalId: string;
@@ -154,11 +153,11 @@ const isMark = Schema.is(AgentMark);
 const SetRow = Schema.Struct({
   target_id: Schema.String,
   folder: Schema.String,
-  loaded_at: Schema.NullOr(Schema.Number),
+  loaded_at: Schema.NullOr(Schema.Finite),
   problems: Schema.String,
   error: Schema.NullOr(Schema.String),
-  seeded_at: Schema.NullOr(Schema.Number),
-  seeded_count: Schema.NullOr(Schema.Number),
+  seeded_at: Schema.NullOr(Schema.Finite),
+  seeded_count: Schema.NullOr(Schema.Finite),
 });
 
 const RecordRow = Schema.Struct({
@@ -169,8 +168,8 @@ const RecordRow = Schema.Struct({
   file: Schema.String,
   file_text: Schema.NullOr(Schema.String),
   text_hash: Schema.String,
-  loaded_at: Schema.Number,
-  first_seen_at: Schema.Number,
+  loaded_at: Schema.Finite,
+  first_seen_at: Schema.Finite,
   mark: Schema.NullOr(Schema.String),
   state: Schema.String,
   claimed_by: Schema.String,
@@ -187,12 +186,12 @@ const RetiredRow = Schema.Struct({
   follow_up: Schema.NullOr(Schema.String),
   resume: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
-  archived: Schema.Number,
+  archived: Schema.Finite,
 });
 
 const DefaultsRow = Schema.Struct({
   settings: Schema.String,
-  version: Schema.Number,
+  version: Schema.Finite,
 });
 
 const GoalRow = Schema.Struct({
@@ -200,7 +199,7 @@ const GoalRow = Schema.Struct({
   title: Schema.String,
   status: Schema.String,
   settings: Schema.String,
-  settings_version: Schema.Number,
+  settings_version: Schema.Finite,
 });
 
 const IntentRow = Schema.Struct({
@@ -209,13 +208,13 @@ const IntentRow = Schema.Struct({
   question: Schema.String,
   workers: Schema.NullOr(Schema.String),
   suggested_workers: Schema.NullOr(Schema.String),
-  chain_next: Schema.NullOr(Schema.Number),
+  chain_next: Schema.NullOr(Schema.Finite),
 });
 
 const ImportRow = Schema.Struct({
   import_id: Schema.String,
   agent_id: Schema.String,
-  ended_at: Schema.NullOr(Schema.Number),
+  ended_at: Schema.NullOr(Schema.Finite),
 });
 
 /** A row as a record; a role this build does not know cannot be one (the CHECK keeps it out). */
@@ -427,7 +426,8 @@ export const makeAgentSetOperations = Effect.fnUntraced(function* (deps: {
     yield* transaction(
       Effect.gen(function* () {
         yield* upsertSet({ ...set, agents: [] });
-        for (const agent of agents) yield* upsertRecord(set.targetId, agent, now);
+        for (const agent of agents)
+          yield* upsertRecord(set.targetId, agent, now);
       }),
     );
   });

@@ -43,11 +43,15 @@
   );
   let tab = $state<"file" | "sends">("file");
   let showDefault = $state(true);
-  let checking = $derived(folderState.busy || folderState.view?.scanning === true);
+  let checking = $derived(
+    folderState.busy || folderState.view?.scanning === true,
+  );
   let ceiling = $derived(app.goalSettings.briefingCeiling ?? 320_000);
 
   let preview = $derived(
-    detail === undefined ? undefined : agentPreview(detail.agent.role, detail.body),
+    detail === undefined
+      ? undefined
+      : agentPreview(detail.agent.role, detail.body),
   );
   let tools = $derived(
     detail === undefined ? [] : roleSpec(detail.agent.role).tools,
@@ -56,7 +60,8 @@
 
   const LABEL_TITLES: Record<string, string> = {
     default: "One of bit's defaults; the file matches bit's default text",
-    edited: "One of bit's default names; the file differs from bit's default text",
+    edited:
+      "One of bit's default names; the file differs from bit's default text",
     custom: "A definition you added",
   };
 
@@ -90,11 +95,7 @@
   let sentText = $derived(
     preview === undefined
       ? ""
-      : [
-          preview.systemPrompt.text,
-          preview.opening,
-          preview.task?.text ?? "",
-        ]
+      : [preview.systemPrompt.text, preview.opening, preview.task?.text ?? ""]
           .filter((part) => part !== "")
           .join("\n\n"),
   );
@@ -131,8 +132,11 @@
       <div class="title-row">
         <div class="title-left">
           <h1 class="mono">{agent.name}</h1>
-          <span class="role-chip" title="The role decides the tools and the credential"
-            ><IconLock width="10" height="10" />{roleSpec(agent.role).label}</span
+          <span
+            class="role-chip"
+            title="The role decides the tools and the credential"
+            ><IconLock width="10" height="10" />{roleSpec(agent.role)
+              .label}</span
           >
           <span class={["label", agent.label]} title={LABEL_TITLES[agent.label]}
             >{agent.label}</span
@@ -172,7 +176,8 @@
       <p class="description">{agent.description}</p>
       <div class="path-row">
         <IconFile width="12" height="12" />
-        <span class={["mono", "path", agent.state === "file_missing" && "struck"]}
+        <span
+          class={["mono", "path", agent.state === "file_missing" && "struck"]}
           >{detail.path}</span
         >
         <CopyButton text={detail.path} label="Copy path" words="Copy path" />
@@ -186,12 +191,12 @@
             <IconWarning width="13" height="13" />
             <span>
               {#if agent.state === "file_missing"}
-                Its file is gone from the folder. It keeps running on the text below,
-                loaded {dayText(agent.loadedAt)}, until the file comes back — under any
-                file name — or you delete it.
+                Its file is gone from the folder. It keeps running on the text
+                below, loaded {dayText(agent.loadedAt)}, until the file comes
+                back — under any file name — or you delete it.
               {:else}
-                {agent.claimedBy.join(" and ")} both name {agent.name}, so neither is
-                offered. It keeps running on the text below, loaded {dayText(
+                {agent.claimedBy.join(" and ")} both name {agent.name}, so
+                neither is offered. It keeps running on the text below, loaded {dayText(
                   agent.loadedAt,
                 )}, until one changes.
               {/if}
@@ -203,13 +208,23 @@
           <section class="card" aria-label="Front matter">
             <div class="card-head">
               <span class="caps">Front matter</span>
-              <span class="faint">between the two <span class="mono">---</span> lines</span>
+              <span class="faint"
+                >between the two <span class="mono">---</span> lines</span
+              >
             </div>
             {#each detail.comments as line, index (index)}
               <div class="comment mono"># {line}</div>
             {/each}
-            <div class="field"><span class="key mono">name</span><span class="value mono">{agent.name}</span></div>
-            <div class="field"><span class="key mono">role</span><span class="value mono">{agent.role}</span></div>
+            <div class="field">
+              <span class="key mono">name</span><span class="value mono"
+                >{agent.name}</span
+              >
+            </div>
+            <div class="field">
+              <span class="key mono">role</span><span class="value mono"
+                >{agent.role}</span
+              >
+            </div>
             <div class="field">
               <span class="key mono">description</span><span class="value mono"
                 >{JSON.stringify(agent.description)}</span
@@ -227,27 +242,32 @@
 
           <div class="hint-row">
             <span class="hint"
-              ><IconPencil width="12" height="12" />Read-only. Edit the file in your
-              editor, then Refresh.</span
+              ><IconPencil width="12" height="12" />Read-only. Edit the file in
+              your editor, then Refresh.</span
             >
             <button
               type="button"
               class="small-outline"
               disabled={checking}
-              onclick={() => void refresh()}>{checking ? "Checking…" : "Refresh"}</button
+              onclick={() => void refresh()}
+              >{checking ? "Checking…" : "Refresh"}</button
             >
           </div>
 
           {#if detail.newerDefault !== null}
-            <section class="card newer" aria-label="bit's default changed since this file was seeded">
+            <section
+              class="card newer"
+              aria-label="bit's default changed since this file was seeded"
+            >
               <p class="newer-head">
-                <IconInfoCircle width="13" height="13" />bit's default changed since
-                this file was seeded
+                <IconInfoCircle width="13" height="13" />bit's default changed
+                since this file was seeded
               </p>
               <p class="newer-text">
-                This bit ships newer default text for <span class="mono">{agent.name}</span>.
-                Your file is untouched and stays in use. Read bit's text and copy what you
-                want into your file.
+                This bit ships newer default text for <span class="mono"
+                  >{agent.name}</span
+                >. Your file is untouched and stays in use. Read bit's text and
+                copy what you want into your file.
               </p>
               <div class="newer-bar">
                 <button
@@ -274,25 +294,31 @@
           <div class="rendered">
             <span class="faint">Rendered against</span>
             <span class="sample"
-              ><span class="sample-tag">Sample</span>Sample goal · A single-use coupon
-              can be redeemed only once.</span
+              ><span class="sample-tag">Sample</span>Sample goal · A single-use
+              coupon can be redeemed only once.</span
             >
           </div>
           <div class="rendered">
             <span class="sample mono">{preview.scenario}</span>
-            <span class="faint">Mock data — previews never read your goals.</span>
+            <span class="faint"
+              >Mock data — previews never read your goals.</span
+            >
           </div>
           <p class="caps sends-head">What bit sends · three parts</p>
           <p class="faint sends-lead">
-            In the order bit sends them. Part 1 is appended to the harness's own system
-            prompt; the harness's tool definitions and CLAUDE.md / AGENTS.md are not
-            shown.
+            In the order bit sends them. Part 1 is appended to the harness's own
+            system prompt; the harness's tool definitions and CLAUDE.md /
+            AGENTS.md are not shown.
           </p>
 
           <section class="part">
             <div class="part-head">
-              <span class="num">1</span><span class="part-title">System prompt</span>
-              <span class="faint">appended to the harness's own system prompt</span>
+              <span class="num">1</span><span class="part-title"
+                >System prompt</span
+              >
+              <span class="faint"
+                >appended to the harness's own system prompt</span
+              >
               <span class="grow"></span>
               <span class="faint mono from"
                 ><IconFile width="11" height="11" />from {agent.file}</span
@@ -309,11 +335,15 @@
                     line</span
                   >
                   <span class="grow"></span>
-                  <span class="faint lock"><IconLock width="10" height="10" />Locked</span>
+                  <span class="faint lock"
+                    ><IconLock width="10" height="10" />Locked</span
+                  >
                 </div>
                 <p class="caps sub-caps">Tools</p>
                 <div class="tools">
-                  {#each tools as tool (tool)}<span class="tool mono">{tool}</span>{/each}
+                  {#each tools as tool (tool)}<span class="tool mono"
+                      >{tool}</span
+                    >{/each}
                 </div>
                 <details class="rules">
                   <summary class="faint"
@@ -332,10 +362,14 @@
 
           <section class="part">
             <div class="part-head">
-              <span class="num">2</span><span class="part-title">Opening message</span>
+              <span class="num">2</span><span class="part-title"
+                >Opening message</span
+              >
               <span class="faint">a short trigger from bit</span>
               <span class="grow"></span>
-              <span class="faint lock"><IconLock width="10" height="10" />Locked</span>
+              <span class="faint lock"
+                ><IconLock width="10" height="10" />Locked</span
+              >
             </div>
             <pre class="mono">{preview.opening}</pre>
           </section>
@@ -363,26 +397,29 @@
             </div>
             {#if preview.task === null}
               <p class="faint">
-                The importer reads no task: its program pages come in its opening
-                message, part 2.
+                The importer reads no task: its program pages come in its
+                opening message, part 2.
               </p>
             {:else}
               <p class="faint">
-                Ceiling {n(ceiling)} characters · set by the server · applies to the task
-                only. Over it the task is refused, never cut.
+                Ceiling {n(ceiling)} characters · set by the server · applies to the
+                task only. Over it the task is refused, never cut.
               </p>
               <details class="fold" open>
                 <summary
-                  ><span class="caps">Briefing</span><span class="grow"></span><span
-                    class="mono faint">{n(preview.task.briefing.length)}</span
+                  ><span class="caps">Briefing</span><span class="grow"
+                  ></span><span class="mono faint"
+                    >{n(preview.task.briefing.length)}</span
                   ></summary
                 >
                 <pre class="mono">{preview.task.briefing}</pre>
               </details>
               <details class="fold">
                 <summary
-                  ><span class="caps">As read_task returns it</span><span class="grow"
-                  ></span><span class="mono faint">{n(preview.task.text.length)} · folded</span
+                  ><span class="caps">As read_task returns it</span><span
+                    class="grow"
+                  ></span><span class="mono faint"
+                    >{n(preview.task.text.length)} · folded</span
                   ></summary
                 >
                 <pre class="mono">{preview.task.text}</pre>
@@ -397,12 +434,13 @@
           <section>
             <p class="caps">Tools · from the role</p>
             <div class="tools">
-              {#each tools as tool (tool)}<span class="tool mono">{tool}</span>{/each}
+              {#each tools as tool (tool)}<span class="tool mono">{tool}</span
+                >{/each}
             </div>
             <p class="side-text">
-              They come from the role — {roleSpec(agent.role).label} — never from the
-              file: a file can't grant itself a tool. Its credential comes from the role
-              too.
+              They come from the role — {roleSpec(agent.role).label} — never from
+              the file: a file can't grant itself a tool. Its credential comes from
+              the role too.
             </p>
           </section>
           <section>
@@ -421,12 +459,16 @@
           <section>
             <p class="caps">Model · from the pill</p>
             {#if detail.models.length === 0}
-              <p class="side-text">Each chain picks it where it names this definition.</p>
+              <p class="side-text">
+                Each chain picks it where it names this definition.
+              </p>
             {:else}
               {#each detail.models as use, index (index)}
                 <p class="side-text">
                   <span class="mono strong"
-                    >{pillText(resolvePill(use, app.harnesses, agent.role))}</span
+                    >{pillText(
+                      resolvePill(use, app.harnesses, agent.role),
+                    )}</span
                   >
                   in {use.where}.
                 </p>
@@ -443,16 +485,26 @@
           </section>
           <section>
             <p class="caps">Size</p>
-            <p class="size"><span>1 · System prompt</span><span class="mono">{n(preview.systemPrompt.text.length)}</span></p>
-            <p class="size"><span>2 · Opening</span><span class="mono">{n(preview.opening.length)}</span></p>
+            <p class="size">
+              <span>1 · System prompt</span><span class="mono"
+                >{n(preview.systemPrompt.text.length)}</span
+              >
+            </p>
+            <p class="size">
+              <span>2 · Opening</span><span class="mono"
+                >{n(preview.opening.length)}</span
+              >
+            </p>
             <p class="size">
               <span>3 · Task</span><span class="mono"
-                >{preview.task === null ? "—" : `${n(preview.task.text.length)} / ${n(ceiling)}`}</span
+                >{preview.task === null
+                  ? "—"
+                  : `${n(preview.task.text.length)} / ${n(ceiling)}`}</span
               >
             </p>
             <p class="side-text">
-              The {n(ceiling)}-character ceiling, set by the server, applies to the task
-              alone, never to your file or the opening message.
+              The {n(ceiling)}-character ceiling, set by the server, applies to
+              the task alone, never to your file or the opening message.
             </p>
           </section>
         {/if}

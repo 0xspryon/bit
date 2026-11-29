@@ -208,7 +208,12 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   // is Goal defaults until Briefs arrives (phase E).
   [
     "/t/acme-corp/settings/agents/main-agent",
-    { kind: "targetSettings", targetId: T, page: "agents", agent: "main-agent" },
+    {
+      kind: "targetSettings",
+      targetId: T,
+      page: "agents",
+      agent: "main-agent",
+    },
   ],
   [
     "/t/acme-corp/settings/briefs/worker-attempt",

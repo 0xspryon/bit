@@ -7,7 +7,14 @@
  */
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +27,12 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { agentDeletePlan, agentFolderView, deleteAgent, refreshAgents } from "./agentSets";
+import {
+  agentDeletePlan,
+  agentFolderView,
+  deleteAgent,
+  refreshAgents,
+} from "./agentSets";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -69,13 +81,21 @@ const world = async (extra: readonly (readonly [string, string])[]) => {
   const paths = await runtime.runPromise(
     Effect.gen(function* () {
       const registry = yield* FleetStore;
-      yield* registry.register({ targetId: "acme", name: "acme", scopeNote: "", workspacePath: work });
+      yield* registry.register({
+        targetId: "acme",
+        name: "acme",
+        scopeNote: "",
+        workspacePath: work,
+      });
       yield* registry.migrateFleet();
       return registry.paths;
     }).pipe(Effect.orDie),
   );
   const run = <A, E>(
-    use: (fleet: FleetStore["Service"], stores: TargetStores["Service"]) => Effect.Effect<A, E>,
+    use: (
+      fleet: FleetStore["Service"],
+      stores: TargetStores["Service"],
+    ) => Effect.Effect<A, E>,
   ) =>
     runtime.runPromise(
       Effect.gen(function* () {
@@ -83,7 +103,10 @@ const world = async (extra: readonly (readonly [string, string])[]) => {
       }).pipe(Effect.orDie),
     );
   const attempt = <A, E>(
-    use: (fleet: FleetStore["Service"], stores: TargetStores["Service"]) => Effect.Effect<A, E>,
+    use: (
+      fleet: FleetStore["Service"],
+      stores: TargetStores["Service"],
+    ) => Effect.Effect<A, E>,
   ) =>
     runtime.runPromise(
       Effect.gen(function* () {
@@ -92,7 +115,8 @@ const world = async (extra: readonly (readonly [string, string])[]) => {
     );
   await run((fleet, stores) => refreshAgents(fleet, stores, "acme"));
   const agents = join(work, "agent_definitions", "agents");
-  for (const [name, text] of extra) writeFileSync(join(agents, `${name}.md`), text);
+  for (const [name, text] of extra)
+    writeFileSync(join(agents, `${name}.md`), text);
   await run((fleet, stores) => refreshAgents(fleet, stores, "acme"));
   /** Moves `name`'s file out of the folder and scans: its record is file missing. */
   const lose = async (name: string) => {
@@ -122,7 +146,11 @@ const seed = (
       suggested?: readonly IntentWorker[];
       chainNext?: number | null;
     }[];
-    readonly imports?: readonly { id: string; agent: string; ended?: boolean }[];
+    readonly imports?: readonly {
+      id: string;
+      agent: string;
+      ended?: boolean;
+    }[];
   },
 ) => {
   if (input.defaults !== undefined)
@@ -132,7 +160,12 @@ const seed = (
   for (const goal of input.goals ?? [])
     db.query(
       "INSERT INTO goals (id, target_id, title, created_at, status, settings, settings_version) VALUES (?, 'acme', ?, 1, ?, ?, 2)",
-    ).run(goal.id, goal.title, goal.status ?? "running", JSON.stringify(goal.settings));
+    ).run(
+      goal.id,
+      goal.title,
+      goal.status ?? "running",
+      JSON.stringify(goal.settings),
+    );
   for (const intent of input.intents ?? [])
     db.query(
       "INSERT INTO intents (id, goal_id, target_id, question, created_at, workers, suggested_workers, chain_next) VALUES (?, ?, 'acme', ?, 1, ?, ?, ?)",
@@ -147,62 +180,115 @@ const seed = (
   for (const session of input.imports ?? [])
     db.query(
       "INSERT INTO import_sessions (import_id, target_id, harness_session_id, model, caller_scope, opened_at, agent_id, ended_at) VALUES (?, 'acme', ?, 'm', 'importer', 1, ?, ?)",
-    ).run(session.id, `h-${session.id}`, session.agent, session.ended === true ? 2 : null);
+    ).run(
+      session.id,
+      `h-${session.id}`,
+      session.agent,
+      session.ended === true ? 2 : null,
+    );
 };
 
 const chainOf = (json: string) =>
-  (JSON.parse(json) as GoalSettings).plannerChain.map((agent) => agent.definitionId).join(",");
+  (JSON.parse(json) as GoalSettings).plannerChain
+    .map((agent) => agent.definitionId)
+    .join(",");
 
 describe("deleting a file-missing agent", () => {
   test("a custom challenger: its rows are dropped from the defaults and every open goal, the record goes, and nothing on disk changes", async () => {
-    const w = await world([["boundary", file("boundary", "challenger", "EDGES.")]]);
+    const w = await world([
+      ["boundary", file("boundary", "challenger", "EDGES.")],
+    ]);
     const db = w.db();
     seed(db, {
       defaults: settings({ challengers: ["boundary", "challenger"] }),
       goals: [
-        { id: "g1", title: "Coupon goal", settings: settings({ challengers: ["boundary"] }) },
-        { id: "g2", title: "Account switcher goal", settings: settings({ challengers: ["challenger", "boundary"] }) },
-        { id: "g3", title: "Ended goal", status: "ended", settings: settings({ challengers: ["boundary"] }) },
+        {
+          id: "g1",
+          title: "Coupon goal",
+          settings: settings({ challengers: ["boundary"] }),
+        },
+        {
+          id: "g2",
+          title: "Account switcher goal",
+          settings: settings({ challengers: ["challenger", "boundary"] }),
+        },
+        {
+          id: "g3",
+          title: "Ended goal",
+          status: "ended",
+          settings: settings({ challengers: ["boundary"] }),
+        },
       ],
     });
     db.close();
     await w.lose("boundary");
-    const plan = await w.run((fleet, stores) => agentDeletePlan(fleet, stores, "acme", "boundary"));
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "boundary"),
+    );
     expect(plan.deletable).toBe(true);
     expect(plan.refusal).toBeNull();
-    expect(plan.places.map((place) => `${place.where} | ${place.what}`)).toEqual([
+    expect(
+      plan.places.map((place) => `${place.where} | ${place.what}`),
+    ).toEqual([
       "Goal defaults · Planner chain | The Challenger 1 row is dropped. New goals start without it.",
       "2 goals · Planner chain | Coupon goal · Challenger 1 and Account switcher goal · Challenger 2: both rows are dropped and the stages after them move up.",
     ]);
     const before = readdirSync(w.agents).sort();
-    const view = await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "boundary"));
+    const view = await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "boundary"),
+    );
     expect(view.agents.map((agent) => agent.name)).not.toContain("boundary");
     expect(readdirSync(w.agents).sort()).toEqual(before);
     const after = w.db();
-    const defaults = after.query("SELECT settings, version FROM goal_defaults").get() as { settings: string; version: number };
-    expect(`${chainOf(defaults.settings)} v${String(defaults.version)}`).toBe("challenger,main-agent v4");
-    const goals = after.query("SELECT id, settings, settings_version AS v FROM goals ORDER BY id").all() as { id: string; settings: string; v: number }[];
-    expect(goals.map((goal) => `${goal.id}:${chainOf(goal.settings)}:v${String(goal.v)}`)).toEqual([
+    const defaults = after
+      .query("SELECT settings, version FROM goal_defaults")
+      .get() as { settings: string; version: number };
+    expect(`${chainOf(defaults.settings)} v${String(defaults.version)}`).toBe(
+      "challenger,main-agent v4",
+    );
+    const goals = after
+      .query(
+        "SELECT id, settings, settings_version AS v FROM goals ORDER BY id",
+      )
+      .all() as { id: string; settings: string; v: number }[];
+    expect(
+      goals.map(
+        (goal) => `${goal.id}:${chainOf(goal.settings)}:v${String(goal.v)}`,
+      ),
+    ).toEqual([
       "g1:main-agent:v3",
       "g2:challenger,main-agent:v3",
       // An ended goal keeps the settings it ended with.
       "g3:boundary,main-agent:v2",
     ]);
-    const events = after.query("SELECT kind, subject_id FROM events WHERE kind = 'agent.deleted'").all();
+    const events = after
+      .query("SELECT kind, subject_id FROM events WHERE kind = 'agent.deleted'")
+      .all();
     expect(events).toEqual([{ kind: "agent.deleted", subject_id: "boundary" }]);
     after.close();
     await w.runtime.dispose();
   });
 
   test("a custom worker: a default worker falls back to bit's worker, intent entries are dropped, an emptied intent uses its goal's default worker and a running chain's next index moves up", async () => {
-    const w = await world([["race-conditions", file("race-conditions", "worker", "RACE.")]]);
+    const w = await world([
+      ["race-conditions", file("race-conditions", "worker", "RACE.")],
+    ]);
     const db = w.db();
     seed(db, {
       goals: [
-        { id: "g1", title: "Account switcher goal", settings: settings({ worker: "race-conditions" }) },
+        {
+          id: "g1",
+          title: "Account switcher goal",
+          settings: settings({ worker: "race-conditions" }),
+        },
       ],
       intents: [
-        { id: "i1", goal: "g1", question: "Which account wins when both switch at once?", workers: [worker("race-conditions", 1)] },
+        {
+          id: "i1",
+          goal: "g1",
+          question: "Which account wins when both switch at once?",
+          workers: [worker("race-conditions", 1)],
+        },
         {
           id: "i2",
           goal: "g1",
@@ -215,26 +301,45 @@ describe("deleting a file-missing agent", () => {
     });
     db.close();
     await w.lose("race-conditions");
-    const plan = await w.run((fleet, stores) => agentDeletePlan(fleet, stores, "acme", "race-conditions"));
-    expect(plan.places.map((place) => `${place.where} | ${place.what}`)).toEqual([
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "race-conditions"),
+    );
+    expect(
+      plan.places.map((place) => `${place.where} | ${place.what}`),
+    ).toEqual([
       "Account switcher goal · Default worker | Falls back to worker, bit's default worker.",
       "2 intents · worker lists | Its entries are dropped. Which account wins when both switch at once? is left with none and uses its goal's default worker.",
     ]);
-    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "race-conditions"));
+    await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "race-conditions"),
+    );
     const after = w.db();
-    const goal = after.query("SELECT settings FROM goals WHERE id = 'g1'").get() as { settings: string };
-    expect((JSON.parse(goal.settings) as GoalSettings).defaultWorker.definitionId).toBe("worker");
-    const intents = after.query("SELECT id, workers, suggested_workers AS s, chain_next AS n FROM intents ORDER BY id").all() as { id: string; workers: string; s: string; n: number | null }[];
+    const goal = after
+      .query("SELECT settings FROM goals WHERE id = 'g1'")
+      .get() as { settings: string };
+    expect(
+      (JSON.parse(goal.settings) as GoalSettings).defaultWorker.definitionId,
+    ).toBe("worker");
+    const intents = after
+      .query(
+        "SELECT id, workers, suggested_workers AS s, chain_next AS n FROM intents ORDER BY id",
+      )
+      .all() as { id: string; workers: string; s: string; n: number | null }[];
     expect(
       intents.map((intent) => {
-        const names = (json: string) => (JSON.parse(json) as IntentWorker[]).map((each) => each.definitionId).join("+");
+        const names = (json: string) =>
+          (JSON.parse(json) as IntentWorker[])
+            .map((each) => each.definitionId)
+            .join("+");
         return `${intent.id}:[${names(intent.workers)}][${names(intent.s)}]:${String(intent.n)}`;
       }),
-    // i2's chain ran race-conditions, then worker: the next (the suggested worker) moves
-    // up with it, from 2 to 1.
+      // i2's chain ran race-conditions, then worker: the next (the suggested worker) moves
+      // up with it, from 2 to 1.
     ).toEqual(["i1:[][]:null", "i2:[worker][worker]:1"]);
     // The defaults (built-in) never named it, so none was saved.
-    expect(after.query("SELECT count(*) AS n FROM goal_defaults").get()).toEqual({ n: 0 });
+    expect(
+      after.query("SELECT count(*) AS n FROM goal_defaults").get(),
+    ).toEqual({ n: 0 });
     after.close();
     await w.runtime.dispose();
   });
@@ -251,20 +356,38 @@ describe("deleting a file-missing agent", () => {
     });
     db.close();
     await w.lose("main-agent");
-    const plan = await w.run((fleet, stores) => agentDeletePlan(fleet, stores, "acme", "main-agent"));
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "main-agent"),
+    );
     expect(plan.refusal?.reason).toBe(
       "Deleting it would leave these settings with no main agent: bit falls back to its default-named main agent, and that is main-agent itself. Pick another main agent in each, then delete.",
     );
-    expect(plan.refusal?.places.map((place) => `${place.where} | ${place.what}`)).toEqual([
+    expect(
+      plan.refusal?.places.map((place) => `${place.where} | ${place.what}`),
+    ).toEqual([
       "Goal defaults · Main agent | Uses main-agent.",
       "3 goals · Main agent | Coupon goal, Account switcher goal and Admin pages goal.",
     ]);
-    const refused = await w.attempt((fleet, stores) => deleteAgent(fleet, stores, "acme", "main-agent"));
-    expect(refused._tag === "Failure" && refused.failure._tag).toBe("AgentDeleteRefused");
-    const view = await w.run((fleet, stores) => agentFolderView(fleet, stores, "acme"));
-    expect(view.agents.filter((agent) => agent.name === "main-agent").map((agent) => agent.state)).toEqual(["file_missing"]);
+    const refused = await w.attempt((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "main-agent"),
+    );
+    expect(refused._tag === "Failure" && refused.failure._tag).toBe(
+      "AgentDeleteRefused",
+    );
+    const view = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "acme"),
+    );
+    expect(
+      view.agents
+        .filter((agent) => agent.name === "main-agent")
+        .map((agent) => agent.state),
+    ).toEqual(["file_missing"]);
     const after = w.db();
-    expect(after.query("SELECT count(*) AS n FROM events WHERE kind = 'agent.deleted'").get()).toEqual({ n: 0 });
+    expect(
+      after
+        .query("SELECT count(*) AS n FROM events WHERE kind = 'agent.deleted'")
+        .get(),
+    ).toEqual({ n: 0 });
     after.close();
     await w.runtime.dispose();
   });
@@ -277,7 +400,13 @@ describe("deleting a file-missing agent", () => {
     const db = w.db();
     seed(db, {
       defaults: settings({ main: "planner-x" }),
-      goals: [{ id: "g1", title: "Coupon goal", settings: settings({ main: "planner-x" }) }],
+      goals: [
+        {
+          id: "g1",
+          title: "Coupon goal",
+          settings: settings({ main: "planner-x" }),
+        },
+      ],
       imports: [
         { id: "imp1", agent: "scope-reader" },
         { id: "imp2", agent: "scope-reader", ended: true },
@@ -287,18 +416,38 @@ describe("deleting a file-missing agent", () => {
     await w.lose("planner-x");
     await w.lose("scope-reader");
     await w.lose("goal-agent");
-    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "planner-x"));
-    const importPlan = await w.run((fleet, stores) => agentDeletePlan(fleet, stores, "acme", "scope-reader"));
-    expect(importPlan.places.map((place) => `${place.where} | ${place.what}`)).toEqual([
+    await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "planner-x"),
+    );
+    const importPlan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "scope-reader"),
+    );
+    expect(
+      importPlan.places.map((place) => `${place.where} | ${place.what}`),
+    ).toEqual([
       "1 import session · Importer | Continue as importer, bit's default importer.",
     ]);
-    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "scope-reader"));
-    const goalPlan = await w.run((fleet, stores) => agentDeletePlan(fleet, stores, "acme", "goal-agent"));
-    expect(goalPlan.refusal?.places.map((place) => place.where)).toEqual(["1 goal · Goal chat"]);
+    await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "scope-reader"),
+    );
+    const goalPlan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "goal-agent"),
+    );
+    expect(goalPlan.refusal?.places.map((place) => place.where)).toEqual([
+      "1 goal · Goal chat",
+    ]);
     const after = w.db();
-    const defaults = after.query("SELECT settings FROM goal_defaults").get() as { settings: string };
+    const defaults = after
+      .query("SELECT settings FROM goal_defaults")
+      .get() as { settings: string };
     expect(chainOf(defaults.settings)).toBe("main-agent");
-    expect(after.query("SELECT import_id, agent_id FROM import_sessions ORDER BY import_id").all()).toEqual([
+    expect(
+      after
+        .query(
+          "SELECT import_id, agent_id FROM import_sessions ORDER BY import_id",
+        )
+        .all(),
+    ).toEqual([
       { import_id: "imp1", agent_id: "importer" },
       { import_id: "imp2", agent_id: "importer" },
     ]);
@@ -307,7 +456,9 @@ describe("deleting a file-missing agent", () => {
   });
 
   test("the transaction is all or nothing: a write that fails leaves the record and every setting as they were", async () => {
-    const w = await world([["boundary", file("boundary", "challenger", "EDGES.")]]);
+    const w = await world([
+      ["boundary", file("boundary", "challenger", "EDGES.")],
+    ]);
     const db = w.db();
     seed(db, {
       defaults: settings({ challengers: ["boundary"] }),
@@ -330,10 +481,22 @@ describe("deleting a file-missing agent", () => {
     );
     expect(broken._tag).toBe("Failure");
     const after = w.db();
-    expect(after.query("SELECT count(*) AS n FROM agent_records WHERE name = 'boundary'").get()).toEqual({ n: 1 });
-    const defaults = after.query("SELECT settings, version FROM goal_defaults").get() as { settings: string; version: number };
-    expect(`${chainOf(defaults.settings)} v${String(defaults.version)}`).toBe("boundary,main-agent v3");
-    expect(after.query("SELECT agent_id FROM import_sessions").get()).toEqual({ agent_id: "scope" });
+    expect(
+      after
+        .query(
+          "SELECT count(*) AS n FROM agent_records WHERE name = 'boundary'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+    const defaults = after
+      .query("SELECT settings, version FROM goal_defaults")
+      .get() as { settings: string; version: number };
+    expect(`${chainOf(defaults.settings)} v${String(defaults.version)}`).toBe(
+      "boundary,main-agent v3",
+    );
+    expect(after.query("SELECT agent_id FROM import_sessions").get()).toEqual({
+      agent_id: "scope",
+    });
     after.close();
     await w.runtime.dispose();
   });

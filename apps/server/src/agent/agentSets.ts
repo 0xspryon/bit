@@ -105,7 +105,9 @@ const lockOf = (targetId: string): Semaphore.Semaphore => {
 const asScan = <A, E, R>(targetId: string, effect: Effect.Effect<A, E, R>) =>
   Semaphore.withPermit(lockOf(targetId))(
     Effect.acquireUseRelease(
-      Effect.sync(() => scanning.set(targetId, (scanning.get(targetId) ?? 0) + 1)),
+      Effect.sync(() =>
+        scanning.set(targetId, (scanning.get(targetId) ?? 0) + 1),
+      ),
       () => effect,
       () =>
         Effect.sync(() => {
@@ -162,7 +164,8 @@ const viewOf = (
   set: StoredAgentSet | undefined,
   snapshot: AgentUsageSnapshot,
 ): AgentFolderView => {
-  const folder = set === undefined || set.folder === "" ? defaultFolder : set.folder;
+  const folder =
+    set === undefined || set.folder === "" ? defaultFolder : set.folder;
   const agents = (set?.agents ?? []).map((agent) => agentView(agent, snapshot));
   const seeded =
     set?.seededAt !== undefined &&
@@ -181,8 +184,10 @@ const viewOf = (
     summary: {
       new: agents.filter((agent) => agent.mark === "new").length,
       changed: agents.filter((agent) => agent.mark === "changed").length,
-      fileMissing: agents.filter((agent) => agent.state === "file_missing").length,
-      claimedTwice: agents.filter((agent) => agent.state === "claimed_twice").length,
+      fileMissing: agents.filter((agent) => agent.state === "file_missing")
+        .length,
+      claimedTwice: agents.filter((agent) => agent.state === "claimed_twice")
+        .length,
       notOffered: set?.problems.length ?? 0,
     },
     agents,
@@ -195,11 +200,14 @@ const viewOf = (
 const readView = (fleet: Fleet, stores: Stores, targetId: string) =>
   Effect.gen(function* () {
     const defaultFolder = yield* defaultFolderOf(fleet, targetId);
-    const { set, snapshot } = yield* withTargetStore(stores, targetId, (store) =>
-      Effect.all({
-        set: store.agentSet(targetId),
-        snapshot: store.agentUsage(targetId),
-      }),
+    const { set, snapshot } = yield* withTargetStore(
+      stores,
+      targetId,
+      (store) =>
+        Effect.all({
+          set: store.agentSet(targetId),
+          snapshot: store.agentUsage(targetId),
+        }),
     );
     return viewOf(targetId, defaultFolder, set, snapshot);
   });
@@ -408,13 +416,16 @@ const scanFolder = (
 ) =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const { previous, retired } = yield* withTargetStore(stores, targetId, (store) =>
-      Effect.all({
-        previous: store.agentSet(targetId),
-        retired: Effect.map(store.retiredPromptEdits(), (rows) =>
-          rows.filter((row) => row.targetId === targetId),
-        ),
-      }),
+    const { previous, retired } = yield* withTargetStore(
+      stores,
+      targetId,
+      (store) =>
+        Effect.all({
+          previous: store.agentSet(targetId),
+          retired: Effect.map(store.retiredPromptEdits(), (rows) =>
+            rows.filter((row) => row.targetId === targetId),
+          ),
+        }),
     );
     const agentsFolder = join(folder, AGENTS_SUBFOLDER);
     const keep = (detail: string) =>
@@ -434,7 +445,8 @@ const scanFolder = (
     // 1–3: the folder, the retired edits, the seed — files first, then the records.
     const prepared = prepareFolder(folder);
     const files = yield* Effect.sync(() => {
-      if (prepared !== undefined) return { _tag: "unusable" as const, detail: prepared };
+      if (prepared !== undefined)
+        return { _tag: "unusable" as const, detail: prepared };
       // A folder that is there but cannot be read is never seeded over: it keeps its list.
       if (existsSync(agentsFolder)) {
         const first = readAgentFolder(agentsFolder);
@@ -533,7 +545,8 @@ const scanFolder = (
           problems: files.read._tag === "read" ? files.read.problems : [],
           error: undefined,
           seededAt: files.seeded.length > 0 ? now : undefined,
-          seededCount: files.seeded.length > 0 ? files.seeded.length : undefined,
+          seededCount:
+            files.seeded.length > 0 ? files.seeded.length : undefined,
         },
         records,
       ),
@@ -635,7 +648,7 @@ export const isBuiltInAgentName = (name: string): boolean =>
 
 const notFound = (name: string) =>
   new AgentNotFound({
-    name,
+    agentName: name,
     detail: `bit holds no agent named '${name}' for this target.`,
   });
 
@@ -648,16 +661,19 @@ export const agentDetail = (
 ) =>
   Effect.gen(function* () {
     const view = yield* readView(fleet, stores, targetId);
-    const { set, snapshot } = yield* withTargetStore(stores, targetId, (store) =>
-      Effect.all({
-        set: store.agentSet(targetId),
-        snapshot: store.agentUsage(targetId),
-      }),
+    const { set, snapshot } = yield* withTargetStore(
+      stores,
+      targetId,
+      (store) =>
+        Effect.all({
+          set: store.agentSet(targetId),
+          snapshot: store.agentUsage(targetId),
+        }),
     );
     const agent = set?.agents.find((each) => each.name === name);
     if (agent === undefined) return yield* notFound(name);
     const text = agent.fileText ?? "";
-    const front = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+    const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/u.exec(text)?.[1] ?? "";
     const comments = front
       .split(/\r?\n/)
       .filter((line) => line.trimStart().startsWith("#"))
@@ -691,7 +707,10 @@ export const agentDetail = (
       for (const pill of pillsOf(goal.settings))
         models.push({ where: goal.title, ...pill });
     if (agent.role === "goal")
-      models.push({ where: "Goal defaults · goal agent", ...defaults.goalAgent });
+      models.push({
+        where: "Goal defaults · goal agent",
+        ...defaults.goalAgent,
+      });
     const shown = view.agents.find((each) => each.name === name);
     if (shown === undefined) return yield* notFound(name);
     return {
@@ -719,7 +738,8 @@ export const agentDeletePlan = (
     );
     const agent = snapshot.records.find((each) => each.name === name);
     if (agent === undefined) return yield* notFound(name);
-    return planAgentDelete(snapshot, agent, join(folder, AGENTS_SUBFOLDER)).plan;
+    return planAgentDelete(snapshot, agent, join(folder, AGENTS_SUBFOLDER))
+      .plan;
   });
 
 /**
@@ -739,8 +759,11 @@ export const deleteAgent = (
     const agentsFolder = join(folder, AGENTS_SUBFOLDER);
     const decision = yield* Semaphore.withPermit(lockOf(targetId))(
       withTargetStore(stores, targetId, (store) =>
-        store.deleteAgentRecord<AgentDeletePlan>(targetId, name, (snapshot, agent) =>
-          planAgentDelete(snapshot, agent, agentsFolder).decision,
+        store.deleteAgentRecord<AgentDeletePlan>(
+          targetId,
+          name,
+          (snapshot, agent) =>
+            planAgentDelete(snapshot, agent, agentsFolder).decision,
         ),
       ),
     );
@@ -748,7 +771,7 @@ export const deleteAgent = (
     if (decision._tag === "refused") {
       const plan = decision.refusal;
       return yield* new AgentDeleteRefused({
-        name,
+        agentName: name,
         detail: !plan.deletable
           ? `${name}'s file is still in the folder, so it is not deleted: bit never deletes a file. Remove ${plan.file} from ${agentsFolder} and Refresh first.`
           : `Can't delete ${name}. ${plan.refusal?.reason ?? ""} ${(plan.refusal?.places ?? []).map((place) => `${place.where}: ${place.what}`).join(" ")}`.trim(),

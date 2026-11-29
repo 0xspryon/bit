@@ -27,8 +27,7 @@
     ><IconWarning width="10" height="10" />name claimed twice</span
   >
 {:else if agent.mark === "new"}
-  <span class="mark solid"
-    ><span class="dot" aria-hidden="true"></span>new</span
+  <span class="mark solid"><span class="dot" aria-hidden="true"></span>new</span
   >
 {:else if agent.mark === "changed"}
   <span class="mark ring"

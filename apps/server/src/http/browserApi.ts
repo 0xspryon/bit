@@ -3168,7 +3168,12 @@ const fleetHandlers = HttpApiBuilder.group(
       /** One definition, read-only (A10 T5, T6). */
       agentDetail: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* agentDetail(fleet, stores, row.targetId, params.name).pipe(
+        return yield* agentDetail(
+          fleet,
+          stores,
+          row.targetId,
+          params.name,
+        ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentNotFound"
               ? Effect.fail(error)
@@ -3197,9 +3202,15 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Deletes a definition whose file is missing (A10 T7b), in one transaction. */
       deleteAgent: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* deleteAgent(fleet, stores, row.targetId, params.name).pipe(
+        return yield* deleteAgent(
+          fleet,
+          stores,
+          row.targetId,
+          params.name,
+        ).pipe(
           Effect.catch((error) =>
-            error._tag === "AgentNotFound" || error._tag === "AgentDeleteRefused"
+            error._tag === "AgentNotFound" ||
+            error._tag === "AgentDeleteRefused"
               ? Effect.fail(error)
               : Effect.die(error),
           ),

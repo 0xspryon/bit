@@ -227,7 +227,7 @@ export class AgentFolderInvalid extends Schema.TaggedError<AgentFolderInvalid>()
 /** No agent of that name is held for the target. */
 export class AgentNotFound extends Schema.TaggedError<AgentNotFound>()(
   "AgentNotFound",
-  { name: Schema.String, detail: Schema.String },
+  { agentName: Schema.String, detail: Schema.String },
   { httpApiStatus: 404 },
 ) {
   override get message(): string {
@@ -241,7 +241,7 @@ export class AgentNotFound extends Schema.TaggedError<AgentNotFound>()(
  */
 export class AgentDeleteRefused extends Schema.TaggedError<AgentDeleteRefused>()(
   "AgentDeleteRefused",
-  { name: Schema.String, detail: Schema.String },
+  { agentName: Schema.String, detail: Schema.String },
   { httpApiStatus: 409 },
 ) {
   override get message(): string {

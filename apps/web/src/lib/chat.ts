@@ -1040,18 +1040,16 @@ export const criticalRequestOf = (
     }
   }
   if (!critical) return undefined;
-  let actionId: string | null = null;
   try {
     const output: unknown = JSON.parse(row.result?.output ?? "{}");
     const id =
       typeof output === "object" && output !== null
         ? (output as Record<string, unknown>)["action_id"]
         : undefined;
-    actionId = typeof id === "string" ? id : null;
+    return { actionId: typeof id === "string" ? id : null };
   } catch {
-    actionId = null;
+    return { actionId: null };
   }
-  return { actionId };
 };
 
 /**

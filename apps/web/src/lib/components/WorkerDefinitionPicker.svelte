@@ -44,9 +44,7 @@
     onchange: (definitionId: string) => void;
   } = $props();
 
-  let workers = $derived(
-    definitions.filter((entry) => entry.role === role),
-  );
+  let workers = $derived(definitions.filter((entry) => entry.role === role));
   let current = $derived(workers.find((entry) => entry.id === value));
   const SETTINGS = AGENTS_SETTINGS_ID;
 </script>

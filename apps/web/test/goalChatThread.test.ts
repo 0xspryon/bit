@@ -342,17 +342,26 @@ test("a critical request is its own row, not folded into Ran N commands, and say
           4,
           "call_ask",
           "ok",
-          JSON.stringify({ status: "awaiting_operator", action_id: "cra_7", replayed: false }),
+          JSON.stringify({
+            status: "awaiting_operator",
+            action_id: "cra_7",
+            replayed: false,
+          }),
         ),
         call(5, "list_attempts", "call_list", {}),
         result(6, "call_list", "ok", "[]"),
         ...(decided
           ? [
-              replayItem(7, "turn.other", "bit told the goal agent: The operator answered your critical action cra_7: a message to Worker 1. They chose Approve once: it was delivered.", {
-                goalId: GOAL,
-                at: AT + 7,
-                headline: BIT_LINE_HEADLINE,
-              }),
+              replayItem(
+                7,
+                "turn.other",
+                "bit told the goal agent: The operator answered your critical action cra_7: a message to Worker 1. They chose Approve once: it was delivered.",
+                {
+                  goalId: GOAL,
+                  at: AT + 7,
+                  headline: BIT_LINE_HEADLINE,
+                },
+              ),
             ]
           : []),
       ],
@@ -366,7 +375,11 @@ test("a critical request is its own row, not folded into Ran N commands, and say
     );
   const entries = (groups: ReturnType<typeof threadOf>) =>
     groups.flatMap((group) =>
-      threadEntries(group.rows, true, criticalDecisions(groups.flatMap((each) => each.rows))).map((entry) =>
+      threadEntries(
+        group.rows,
+        true,
+        criticalDecisions(groups.flatMap((each) => each.rows)),
+      ).map((entry) =>
         entry._tag === "tools"
           ? `tools:${String(entry.summary.count)}`
           : `${entry.row.item.kind}${entry.critical === undefined ? "" : ` critical: ${entry.critical}`}`,

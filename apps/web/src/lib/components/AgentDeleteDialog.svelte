@@ -52,7 +52,8 @@
       {:else}
         <div class="chips">
           <span class="role"
-            ><IconLock width="10" height="10" />{roleSpec(plan.role).label}</span
+            ><IconLock width="10" height="10" />{roleSpec(plan.role)
+              .label}</span
           >
           {#if plan.state === "file_missing"}
             <span class="missing"
@@ -78,13 +79,14 @@
           <p class="text">
             <span class="mono">{plan.file}</span> is still in
             <span class="mono">{plan.folder}</span>, so bit does not delete
-            <span class="mono strong">{plan.name}</span>: bit never deletes a file,
-            and Delete is offered only once the file is missing. Remove or rename the
-            file in your editor, then Refresh.
+            <span class="mono strong">{plan.name}</span>: bit never deletes a
+            file, and Delete is offered only once the file is missing. Remove or
+            rename the file in your editor, then Refresh.
           </p>
         {:else}
           <p class="text">
-            bit removes <span class="mono strong">{plan.name}</span> from its database.
+            bit removes <span class="mono strong">{plan.name}</span> from its
+            database.
             <span class="mono">{plan.file}</span> is already gone from
             <span class="mono">{plan.folder}</span>, so nothing on disk changes.
           </p>
@@ -104,17 +106,20 @@
           {:else}
             <div class="box">
               <p class="box-head">
-                <IconInfoCircle width="13" height="13" />Not used anywhere: no setting
-                changes.
+                <IconInfoCircle width="13" height="13" />Not used anywhere: no
+                setting changes.
               </p>
             </div>
           {/if}
           <ul class="notes">
-            <li>Running work finishes on the text it started with; nothing new starts on it.</li>
+            <li>
+              Running work finishes on the text it started with; nothing new
+              starts on it.
+            </li>
             <li>
               This can't be undone in bit. Put a file named
-              <span class="mono">{plan.name}</span> back in the folder and Refresh to load
-              it again.
+              <span class="mono">{plan.name}</span> back in the folder and Refresh
+              to load it again.
             </li>
           </ul>
           {#if folderState.planDetail !== ""}
@@ -125,8 +130,10 @@
     {/snippet}
     {#snippet footer()}
       {#if plan !== undefined && refused === null && plan.deletable}
-        <Button variant="outline" onclick={close} disabled={folderState.deleting}
-          >Cancel</Button
+        <Button
+          variant="outline"
+          onclick={close}
+          disabled={folderState.deleting}>Cancel</Button
         >
         <Button
           variant="danger"

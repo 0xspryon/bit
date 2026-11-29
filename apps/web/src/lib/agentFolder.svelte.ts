@@ -78,7 +78,10 @@ export class AgentFolderState {
     const tick = () => {
       setTimeout(() => {
         void (async () => {
-          if (this.#host.viewTargetId !== targetId || this.targetId !== targetId) {
+          if (
+            this.#host.viewTargetId !== targetId ||
+            this.targetId !== targetId
+          ) {
             this.#polling = false;
             return;
           }

@@ -9,14 +9,46 @@ import type { AgentDefinitionView } from "@bit/contracts";
 import { definitionItems } from "../src/lib/agentMenu";
 
 const challengers: AgentDefinitionView[] = [
-  { id: "challenger", role: "challenger", description: "d", label: "default", mark: null, file: "challenger.md", state: "loaded" },
-  { id: "resource-limits", role: "challenger", description: "r", label: "custom", mark: "new", file: "resource-limits.md", state: "loaded" },
-  { id: "boundary", role: "challenger", description: "b", label: "custom", mark: null, file: "boundary.md", state: "file_missing" },
+  {
+    id: "challenger",
+    role: "challenger",
+    description: "d",
+    label: "default",
+    mark: null,
+    file: "challenger.md",
+    state: "loaded",
+  },
+  {
+    id: "resource-limits",
+    role: "challenger",
+    description: "r",
+    label: "custom",
+    mark: "new",
+    file: "resource-limits.md",
+    state: "loaded",
+  },
+  {
+    id: "boundary",
+    role: "challenger",
+    description: "b",
+    label: "custom",
+    mark: null,
+    file: "boundary.md",
+    state: "file_missing",
+  },
 ];
 
 const line = (items: ReturnType<typeof definitionItems>) =>
   items.map((item) =>
-    [item.label, item.mark ?? "-", item.badge ?? "-", item.aside ?? "-", item.current === true ? "current" : ""].join(" ").trim(),
+    [
+      item.label,
+      item.mark ?? "-",
+      item.badge ?? "-",
+      item.aside ?? "-",
+      item.current === true ? "current" : "",
+    ]
+      .join(" ")
+      .trim(),
   );
 
 test("a file-missing definition is not offered for a new pick", () => {

@@ -531,7 +531,13 @@ export const agentFolderView = (
   loadedAt: 1_795_000_000_000,
   scanning: false,
   seeded: null,
-  summary: { new: 0, changed: 0, fileMissing: 0, claimedTwice: 0, notOffered: 0 },
+  summary: {
+    new: 0,
+    changed: 0,
+    fileMissing: 0,
+    claimedTwice: 0,
+    notOffered: 0,
+  },
   agents: BUILT_IN_AGENTS.map((agent) => loadedAgent(agent)),
   problems: [],
   error: null,
@@ -570,13 +576,19 @@ export const agentDetailView = (
 ): AgentDetailView => {
   const agent =
     agentFolderView().agents.find((each) => each.name === name) ??
-    loadedAgent({ name, role: "challenger", description: `${name} does things.` });
+    loadedAgent({
+      name,
+      role: "challenger",
+      description: `${name} does things.`,
+    });
   return {
     targetId: "acme-corp",
     agent,
     path: `/work/acme/agent_definitions/agents/${agent.file}`,
     comments: [],
-    body: BUILT_IN_AGENTS.find((each) => each.name === name)?.persona ?? `${name} body.`,
+    body:
+      BUILT_IN_AGENTS.find((each) => each.name === name)?.persona ??
+      `${name} body.`,
     newerDefault: null,
     models: [],
     ...over,

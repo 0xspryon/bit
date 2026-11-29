@@ -171,7 +171,9 @@ export const builtInAgent = (name: string): AgentFileSpec | undefined =>
  */
 export const defaultAgentRevision = (name: string): string | undefined => {
   const agent = builtInAgent(name);
-  return agent === undefined ? undefined : agentTextHash(seededAgentText(agent));
+  return agent === undefined
+    ? undefined
+    : agentTextHash(seededAgentText(agent));
 };
 
 /**

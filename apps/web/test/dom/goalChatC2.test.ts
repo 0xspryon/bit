@@ -454,12 +454,17 @@ describe("what a goal chat's replay says about itself", () => {
             outcome: "ok",
             output: '{"status":"delivered","delivered":true,"replayed":false}',
           }),
-          replayItem(3, "intent.chain", "Messaged Worker 1 from the goal chat.", {
-            goalId: "goal_1",
-            origin: "record",
-            headline: question,
-            writeId: "msg_9",
-          }),
+          replayItem(
+            3,
+            "intent.chain",
+            "Messaged Worker 1 from the goal chat.",
+            {
+              goalId: "goal_1",
+              origin: "record",
+              headline: question,
+              writeId: "msg_9",
+            },
+          ),
         ],
       },
     });
@@ -654,13 +659,15 @@ describe("the goal chat's model pill", () => {
     expect(piRow?.getAttribute("title")).toBe(reason);
     // Said once under the rail, muted, however many harnesses are locked (bug-forge D, N3).
     expect(
-      [...document.querySelectorAll('[role="dialog"] .rail-locked')].map((each) =>
-        text(each),
+      [...document.querySelectorAll('[role="dialog"] .rail-locked')].map(
+        (each) => text(each),
       ),
     ).toEqual([
       "A goal session stays on Claude Code: a session on another harness opens from the goal's goal-agent pill in Settings.",
     ]);
-    expect(document.querySelectorAll('[role="dialog"] .rail-reason')).toHaveLength(0);
+    expect(
+      document.querySelectorAll('[role="dialog"] .rail-reason'),
+    ).toHaveLength(0);
     const ownRow = dialogRows(".rail-row").find((row) =>
       text(row).includes(" Claude Code "),
     );

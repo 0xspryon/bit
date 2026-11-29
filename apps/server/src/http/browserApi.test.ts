@@ -1793,8 +1793,15 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["seeded"]).toMatchObject({ count: 5 });
     expect(
       (
-        view.body["agents"] as { name: string; role: string; label: string; mark: string }[]
-      ).map((agent) => `${agent.role}:${agent.name}:${agent.label}:${agent.mark}`),
+        view.body["agents"] as {
+          name: string;
+          role: string;
+          label: string;
+          mark: string;
+        }[]
+      ).map(
+        (agent) => `${agent.role}:${agent.name}:${agent.label}:${agent.mark}`,
+      ),
     ).toEqual([
       "challenger:challenger:default:new",
       "goal:goal-agent:default:new",
@@ -1906,7 +1913,11 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     );
     expect(refreshed.status).toBe(200);
     const racer = (
-      refreshed.body["agents"] as { name: string; description: string; mark: string }[]
+      refreshed.body["agents"] as {
+        name: string;
+        description: string;
+        mark: string;
+      }[]
     ).find((each) => each.name === "racer");
     expect(`${racer?.description ?? ""} ${racer?.mark ?? ""}`).toBe(
       "Races three requests. changed",
@@ -1936,11 +1947,18 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
         `/targets/${targetId}/agent-definitions/agents/importer/delete-plan`,
       ),
     );
-    expect(plan.body).toMatchObject({ name: "importer", deletable: true, refusal: null });
+    expect(plan.body).toMatchObject({
+      name: "importer",
+      deletable: true,
+      refusal: null,
+    });
     const deleted = await read(
-      await signedIn(`/targets/${targetId}/agent-definitions/agents/challenger`, {
-        method: "DELETE",
-      }),
+      await signedIn(
+        `/targets/${targetId}/agent-definitions/agents/challenger`,
+        {
+          method: "DELETE",
+        },
+      ),
     );
     expect(deleted.status).toBe(200);
     expect(

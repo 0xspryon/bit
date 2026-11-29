@@ -152,9 +152,9 @@ describe("seeding", () => {
       "main-agent.md",
       "worker.md",
     ]);
-    expect(
-      readFileSync(join(folder, "agents", "worker.md"), "utf8"),
-    ).toContain(`# ${SEEDED_COMMENT}`);
+    expect(readFileSync(join(folder, "agents", "worker.md"), "utf8")).toContain(
+      `# ${SEEDED_COMMENT}`,
+    );
     expect(view.seeded).toEqual({ count: 5, at: view.loadedAt ?? -1 });
     expect(view.summary).toEqual({
       new: 5,
@@ -228,7 +228,10 @@ describe("seeding", () => {
     const w = await world(true);
     const folder = join(w.work, "agent_definitions");
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "worker-old.md"), file("worker-old", "worker", "OLD."));
+    writeFileSync(
+      join(folder, "worker-old.md"),
+      file("worker-old", "worker", "OLD."),
+    );
     const view = await w.refresh();
     expect(existsSync(join(folder, "worker-old.md"))).toBe(true);
     expect(readdirSync(join(folder, "agents"))).toHaveLength(5);
@@ -261,21 +264,21 @@ describe("a scan", () => {
     // Only the seed comment removed: still bit's default text.
     writeFileSync(worker, seeded.replace(`# ${SEEDED_COMMENT}\n`, ""));
     const quiet = await w.refresh();
-    expect(quiet.agents.filter((agent) => agent.name === "worker").map(row)).toEqual([
-      "worker:default:-:loaded",
-    ]);
+    expect(
+      quiet.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:default:-:loaded"]);
     // Nothing runs from the file until the next scan.
     writeFileSync(worker, `${seeded}\nOn bit_demo, never touch payments.\n`);
     const before = await w.run((_fleet, stores) =>
       withTargetStore(stores, "acme", (store) => loadedAgents(store, "acme")),
     );
-    expect(before.find((agent) => agent.name === "worker")?.persona).not.toContain(
-      "never touch payments",
-    );
+    expect(
+      before.find((agent) => agent.name === "worker")?.persona,
+    ).not.toContain("never touch payments");
     const changed = await w.refresh();
-    expect(changed.agents.filter((agent) => agent.name === "worker").map(row)).toEqual([
-      "worker:edited:changed:loaded",
-    ]);
+    expect(
+      changed.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:edited:changed:loaded"]);
     expect(changed.summary.changed).toBe(1);
     const after = await w.run((_fleet, stores) =>
       withTargetStore(stores, "acme", (store) => loadedAgents(store, "acme")),
@@ -284,9 +287,9 @@ describe("a scan", () => {
       "never touch payments",
     );
     const next = await w.refresh();
-    expect(next.agents.filter((agent) => agent.name === "worker").map(row)).toEqual([
-      "worker:edited:-:loaded",
-    ]);
+    expect(
+      next.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:edited:-:loaded"]);
     await w.runtime.dispose();
   });
 
@@ -294,7 +297,10 @@ describe("a scan", () => {
     const w = await world(true);
     await w.refresh();
     const agents = join(w.work, "agent_definitions", "agents");
-    writeFileSync(join(agents, "boundary.md"), file("boundary", "challenger", "BOUNDARY text."));
+    writeFileSync(
+      join(agents, "boundary.md"),
+      file("boundary", "challenger", "BOUNDARY text."),
+    );
     await w.refresh();
     renameSync(join(agents, "boundary.md"), join(w.root, "boundary.md"));
     const gone = await w.refresh();
@@ -311,7 +317,9 @@ describe("a scan", () => {
       "BOUNDARY text.",
     );
     const offered = await w.run((_fleet, stores) =>
-      withTargetStore(stores, "acme", (store) => agentDefinitionsFor(store, "acme")),
+      withTargetStore(stores, "acme", (store) =>
+        agentDefinitionsFor(store, "acme"),
+      ),
     );
     expect(
       offered
@@ -332,14 +340,24 @@ describe("a scan", () => {
     const w = await world(true);
     await w.refresh();
     const agents = join(w.work, "agent_definitions", "agents");
-    writeFileSync(join(agents, "logic-bugs.md"), file("logic-bugs", "challenger", "FIRST."));
+    writeFileSync(
+      join(agents, "logic-bugs.md"),
+      file("logic-bugs", "challenger", "FIRST."),
+    );
     await w.refresh();
-    writeFileSync(join(agents, "logic-bugs copy.md"), file("logic-bugs", "challenger", "SECOND."));
+    writeFileSync(
+      join(agents, "logic-bugs copy.md"),
+      file("logic-bugs", "challenger", "SECOND."),
+    );
     writeFileSync(join(agents, "twin-a.md"), file("twin", "worker", "A."));
     writeFileSync(join(agents, "twin-b.md"), file("twin", "worker", "B."));
     const view = await w.refresh();
     const logic = view.agents.find((agent) => agent.name === "logic-bugs");
-    expect(logic === undefined ? "none" : `${row(logic)}:${logic.claimedBy.join("|")}`).toBe(
+    expect(
+      logic === undefined
+        ? "none"
+        : `${row(logic)}:${logic.claimedBy.join("|")}`,
+    ).toBe(
       "logic-bugs:custom:-:claimed_twice:logic-bugs copy.md|logic-bugs.md",
     );
     // A duplicate nobody held before is only listed as not offered.
@@ -354,7 +372,9 @@ describe("a scan", () => {
     const persona = await w.run((_fleet, stores) =>
       withTargetStore(stores, "acme", (store) => loadedAgents(store, "acme")),
     );
-    expect(persona.find((agent) => agent.name === "logic-bugs")?.persona).toBe("FIRST.");
+    expect(persona.find((agent) => agent.name === "logic-bugs")?.persona).toBe(
+      "FIRST.",
+    );
     await w.runtime.dispose();
   });
 
@@ -362,7 +382,9 @@ describe("a scan", () => {
     const w = await world(true);
     const shared = join(w.root, "shared");
     mkdirSync(shared);
-    await w.run((fleet, stores) => setAgentFolder(fleet, stores, "acme", shared));
+    await w.run((fleet, stores) =>
+      setAgentFolder(fleet, stores, "acme", shared),
+    );
     chmodSync(join(shared, "agents"), 0o000);
     const view = await w.refresh();
     chmodSync(join(shared, "agents"), 0o755);
@@ -382,7 +404,9 @@ describe("a scan", () => {
     const refused = await w.attempt((fleet, stores) =>
       setAgentFolder(fleet, stores, "acme", "relative/agents"),
     );
-    expect(refused._tag === "Failure" && refused.failure._tag).toBe("AgentFolderInvalid");
+    expect(refused._tag === "Failure" && refused.failure._tag).toBe(
+      "AgentFolderInvalid",
+    );
     const deep = await w.attempt((fleet, stores) =>
       setAgentFolder(fleet, stores, "acme", join(w.root, "no", "such", "dir")),
     );
@@ -402,11 +426,15 @@ describe("a scan", () => {
     const w = await world(true, ["acme", "beta"]);
     const shared = join(w.root, "shared");
     mkdirSync(shared);
-    await w.run((fleet, stores) => setAgentFolder(fleet, stores, "acme", shared));
+    await w.run((fleet, stores) =>
+      setAgentFolder(fleet, stores, "acme", shared),
+    );
     const agents = join(shared, "agents");
     writeFileSync(join(agents, "race.md"), file("race", "worker", "RACE."));
     await w.refresh("acme");
-    await w.run((fleet, stores) => setAgentFolder(fleet, stores, "beta", shared));
+    await w.run((fleet, stores) =>
+      setAgentFolder(fleet, stores, "beta", shared),
+    );
     expect(readdirSync(agents)).toHaveLength(6);
     const beta = await w.stored("beta");
     expect(
@@ -424,15 +452,17 @@ describe("a scan", () => {
     expect(deleted.agents.map((agent) => agent.name)).not.toContain("race");
     // …and the file is untouched, beta still holds it.
     expect(readFileSync(join(agents, "race.md"), "utf8")).toContain("RACE.");
-    const betaView = await w.run((fleet, stores) => agentFolderView(fleet, stores, "beta"));
-    expect(betaView.agents.filter((agent) => agent.name === "race").map(row)).toEqual([
-      "race:custom:-:loaded",
-    ]);
+    const betaView = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "beta"),
+    );
+    expect(
+      betaView.agents.filter((agent) => agent.name === "race").map(row),
+    ).toEqual(["race:custom:-:loaded"]);
     // acme's next scan finds the file again.
     const again = await w.refresh("acme");
-    expect(again.agents.filter((agent) => agent.name === "race").map(row)).toEqual([
-      "race:custom:new:loaded",
-    ]);
+    expect(
+      again.agents.filter((agent) => agent.name === "race").map(row),
+    ).toEqual(["race:custom:new:loaded"]);
     await w.runtime.dispose();
   });
 
@@ -442,14 +472,18 @@ describe("a scan", () => {
     const refused = await w.attempt((fleet, stores) =>
       deleteAgent(fleet, stores, "acme", "worker"),
     );
-    expect(refused._tag === "Failure" && refused.failure._tag).toBe("AgentDeleteRefused");
+    expect(refused._tag === "Failure" && refused.failure._tag).toBe(
+      "AgentDeleteRefused",
+    );
     expect(
       refused._tag === "Failure" ? String(refused.failure.message) : "",
     ).toContain("bit never deletes a file");
     const detail = await w.run((fleet, stores) =>
       agentDetail(fleet, stores, "acme", "worker"),
     );
-    expect(detail.path).toBe(join(w.work, "agent_definitions", "agents", "worker.md"));
+    expect(detail.path).toBe(
+      join(w.work, "agent_definitions", "agents", "worker.md"),
+    );
     expect(detail.comments).toEqual([SEEDED_COMMENT]);
     expect(detail.newerDefault).toBeNull();
     // As if an older bit seeded it: the file is an older default, edited since.
@@ -479,11 +513,61 @@ describe("the retired editor's edits", () => {
          (target_id, kind, record_id, role, description, opening, follow_up, text, archived)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    insert.run("acme", "definition", "worker-recon", "worker", "Maps first.", template("RECON persona."), null, null, 1);
-    insert.run("acme", "definition", "challenger-skeptic", "challenger", "Doubts.", template("SKEPTIC on {{ V.goal_id }}."), null, null, 0);
-    insert.run("acme", "definition", "worker", "worker", "Our house worker.", template("HOUSE persona."), null, null, 0);
-    insert.run("acme", "definition", "importer", "importer", null, null, template("FOLLOW-UP edit"), null, 0);
-    insert.run("acme", "brief", "worker-attempt", null, null, null, null, template("EDITED BRIEF"), 0);
+    insert.run(
+      "acme",
+      "definition",
+      "worker-recon",
+      "worker",
+      "Maps first.",
+      template("RECON persona."),
+      null,
+      null,
+      1,
+    );
+    insert.run(
+      "acme",
+      "definition",
+      "challenger-skeptic",
+      "challenger",
+      "Doubts.",
+      template("SKEPTIC on {{ V.goal_id }}."),
+      null,
+      null,
+      0,
+    );
+    insert.run(
+      "acme",
+      "definition",
+      "worker",
+      "worker",
+      "Our house worker.",
+      template("HOUSE persona."),
+      null,
+      null,
+      0,
+    );
+    insert.run(
+      "acme",
+      "definition",
+      "importer",
+      "importer",
+      null,
+      null,
+      template("FOLLOW-UP edit"),
+      null,
+      0,
+    );
+    insert.run(
+      "acme",
+      "brief",
+      "worker-attempt",
+      null,
+      null,
+      null,
+      null,
+      template("EDITED BRIEF"),
+      0,
+    );
     db.close();
 
     await w.run((fleet, stores) => initialiseAgents(fleet, stores, "acme"));
@@ -500,24 +584,32 @@ describe("the retired editor's edits", () => {
     const read = readAgentFolder(folder);
     expect(read._tag === "read" && read.problems).toEqual([]);
     const agents = read._tag === "read" ? read.agents : [];
-    expect(agents.find((agent) => agent.name === "worker")?.persona).toBe("HOUSE persona.");
-    expect(agents.find((agent) => agent.name === "worker-recon")).toBeUndefined();
+    expect(agents.find((agent) => agent.name === "worker")?.persona).toBe(
+      "HOUSE persona.",
+    );
+    expect(
+      agents.find((agent) => agent.name === "worker-recon"),
+    ).toBeUndefined();
     const rest = readFileSync(join(folder, "retired-prompt-edits.txt"), "utf8");
     expect(rest).toContain("EDITED BRIEF");
     expect(rest).toContain("FOLLOW-UP edit");
     expect(rest).toContain("name: worker-recon\nrole: worker");
 
-    const view = await w.run((fleet, stores) => agentFolderView(fleet, stores, "acme"));
+    const view = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "acme"),
+    );
     // The edited built-in is bit's name with other text: edited, never "default".
-    expect(view.agents.filter((agent) => agent.name === "worker").map(row)).toEqual([
-      "worker:edited:new:loaded",
-    ]);
+    expect(
+      view.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:edited:new:loaded"]);
     await w.refresh();
     expect(readdirSync(folder)).toHaveLength(7);
     const written = new Database(w.paths.huntFile("acme"));
     expect(
       written
-        .query("SELECT count(*) AS n FROM retired_prompt_edits WHERE written_at IS NULL")
+        .query(
+          "SELECT count(*) AS n FROM retired_prompt_edits WHERE written_at IS NULL",
+        )
         .get(),
     ).toEqual({ n: 0 });
     written.close();
