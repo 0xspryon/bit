@@ -229,7 +229,7 @@ const refusalReason = (
     case "importer":
       return `Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and ${itself}. An import session's importer cannot be changed: end those sessions${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
     default:
-      return `Deleting it would leave these settings with no ${words}: bit falls back to its default-named ${words}, and ${itself}. Pick another ${words} in each${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
+      return `Deleting it would leave these settings with no ${words}: bit falls back to its default-named ${words}, and ${itself}. Pick another ${role === "worker" ? "default worker" : words} in each${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
   }
 };
 

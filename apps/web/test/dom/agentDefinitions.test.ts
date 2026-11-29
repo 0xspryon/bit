@@ -326,6 +326,44 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     );
   });
 
+  test("a plan for a file still in the folder says so first, before any refusal of a setting (fix 1, M1)", async () => {
+    const fake = new FakeServer();
+    fake.onAgentFolder = (_b, targetId) => ok(folderWith(targetId));
+    fake.onAgentDeletePlan = (_b, _t, name) =>
+      ok({
+        name,
+        role: "worker",
+        state: "file_not_offered",
+        file: `${name}.md`,
+        folder: "/home/me/agents/agents",
+        deletable: false,
+        otherTargets: [],
+        places: [],
+        refusal: {
+          reason: "Deleting it would leave these settings with no worker.",
+          places: [
+            { where: "Goal defaults · Default worker", what: "Uses worker." },
+          ],
+        },
+      });
+    await open(fake);
+    click(
+      rowOf("boundary").querySelector<HTMLElement>(".inline-delete") ??
+        document.body,
+    );
+    await settle();
+    await settle();
+    const said = text(
+      document.querySelector("[role='dialog']") ??
+        document.createElement("div"),
+    );
+    expect(said).toContain("boundary is not deleted");
+    expect(said).toContain(
+      "boundary.md is still in /home/me/agents/agents, so bit does not delete boundary: bit never deletes or edits a file. Remove the file from the folder first. Delete is offered once bit sees the file missing.",
+    );
+    expect(said).not.toContain("Refused");
+  });
+
   test("a file still in the folder but broken is not offered, never missing: its name is not struck, its reason is shown, and Delete stays disabled (fix 1, M1)", async () => {
     const fake = new FakeServer();
     const broken = loadedAgent(

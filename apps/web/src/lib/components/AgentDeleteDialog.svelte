@@ -26,7 +26,10 @@
   let folderState = $derived(app.agentFolder);
   let plan = $derived(folderState.plan);
   let open = $derived(plan !== undefined || folderState.planDetail !== "");
-  let refused = $derived(plan?.refusal ?? null);
+  // A file still in the folder is the first reason, before any setting's (fix 1, M1).
+  let refused = $derived(
+    plan?.deletable === false ? null : (plan?.refusal ?? null),
+  );
 
   const close = () => folderState.closeDelete();
   const confirm = async () => {
