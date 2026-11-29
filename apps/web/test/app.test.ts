@@ -3765,6 +3765,90 @@ describe("the goal conversation", () => {
   });
 });
 
+/**
+ * The goal pill's line under the box (bug-forge C2 fix 2, L2): said in the words for the
+ * moment it was switched in, past tense once a running turn has ended, and gone once the
+ * next message it talks about has run.
+ */
+describe("the goal model switch's notice", () => {
+  const onSession = async (
+    state: "running" | "idle",
+  ): Promise<[App, FakeServer]> => {
+    const { app, fake } = open();
+    fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+    fake.onGoals = (_baseUrl, targetId) =>
+      ok({ goals: [goalView({ targetId, goalId: "goal_1" })] });
+    fake.onGoalSessions = (_baseUrl, _targetId, goalId) =>
+      ok({
+        goalId,
+        sessions: [
+          {
+            goalSessionId: "goal_1",
+            goalId,
+            title: null,
+            state,
+            live: true,
+            harnessSessionId: "ses_1",
+            harnessInstanceId: "claude-code",
+            model: "claude-haiku-4-5",
+            openedAt: 100,
+            lastActiveAt: 150,
+            endedAt: null,
+            pendingCritical: 0,
+            fullAccess: true,
+          },
+        ],
+      });
+    await signIn(app);
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "chat");
+    await settle();
+    return [app, fake];
+  };
+  const turnEnded = (app: App) =>
+    app.applyLiveFrame("acme-corp", {
+      _tag: "turnEnded",
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      goalSessionId: "goal_1",
+      importId: null,
+      at: 1,
+    });
+
+  test("a switch while the session's turn runs says the step it is on finishes on the old model, and the past tense once the turn ends", async () => {
+    const [app] = await onSession("running");
+    expect(await app.switchGoalModel("claude-sonnet-5", undefined)).toBe(true);
+    expect(app.goalModelNoticeShown).toBe(
+      "Now on claude-sonnet-5. The goal agent takes it from its next model call: the step it is on now finishes on claude-haiku-4-5.",
+    );
+    turnEnded(app);
+    expect(app.goalModelNoticeShown).toBe(
+      "Now on claude-sonnet-5. The turn that was running finished its step on claude-haiku-4-5 and used the new model for any model call after it. Your next message runs on it.",
+    );
+  });
+
+  test("a switch between turns says the next message runs on it, and goes once that message has run", async () => {
+    const [app] = await onSession("idle");
+    expect(await app.switchGoalModel("claude-sonnet-5", undefined)).toBe(true);
+    expect(app.goalModelNoticeShown).toBe(
+      "Now on claude-sonnet-5. Your next message runs on it.",
+    );
+    // A turn that ends before any message was sent leaves it: its next message is still to run.
+    turnEnded(app);
+    expect(app.goalModelNoticeShown).toBe(
+      "Now on claude-sonnet-5. Your next message runs on it.",
+    );
+    app.goalMessage = "which model are you on?";
+    await app.sendGoalMessage();
+    await settle();
+    expect(app.goalModelNoticeShown).not.toBe("");
+    turnEnded(app);
+    expect(app.goalModelNoticeShown).toBe("");
+  });
+});
+
 describe("several goal-agent sessions per goal (slice 6a)", () => {
   const onGoal = async (
     arrange: (fake: FakeServer) => void = () => {},

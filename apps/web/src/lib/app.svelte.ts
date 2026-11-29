@@ -1264,7 +1264,22 @@ export class App {
     { readonly session: string; readonly notice: ErrorNotice } | undefined
   >(undefined);
   goalModelNotice = $state<
-    { readonly session: string; readonly text: string } | undefined
+    | {
+        readonly session: string;
+        readonly text: string;
+        /**
+         * The same line once the turn that was running when the switch was answered has
+         * ended (bug-forge C2 fix 2, L2), as the importer's `onceIdle`: the step it named
+         * as running no longer is. Absent when no turn was running.
+         */
+        readonly onceIdle?: string;
+        /**
+         * Whether a message has gone to the session since the switch: the notice goes once
+         * that message's turn has ended, since the next message it talks about has run.
+         */
+        readonly sent?: boolean;
+      }
+    | undefined
   >(undefined);
   /** {@link goalModelNotice}'s text when its session is the one shown, else "". */
   goalModelNoticeShown = $derived(
@@ -3841,17 +3856,31 @@ export class App {
       }
       const switched = call.value;
       const instanceId = switched.harnessInstanceId;
+      /*
+       * Whether a turn is running (bug-forge C2 fix 2, L2): the session's own state, which
+       * the list reads on every send and every turn's end, or a message of this tab's the
+       * agent has not started on yet. `goalAwaiting` alone is false from the turn's first
+       * word, so a switch made while the agent worked was told "your next message runs on
+       * it" with the step it was on still running on the old model.
+       */
+      const working =
+        this.goalAwaiting || this.goalChatSessionView?.state === "running";
+      const said = {
+        switched,
+        previous: view.model ?? "",
+        working,
+        agent: "goal agent",
+        name: (each: string) =>
+          modelNameIn(this.harnesses, { instanceId }, each),
+        descriptors: (each: string) =>
+          modelDescriptorsIn(this.harnesses, { instanceId }, each),
+      };
       this.goalModelNotice = {
         session,
-        text: switchedNotice({
-          switched,
-          previous: view.model ?? "",
-          working: this.goalAwaiting,
-          agent: "goal agent",
-          name: (each) => modelNameIn(this.harnesses, { instanceId }, each),
-          descriptors: (each) =>
-            modelDescriptorsIn(this.harnesses, { instanceId }, each),
-        }),
+        text: switchedNotice(said),
+        ...(working
+          ? { onceIdle: switchedNotice({ ...said, turnEnded: true }) }
+          : {}),
       };
       this.goalSessions = this.goalSessions.map((each) =>
         each.goalSessionId === session
@@ -3868,6 +3897,27 @@ export class App {
       if (this.goalModelSwitching === session)
         this.goalModelSwitching = undefined;
     }
+  }
+
+  /**
+   * A goal-agent session's turn ended (bug-forge C2 fix 2, L2): the model switch's line
+   * under its box moves on. Once a message sent after the switch has run, the line has said
+   * what it was for and goes; before that, a line about a step still running is said in the
+   * past tense, as the importer's is.
+   */
+  #goalModelNoticeTurnEnded(frame: {
+    readonly goalId: string | null;
+    readonly goalSessionId?: string | null | undefined;
+  }) {
+    const notice = this.goalModelNotice;
+    if (notice === undefined || frame.goalId === null) return;
+    if ((frame.goalSessionId ?? frame.goalId) !== notice.session) return;
+    if (notice.sent === true) {
+      this.goalModelNotice = undefined;
+      return;
+    }
+    if (notice.onceIdle !== undefined)
+      this.goalModelNotice = { session: notice.session, text: notice.onceIdle };
   }
 
   /** Puts away the open session's refused switch. */
@@ -4956,6 +5006,9 @@ export class App {
     // The session it landed in is the one on screen, and the URL's (slice 6a).
     if (fresh) this.goalNewSession = false;
     this.goalSessionId = call.value.goalSessionId;
+    // The model switch's line talks about this message: it goes once it has run (L2).
+    if (this.goalModelNotice?.session === call.value.goalSessionId)
+      this.goalModelNotice = { ...this.goalModelNotice, sent: true };
     this.goalSessionAccepted = call.value.goalSessionId;
     void this.loadGoalSessions(goalId);
     // Not on a `continued` turn, which changes nothing the operator can see. On an
@@ -6916,6 +6969,7 @@ export class App {
       // The picker's states (slice 6a): a session went idle.
       if (frame.goalId !== null && frame.goalId === this.openGoalId)
         void this.loadGoalSessions(frame.goalId);
+      this.#goalModelNoticeTurnEnded(frame);
       return;
     }
     if (frame._tag === "connection") {
