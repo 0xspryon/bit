@@ -1691,6 +1691,17 @@ export const server = {
       ),
     ),
 
+  /**
+   * One attempt's conversation as chat items (bug-forge C1): the attempt transcript page.
+   * Every answer but an attempt this target does not hold is a success with a `source`.
+   */
+  attemptNarration: (baseUrl: string, targetId: string, attemptId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.attemptNarration({ params: { targetId, attemptId } }),
+      ),
+    ),
+
   /** Stops one run; `reason` is Stop worker…'s optional reason (goal-loop slice 5a). */
   stopRun: (
     baseUrl: string,

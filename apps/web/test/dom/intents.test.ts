@@ -15,12 +15,13 @@ import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
-  attemptTranscript,
+  attemptNarration,
   FakeServer,
   goalSettingsView,
   goalView,
   intentView,
   ok,
+  replayItem,
   refused,
   runStarted,
 } from "../fakeServer";
@@ -112,6 +113,44 @@ const menuEntries = async (intentId: string): Promise<string[]> => {
   press("Escape");
   await settle();
   return entries;
+};
+
+/**
+ * An attempt's ⋯ menu (H4g, bug-forge C1): the entries it offers, and a pick by label. Its
+ * Stop worker… and Resume with Worker N… live here, where the card's buttons were.
+ */
+const attemptMenu = async (attemptId: string): Promise<string[]> => {
+  const trigger = document.querySelector<HTMLElement>(
+    `li.attempt[data-attempt="${attemptId}"] .attempt-menu`,
+  );
+  if (trigger === null) return [];
+  click(trigger);
+  await settle();
+  const entries = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"] .label'),
+  ].map((each) => (each.textContent ?? "").trim());
+  press("Escape");
+  await settle();
+  return entries;
+};
+const pickAttemptAction = async (
+  attemptId: string,
+  label: string,
+): Promise<void> => {
+  const trigger = document.querySelector<HTMLElement>(
+    `li.attempt[data-attempt="${attemptId}"] .attempt-menu`,
+  );
+  if (trigger === null) throw new Error(`no menu on ${attemptId}`);
+  click(trigger);
+  await settle();
+  const item = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((each) =>
+    (each.querySelector(".label")?.textContent ?? "").trim().startsWith(label),
+  );
+  if (item === undefined) throw new Error(`no ${label} on ${attemptId}`);
+  click(item);
+  await settle();
 };
 
 const worker = (
@@ -265,10 +304,14 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     const words = text(details);
     expect(words).toContain("Workers · they run one after another");
     expect(words).toContain(
-      "Claude Code · z.ai › Claude Opus 5 (full access) suggested by you running now",
+      "2 Claude Code · z.ai Claude Opus 5 · full access suggested by you · running now",
     );
     expect(words).toContain("Attempt 2 Running");
-    expect(words).toContain("Attempt 1 Inconclusive");
+    expect(words).toContain("Attempt 1 ? Inconclusive");
+    // The worker as every pill names it, on the attempt's row (bug-forge C1).
+    expect(words).toContain(
+      "Worker 2 · Claude Code · z.ai › Claude Opus 5 (full access)",
+    );
     expect(words).toContain(
       "Handoff summary · written by Worker 1 for the next worker",
     );
@@ -278,13 +321,12 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     expect(words).toContain(
       "Agent loop Worker 1 ended without a positive result",
     );
-    // The running attempt offers Stop worker…, which opens its dialog.
-    click(
-      details?.querySelector<HTMLElement>(
-        '[aria-label="Stop worker: attempt 2"]',
-      ) ?? document.body,
-    );
-    await settle();
+    // The running attempt's ⋯ menu offers Stop worker…, which opens its dialog (H4g).
+    expect(await attemptMenu("att-2")).toEqual([
+      "View transcript",
+      "Stop worker…",
+    ]);
+    await pickAttemptAction("att-2", "Stop worker…");
     expect(text(document.querySelector('[role="dialog"]'))).toContain(
       "Stop Worker 2?",
     );
@@ -459,12 +501,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     await settle();
     const details = document.getElementById("intent-details-i-1");
     expect(text(details)).toContain("Stopped by you — “Strayed.”");
-    click(
-      details?.querySelector<HTMLElement>(
-        '[aria-label="Resume in another worker: attempt 1"]',
-      ) ?? document.body,
-    );
-    await settle();
+    await pickAttemptAction("att-1", "Resume with Worker 2…");
     expect(app.intentDialogWorker).toBe(1);
     const dialog = document.querySelector('[role="dialog"]');
     expect(text(dialog)).toContain("Resume in another worker");
@@ -515,12 +552,15 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     await settle();
     const details = document.getElementById("intent-details-i-s");
     const words = text(details);
-    expect(words).toContain("Stopped by planner · Out of scope");
+    // H4g: the two words in the chip, who stopped it at the head of the line.
+    expect(words).toContain(
+      "Attempt 1 Out of scope Stopped by planner · Worker 1",
+    );
     expect(words).toContain("round 4");
     expect(words).not.toContain("Stopped by you");
     const fold = details?.querySelector(".stop-message");
-    expect(text(fold?.querySelector("summary"))).toBe(
-      "Stop message to the worker",
+    expect(text(fold?.querySelector("summary"))).toStartWith(
+      "Stop message to the worker · from the planner · round 4",
     );
     expect(text(fold)).toContain("You are testing the admin API");
     expect(words).toContain("started automatically");
@@ -596,8 +636,8 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
       words.split("The intent keeps its place for the next attempt."),
     ).toHaveLength(2);
     const fold = details?.querySelector(".stop-message");
-    expect(text(fold?.querySelector("summary"))).toBe(
-      "Wind-down request to the worker",
+    expect(text(fold?.querySelector("summary"))).toStartWith(
+      "Wind-down request to the worker · from bit",
     );
     // bit's words, without the tag round them.
     expect(text(fold)).toContain("The operator paused this goal");
@@ -866,12 +906,7 @@ describe("fix round 1", () => {
     ]);
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
-    const resume = document.querySelector<HTMLElement>(
-      '[aria-label="Resume in another worker: attempt 1"]',
-    );
-    resume?.focus();
-    click(resume ?? document.body);
-    await settle();
+    await pickAttemptAction("att-1", "Resume with Worker 2…");
     fake.onIntents = () =>
       ok({
         intents: [
@@ -995,12 +1030,7 @@ describe("fix round 1", () => {
     ]);
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
-    click(
-      document.querySelector<HTMLElement>(
-        '[aria-label="Resume in another worker: attempt 1"]',
-      ) ?? document.body,
-    );
-    await settle();
+    await pickAttemptAction("att-1", "Resume with Worker 2…");
     expect(app.intentDialogWorker).toBe(1);
     const choices = [
       ...document.querySelectorAll<HTMLElement>('[role="dialog"] .choice'),
@@ -1027,15 +1057,15 @@ describe("fix round 1", () => {
     await settle();
     const words = text(document.getElementById("intent-details-i-1"));
     expect(words).toContain(
-      "claude-code (not configured) › haiku planned: Claude Code · z.ai › planned-model",
+      "claude-code (not configured) haiku planned: Claude Code · z.ai › planned-model",
     );
     // The status box's sentence ends once: no "notes.txt..".
     expect(words).toContain("conditions tested: notes.txt.");
     expect(words).not.toContain("..");
   });
 
-  test("the transcript panel labels bit's messages 'bit', not user", async () => {
-    const { fake } = await openIntents([
+  test("Open worker on a claimed intent opens its running attempt's transcript page (bug-forge C1)", async () => {
+    const { app, fake } = await openIntents([
       intentView({
         intentId: "i-run",
         status: "claimed",
@@ -1043,22 +1073,17 @@ describe("fix round 1", () => {
         attemptList: [attempt({ status: "running", endedAt: null })],
       }),
     ]);
-    fake.onTranscript = (_baseUrl, targetId, attemptId) =>
+    fake.onAttemptNarration = (_baseUrl, targetId, attemptId) =>
       ok(
-        attemptTranscript({
+        attemptNarration({
           targetId,
           attemptId,
+          goalId: "goal_1",
+          intentId: "i-run",
           source: "harness",
           ephemeral: true,
-          note: "",
-          entries: [
-            {
-              index: 0,
-              type: "user",
-              text: '<bit_message kind="attempt-steer">\nStay on /api/v2.\n</bit_message>',
-            },
-            { index: 1, type: "assistant", text: "On it." },
-          ],
+          note: "From Claude Code · z.ai.",
+          items: [replayItem(0, "turn.reply", "On it.", { attemptId })],
         }),
       );
     const trigger = row("i-run").querySelector<HTMLElement>(".row-menu");
@@ -1070,10 +1095,14 @@ describe("fix round 1", () => {
       ) ?? document.body,
     );
     for (let index = 0; index < 3; index += 1) await settle();
-    const labels = [
-      ...document.querySelectorAll<HTMLElement>(".entry-type"),
-    ].map((each) => text(each));
-    expect(labels).toEqual(["bit", "assistant"]);
+    expect(app.navItem).toBe("workers");
+    expect(app.transcriptAttemptId).toBe("att-1");
+    const page = document.querySelector(".attempt-page");
+    expect(text(page?.querySelector("ol.groups") ?? null)).toContain("On it.");
+    // Read-only: a worker is never typed into.
+    expect(page?.querySelector("textarea")).toBeNull();
+    // Nothing of it is drawn inline on the Intents tab any more.
+    expect(document.querySelector(".entry-type")).toBeNull();
   });
 
   test("the run box's picker shows worker 1's pill while nothing is picked", async () => {
@@ -1158,20 +1187,19 @@ describe("fix round 2", () => {
     expect(document.activeElement?.classList.contains("row-menu")).toBe(true);
   });
 
-  test("L-1: Stop worker… in the open details moves focus to Resume in another worker…", async () => {
+  test("L-1: Stop worker… in the open details moves focus to the stopped attempt's menu, which offers Resume", async () => {
     await stopFrom(async () => {
       click(row("i-1").querySelector("button.expand") ?? document.body);
       await settle();
-      const stop = document.querySelector<HTMLElement>(
-        '[aria-label="Stop worker: attempt 1"]',
-      );
-      stop?.focus();
-      click(stop ?? document.body);
-      await settle();
+      await pickAttemptAction("att-1", "Stop worker…");
     });
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
-      "Resume in another worker: attempt 1",
+      "More actions for attempt 1",
     );
+    expect(await attemptMenu("att-1")).toEqual([
+      "View transcript",
+      "Resume with Worker 2…",
+    ]);
   });
 
   test("a start that never ran reads 'Could not start', and Resume continues from the attempt before it", async () => {
@@ -1204,14 +1232,12 @@ describe("fix round 2", () => {
     expect(words).toContain("Attempt 2 Could not start");
     expect(words).toContain("Could not start: connection refused");
     expect(words).not.toContain("Failed: could not start");
+    expect(await attemptMenu("att-1")).toContain("Resume with Worker 2…");
+    // The start that never ran has no transcript and nothing to resume from.
+    expect(await attemptMenu("att-2")).toEqual([]);
     expect(
       document.querySelector(
-        '[aria-label="Resume in another worker: attempt 1"]',
-      ),
-    ).not.toBeNull();
-    expect(
-      document.querySelector(
-        '[aria-label="Resume in another worker: attempt 2"]',
+        'li.attempt[data-attempt="att-2"] .transcript-link',
       ),
     ).toBeNull();
   });
@@ -1303,13 +1329,7 @@ describe("fix round 3", () => {
     expect(entries).not.toContain("Run this intent");
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
-    expect(
-      text(
-        document.querySelector(
-          '[aria-label="Resume in another worker: attempt 1"]',
-        ),
-      ),
-    ).toBe("Resume with Worker 2…");
+    expect(await attemptMenu("att-1")).toContain("Resume with Worker 2…");
   });
 
   test("an open intent with nothing to resume still offers Run this intent", async () => {
@@ -1340,12 +1360,13 @@ describe("fix round 3", () => {
     ]);
     click(row("i-1").querySelector("button.expand") ?? document.body);
     await settle();
-    expect(
-      document.querySelector('[aria-label="Transcript of attempt 2"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector('[aria-label="Transcript of attempt 1"]'),
-    ).not.toBeNull();
+    /** Transcript ↗ on its row (H4b), or View transcript in its ⋯ menu (H4g). */
+    const offersTranscript = async (attemptId: string) =>
+      document.querySelector(
+        `li.attempt[data-attempt="${attemptId}"] .transcript-link`,
+      ) !== null || (await attemptMenu(attemptId)).includes("View transcript");
+    expect(await offersTranscript("att-2")).toBe(false);
+    expect(await offersTranscript("att-1")).toBe(true);
   });
 });
 

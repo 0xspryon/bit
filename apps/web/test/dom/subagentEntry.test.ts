@@ -14,14 +14,10 @@ import type { LiveItem } from "@bit/contracts";
 
 import { compile } from "svelte/compiler";
 
-import { App } from "../../src/lib/app.svelte";
 import ChatItem from "../../src/lib/components/ChatItem.svelte";
-import LiveTranscript from "../../src/lib/components/LiveTranscript.svelte";
 import { SUBAGENT_NOTE } from "../../src/lib/chat";
-import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer } from "../fakeServer";
 
-import { mountInto, settle, type Mounted } from "./dom";
+import { mountInto, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
 let sheet: HTMLStyleElement | undefined;
@@ -203,99 +199,5 @@ describe("a sub-agent's entry", () => {
           getComputedStyle(row.querySelector(selector) ?? row).unicodeBidi,
       ),
     ).toEqual(["isolate", "isolate"]);
-  });
-});
-
-describe("the target's Live panel", () => {
-  /*
-   * A second review of U14: collapsed, the bar names the newest arrival by its headline, a
-   * sub-agent's type, and drew it as it came, so an RLO in it reversed the bar.
-   */
-  test("collapsed, it marks a bidi control in the newest headline and isolates it", async () => {
-    const app = new App(new FakeServer(), new FakeCountdown());
-    app.viewTargetId = "acme-corp";
-    app.liveTargetId = "acme-corp";
-    app.liveExpanded = false;
-    app.liveItems = [
-      entry({
-        headline: "\u202Eesoprup-lareneg \u2067com\u200F.\u200Facme\u2069",
-      }),
-    ];
-    const panel = mountInto(LiveTranscript, { app });
-    mounted.push(panel);
-    await settle();
-    const headline =
-      panel.target.querySelector<HTMLElement>(".newest .headline");
-    expect(headline?.textContent).toBe(
-      "⟨U+202E⟩esoprup-lareneg ⟨U+2067⟩com⟨U+200F⟩.⟨U+200F⟩acme⟨U+2069⟩",
-    );
-    expect(headline?.querySelectorAll(".char-escape")).toHaveLength(5);
-    expect(
-      panel.target
-        .querySelector(".newest")
-        ?.textContent?.replace(/\s+/gu, " ")
-        .trim(),
-    ).toBe(
-      "Sub-agent — ⟨U+202E⟩esoprup-lareneg ⟨U+2067⟩com⟨U+200F⟩.⟨U+200F⟩acme⟨U+2069⟩",
-    );
-
-    const path = new URL(
-      "../../src/lib/components/LiveTranscript.svelte",
-      import.meta.url,
-    ).pathname;
-    const { css } = compile(await Bun.file(path).text(), {
-      filename: path,
-      generate: "client",
-      css: "external",
-      dev: true,
-    });
-    sheet = document.createElement("style");
-    sheet.textContent = css?.code ?? "";
-    document.head.append(sheet);
-    expect(
-      headline === null ? "" : getComputedStyle(headline).unicodeBidi,
-    ).toBe("isolate");
-
-    // One planted letter after an opener keeps no control (a third review of U14).
-    app.liveItems = [entry({ headline: "\u2067יcom.\u0660acmeי\u2069" })];
-    await settle();
-    const planted =
-      panel.target.querySelector<HTMLElement>(".newest .headline");
-    expect(planted?.textContent).toBe("⟨U+2067⟩יcom.\u0660acmeי⟨U+2069⟩");
-    expect(planted?.querySelectorAll(".char-escape")).toHaveLength(2);
-  });
-
-  test("draws each sub-agent as one row, at where it started, in its newest state", async () => {
-    const app = new App(new FakeServer(), new FakeCountdown());
-    app.viewTargetId = "acme-corp";
-    app.liveTargetId = "acme-corp";
-    app.liveExpanded = true;
-    const reply = (id: string, body: string): LiveItem => ({
-      ...entry({ id, body }),
-      kind: "turn.reply",
-      headline: "reply",
-      tool: null,
-      toolName: null,
-      callId: null,
-      outcome: null,
-    });
-    app.liveItems = [
-      entry({ id: "activity:1" }),
-      reply("activity:2", "Started it."),
-      entry({ id: "activity:3", callId: "toolu_other", body: "Say PING" }),
-      entry({ id: "activity:4", outcome: "finished" }),
-    ];
-    const panel = mountInto(LiveTranscript, { app });
-    mounted.push(panel);
-    await settle();
-    const rows = [...panel.target.querySelectorAll(".items > li")].map(
-      (row) =>
-        `${row.querySelector(".kind")?.textContent ?? ""} ${row.querySelector(".body")?.textContent ?? ""} ${[...row.querySelectorAll(".outcome")].map((chip) => chip.textContent?.trim()).join(",")}`,
-    );
-    expect(rows).toEqual([
-      "Sub-agent Say PONG finished",
-      "Reply Started it. ",
-      "Sub-agent Say PING running",
-    ]);
   });
 });

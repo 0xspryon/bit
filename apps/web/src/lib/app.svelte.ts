@@ -33,7 +33,7 @@ import {
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
   type RunStopped,
-  type AttemptTranscript,
+  type AttemptNarration,
   LIVE_SILENCE_LIMIT_SECONDS,
   type GoalOperatorEndStatus,
   goalIsOpen,
@@ -1726,8 +1726,16 @@ export class App {
   /** The attempt a transcript can be read for on the open target, if this tab started one. */
   readableAttemptId = $derived(this.lastAttempts[this.viewTargetId] ?? "");
 
-  /** The transcript last read, with where it came from. */
-  transcript = $state<AttemptTranscript | undefined>(undefined);
+  /**
+   * The attempt transcript page's conversation (bug-forge C1): the attempt's harness session
+   * replayed as chat items, with the goal and intent it ran under.
+   */
+  transcript = $state<AttemptNarration | undefined>(undefined);
+  /**
+   * The activity high water taken before {@link transcript} was asked for: live items above
+   * it join the replay, those at or below it are already in it (`conversationFeed`).
+   */
+  transcriptFloor = $state<number | undefined>(undefined);
   /** Which attempt {@link transcript} is about, so a stale read is never shown. */
   transcriptAttemptId = $state("");
   transcriptLoading = $state(false);
@@ -7267,6 +7275,7 @@ export class App {
    */
   #closeTranscript() {
     this.transcript = undefined;
+    this.transcriptFloor = undefined;
     this.transcriptAttemptId = "";
     this.transcriptLoading = false;
     this.transcriptDetail = "";
@@ -7285,8 +7294,9 @@ export class App {
     this.transcriptLoading = true;
     this.transcriptDetail = "";
     this.transcript = undefined;
+    const floor = this.#activityHighWater();
     try {
-      const call = await this.client.transcript(
+      const call = await this.client.attemptNarration(
         this.serverUrl,
         targetId,
         attemptId,
@@ -7311,6 +7321,12 @@ export class App {
         return;
       }
       this.transcript = call.value;
+      this.transcriptFloor = floor;
+      // The page names its goal, intent and attempt from the goal's own intents: the goal
+      // it ran under is opened behind it, once, unless it is the one open already.
+      const goalId = call.value.goalId;
+      if (goalId !== "" && this.openGoalId !== goalId)
+        this.openGoal(goalId, "intents");
     } finally {
       if (this.transcriptAttemptId === attemptId)
         this.transcriptLoading = false;

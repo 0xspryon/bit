@@ -88,9 +88,13 @@ export interface ReadOnlyChatInput {
   /** The turns, read when the shell draws: usually {@link readOnlyGroups} over live state. */
   readonly groups: () => readonly ConversationGroup[];
   readonly label: string;
-  readonly empty: string;
-  /** Why the box is closed: "The planner can't be prompted. To redirect it, ask …". */
-  readonly closed: string;
+  /** The empty page's sentence; a function when it changes (what the replay found). */
+  readonly empty: string | (() => string);
+  /**
+   * Why the box is closed: "The planner can't be prompted. To redirect it, ask …". Absent:
+   * no box at all (bug-forge C1's attempt transcript: a worker is never typed into).
+   */
+  readonly closed?: string | undefined;
   /** A sentence over the thread — what the stage was given — or `""`. */
   readonly marker?: () => string;
   /** The narration connection's notice (`connectionNote`), or `""`. */
@@ -108,7 +112,9 @@ export const readOnlyChat = (
   input: ReadOnlyChatInput,
 ): ChatSession<ThreadTurn> => ({
   label: input.label,
-  empty: input.empty,
+  get empty() {
+    return typeof input.empty === "string" ? input.empty : input.empty();
+  },
   get groups() {
     return input.groups();
   },
@@ -122,7 +128,7 @@ export const readOnlyChat = (
     return input.turn();
   },
   ...(input.stop === undefined ? {} : { stop: input.stop }),
-  composer: { closed: input.closed },
+  ...(input.closed === undefined ? {} : { composer: { closed: input.closed } }),
   words: input.words,
   get footer() {
     return input.footer();

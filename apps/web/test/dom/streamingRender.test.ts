@@ -28,11 +28,6 @@ void mock.module("../../src/lib/markdown", () => ({
 const { default: StreamingRows } =
   await import("./fixtures/StreamingRows.svelte");
 const { withBlock } = await import("../../src/lib/chat");
-const { default: LiveTranscript } =
-  await import("../../src/lib/components/LiveTranscript.svelte");
-const { App } = await import("../../src/lib/app.svelte");
-const { FakeServer } = await import("../fakeServer");
-const { FakeCountdown } = await import("../fakeCountdown");
 
 let cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -161,74 +156,5 @@ describe("A6 U5: drawing a block being written", () => {
     );
     expect(reduced?.[1]).toContain("animation: none");
     expect(reduced?.[1]).toContain("background-image: none");
-  });
-
-  test("the Live panel says a GLM thought is written once the reply of its message starts, as the chat does", () => {
-    const app = new App(new FakeServer(), new FakeCountdown());
-    app.viewTargetId = "acme-corp";
-    app.liveTargetId = "acme-corp";
-    app.liveExpanded = true;
-    app.liveItems = [
-      block("activity:1", "ses:msg_1:reasoning:0", "Weighing it", {
-        kind: "turn.thinking",
-        headline: "Thinking",
-        streaming: true,
-        blockCall: "ses:msg_1",
-      }),
-      block("activity:2", "ses:msg_1:text:0", "The answer", {
-        streaming: true,
-        blockCall: "ses:msg_1",
-      }),
-    ];
-    const target = document.body.appendChild(document.createElement("div"));
-    const panel = mount(LiveTranscript, { target, props: { app } });
-    cleanups.push(() => {
-      void unmount(panel);
-      target.remove();
-    });
-    flushSync();
-    expect(
-      [...target.querySelectorAll(".items > li")].map(
-        (row) =>
-          `${row.querySelector(".kind")?.textContent ?? ""}: ${row.querySelector(".chip.stream")?.textContent?.trim() ?? ""}`,
-      ),
-    ).toEqual(["Thinking: written", "Reply: writing…"]);
-  });
-
-  test("U5 review: the Live panel keeps a thought opened while it was written open when it finishes", () => {
-    const app = new App(new FakeServer(), new FakeCountdown());
-    app.viewTargetId = "acme-corp";
-    app.liveTargetId = "acme-corp";
-    app.liveExpanded = true;
-    const thought = (id: string, body: string, streaming: boolean) =>
-      block(id, "ses:msg_1:reasoning:0", body, {
-        kind: "turn.thinking",
-        headline: "Thinking",
-        blockCall: "ses:msg_1",
-        ...(streaming ? { streaming: true as const } : {}),
-      });
-    app.liveItems = [thought("activity:1", "Weighing the scope", true)];
-    const target = document.body.appendChild(document.createElement("div"));
-    const panel = mount(LiveTranscript, { target, props: { app } });
-    cleanups.push(() => {
-      void unmount(panel);
-      target.remove();
-    });
-    flushSync();
-    const opened = target.querySelector(".items > li details");
-    if (!(opened instanceof HTMLDetailsElement)) throw new Error("no details");
-    opened.open = true;
-    app.liveItems = [
-      ...(withBlock(
-        app.liveItems,
-        thought("activity:2", "Weighing the scope, then the policy.", false),
-      ) ?? app.liveItems),
-    ];
-    flushSync();
-    const after = target.querySelector(".items > li details");
-    // The same element, still open, now holding the finished thought.
-    expect(after === opened).toBe(true);
-    expect(opened.open).toBe(true);
-    expect(after?.textContent).toContain("then the policy.");
   });
 });

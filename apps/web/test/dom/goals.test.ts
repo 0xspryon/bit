@@ -710,11 +710,11 @@ describe("the goal page (A9)", () => {
 
     const freshIntents = await words(FRESH, "intents");
     expect(freshIntents).toContain(
-      "add one, and it can run once you start the goal.",
+      "No intents yet. Add one; it runs once you start the goal.",
     );
     expect(freshIntents).not.toContain("then run it");
     expect(await words(PAUSED, "intents")).toContain(
-      "add one, and it can run once you resume the goal.",
+      "No intents yet. Add one; it runs once you resume the goal.",
     );
   });
 
@@ -865,12 +865,16 @@ describe("the goal page (A9)", () => {
       ),
     ];
     const { app } = await open(goals, { goal: "goal_coupon", tab: "intents" });
-    // The crumb's button holds the goal's title cut short: its first sentence.
+    // The crumb's button holds the goal's title, cut short by its width (A9 H1d: up to
+    // 440px, an ellipsis), the whole title its tooltip (bug-forge C1).
     const crumb = [
       ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
     ].find((each) => text(each).includes("single-use coupon"));
     if (crumb === undefined) throw new Error("no goal crumb");
-    expect(text(crumb)).not.toContain("Two checkouts");
+    expect(crumb.classList.contains("long")).toBe(true);
+    expect(crumb.querySelector(".crumb-text")?.getAttribute("title")).toContain(
+      "Two checkouts",
+    );
     click(crumb);
     await settle();
     const rows = [...document.querySelectorAll(".goal-option")].map((each) =>

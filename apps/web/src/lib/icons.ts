@@ -93,3 +93,11 @@ export { default as IconSliders } from "line-awesome/svg/sliders-h-solid.svg?com
 /** A goal's Pause and Resume (A8 row actions, A9 Goal actions). */
 export { default as IconPause } from "line-awesome/svg/pause-solid.svg?component";
 export { default as IconPlay } from "line-awesome/svg/play-solid.svg?component";
+
+/** The Intents tab (bug-forge C1, A9 H4–H4g): row menus, closed-by-planner, Transcript ↗. */
+export { default as IconEllipsisH } from "line-awesome/svg/ellipsis-h-solid.svg?component";
+export { default as IconBan } from "line-awesome/svg/ban-solid.svg?component";
+export { default as IconExternal } from "line-awesome/svg/external-link-alt-solid.svg?component";
+export { default as IconStop } from "line-awesome/svg/stop-solid.svg?component";
+export { default as IconArrowRight } from "line-awesome/svg/long-arrow-alt-right-solid.svg?component";
+export { default as IconUndo } from "line-awesome/svg/undo-solid.svg?component";

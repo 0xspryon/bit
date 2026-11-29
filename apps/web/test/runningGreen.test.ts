@@ -16,7 +16,8 @@ const FILES = [
   "screens/Goal.svelte",
   "components/GoalStatusChip.svelte",
   "components/TitleBar.svelte",
-  "components/IntentDetails.svelte",
+  "components/AttemptChip.svelte",
+  "components/IntentStatusMark.svelte",
   "screens/AgentSessions.svelte",
   "components/GoalSessionPicker.svelte",
   "components/PlannerTab.svelte",
@@ -121,12 +122,9 @@ describe("each running surface takes its colour from them", () => {
     ["components/GoalStatusChip.svelte", ".chip.running", "var(--running-fg)"],
     ["components/TitleBar.svelte", ".goal-state.running", "var(--running-fg)"],
     ["components/TitleBar.svelte", ".state-dot", "var(--running-fg)"],
-    // An attempt's Running chip, once info blue.
-    [
-      "components/IntentDetails.svelte",
-      ".state-chip.running",
-      "var(--running-fg)",
-    ],
+    // An attempt's Running chip, once info blue (its own component since bug-forge C1).
+    ["components/AttemptChip.svelte", ".running", "var(--running-fg)"],
+    ["components/AttemptChip.svelte", ".running .mark", "var(--running-fg)"],
     // Agent sessions' running mark and the goal chat's session picker dot.
     [
       "screens/AgentSessions.svelte",
@@ -182,9 +180,9 @@ describe("each running surface takes its colour from them", () => {
     });
   }
 
-  test("Claimed keeps its info tint", () => {
-    expect(rule(styleOf("components/IntentList.svelte"), ".claimed")).toContain(
-      "var(--state-fg-info)",
-    );
+  test("Claimed is not green: A9 H4's pulsing dot in the text colour (bug-forge C1)", () => {
+    const css = styleOf("components/IntentStatusMark.svelte");
+    expect(rule(css, ".dot")).toContain("var(--text-base)");
+    expect(css).not.toContain("--running-fg");
   });
 });

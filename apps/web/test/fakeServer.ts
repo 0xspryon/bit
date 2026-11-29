@@ -41,6 +41,7 @@ import type {
   AgentSessionView,
   AgentSessionsView,
   AssetView,
+  AttemptNarration,
   AttemptTranscript,
   FolderListing,
   GoalBriefingView,
@@ -870,6 +871,26 @@ export const attemptTranscript = (
   ephemeral: false,
   note: "no transcript was kept for this attempt",
   entries: [],
+  truncated: false,
+  ...over,
+});
+
+/**
+ * An attempt's conversation as chat items (bug-forge C1), `none` by default for the reason
+ * {@link attemptTranscript} is `absent`: a test that wants items asks for them.
+ */
+export const attemptNarration = (
+  over: Partial<AttemptNarration> = {},
+): AttemptNarration => ({
+  attemptId: "attempt-1",
+  targetId: "acme-corp",
+  goalId: "",
+  intentId: "",
+  harnessSessionId: null,
+  source: "none",
+  ephemeral: false,
+  note: "This attempt never opened a harness session, so it has no transcript.",
+  items: [],
   truncated: false,
   ...over,
 });
@@ -1827,6 +1848,13 @@ export class FakeServer implements ServerClient {
   ) => Answer<"transcript"> = (_baseUrl, targetId, attemptId) =>
     ok(attemptTranscript({ targetId, attemptId }));
 
+  onAttemptNarration: (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+  ) => Answer<"attemptNarration"> = (_baseUrl, targetId, attemptId) =>
+    ok(attemptNarration({ targetId, attemptId }));
+
   onRuns: (baseUrl: string) => Answer<"runs"> = () => ok([]);
 
   /** Every live connection asked for, oldest first. See {@link FakeWatch}. */
@@ -2202,6 +2230,11 @@ export class FakeServer implements ServerClient {
   transcript = (baseUrl: string, targetId: string, attemptId: string) =>
     this.record("transcript", [baseUrl, targetId, attemptId], () =>
       this.onTranscript(baseUrl, targetId, attemptId),
+    );
+
+  attemptNarration = (baseUrl: string, targetId: string, attemptId: string) =>
+    this.record("attemptNarration", [baseUrl, targetId, attemptId], () =>
+      this.onAttemptNarration(baseUrl, targetId, attemptId),
     );
 
   runs = (baseUrl: string) =>

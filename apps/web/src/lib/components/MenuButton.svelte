@@ -10,6 +10,8 @@
     readonly disabled?: boolean | undefined;
     /** Why it is disabled, as its title. */
     readonly title?: string | undefined;
+    /** A rule under this entry (A9 H4's status filter: under All statuses). */
+    readonly separator?: boolean | undefined;
   }
 </script>
 
@@ -37,6 +39,7 @@
     width = 260,
     disabled = false,
     fixed = false,
+    icon,
   }: {
     items: readonly MenuItem[];
     /** The trigger's accessible name, and the menu's. */
@@ -56,6 +59,12 @@
      * under its trigger.
      */
     fixed?: boolean;
+    /**
+     * An entry's own mark, before its label (bug-forge C1, A9 H4/H4e/H4g): a status's mark
+     * in the filter, an action's glyph in a row menu. A menu whose entries have no
+     * `current` then has no check column.
+     */
+    icon?: Snippet<[MenuItem]> | undefined;
   } = $props();
 
   /** Where a `fixed` menu sits, from its trigger's box when it opens. */
@@ -228,9 +237,17 @@
           title={item.title}
           onclick={() => pick(item.id)}
         >
-          <span class="mark" aria-hidden="true">
-            {#if item.current === true}<IconCheck width="12" height="12" />{/if}
-          </span>
+          {#if item.current !== undefined || icon === undefined}
+            <span class="mark" aria-hidden="true">
+              {#if item.current === true}<IconCheck
+                  width="12"
+                  height="12"
+                />{/if}
+            </span>
+          {/if}
+          {#if icon !== undefined}
+            <span class="icon" aria-hidden="true">{@render icon(item)}</span>
+          {/if}
           <span class="text">
             <span class="label">{item.label}</span>
             {#if item.hint !== undefined}
@@ -238,6 +255,9 @@
             {/if}
           </span>
         </button>
+        {#if item.separator === true}
+          <span class="rule" role="separator"></span>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -300,6 +320,19 @@
     width: 12px;
     padding-top: 3px;
     color: var(--icon-base);
+  }
+  .icon {
+    display: inline-flex;
+    flex: none;
+    justify-content: center;
+    width: 14px;
+    padding-top: 2px;
+    color: var(--icon-muted);
+  }
+  .rule {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--border-muted);
   }
   .text {
     display: flex;
