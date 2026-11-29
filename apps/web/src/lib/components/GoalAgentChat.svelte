@@ -23,6 +23,7 @@
    */
   import { goalIsOpen } from "@bit/contracts";
 
+  import AgentPill from "./AgentPill.svelte";
   import Button from "./Button.svelte";
   import ChatShell from "./ChatShell.svelte";
   import ContextMeter from "./ContextMeter.svelte";
@@ -44,6 +45,24 @@
   let { app }: { app: App } = $props();
 
   let goal = $derived(app.openGoalView);
+  /**
+   * The goal agent's definition, as the server chooses it (`goalAgentOf`): the only goal-role
+   * definition of the target, or the one named `goal-agent` (bug-forge C3: the pill).
+   */
+  let goalAgentName = $derived.by(() => {
+    const view =
+      app.goalSettings.goalId === app.openGoalId
+        ? app.goalSettings.goal
+        : undefined;
+    const goals = (view?.definitions ?? []).filter(
+      (each) => each.role === "goal",
+    );
+    const chosen =
+      goals.length === 1
+        ? goals[0]
+        : goals.find((each) => each.id === "goal-agent");
+    return chosen?.id ?? "goal-agent";
+  });
   /**
    * Whether the goal is still open. An ended goal's chat still takes messages (bug-forge B,
    * the operator's decision 2: goal chats are never ended by End or completion): the operator
@@ -310,6 +329,14 @@
   </div>
   <ChatShell {session} id="goal" rootClass="goal-thread" floating>
     {#snippet strip()}
+      <!--
+        The agent pill before the instance pill (bug-forge C3, A9 H2, A7 E7): the goal agent
+        this chat runs as, shown but disabled — bit chooses it by role.
+      -->
+      <AgentPill
+        name={goalAgentName}
+        title="The goal agent this chat runs as. bit chooses it by role — the target's only goal-role definition, or the one named goal-agent — so it cannot be changed here."
+      />
       <!-- A9 H2c: the session's harness › model › thinking (fix 1). -->
       <GoalModelPicker {app} />
     {/snippet}

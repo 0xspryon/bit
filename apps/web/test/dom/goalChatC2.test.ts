@@ -25,6 +25,7 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   goalConversationView,
+  goalSettingsView,
   goalView,
   harnessInstance,
   ok,
@@ -500,6 +501,47 @@ describe("what a goal chat's replay says about itself", () => {
  * The composer's model pill (bug-forge C2 fix 1, A9 H2c): the session's harness › model ›
  * thinking, switched on `switchGoalModel` from its next message, read back from the answer.
  */
+describe("the goal chat's agent pill (bug-forge C3, A9 H2, A7 E7)", () => {
+  test("names the goal agent bit chooses by role, before the instance pill, and cannot be changed", async () => {
+    await openChat({ harnesses: true });
+    const strip = document.querySelector(".goal-thread .agent-pill");
+    expect(strip?.getAttribute("aria-disabled")).toBe("true");
+    expect((strip?.textContent ?? "").trim()).toStartWith("goal-agent");
+    // Nothing to open: no button inside, and it comes before the instance pill.
+    expect(strip?.querySelector("button")).toBeNull();
+    const pill = document.querySelector(
+      'button[aria-label^="This session\'s harness, model and thinking"]',
+    );
+    expect(
+      strip !== null &&
+        pill !== null &&
+        (strip.compareDocumentPosition(pill) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+    ).toBe(true);
+  });
+
+  test("with one goal-role definition of another name, that one is named", async () => {
+    const { app, fake } = await openChat({ harnesses: true });
+    fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          definitions: [
+            { id: "scout", role: "goal", description: "The goal agent." },
+          ],
+        }),
+      );
+    await app.goalSettings.loadGoal("acme-corp", "goal_1");
+    await settle();
+    expect(
+      (
+        document.querySelector(".goal-thread .agent-pill")?.textContent ?? ""
+      ).trim(),
+    ).toStartWith("scout");
+  });
+});
+
 describe("the goal chat's model pill", () => {
   const pill = (): HTMLButtonElement | null =>
     document.querySelector<HTMLButtonElement>(
