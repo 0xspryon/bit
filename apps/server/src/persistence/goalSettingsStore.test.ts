@@ -361,7 +361,7 @@ describe("the list's facts", () => {
     expect(needed("ended", counts(3, 0, 0))).toBe(false);
   });
 
-  test("the one derivation's three reasons (bug-forge B, decision 5): approvals, an open planner question, a pending critical action — each alone, all at once, and none off a running goal", () => {
+  test("the one derivation's three reasons (bug-forge B, decision 5): approvals, an open planner question, a pending critical action — each alone, all at once, and none off an ended goal", () => {
     const quiet = {
       proposed: 0,
       open: 1,
@@ -387,11 +387,40 @@ describe("the list's facts", () => {
     expect(
       goalAttention("running", { ...quiet, proposed: 3 }, 1, 1).reasons,
     ).toEqual(["approvals", "planner_questions", "critical_actions"]);
-    for (const status of ["paused", "ended", "completed_met"] as const)
+    for (const status of ["ended", "completed_met"] as const)
       expect(goalAttention(status, { ...quiet, proposed: 3 }, 1, 1)).toEqual({
         needed: false,
         reasons: [],
       });
+  });
+
+  test("a paused goal needs attention for an open planner question or a pending critical action, never for approvals (bug-forge B fix 1, settled)", () => {
+    const waiting = {
+      proposed: 3,
+      open: 1,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    };
+    expect(goalAttention("paused", waiting)).toEqual({
+      needed: false,
+      reasons: [],
+    });
+    expect(goalAttention("paused", waiting, 1, 0)).toEqual({
+      needed: true,
+      reasons: ["planner_questions"],
+    });
+    expect(goalAttention("paused", waiting, 0, 1)).toEqual({
+      needed: true,
+      reasons: ["critical_actions"],
+    });
+    expect(goalAttention("paused", waiting, 2, 1).reasons).toEqual([
+      "planner_questions",
+      "critical_actions",
+    ]);
   });
 
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {

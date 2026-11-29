@@ -989,8 +989,10 @@ export interface StoredWindDown {
  *
  * Today it is on when more than half of the goal's open intents — `proposed`, `open` or
  * `claimed`, the ones not yet settled — are `proposed` and so await the operator's approval.
- * Only a **running** goal needs attention (A8: "a running goal can also be waiting on
- * you"): a paused goal starts nothing, and an ended one never will.
+ * Approvals count only on a **running** goal (A8: "a running goal can also be waiting on
+ * you"): a paused goal starts nothing, and an ended one never will. A planner question and a
+ * critical action count on a **paused** goal too (bug-forge B fix 1, settled): each is the
+ * operator's to answer whether the goal runs or not, and the goal chat stays open on a pause.
  *
  * It is also on while a **planner question** waits on the operator (goal-loop slice 4b): a
  * round's main agent asked with `ask_operator` and nobody has answered yet. A question holds
@@ -1005,10 +1007,12 @@ export const goalAttention = (
   openPlannerQuestions = 0,
   pendingCriticalActions = 0,
 ): GoalAttention => {
-  if (status !== "running") return { needed: false, reasons: [] };
+  if (status !== "running" && status !== "paused")
+    return { needed: false, reasons: [] };
   const reasons: GoalAttention["reasons"][number][] = [];
   const open = counts.proposed + counts.open + counts.claimed;
-  if (open > 0 && counts.proposed * 2 > open) reasons.push("approvals");
+  if (status === "running" && open > 0 && counts.proposed * 2 > open)
+    reasons.push("approvals");
   if (openPlannerQuestions > 0) reasons.push("planner_questions");
   // A critical action a goal-agent session asked for (slice 6a), until it is answered.
   if (pendingCriticalActions > 0) reasons.push("critical_actions");
