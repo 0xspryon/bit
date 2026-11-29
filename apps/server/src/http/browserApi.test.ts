@@ -1959,6 +1959,142 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
   });
 });
 
+/**
+ * Review 2's surviving mutants S04 and S05 (bug-forge C1 fix 2, L3): the two fields bug-forge
+ * C1 added to the wire are mapped from the store, not defaulted: a goal's open and claimed
+ * intents whose newest attempt is uncertain are its `unknownOutcomes` on the goals route (and
+ * a finished one is not: S01, S03), and a recovery carries the goal its attempt's intent
+ * belongs to.
+ */
+describe("unknown outcomes and recoveries on the wire", () => {
+  const targetId = "recoveries-wire";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
+        ["goal_wire", targetId, "recovery on the wire", 1],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        ["intent_wire", "goal_wire", targetId, "did it settle?", 2, "open"],
+      );
+      // A claimed intent counts as open work does; a finished one does not, whatever its
+      // last attempt (S01, S03).
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        ["intent_held", "goal_wire", targetId, "still held?", 2, "claimed"],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          "intent_done",
+          "goal_wire",
+          targetId,
+          "answered already?",
+          2,
+          "completed_negative",
+        ],
+      );
+      for (const [attempt, intent] of [
+        ["at_wire", "intent_wire"],
+        ["at_held", "intent_held"],
+        ["at_done", "intent_done"],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, write_fence)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            attempt,
+            intent,
+            targetId,
+            "wk_w",
+            `ses_${attempt}`,
+            "stub",
+            "stub",
+            "scripted/model",
+            "uncertain",
+            3,
+            1,
+          ],
+        );
+      database.run(
+        `INSERT INTO attempt_recoveries
+           (attempt_id, observed_status, prior_status, resulting_status, disposition,
+            detail, harness_session_id, fence_before, fence_after,
+            observations_at_recovery, first_reconciled_at, last_reconciled_at, times)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "at_wire",
+          "missing",
+          "running",
+          "uncertain",
+          "uncertain",
+          "the harness does not know session ses_wire",
+          "ses_wire",
+          0,
+          1,
+          0,
+          4,
+          4,
+          1,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  test("a goal's row counts the open or claimed intents whose newest attempt's outcome is unknown (S01, S03, S04)", async () => {
+    const response = await read(await signedIn(`/targets/${targetId}/goals`));
+    expect(response.status).toBe(200);
+    const goals = response.body["goals"] as {
+      goalId: string;
+      unknownOutcomes: number;
+    }[];
+    expect(goals.map((goal) => [goal.goalId, goal.unknownOutcomes])).toEqual([
+      ["goal_wire", 2],
+    ]);
+  });
+
+  test("a recovery names its attempt's intent and goal (S05)", async () => {
+    const response = await read(await signedIn(`/targets/${targetId}`));
+    expect(response.status).toBe(200);
+    expect(response.body["recoveries"]).toEqual([
+      {
+        attemptId: "at_wire",
+        intentId: "intent_wire",
+        goalId: "goal_wire",
+        status: "uncertain",
+        disposition: "uncertain",
+        observedStatus: "missing",
+        detail: "the harness does not know session ses_wire",
+        reconciledAt: 4,
+      },
+    ]);
+  });
+});
+
 describe("reading an attempt's transcript", () => {
   const targetId = "transcripts";
   const attemptId = "at_no_transcript";
