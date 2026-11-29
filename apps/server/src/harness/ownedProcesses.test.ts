@@ -399,6 +399,34 @@ describe("reapOwnedProcesses", () => {
     expect(await waitUntil(() => !alive(probe.pid))).toBe(true);
   });
 
+  test("reaps every record at once, so TERM-ignoring leftovers cost one grace, not one each (bug-forge C1 fix 1, L4)", async () => {
+    const directory = scratch();
+    const probes = await Promise.all([
+      sleeper({ ignoresTerm: true }),
+      sleeper({ ignoresTerm: true }),
+      sleeper({ ignoresTerm: true }),
+    ]);
+    probes.forEach((probe, index) =>
+      recordOwnedProcess(directory, {
+        pid: probe.pid,
+        command: `claude --session-id=${String(index)}`,
+      }),
+    );
+
+    const started = performance.now();
+    const outcomes = await reap(directory);
+    const took = performance.now() - started;
+
+    expect(outcomes.map((outcome) => outcome.state)).toEqual([
+      "killed",
+      "killed",
+      "killed",
+    ]);
+    // One at a time each waits out its TERM grace (400 ms) before its KILL: three take
+    // 1.2 s and more. Together they take one grace.
+    expect(took).toBeLessThan(BOUNDS.terminateGrace * 2);
+  });
+
   test("reaches the processes the orphan started, not just the orphan", async () => {
     const directory = scratch();
     const probe = await sleeper({ withChild: true });
