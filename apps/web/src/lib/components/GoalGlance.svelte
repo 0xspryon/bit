@@ -174,7 +174,7 @@
                 <span class="said"
                   >Attempt {last?.number ?? ""}{recovery === undefined
                     ? " · outcome unknown"
-                    : ` · ${recoveryWords(recovery)}`}</span
+                    : ` · ${recoveryWords(recovery, false)}`}</span
                 >
               </a>
             </li>
@@ -206,6 +206,7 @@
               <span class="said"
                 >{attemptLabel(recovery.intentId, recovery.attemptId)} · {recoveryWords(
                   recovery,
+                  false,
                 )}</span
               >
             </a>

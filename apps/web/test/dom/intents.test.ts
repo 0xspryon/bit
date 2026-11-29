@@ -304,7 +304,7 @@ describe("an intent's details (H4b, H4d, H4g)", () => {
     const words = text(details);
     expect(words).toContain("Workers · they run one after another");
     expect(words).toContain(
-      "2 Claude Code · z.ai Claude Opus 5 · full access suggested by you · running now",
+      "2 Claude Code · z.ai Claude Opus 5 full access suggested by you · running now",
     );
     expect(words).toContain("Attempt 2 Running");
     expect(words).toContain("Attempt 1 ? Inconclusive");

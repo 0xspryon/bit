@@ -336,6 +336,15 @@
     const worker = intent.chain[index];
     return worker === undefined ? undefined : { index, worker };
   });
+  /** A worker's thinking and access, as one cell says them: "Default · full access". */
+  const thinkingWords = (parts: {
+    readonly thinking: string;
+    readonly fullAccess: boolean;
+  }): string =>
+    [parts.thinking, parts.fullAccess ? "full access" : ""]
+      .filter((word) => word !== "")
+      .join(" · ");
+
   /** What startup recovery did with an attempt, if the target's view lists it (M1). */
   const recoveryOf = (attemptId: string): AttemptRecovery | undefined =>
     app.liveRecoveries.find((recovery) => recovery.attemptId === attemptId);
@@ -547,10 +556,8 @@
                   title="planned: {ran.planned}">planned: {ran.planned}</span
                 >{/if}
             </span>
-            <span
-              class="thinking"
-              title="{parts.thinking}{parts.fullAccess ? ' · full access' : ''}"
-              >{parts.thinking}{parts.fullAccess ? " · full access" : ""}</span
+            <span class="thinking" title={thinkingWords(parts)}
+              >{thinkingWords(parts)}</span
             >
             <span class="from-cell"
               ><span class="from"

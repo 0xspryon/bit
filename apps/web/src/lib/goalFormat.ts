@@ -773,14 +773,18 @@ export const reconciledLine = (count: number): string =>
  * What startup recovery did with one attempt, in words (the records bar's sentence, moved
  * to the attempt it is about): the verdict, then what the harness said.
  */
-export const recoveryWords = (recovery: AttemptRecovery): string => {
+export const recoveryWords = (
+  recovery: AttemptRecovery,
+  /** The harness's own clause after the verdict: on the attempt, not in a summary. */
+  withDetail = true,
+): string => {
   const verdict =
     recovery.status === "uncertain"
       ? "Reconciled after a restart: its outcome is unknown. Its old write access is cut off, and no prompt was replayed."
       : recovery.disposition === "still_running"
         ? "Reconciled after a restart: the harness still reports the session running, and this server has not taken its supervision back."
         : `Reconciled after a restart: ${recovery.status}, from what the harness reported. No prompt was replayed.`;
-  const detail = recovery.detail.trim();
+  const detail = withDetail ? recovery.detail.trim() : "";
   return detail === ""
     ? verdict
     : `${verdict} Harness: ${detail.replace(/\.$/u, "")}.`;
