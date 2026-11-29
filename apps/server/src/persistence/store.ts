@@ -3321,7 +3321,7 @@ const makeStore = Effect.fnUntraced(function* () {
     if (attempt.end_at !== null) {
       return yield* new MutationError({
         reason: "stale",
-        detail: `attempt ${caller.attemptId} was ended with end_attempt; its writes ended with it, so this was NOT recorded. Start nothing more: bit ends your session`,
+        detail: `attempt ${caller.attemptId} was ended with end_attempt; its writes ended with it, so this was NOT recorded. Call no more tools: bit is ending your session`,
       });
     }
     return attempt;
@@ -3782,8 +3782,10 @@ const makeStore = Effect.fnUntraced(function* () {
    * authority (running, its fence); **one end per attempt** — a second call under another
    * operation id is refused `conflict`, naming the first; the rules bit holds a worker to —
    * a reason; a verdict, unless the attempt is winding down; a handoff summary unless the
-   * verdict is positive; and a positive verdict only over a positive observation of this
-   * attempt. All in one transaction with its receipt and its intent's history event, so a
+   * verdict is positive — and a positive verdict keeps none, even one given, since it hands
+   * nothing on (bug-forge C3 fix 1, R06); and a positive verdict only over a positive
+   * observation of this attempt (its own: another attempt's of the same intent does not
+   * count, R02). All in one transaction with its receipt and its intent's history event, so a
    * refused call writes nothing and an end is never half-written.
    *
    * Settling is not done here. The run settles when its turn ends, and the chain step reads

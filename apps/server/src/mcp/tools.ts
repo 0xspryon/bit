@@ -405,7 +405,8 @@ export const END_ATTEMPT_DESCRIPTION = [
   "",
   "handoff_summary is required unless the verdict is positive: the note the next worker",
   "on this intent starts from — what you tried, naming the requests and endpoints; what",
-  "you saw; what you could not tell; and what you would try next.",
+  "you saw; what you could not tell; and what you would try next. A positive verdict",
+  "hands nothing on, so a summary given with it is not kept.",
   "",
   "While your goal winds down (bit told you so), verdict is optional: give one only if",
   "your evidence settles the intent; with none the attempt ends paused, and the worker",
@@ -413,7 +414,8 @@ export const END_ATTEMPT_DESCRIPTION = [
   "",
   "operation_id is yours: a retry under the same value is answered again and changes",
   "nothing; an attempt ends once, so a second call under another value is refused. After",
-  "it returns, start nothing more: bit ends your session, and your writes are refused.",
+  "it returns, call no more tools: bit ends your session within seconds — at once if you",
+  "start another tool call — and your writes are refused.",
 ].join("\n");
 
 export class EndAttemptRefused extends Schema.TaggedError<EndAttemptRefused>()(

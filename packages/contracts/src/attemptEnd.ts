@@ -83,10 +83,13 @@ export const AttemptEndView = Schema.Struct({
 });
 export type AttemptEndView = typeof AttemptEndView.Type;
 
-/** What the worker is told comes next, by verdict. */
+/**
+ * What the worker is told comes next, by verdict. bit ends its session after a short grace,
+ * or at its next tool call (bug-forge C3 fix 1, M1).
+ */
 export const attemptEndNext = (verdict: AttemptVerdict | null): string =>
   verdict === "positive"
-    ? "Your attempt has ended Positive, which completes the intent. Start nothing more: bit ends your session now."
+    ? "Your attempt has ended Positive, which completes the intent. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call."
     : verdict === null
-      ? "Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. Start nothing more: bit ends your session now."
-      : `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. The next worker on this intent, if there is one, continues from your summary. Start nothing more: bit ends your session now.`;
+      ? "Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call."
+      : `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. The next worker on this intent, if there is one, continues from your summary. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call.`;

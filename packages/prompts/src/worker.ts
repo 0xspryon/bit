@@ -68,8 +68,9 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
 - handoff_summary: unless the verdict is positive, a note to the worker who continues this
   intent: what you tried, naming the requests and endpoints; what you saw; what you could
   not tell; and what you would try next.
-A positive verdict completes the intent. After end_attempt returns, start nothing more:
-bit ends your session, and your tools refuse further writes. When your goal is winding
+A positive verdict completes the intent. After end_attempt returns, call no more tools:
+bit ends your session within seconds — at once if you start another tool call — and your
+tools refuse further writes. When your goal is winding
 down, a verdict is optional: give one only if your evidence settles the intent, and
 otherwise end with your reason and a handoff summary alone.`;
 
