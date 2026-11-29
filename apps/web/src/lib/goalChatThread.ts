@@ -13,7 +13,7 @@
  * thread, message, tool-row, thinking and footer components as every other chat (A9 H2: "The
  * Chat tab mounts the same chat used everywhere else").
  */
-import type { GoalConversationView } from "@bit/contracts";
+import type { GoalConversationView, LiveItem } from "@bit/contracts";
 
 import { isBitLine, type GoalChatView } from "./chat";
 import {
@@ -45,6 +45,29 @@ const sourceOf = (
 };
 
 /**
+ * The rows' items, with each record no call claimed placed by when it was written (bug-forge
+ * C2 fix 1, M1).
+ *
+ * The goal builder draws the replay first and this tab's feed after it, so after a reload
+ * every record of the session comes after every replayed word. A record its call claimed is
+ * drawn in the call's place already. One no call made — bit's delivery of a critical
+ * message on Approve once — stayed at the end, under the turn's footer, though it was
+ * written before what the agent said after it. It goes after the last item written at or
+ * before it; one older than everything goes first.
+ */
+const byTime = (rows: GoalChatView["groups"][number]["rows"]): LiveItem[] => {
+  const stray = (row: (typeof rows)[number]): boolean =>
+    row.item.origin === "record" && row.proposedBy === null;
+  const placed = rows.filter((row) => !stray(row)).map((row) => row.item);
+  for (const row of rows) {
+    if (!stray(row)) continue;
+    const after = placed.findLastIndex((item) => item.at <= row.item.at);
+    placed.splice(after + 1, 0, row.item);
+  }
+  return placed;
+};
+
+/**
  * The goal conversation cut into turns, one per operator message, for `ChatShell`.
  *
  * `working` is whether the goal agent still owes an answer ({@link App.goalAwaiting}): the
@@ -57,7 +80,7 @@ export const goalThreadGroups = (
   const group = view.groups[0];
   if (group === undefined) return [];
   const conversation = group.subject.conversation;
-  const items = group.rows.map((row) => row.item);
+  const items = byTime(group.rows);
   const source = sourceOf(conversation, items.length);
   const history: ConversationHistory = {
     source,
