@@ -33,6 +33,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,9 +279,15 @@ test.skipIf(skipScopes)("the user manager can give this run a scope", () => {
 });
 
 describe.skipIf(skipScopes)("a Claude Code CLI in a scope of its own", () => {
-  test("a lone SIGKILL of the server ends a CLI that ignores its stdin's EOF, and the tool it started in a session of its own, within seconds", async () => {
+  test("a lone SIGKILL of the server ends a CLI that ignores its stdin's EOF and SIGTERM, and the tool it started in a session of its own, within seconds", async () => {
     const server = standInServer();
-    const each = await running({ containment, serverPid: server });
+    // A real CLI outlives SIGTERM for about a second (phase B review 3, L1): only the
+    // watcher's `cgroup.kill` after its grace ends this one, and its tool (which inherits
+    // the ignored TERM).
+    const each = await running(
+      { containment, serverPid: server },
+      "trap '' TERM; ",
+    );
     try {
       const unit = listed(PREFIX)[0];
       expect(unit).toBeDefined();
@@ -328,6 +335,62 @@ describe.skipIf(skipScopes)("a Claude Code CLI in a scope of its own", () => {
       await close(each);
     }
   }, 20_000);
+
+  test("End stops a daemon the CLI double-forked out of its process tree: the scope, not the tracker, is what is stopped", async () => {
+    // `sh -c 'setsid sh daemon &' &`: the middle shell exits at once, so the daemon is
+    // reparented away from the CLI before any tree refresh can see it (L1, mutant C07).
+    const daemonPid = join(root, `daemon-${String(counter + 1)}.pid`);
+    const daemon = join(root, `daemon-${String(counter + 1)}.sh`);
+    writeFileSync(
+      daemon,
+      `echo $$ > '${daemonPid}'; while kill -0 ${String(process.pid)} 2>/dev/null; do sleep 0.2; done\n`,
+    );
+    const each = await running(
+      { containment, cliTreeRefresh: 60_000 },
+      `sh -c 'setsid sh ${daemon} >/dev/null 2>&1 &' & `,
+    );
+    try {
+      const pid = await until(() => {
+        try {
+          const read = Number(readFileSync(daemonPid, "utf8").trim());
+          return read > 0 ? read : undefined;
+        } catch {
+          return undefined;
+        }
+      }, "the daemon to start");
+      expect(alive(pid)).toBe(true);
+      await Effect.runPromise(each.harness.endSession(each.ref));
+      await until(() => !alive(pid), "the daemon to go with the scope", 3_000);
+      expect(alive(each.cli) || alive(each.tool)).toBe(false);
+    } finally {
+      await close(each);
+    }
+  }, 20_000);
+
+  test("an instance's memoryMax caps the CLI's scope; none leaves it uncapped", async () => {
+    const capped = await running({ containment, memoryMax: "512M" });
+    try {
+      const unit = listed(PREFIX)[0] ?? "";
+      expect(
+        systemctl("show", "-p", "MemoryMax", "--value", unit).stdout?.trim(),
+      ).toBe(String(512 * 1024 * 1024));
+      expect(
+        systemctl("show", "-p", "OOMPolicy", "--value", unit).stdout?.trim(),
+      ).toBe("stop");
+    } finally {
+      await close(capped);
+    }
+    await until(() => listed(PREFIX).length === 0, "the scope to unload");
+    const uncapped = await running({ containment });
+    try {
+      const unit = listed(PREFIX)[0] ?? "";
+      expect(
+        systemctl("show", "-p", "MemoryMax", "--value", unit).stdout?.trim(),
+      ).toBe("infinity");
+    } finally {
+      await close(uncapped);
+    }
+  }, 30_000);
 
   test("forceEnd kills a scoped CLI that ignores SIGTERM, tool and all, at once", async () => {
     const each = await running({ containment }, "trap '' TERM; ");
