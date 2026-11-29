@@ -663,6 +663,7 @@ describe("the tool surface matches the authority", () => {
   test("a worker attempt is offered the asset tools and not add_intent", async () => {
     const names = await toolNames(workerUrl, workerToken);
     expect(names).toEqual([
+      "end_attempt",
       "list_assets",
       "list_attempts",
       "read_attempt",

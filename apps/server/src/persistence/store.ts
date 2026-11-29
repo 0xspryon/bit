@@ -41,6 +41,9 @@ import {
   ImportAssetResult,
   RecordAssetResult,
   RecordObservationResult,
+  EndAttemptResult,
+  attemptEndNext,
+  type EndAttemptInput,
   SummaryObservationConditions,
   RejectIntentResult,
   IntentRejection,
@@ -2018,6 +2021,16 @@ const AttemptRow = Schema.Struct({
   wind_down_open_calls: Schema.NullOr(Schema.String),
   /** The harness's answer when it would not take the wind-down request (0025). */
   wind_down_refused: Schema.NullOr(Schema.String),
+  /**
+   * The worker's own end (bug-forge C3, migration 0028, `end_attempt`): when, its verdict —
+   * null for a wind-down's end without one — its reason, its handoff summary (null only for
+   * a positive verdict) and the call's operation id.
+   */
+  end_at: Schema.NullOr(Schema.Finite),
+  end_verdict: Schema.NullOr(Schema.Literals(["positive", "negative", "inconclusive"])),
+  end_reason: Schema.NullOr(Schema.String),
+  end_summary: Schema.NullOr(Schema.String),
+  end_operation_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -3302,6 +3315,13 @@ const makeStore = Effect.fnUntraced(function* () {
         detail: `write authority for attempt ${caller.attemptId} was revoked: this credential carries fence ${String(caller.attemptFence)} and the attempt is at ${String(attempt.write_fence)}`,
       });
     }
+    // Its worker ended it with end_attempt (bug-forge C3): its writes ended with it.
+    if (attempt.end_at !== null) {
+      return yield* new MutationError({
+        reason: "stale",
+        detail: `attempt ${caller.attemptId} was ended with end_attempt; its writes ended with it, so this was NOT recorded. Start nothing more: bit ends your session`,
+      });
+    }
     return attempt;
   });
 
@@ -3737,6 +3757,156 @@ const makeStore = Effect.fnUntraced(function* () {
               enqueuedAt: recordedAt,
             });
 
+            return result;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /**
+   * A worker ends its own attempt (bug-forge C3, `end_attempt`): its verdict, its reason and
+   * its handoff summary, once.
+   *
+   * Receipt first, as {@link recordObservation}: an exact retry under its operation id is
+   * answered again with `replayed: true` and writes nothing, even after the attempt settled;
+   * the same id with other input is a conflict. Then, for a new call: the attempt's
+   * authority (running, its fence); **one end per attempt** — a second call under another
+   * operation id is refused `conflict`, naming the first; the rules bit holds a worker to —
+   * a reason; a verdict, unless the attempt is winding down; a handoff summary unless the
+   * verdict is positive; and a positive verdict only over a positive observation of this
+   * attempt. All in one transaction with its receipt and its intent's history event, so a
+   * refused call writes nothing and an end is never half-written.
+   *
+   * Settling is not done here. The run settles when its turn ends, and the chain step reads
+   * the end from the row: so an attempt cut off mid-call is settled once, by whoever settles
+   * it, with or without this row's end.
+   */
+  const recordAttemptEnd = Effect.fn("ObservationStore.recordAttemptEnd")(
+    function* (caller: CallerContext, input: EndAttemptInput) {
+      const worker = yield* attemptCallerOrFail(caller, "end an attempt");
+      const endedAt = yield* Clock.currentTimeMillis;
+      const key = `${worker.callerScope}:end_attempt:${input.operationId}`;
+      const requestHash = hashRequest(worker, {
+        operationId: input.operationId,
+        verdict: input.verdict ?? null,
+        reason: input.reason,
+        handoffSummary: input.handoffSummary ?? null,
+      });
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* findReceipt(key).pipe(
+              Effect.mapError(lift("command_receipts", key)),
+            );
+            if (Option.isSome(existing)) {
+              if (existing.value.request_hash !== requestHash) {
+                return yield* new MutationError({
+                  reason: "conflict",
+                  detail: `operation ${input.operationId} was already used with different input; your attempt's end stands as first recorded`,
+                });
+              }
+              const original = yield* replayResult(
+                key,
+                EndAttemptResult,
+                existing.value.result,
+              );
+              return { ...original, replayed: true };
+            }
+            // One end per attempt: said before the authority check, which refuses an ended
+            // attempt's writes as stale.
+            const before = yield* attemptOrFail(worker.attemptId);
+            if (before !== undefined && before.end_at !== null) {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: `attempt ${worker.attemptId} was already ended with end_attempt (operation ${before.end_operation_id ?? "unknown"}, verdict ${before.end_verdict ?? "none"}); an attempt ends once, and nothing was changed`,
+              });
+            }
+            const attempt = yield* checkAttemptAuthority(worker);
+            const reason = input.reason.trim();
+            if (reason === "") {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail:
+                  "reason is empty: say in one paragraph why you end the attempt with this verdict, naming the observations it rests on. Nothing was recorded",
+              });
+            }
+            const verdict = input.verdict ?? null;
+            const windingDown = attempt.wind_down_at !== null;
+            if (verdict === null && !windingDown) {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail:
+                  "verdict is missing: give positive, negative or inconclusive. Only while your goal winds down may an attempt end without one. Nothing was recorded",
+              });
+            }
+            const summary = (input.handoffSummary ?? "").trim();
+            if (verdict !== "positive" && summary === "") {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: `handoff_summary is missing: ${verdict === null ? "an end without a verdict" : `a ${verdict} verdict`} hands the intent on, so write the summary the next worker starts from — what you tried, what you saw, what you could not tell and what you would try next. Nothing was recorded`,
+              });
+            }
+            if (verdict === "positive") {
+              const positives = yield* sql<{
+                n: number;
+              }>`SELECT COUNT(*) AS n FROM observations
+                  WHERE attempt_id = ${worker.attemptId} AND outcome = 'positive'`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              );
+              if ((positives[0]?.n ?? 0) === 0) {
+                return yield* new MutationError({
+                  reason: "invalid",
+                  detail:
+                    "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
+                });
+              }
+            }
+            yield* sql`UPDATE attempts
+              SET end_at = ${endedAt}, end_verdict = ${verdict}, end_reason = ${reason},
+                  end_summary = ${verdict === "positive" ? null : summary},
+                  end_operation_id = ${input.operationId}
+              WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const result: EndAttemptResult = {
+              attemptId: worker.attemptId,
+              verdict,
+              endedAt,
+              replayed: false,
+              next: attemptEndNext(verdict),
+            };
+            yield* sql`INSERT INTO command_receipts (
+              key, caller_scope, operation, operation_id, request_hash, result, created_at
+            ) VALUES (
+              ${key}, ${worker.callerScope}, 'end_attempt', ${input.operationId},
+              ${requestHash}, ${JSON.stringify(result)}, ${endedAt}
+            )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            // The intent's history line (subject: the intent), as the chain's events are.
+            yield* appendEvent({
+              kind: "intent.attempt_ended",
+              targetId: worker.targetId,
+              callerScope: worker.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "end_attempt",
+              operationId: input.operationId,
+              subjectId: worker.intentId,
+              payload: {
+                intentId: worker.intentId,
+                attemptId: worker.attemptId,
+                index: attempt.chain_index,
+                verdict,
+                windingDown,
+              },
+              recordedAt: endedAt,
+            });
             return result;
           }),
         )
@@ -11445,6 +11615,7 @@ const makeStore = Effect.fnUntraced(function* () {
     settleAttempt,
     bindSessionToAttempt,
     recordObservation,
+    recordAttemptEnd,
     recordRecovery,
     openReplacementAttempt,
     observationsForIntent,
@@ -11992,6 +12163,13 @@ export class ObservationStore extends Context.Service<
         input: RecordObservationInput,
       ) => Effect.Effect<
         RecordObservationResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly recordAttemptEnd: (
+        caller: CallerContext,
+        input: EndAttemptInput,
+      ) => Effect.Effect<
+        EndAttemptResult,
         MutationError | DatabaseError | StoredRowError
       >;
       readonly recordRecovery: (

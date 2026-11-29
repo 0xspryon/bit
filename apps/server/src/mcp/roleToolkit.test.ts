@@ -78,7 +78,7 @@ describe("a handler set that is not the list is refused", () => {
     expect(
       handlerMismatch("worker", ["record_observation", "record_asset"]),
     ).toBe(
-      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, list_assets, list_attempts, read_attempt",
+      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, list_assets, list_attempts, read_attempt, end_attempt",
     );
   });
 

@@ -44,6 +44,8 @@ import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
   describeScopeState,
+  EndAttemptInputWire,
+  EndAttemptResultWire,
   RecordAssetInputWire,
   RecordAssetResultWire,
   RecordObservationInputWire,
@@ -391,6 +393,53 @@ export const ListAssets = Tool.make("list_assets", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+export const END_ATTEMPT_DESCRIPTION = [
+  "End your attempt yourself, once: the last thing you do in it.",
+  "",
+  "verdict is 'positive' when your observations confirm the intent's claim, 'negative'",
+  "when they rule it out, and 'inconclusive' when you cannot get further either way. A",
+  "positive verdict needs at least one positive observation you recorded in this",
+  "attempt, or it is refused and nothing is recorded; it completes the intent.",
+  "",
+  "reason is one paragraph: why this verdict, naming the observation ids it rests on.",
+  "",
+  "handoff_summary is required unless the verdict is positive: the note the next worker",
+  "on this intent starts from — what you tried, naming the requests and endpoints; what",
+  "you saw; what you could not tell; and what you would try next.",
+  "",
+  "While your goal winds down (bit told you so), verdict is optional: give one only if",
+  "your evidence settles the intent; with none the attempt ends paused, and the worker",
+  "that resumes it starts from your summary.",
+  "",
+  "operation_id is yours: a retry under the same value is answered again and changes",
+  "nothing; an attempt ends once, so a second call under another value is refused. After",
+  "it returns, start nothing more: bit ends your session, and your writes are refused.",
+].join("\n");
+
+export class EndAttemptRefused extends Schema.TaggedError<EndAttemptRefused>()(
+  "EndAttemptRefused",
+  {
+    reason: Schema.Literals([
+      "conflict",
+      "unauthorized",
+      "invalid",
+      "stale",
+      "stored",
+      "unavailable",
+      "task_unread",
+    ]),
+    detail: Schema.String,
+  },
+) {}
+
+export const EndAttempt = Tool.make("end_attempt", {
+  description: END_ATTEMPT_DESCRIPTION,
+  parameters: EndAttemptInputWire,
+  success: EndAttemptResultWire,
+  failure: EndAttemptRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /**
  * The worker's toolkit, and only the worker's.
  *
@@ -419,6 +468,8 @@ export const WorkerToolkit = roleToolkit("worker", {
   // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
+  // Its own end (bug-forge C3, A12 W4): verdict, reason, handoff summary.
+  end_attempt: EndAttempt,
 });
 
 /** The reasons both worker tools refuse with. One list, so the two cannot diverge. */
@@ -741,6 +792,23 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           };
         }),
         ...attemptReads(stores, Option.getOrUndefined(resolver)),
+        end_attempt: Effect.fn("end_attempt")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "end_attempt",
+                consequence: "your attempt was NOT ended",
+                refuse: (refusal) => new EndAttemptRefused(refusal),
+              },
+              (store) => store.recordAttemptEnd(caller, input),
+            ),
+            (detail) =>
+              new EndAttemptRefused({ reason: "task_unread", detail }),
+          );
+        }),
       }),
     );
   }),

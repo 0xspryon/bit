@@ -440,6 +440,7 @@ describe("the importer's three tools exist here and nowhere else", () => {
     // Asserted as the whole list rather than as three absences, so a fourth tool
     // appearing on the worker's endpoint has to be a deliberate edit to this line.
     expect(offered).toEqual([
+      "end_attempt",
       "list_assets",
       "list_attempts",
       "read_attempt",

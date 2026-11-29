@@ -162,6 +162,7 @@ import {
   sessionPermissions,
   attemptSteerMessage,
   attemptStopMessage,
+  endAttemptReminderMessage,
   goalAgentWorkerMessage,
   handoffBriefText,
   renderScopeBlock,
@@ -198,6 +199,7 @@ export {
   type AttemptSteered,
 } from "./steering";
 import {
+  attemptEndOf,
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
@@ -2643,6 +2645,8 @@ const make = Effect.fnUntraced(function* (options?: {
 
         // Its opening prompt is in: from here a wind-down asks rather than stops it.
         entry.started = true;
+        // Whether its one end_attempt reminder went out (bug-forge C3).
+        let reminded = false;
         yield* Deferred.succeed(gate, started_);
         started = true;
 
@@ -2667,16 +2671,66 @@ const make = Effect.fnUntraced(function* (options?: {
             break;
           }
           const again = yield* entry.lock.withPermit(
-            Effect.sync((): boolean | "plannerStop" => {
+            Effect.gen(function* () {
               // A planner's stop holds this lock while its message goes in and its record is
               // written, then interrupts this fiber (slice 6c, goal port B1). On Claude Code
               // that message is a Send now, which itself ends the running turn: the turn's
               // end is the stop's, so the run waits for the interrupt rather than settling
               // as if the worker had finished.
-              if (entry.plannerStopping) return "plannerStop";
+              if (entry.plannerStopping) return "plannerStop" as const;
               if (entry.steered) {
                 entry.steered = false;
                 return true;
+              }
+              /*
+               * Its turn ended without end_attempt (bug-forge C3): one reminder, as a queued
+               * message that opens a turn of its own, waited for like a steer. A worker that
+               * still does not call it settles as before the tool existed. Not while it
+               * winds down (the request asked for it, and a verdict is optional then), nor
+               * once a stop was asked for.
+               */
+              if (
+                !reminded &&
+                entry.windingDown === undefined &&
+                !entry.stopRequested
+              ) {
+                reminded = true;
+                const row = yield* store
+                  .loadAttempt(ids.attemptId, input.targetId)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+                // A turn the harness reports failed is not reminded: its session broke.
+                const said = yield* Effect.result(
+                  Effect.timeout(
+                    harness.sessionStatus(harnessSessionId),
+                    askTimeout,
+                  ),
+                );
+                const failed =
+                  said._tag === "Success" && said.success.outcome === "failed";
+                if (row !== undefined && row.end_at === null && !failed) {
+                  const sent = yield* Effect.result(
+                    harness.prompt(
+                      harnessSessionId,
+                      endAttemptReminderMessage(),
+                      {
+                        _tag: "steer",
+                        urgency: "queued",
+                        messageId: derivedMessageId(
+                          `${ids.attemptId}/end`,
+                          "reminder",
+                        ),
+                      },
+                    ),
+                  );
+                  if (sent._tag === "Success") return true;
+                  yield* Effect.logWarning(
+                    "a worker's end_attempt reminder was not taken; it settles as it is",
+                    {
+                      attemptId: ids.attemptId,
+                      detail: sent.failure.message,
+                    },
+                  );
+                }
               }
               entry.ending = true;
               return false;
@@ -3406,13 +3460,23 @@ const make = Effect.fnUntraced(function* (options?: {
         const settings = yield* store.goalSettings(intent.goalId);
         const chain = effectiveChain(intent, settings.settings.defaultWorker);
         const outcomes = yield* store.attemptOutcomes(attempt.id);
+        // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
+        const ended = attemptEndOf(attempt);
 
-        // 1. A positive result completes the intent at once.
-        if (outcomes.includes("positive")) {
+        // 1. A positive verdict completes the intent at once. A positive observation alone
+        //    does only for a worker that never called end_attempt (the fallback, after its
+        //    one reminder): with an end, the verdict is what counts.
+        if (
+          ended?.verdict === "positive" ||
+          (ended === undefined && outcomes.includes("positive"))
+        ) {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
-            reason: "it recorded a positive result, which completed the intent",
+            reason:
+              ended === undefined
+                ? "it recorded a positive result, which completed the intent"
+                : "it ended the attempt Positive, which completed the intent",
           });
           // Workers before it that failed or were skipped are said, as the end of a
           // chain says them (5a review 4, nit 4): "1 of 2 workers ran; worker 1 failed".
@@ -3439,6 +3503,20 @@ const make = Effect.fnUntraced(function* (options?: {
         //     its place, and the attempt's answer to the request is its handoff for the one
         //     that resumes it. An operator's own Stop during the wind-down is a stop (2.).
         if (attempt.wind_down_at !== null && attempt.stopped_at === null) {
+          // A verdict given while it wound down (bug-forge C3) is the attempt's result: the
+          // chain is held at the next worker, or, after the last, the intent reaches its
+          // outcome. Without one it is a paused-stop, as before.
+          const after = (attempt.chain_index ?? 0) + 1;
+          if (ended?.verdict != null && after >= chain.length) {
+            yield* store.recordHandoff(attempt.id, {
+              state: "stored",
+              summary: ended.summary,
+              reason: null,
+            });
+            yield* endAttemptSession(attempt);
+            yield* finish(store, intent, attempt.id, attempt.chain_run);
+            return;
+          }
           yield* windDownHandoff(store, intent, attempt);
           return;
         }
@@ -3461,11 +3539,16 @@ const make = Effect.fnUntraced(function* (options?: {
               : attempt.status === "uncertain"
                 ? "the attempt's outcome is uncertain"
                 : "the server stopped while it ran";
-          yield* store.recordHandoff(attempt.id, {
-            state: "not_asked",
-            summary: null,
-            reason: `${why}; the next worker reads the attempt itself`,
-          });
+          yield* store.recordHandoff(
+            attempt.id,
+            ended?.summary != null
+              ? { state: "stored", summary: ended.summary, reason: null }
+              : {
+                  state: "not_asked",
+                  summary: null,
+                  reason: `${why}; the next worker reads the attempt itself`,
+                },
+          );
           yield* store.endChain({
             intentId,
             heldBy: attempt.id,
@@ -3493,11 +3576,16 @@ const make = Effect.fnUntraced(function* (options?: {
         const next = (attempt.chain_index ?? 0) + 1;
         if (next >= chain.length) {
           if (!plannerStopped)
-            yield* store.recordHandoff(attempt.id, {
-              state: "not_asked",
-              summary: null,
-              reason: "it was the intent's last worker",
-            });
+            yield* store.recordHandoff(
+              attempt.id,
+              ended?.summary != null
+                ? { state: "stored", summary: ended.summary, reason: null }
+                : {
+                    state: "not_asked",
+                    summary: null,
+                    reason: "it was the intent's last worker",
+                  },
+            );
           yield* endAttemptSession(attempt);
           yield* finish(store, intent, attempt.id, attempt.chain_run);
           return;
@@ -3519,6 +3607,27 @@ const make = Effect.fnUntraced(function* (options?: {
               attemptId: attempt.id,
               index: attempt.chain_index,
               reason: attempt.failure,
+            },
+          });
+        } else if (
+          ended?.summary != null &&
+          attempt.handoff_state !== "stored"
+        ) {
+          // Its own end carries the summary (bug-forge C3): nothing is asked of it.
+          yield* store.recordHandoff(attempt.id, {
+            state: "stored",
+            summary: ended.summary,
+            reason: null,
+          });
+          yield* store.recordChainEvent({
+            intentId,
+            kind: "intent.handoff",
+            payload: {
+              attemptId: attempt.id,
+              index: attempt.chain_index,
+              state: "stored",
+              reason: null,
+              from: "end_attempt",
             },
           });
         } else if (
@@ -3589,7 +3698,15 @@ const make = Effect.fnUntraced(function* (options?: {
     attempt: AttemptRow,
   ) {
     const end = windDownEndOfRow(attempt);
-    if (attempt.handoff_state !== "stored") {
+    const ended = attemptEndOf(attempt);
+    if (attempt.handoff_state !== "stored" && ended?.summary != null) {
+      // Its end_attempt carried the summary (bug-forge C3): that is the handoff.
+      yield* store.recordHandoff(attempt.id, {
+        state: "stored",
+        summary: ended.summary,
+        reason: null,
+      });
+    } else if (attempt.handoff_state !== "stored") {
       const entries = yield* readMessages(attempt);
       // An answer after the request counts however the run ended; a run cut off before it
       // answered is said to be, never "answered with nothing" (bug-forge B fix 1, M1).
@@ -3620,8 +3737,12 @@ const make = Effect.fnUntraced(function* (options?: {
         payload: {
           why: attempt.wind_down_why,
           resumeFrom: attempt.id,
-          workerIndex: attempt.chain_index ?? 0,
+          // A verdict it gave while winding down (bug-forge C3) settled its own turn in the
+          // chain: the resume goes on with the next worker. Without one, the same worker.
+          workerIndex:
+            (attempt.chain_index ?? 0) + (ended?.verdict != null ? 1 : 0),
           woundDown: true,
+          ...(ended === undefined ? {} : { verdict: ended.verdict }),
           forceStopped: attempt.force_stopped_at !== null,
           // How its run ended (bug-forge B fix 1): what the history line says.
           end,

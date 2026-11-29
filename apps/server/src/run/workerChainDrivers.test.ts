@@ -168,6 +168,11 @@ let taskOf: ((attemptId: string) => Promise<unknown>) | undefined;
  * refusal's words, or `undefined` when the write may run. Unset, every write is a plain "ok".
  */
 let gateOf: ((attemptId: string) => Promise<string | undefined>) | undefined;
+/**
+ * The world in use's `end_attempt` (bug-forge C3): records the attempt's end in its store,
+ * as bit's worker endpoint does, so its run is not reminded. Unset: a plain "ok".
+ */
+let endOf: ((attemptId: string) => Promise<unknown>) | undefined;
 /** Every bit tool call the endpoint answered, in order, and whether the gate refused it. */
 const toolCalls: {
   readonly attemptId: string | undefined;
@@ -242,7 +247,11 @@ beforeAll(async () => {
         const result =
           name === "read_task" && attemptId !== undefined
             ? await (taskOf?.(attemptId) ?? Promise.resolve({}))
-            : refusal !== undefined
+            : name === "end_attempt" &&
+                attemptId !== undefined &&
+                endOf !== undefined
+              ? await endOf(attemptId)
+              : refusal !== undefined
               ? { reason: "task_unread", detail: refusal }
               : { ok: true };
         toolCalls.push({ attemptId, name, refused: refusal !== undefined });
@@ -798,6 +807,39 @@ const newWorld = async (options: {
         tasks.read(`attempt:${attemptId}`),
       ).pipe(Effect.orElseSucceed(() => ({}))),
     );
+  endOf = (attemptId) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.gen(function* () {
+            const row = yield* store.loadAttempt(attemptId, TARGET);
+            if (row === undefined) return { ok: false };
+            return yield* store.recordAttemptEnd(
+              {
+                _tag: "attempt",
+                callerScope: callerScopeOf({
+                  _tag: "attempt",
+                  targetId: TARGET,
+                  attemptId,
+                }),
+                targetId: TARGET,
+                intentId: row.intent_id,
+                attemptId,
+                harnessSessionId: row.harness_session_id ?? "",
+                workerId: row.worker_id,
+                attemptFence: row.write_fence,
+              },
+              {
+                operationId: `end-${attemptId}`,
+                verdict: "inconclusive",
+                reason: "The scripted worker could not tell.",
+                handoffSummary: "Scripted: tried GET /a; next, GET /b.",
+              },
+            );
+          }),
+        ),
+      ).pipe(Effect.orElseSucceed(() => ({ ok: false }))),
+    );
   gateOf =
     options.gateWrites === true
       ? (attemptId) =>
@@ -1016,6 +1058,9 @@ describe.skipIf(!hasPi)(
         const question = `Can SAVE10 be redeemed twice? ${S([
           { tool: "bash", args: { command: "sleep 1" } },
           { text: "I tried GET /cart twice." },
+          // Its answer to bit's one end_attempt reminder (bug-forge C3): it does not call it,
+          // so the summary is asked of it as before — bit's fallback.
+          { text: "Noted." },
           {
             text: "HANDOFF-P5: tried GET /cart twice, both 200, no second discount.",
           },
@@ -1136,11 +1181,15 @@ describe.skipIf(!hasPi)(
         const toOne = world.cli.sent.filter(
           (each) => each.sessionId === one?.harness_session_id,
         );
+        // Its one end_attempt reminder (bug-forge C3), then — it never called it — the
+        // summary request, bit's fallback: both queued on the query it already had.
         expect(toOne.map((each) => each.priority)).toEqual([
           undefined,
           "later",
+          "later",
         ]);
-        expect(toOne[1]?.content).toContain("handoff-summary-request");
+        expect(toOne[1]?.content).toContain("end-attempt-reminder");
+        expect(toOne[2]?.content).toContain("handoff-summary-request");
         expect(
           world.cli.queries.filter((id) => id === one?.harness_session_id),
         ).toHaveLength(1);
@@ -2468,6 +2517,7 @@ describe.skipIf(!hasPi)(
             { tool: "bit_record_observation", args: {} },
             { tool: "bit_read_task", args: {} },
             { tool: "bit_record_observation", args: {} },
+            { tool: "bit_end_attempt", args: {} },
             { text: FINAL },
           ])}`,
           [],
@@ -2490,11 +2540,13 @@ describe.skipIf(!hasPi)(
           (rows) => rows[0]?.status !== "running",
           60_000,
         );
+        // It ended its attempt itself (bug-forge C3), so it was not reminded.
         expect(callsOf(from, started.attemptId)).toEqual([
           "read_task",
           "record_observation:refused",
           "read_task",
           "record_observation",
+          "end_attempt",
         ]);
         const mine = model.requests.filter((request) =>
           request.messages.some((message) => message.text.includes(marker)),
@@ -2554,6 +2606,7 @@ describe.skipIf(!hasPi)(
           await call("record_observation");
           await call("read_task");
           await call("record_observation");
+          await call("end_attempt");
           return FINAL;
         },
       });
@@ -2576,11 +2629,13 @@ describe.skipIf(!hasPi)(
           (rows) => rows[0]?.status !== "running",
           60_000,
         );
+        // It ended its attempt itself (bug-forge C3), so it was not reminded.
         expect(callsOf(from, started.attemptId)).toEqual([
           "read_task",
           "record_observation:refused",
           "read_task",
           "record_observation",
+          "end_attempt",
         ]);
         const sent = world.cli.sent.filter(
           (each) => each.sessionId === started.harnessSessionId,

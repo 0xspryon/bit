@@ -186,6 +186,9 @@ const fakeHarness = () => {
     parkPromptKind: string;
     // Slice 6b: a goal agent's message to a worker whose delivery dies (a bug in a seam).
     diePrompt: boolean;
+    // Bug-forge C3: what the scripted worker does when a message reaches it (it calls
+    // end_attempt in answer to the reminder), before the prompt is answered.
+    onPrompt: ((text: string) => Promise<void>) | undefined;
   } = {
     failCreate: false,
     failRegister: false,
@@ -200,6 +203,7 @@ const fakeHarness = () => {
     promptParked: Deferred.makeUnsafe<void>(),
     parkPromptKind: "goal-agent-message",
     diePrompt: false,
+    onPrompt: undefined,
   };
   const outage = (operation: string) =>
     new HarnessTransportError({
@@ -291,10 +295,16 @@ const fakeHarness = () => {
         }
         if (knobs.diePrompt && text.includes('kind="goal-agent-message"'))
           return Effect.die(new Error("the delivery seam broke"));
-        const take = Effect.sync(() => {
-          session(id).prompts.push({ text, delivery });
-          return { delivered: true };
-        });
+        const hook = knobs.onPrompt;
+        const take = Effect.andThen(
+          Effect.sync(() => {
+            session(id).prompts.push({ text, delivery });
+          }),
+          Effect.promise(async () => {
+            await hook?.(text);
+            return { delivered: true };
+          }),
+        );
         const park = knobs.parkPrompt;
         if (
           park === undefined ||
@@ -965,10 +975,16 @@ describe("an intent's workers run one after another", () => {
         (rows) => rows.length === 2,
       );
       const [first, second] = both;
-      // Worker 1 was asked for its summary, in its own session, and it was stored.
+      // Worker 1 never called end_attempt: it was reminded once (bug-forge C3), then asked
+      // for its summary — bit's fallback — in its own session, and it was stored.
       const firstPrompts = world.fake.session(started.harnessSessionId).prompts;
-      expect(firstPrompts.map((p) => p.text.slice(0, 60))).toHaveLength(2);
-      expect(firstPrompts[1]?.text).toContain('kind="handoff-summary-request"');
+      expect(firstPrompts.map((p) => p.text.slice(0, 60))).toHaveLength(3);
+      expect(firstPrompts[1]?.text).toContain('kind="end-attempt-reminder"');
+      expect(firstPrompts[1]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "queued",
+      });
+      expect(firstPrompts[2]?.text).toContain('kind="handoff-summary-request"');
       const settledFirst = await until(
         () => onStore(world, (store) => store.loadAttempt(first!.id, TARGET)),
         (row) => row?.handoff_state === "stored",
@@ -1087,10 +1103,12 @@ describe("an intent's workers run one after another", () => {
       expect(done?.status).toBe("completed_positive");
       expect(await attemptsOf(world, intentId)).toHaveLength(1);
       expect(world.fake.created).toEqual([started.harnessSessionId]);
-      // No summary is asked of an attempt that completed the intent.
-      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
-        1,
-      );
+      // No summary is asked of an attempt that completed the intent: only the one
+      // end_attempt reminder (bug-forge C3) went in after its opening. With no end, its
+      // positive observation completed the intent, as before the tool existed.
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]?.text).toContain('kind="end-attempt-reminder"');
       expect(world.fake.ended).toContain(started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
@@ -5678,3 +5696,521 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
     }
   });
 });
+
+/* ── end_attempt (bug-forge C3, A12 W4) ──────────────────────────────────────── */
+
+/** The worker of a running attempt calls end_attempt, through the store as the tool does. */
+const endIt = (
+  world: World,
+  attemptId: string,
+  input: {
+    readonly operationId?: string;
+    readonly verdict?: "positive" | "negative" | "inconclusive" | null;
+    readonly reason?: string;
+    readonly handoffSummary?: string | null;
+  },
+) =>
+  world.run(
+    Effect.flatMap(TargetStores, (stores) =>
+      withTargetStore(stores, TARGET, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(attemptId, TARGET);
+          if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+          return yield* Effect.result(
+            store.recordAttemptEnd(
+              {
+                _tag: "attempt",
+                callerScope: callerScopeOf({
+                  _tag: "attempt",
+                  targetId: TARGET,
+                  attemptId,
+                }),
+                targetId: TARGET,
+                intentId: row.intent_id,
+                attemptId,
+                harnessSessionId: row.harness_session_id ?? "",
+                workerId: row.worker_id,
+                attemptFence: row.write_fence,
+              },
+              {
+                operationId: input.operationId ?? `end-${attemptId}`,
+                ...(input.verdict === undefined
+                  ? {}
+                  : { verdict: input.verdict }),
+                reason: input.reason ?? "Twelve routes refuse it; two do not.",
+                ...(input.handoffSummary === undefined
+                  ? {}
+                  : { handoffSummary: input.handoffSummary }),
+              },
+            ),
+          );
+        }),
+      ),
+    ).pipe(Effect.orDie),
+  );
+
+const refusalOf = (
+  result: Awaited<ReturnType<typeof endIt>>,
+): { reason: string; detail: string } | undefined =>
+  result._tag === "Failure"
+    ? (result.failure as unknown as { reason: string; detail: string })
+    : undefined;
+
+const SUMMARY = "Tried GET /api/v2/export with an altered token: 200. Next: no token.";
+
+describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
+  test("Positive over a positive observation completes the intent: no reminder, no summary, no next worker", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "positive");
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "positive",
+      });
+      expect(ended._tag).toBe("Success");
+      if (ended._tag === "Success") {
+        expect(ended.success.verdict).toBe("positive");
+        expect(ended.success.replayed).toBe(false);
+        expect(ended.success.next).toContain("completes the intent");
+      }
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_positive",
+      );
+      expect(done?.status).toBe("completed_positive");
+      const rows = await attemptsOf(world, intentId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.end_verdict).toBe("positive");
+      expect(rows[0]?.end_summary).toBeNull();
+      expect(rows[0]?.handoff_reason).toBe(
+        "it ended the attempt Positive, which completed the intent",
+      );
+      // Only its opening: it ended itself, so nothing else was sent.
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        1,
+      );
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 ended its attempt: Positive, which completes the intent.",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Positive is refused without a positive observation of this attempt, and nothing is written", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      const refused = refusalOf(
+        await endIt(world, started.attemptId, { verdict: "positive" }),
+      );
+      expect(refused?.reason).toBe("invalid");
+      expect(refused?.detail).toContain(
+        "a positive verdict needs at least one positive observation recorded in this attempt",
+      );
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.end_at).toBeNull();
+      // The same operation id may now be used for a corrected call.
+      const fixed = await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      expect(fixed._tag).toBe("Success");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a positive observation alone no longer completes the intent: the verdict counts", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "positive");
+      expect(
+        (
+          await endIt(world, started.attemptId, {
+            verdict: "inconclusive",
+            handoffSummary: SUMMARY,
+          })
+        )._tag,
+      ).toBe("Success");
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) =>
+          intent?.status !== "claimed" && intent?.status !== undefined,
+      );
+      // Its last worker's verdict is the chain's outcome, not its positive observation.
+      expect(done?.status).toBe("completed_inconclusive");
+      const rows = await attemptsOf(world, intentId);
+      expect(rows[0]?.handoff_state).toBe("stored");
+      expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Negative and Inconclusive need a summary and a reason; a verdict is needed outside a wind-down", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      for (const verdict of ["negative", "inconclusive"] as const) {
+        const refused = refusalOf(
+          await endIt(world, started.attemptId, { verdict }),
+        );
+        expect(refused?.reason).toBe("invalid");
+        expect(refused?.detail).toContain("handoff_summary is missing");
+      }
+      expect(
+        refusalOf(
+          await endIt(world, started.attemptId, {
+            verdict: "negative",
+            reason: "  ",
+            handoffSummary: SUMMARY,
+          }),
+        )?.detail,
+      ).toContain("reason is empty");
+      expect(
+        refusalOf(
+          await endIt(world, started.attemptId, {
+            verdict: null,
+            handoffSummary: SUMMARY,
+          }),
+        )?.detail,
+      ).toContain("verdict is missing");
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.end_at).toBeNull();
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Negative hands on its summary: nothing is asked of it, and the next worker continues from it", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "negative");
+      expect(
+        (
+          await endIt(world, started.attemptId, {
+            verdict: "negative",
+            handoffSummary: SUMMARY,
+          })
+        )._tag,
+      ).toBe("Success");
+      await release(world, started.harnessSessionId);
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const [first, second] = both;
+      // Neither a reminder nor bit's summary request: its own end carried the summary.
+      expect(world.fake.session(started.harnessSessionId).prompts).toHaveLength(
+        1,
+      );
+      expect(first?.handoff_state).toBe("stored");
+      expect(first?.handoff_summary).toBe(SUMMARY);
+      const handoff = await world.briefing(
+        second!.id,
+        second!.harness_session_id ?? "",
+      );
+      expect(handoff).toContain("ended negative");
+      expect(handoff).toContain(SUMMARY);
+      const events = await eventsOf(world, intentId);
+      expect(
+        events.find((event) => event.kind === "intent.handoff")?.payload,
+      ).toMatchObject({ state: "stored", from: "end_attempt" });
+      // The intent view shows the end on the attempt.
+      const view = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      const attempt = view
+        .find((intent) => intent.intentId === intentId)
+        ?.attemptList.find((each) => each.attemptId === started.attemptId);
+      expect(attempt?.end).toMatchObject({
+        verdict: "negative",
+        reason: "Twelve routes refuse it; two do not.",
+        summary: SUMMARY,
+      });
+      expect(attempt?.result).toBe("negative");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a retry under its operation id is answered again; other input under it, or a second end, is refused", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const first = await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      expect(first._tag).toBe("Success");
+      const again = await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      expect(again._tag === "Success" && again.success.replayed).toBe(true);
+      expect(
+        again._tag === "Success" &&
+          first._tag === "Success" &&
+          again.success.endedAt === first.success.endedAt,
+      ).toBe(true);
+      const changed = refusalOf(
+        await endIt(world, started.attemptId, {
+          verdict: "negative",
+          handoffSummary: SUMMARY,
+        }),
+      );
+      expect(changed?.reason).toBe("conflict");
+      expect(changed?.detail).toContain("already used with different input");
+      const second = refusalOf(
+        await endIt(world, started.attemptId, {
+          operationId: "end-other",
+          verdict: "negative",
+          handoffSummary: SUMMARY,
+        }),
+      );
+      expect(second?.reason).toBe("conflict");
+      expect(second?.detail).toContain("already ended with end_attempt");
+      // Its writes ended with it.
+      const write = await Effect.runPromise(
+        Effect.result(
+          Effect.promise(() => observe(world, started.attemptId, "negative")),
+        ),
+      ).catch((error: unknown) => error);
+      expect(String(write)).toContain("ended with end_attempt");
+      // Settled, a retry is still answered: nothing new is written.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows[0]?.status !== "running",
+      );
+      const late = await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      expect(late._tag === "Success" && late.success.replayed).toBe(true);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker that ends its turn without it is reminded once; one that answers the reminder with it is asked nothing more", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await observe(world, started.attemptId, "inconclusive");
+      world.fake.knobs.onPrompt = async (text) => {
+        if (!text.includes('kind="end-attempt-reminder"')) return;
+        await endIt(world, started.attemptId, {
+          verdict: "inconclusive",
+          handoffSummary: SUMMARY,
+        });
+      };
+      await release(world, started.harnessSessionId);
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      expect(prompts.map((prompt) => splitKind(prompt.text))).toEqual([
+        "worker-attempt",
+        "end-attempt-reminder",
+      ]);
+      expect(both[0]?.handoff_summary).toBe(SUMMARY);
+    } finally {
+      world.fake.knobs.onPrompt = undefined;
+      await world.runtime.dispose();
+    }
+  });
+
+  test("in a wind-down, an end without a verdict is Paused with its reason and summary; the resume starts from it", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await pauseGoal(world);
+      expect((await askWindDown(world, started.attemptId))._tag).toBe(
+        "delivered",
+      );
+      const request = world.fake
+        .session(started.harnessSessionId)
+        .prompts.at(-1)?.text;
+      expect(request).toContain("End your attempt with end_attempt");
+      expect(request).toContain("Give a verdict only if your evidence settles");
+      const ended = await endIt(world, started.attemptId, {
+        verdict: null,
+        handoffSummary: SUMMARY,
+      });
+      expect(ended._tag === "Success" && ended.success.verdict).toBeNull();
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const rows = await attemptsOf(world, intentId);
+      expect(rows).toHaveLength(1);
+      // Paused: settled interrupted by the wind-down, not Inconclusive.
+      expect(rows[0]?.status).toBe("interrupted");
+      expect(rows[0]?.end_verdict).toBeNull();
+      expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+      expect(await onStore(world, (store) => store.pauseHeld(intentId))).toEqual(
+        { resumeFrom: started.attemptId, workerIndex: 0, woundDown: true },
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("in a wind-down, a verdict settles the worker's turn: the chain is held at the next worker, or the last worker's verdict is the outcome", async () => {
+    for (const extra of [1, 0]) {
+      const world = newWorld();
+      try {
+        const intentId = await seed(world, extra);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        await observe(world, started.attemptId, "negative");
+        await pauseGoal(world);
+        await askWindDown(world, started.attemptId);
+        expect(
+          (
+            await endIt(world, started.attemptId, {
+              verdict: "negative",
+              handoffSummary: SUMMARY,
+            })
+          )._tag,
+        ).toBe("Success");
+        await release(world, started.harnessSessionId);
+        const intent = await until(
+          () => intentOf(world, intentId),
+          (row) => row?.status !== "claimed",
+        );
+        if (extra === 1) {
+          expect(intent?.status).toBe("open");
+          const held = await onStore(world, (store) =>
+            store.pauseHeld(intentId),
+          );
+          // The next worker resumes it, with no pick of the ended attempt's.
+          expect(held).toEqual({
+            resumeFrom: started.attemptId,
+            workerIndex: 1,
+            woundDown: false,
+          });
+        } else {
+          expect(intent?.status).toBe("completed_negative");
+        }
+        const rows = await attemptsOf(world, intentId);
+        expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+      } finally {
+        await world.runtime.dispose();
+      }
+    }
+  });
+
+  test("an attempt cut off after its end was recorded is settled once, and its chain pauses keeping the summary (a crash mid-call)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bit-chain-"));
+    directories.push(root);
+    const world = newWorld(root);
+    let attemptId = "";
+    let intentId = "";
+    try {
+      intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      attemptId = started.attemptId;
+      expect(
+        (
+          await endIt(world, attemptId, {
+            verdict: "inconclusive",
+            handoffSummary: SUMMARY,
+          })
+        )._tag,
+      ).toBe("Success");
+    } finally {
+      // The server stops while the call's turn is still running.
+      await world.runtime.dispose();
+    }
+    const cut = await onStoreAt(root, (store) =>
+      store.loadAttempt(attemptId, TARGET),
+    );
+    expect(cut?.status).not.toBe("running");
+    const next = newWorld(root);
+    try {
+      await next.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.resumeChains([
+            {
+              targetId: TARGET,
+              workspace: next.workspace,
+              title: "bit: shop",
+            },
+          ]),
+        ),
+      );
+      const after = await onStore(next, (store) =>
+        store.loadAttempt(attemptId, TARGET),
+      );
+      // Settled once: the restart's chain step does not settle it again.
+      expect(after?.status).toBe(cut?.status);
+      expect(after?.ended_at).toBe(cut?.ended_at ?? null);
+      expect(after?.end_verdict).toBe("inconclusive");
+      expect(after?.handoff_summary).toBe(SUMMARY);
+      const intent = await onStore(next, (store) => store.intent(intentId));
+      expect(intent?.status).toBe("open");
+      expect(await attemptsOf(next, intentId)).toHaveLength(1);
+    } finally {
+      await next.runtime.dispose();
+    }
+  });
+});
+
+const splitKind = (text: string): string | undefined =>
+  /^<bit_message kind="([^"]+)">/u.exec(text)?.[1];
+
+const onStoreAt = async <A, E>(
+  root: string,
+  use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+) => {
+  const world = newWorld(root);
+  try {
+    return await onStore(world, use);
+  } finally {
+    await world.runtime.dispose();
+  }
+};
