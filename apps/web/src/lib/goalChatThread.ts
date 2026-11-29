@@ -34,7 +34,13 @@ const sourceOf = (
   rows: number,
 ): ConversationHistory["source"] => {
   if (conversation === undefined) return rows > 0 ? "harness" : "loading";
-  if (conversation.source === "absent" && rows > 0) return "harness";
+  // Nobody had talked to it, or the harness held nothing yet, when the replay was read: the
+  // rows since are the conversation, and the replay's sentence about its absence is stale.
+  if (
+    (conversation.source === "absent" || conversation.source === "pending") &&
+    rows > 0
+  )
+    return "harness";
   return conversation.source;
 };
 

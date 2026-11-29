@@ -1,0 +1,237 @@
+/**
+ * The goal chat rebuilt on the shared chat shell (bug-forge C2, A9 H2–H2e), driven through
+ * the real app as the operator reaches it: the goal's Chat tab.
+ *
+ * What it pins: the operator's words are their bubble and the agent's reply is prose (the
+ * shared thread, not the ledger rows); a critical action takes the composer's slot tagged
+ * Critical action, and Approve once sends that one answer by the action's id and gives the box
+ * back; the session picker sits in H2's bar and switches sessions; a paused goal's chat keeps
+ * its box (goal chats are never ended by Pause or End) and says so in one line.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+
+import type {
+  GoalSessionView,
+  GoalView,
+  PendingQuestion,
+} from "@bit/contracts";
+
+import { App } from "../../src/lib/app.svelte";
+import TitleBar from "../../src/lib/components/TitleBar.svelte";
+import Target from "../../src/lib/screens/Target.svelte";
+import { FakeCountdown } from "../fakeCountdown";
+import {
+  FakeServer,
+  goalConversationView,
+  goalView,
+  ok,
+  replayItem,
+} from "../fakeServer";
+import { click, mountInto, settle, type Mounted } from "./dom";
+
+let mounted: Mounted[] = [];
+afterEach(() => {
+  for (const each of mounted) each.destroy();
+  mounted = [];
+});
+
+const AT = 1_790_000_000_000;
+const text = (root: ParentNode | null | undefined = document.body): string =>
+  (root?.textContent ?? "").replace(/\s+/g, " ").trim();
+const noComments = (html: string): string => html.replace(/<!--.*?-->/g, "");
+
+const CRITICAL: PendingQuestion = {
+  questionId: "cra_1",
+  harnessSessionId: "ses_goal",
+  tag: "critical",
+  fields: [
+    {
+      key: "critical_action",
+      header: "Critical action",
+      question:
+        "Send this message to Worker 1 on “LOOPER”?\n\n“Cancel order 2 as alice, then read it back.”",
+      kind: "one",
+      options: [
+        { label: "Approve once", description: "Send this one message." },
+        { label: "Read-only instead", description: "Nothing is sent." },
+        { label: "Deny", description: "No message is sent." },
+      ],
+      custom: true,
+      required: true,
+    },
+  ],
+  askedAt: AT,
+  answerability: "live",
+  attemptId: null,
+  roundId: null,
+  goalId: "goal_1",
+  importId: null,
+};
+
+const sessionView = (over: Partial<GoalSessionView>): GoalSessionView => ({
+  goalSessionId: "goal_1",
+  goalId: "goal_1",
+  title: null,
+  state: "idle",
+  live: true,
+  harnessSessionId: "ses_goal",
+  harnessInstanceId: "claude-code",
+  model: "claude-haiku-4-5",
+  openedAt: AT,
+  lastActiveAt: AT,
+  endedAt: null,
+  pendingCritical: 0,
+  fullAccess: true,
+  ...over,
+});
+
+const openChat = async (
+  over: {
+    readonly goal?: GoalView;
+    readonly question?: PendingQuestion | null;
+    readonly sessions?: readonly GoalSessionView[];
+  } = {},
+): Promise<{ app: App; fake: FakeServer }> => {
+  const goal = over.goal ?? goalView({ goalId: "goal_1", status: "running" });
+  const fake = new FakeServer();
+  fake.onGoals = () => ok({ goals: [goal] });
+  fake.onGoal = () => ok(goal);
+  fake.onGoalSessions = (_b, _t, goalId) =>
+    ok({ goalId, sessions: [...(over.sessions ?? [sessionView({})])] });
+  fake.onGoalConversation = (_b, targetId, goalId) =>
+    ok(
+      goalConversationView({
+        targetId,
+        goalId,
+        source: "harness",
+        live: true,
+        harnessSessionId: "ses_goal",
+        question: over.question ?? null,
+        items: [
+          replayItem(0, "turn.operator", "Can Worker 1 try one write?", {
+            goalId,
+          }),
+          replayItem(1, "turn.reply", "Changing another account is critical.", {
+            goalId,
+          }),
+        ],
+      }),
+    );
+  const app = new App(fake, new FakeCountdown());
+  app.password = "correct-horse";
+  await app.connect();
+  app.openTarget("acme-corp");
+  await settle();
+  app.openGoal("goal_1", "chat");
+  await settle();
+  mounted.push(mountInto(TitleBar, { app }));
+  mounted.push(mountInto(Target, { app }));
+  await settle();
+  await settle();
+  return { app, fake };
+};
+
+describe("the goal chat in the shared thread (A9 H2)", () => {
+  test("the operator's words are their bubble and the agent's reply is prose, not ledger rows", async () => {
+    await openChat();
+    const html = noComments(document.body.innerHTML);
+    expect(html).toMatch(
+      /<div class="bubble[^"]*">Can Worker 1 try one write\?<\/div>/,
+    );
+    expect(text(document.querySelector(".chat .prose"))).toContain(
+      "Changing another account is critical.",
+    );
+    // The old ledger's kind labels are gone.
+    expect(document.querySelector(".kind.mono")).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>("#goal-message")?.placeholder,
+    ).toBe("Message the goal agent…");
+  });
+
+  test("a critical action takes the box's slot; Approve once answers it by its id and gives the box back", async () => {
+    const { fake } = await openChat({ question: CRITICAL });
+    const dock = document.querySelector(".question-dock");
+    expect(text(dock)).toContain("The goal agent needs your approval");
+    expect(text(dock?.querySelector(".tag.critical"))).toBe("Critical action");
+    expect(document.getElementById("goal-message")).toBeNull();
+    fake.onAnswerGoalQuestion = (_b, _t, _g, questionId) =>
+      ok({ questionId, settled: "answered" });
+    // Once answered, the session's replay holds no question.
+    fake.onGoalConversation = (_b, targetId, goalId) =>
+      ok(
+        goalConversationView({
+          targetId,
+          goalId,
+          source: "harness",
+          live: true,
+          question: null,
+          items: [
+            replayItem(0, "turn.operator", "Can Worker 1 try one write?", {
+              goalId,
+            }),
+          ],
+        }),
+      );
+    const approve = [
+      ...(dock?.querySelectorAll<HTMLElement>(".option") ?? []),
+    ].find((each) => text(each).includes("Approve once"));
+    click(approve as HTMLElement);
+    await settle();
+    const send = [
+      ...(dock?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+    ].find((each) => /^Send/.test(text(each)));
+    click(send as HTMLButtonElement);
+    for (let index = 0; index < 4; index += 1) await settle();
+    const call = fake.calls.find(
+      (each) => each.method === "answerGoalQuestion",
+    );
+    expect(String(call?.args[3])).toBe("cra_1");
+    expect(JSON.stringify(call?.args[4])).toBe(
+      '{"critical_action":["Approve once"]}',
+    );
+    expect(document.querySelector(".question-dock")).toBeNull();
+    expect(document.getElementById("goal-message")).not.toBeNull();
+  });
+
+  test("the session picker sits in the bar above the thread and switches sessions", async () => {
+    const { app } = await openChat({
+      // Newest first, as the server lists them (A9 H2b).
+      sessions: [
+        sessionView({
+          goalSessionId: "gas_2",
+          harnessSessionId: "ses_2",
+          openedAt: AT + 60_000,
+          lastActiveAt: AT + 60_000,
+        }),
+        sessionView({ goalSessionId: "goal_1", openedAt: AT }),
+      ],
+    });
+    const bar = document.querySelector(".session-bar");
+    const trigger = bar?.querySelector<HTMLButtonElement>(".picker");
+    expect(trigger).not.toBeNull();
+    click(trigger as HTMLButtonElement);
+    await settle();
+    const rows = [...document.querySelectorAll<HTMLElement>(".entry .row")];
+    expect(rows.map((row) => text(row.querySelector(".name")))).toEqual([
+      "Session 2",
+      "Session 1",
+    ]);
+    // The other session than the one open: picking it opens it.
+    const before = app.goalChatSession;
+    const other = before === "gas_2" ? 1 : 0;
+    click(rows[other] as HTMLElement);
+    await settle();
+    expect(app.goalChatSession).toBe(before === "gas_2" ? "goal_1" : "gas_2");
+    expect(app.goalChatSession).not.toBe(before);
+  });
+
+  test("a paused goal's chat keeps its box and says so in one line (bug-forge B)", async () => {
+    await openChat({
+      goal: goalView({ goalId: "goal_1", status: "paused", startedAt: AT }),
+    });
+    expect(document.getElementById("goal-message")).not.toBeNull();
+    expect(text(document.querySelector(".chat-shell .stack"))).toContain(
+      "The goal is paused: no new rounds or attempts start. This chat stays open.",
+    );
+  });
+});

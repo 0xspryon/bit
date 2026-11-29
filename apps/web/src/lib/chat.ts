@@ -73,6 +73,11 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "goal.ended": "Goal ended",
   "intent.abandoned": "Intent abandoned",
   "intent.released": "Intent released",
+  /**
+   * A step of an intent's own history (`intent.*` chain events, a goal agent's message to a
+   * worker, a critical action asked or settled): its body is the history's sentence.
+   */
+  "intent.chain": "Intent",
   "plan.round.started": "Planner round",
   "plan.round.settled": "Planner round settled",
   "plan.round.steered": "Steered",
@@ -324,6 +329,15 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * question asked and a note resolved a round's main agent's.
    */
   send_planner_note: "plan.note.sent",
+  /**
+   * The goal agent's two worker writes (slice 6a): a message sent, or a critical one asked
+   * for, is one `intent.goal_message` or `intent.critical_action.requested`, projected as an
+   * intent's history step. Paired, the call shows its record's sentence in its own row
+   * (A9 H2's "Asked for approval message_worker · critical · waiting on you") instead of a
+   * second row naming the intent by its id (bug-forge C2).
+   */
+  message_worker: "intent.chain",
+  request_worker_stop: "intent.chain",
   answer_planner_question: "plan.question.answered",
   ask_operator: "plan.question.asked",
   resolve_planner_note: "plan.note.resolved",
