@@ -42,6 +42,44 @@ describe("dayText", () => {
     expect(dayText(at(28, 23, 59), justAfter)).toMatch(/^yesterday 23:59$/u);
   });
 
+  test("a day the clocks change on is still one day: 23- and 25-hour days count as one (fix 2, L3)", () => {
+    const before = process.env["TZ"];
+    process.env["TZ"] = "Europe/Berlin";
+    try {
+      // 29 Mar 2026 is 23 hours long in Berlin (clocks forward at 02:00), 25 Oct 25.
+      const springNoon = new Date(2026, 2, 30, 12, 0).getTime();
+      const springDay = new Date(2026, 2, 29, 10, 0).getTime();
+      // The zone took: the day really is 23 hours long here.
+      expect(
+        new Date(2026, 2, 30).getTime() - new Date(2026, 2, 29).getTime(),
+      ).toBe(23 * 3_600_000);
+      expect(dayText(springDay, springNoon)).toMatch(/^yesterday 10:00$/u);
+      const autumnNoon = new Date(2026, 9, 26, 12, 0).getTime();
+      const autumnDay = new Date(2026, 9, 25, 10, 0).getTime();
+      expect(dayText(autumnDay, autumnNoon)).toMatch(/^yesterday 10:00$/u);
+      // Two days back over the short day is a date, not yesterday.
+      expect(
+        dayText(new Date(2026, 2, 28, 23, 0).getTime(), springNoon),
+      ).not.toContain("yesterday");
+    } finally {
+      if (before === undefined) delete process.env["TZ"];
+      else process.env["TZ"] = before;
+    }
+  });
+
+  test("a timestamp ahead of the clock is never yesterday: later today is today, tomorrow is its date (fix 2, L3)", () => {
+    expect(dayText(at(29, 12, 3), NOW)).toMatch(/^today 12:03$/u);
+    const tomorrow = dayText(at(30, 9, 0), NOW);
+    expect(tomorrow).not.toContain("yesterday");
+    expect(tomorrow).not.toContain("today");
+    expect(tomorrow).toBe(
+      new Date(at(30, 9, 0)).toLocaleDateString(undefined, {
+        day: "numeric",
+        month: "short",
+      }),
+    );
+  });
+
   test("the hover is the full date and time", () => {
     expect(fullDateText(at(26, 7, 0))).toBe(
       new Date(at(26, 7, 0)).toLocaleString(undefined, {

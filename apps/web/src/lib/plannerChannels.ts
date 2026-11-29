@@ -16,6 +16,8 @@ import type {
   RoundNoteView,
 } from "@bit/contracts";
 
+import { dayText } from "./dates";
+
 /**
  * The note the goal agent's "Send this note to the planner?" question quotes, when the
  * operator chose **Edit first** in it (A9 H2e): the composer is given the note to reword.
@@ -141,20 +143,18 @@ export const noteState = (
 };
 
 /**
- * "6 min ago", "2 h ago", and the date for anything older than a day (H1); the exact time
- * goes in the element's `title`.
+ * "6 min ago", "2 h ago", and past a day the app's one date form, "yesterday 18:02" (H1;
+ * `dates.ts`, bug-forge C2 fix 2, L3); the exact time goes in the element's `title`. A
+ * timestamp ahead of this tab's clock — the server's clock a little ahead of the
+ * browser's — is "just now".
  */
-export const agoText = (
-  at: number,
-  now: number,
-  exact: (at: number) => string,
-): string => {
+export const agoText = (at: number, now: number): string => {
   const minutes = Math.floor((now - at) / 60_000);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${String(minutes)} min ago`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${String(hours)} h ago`;
-  return exact(at);
+  return dayText(at, now);
 };
 
 /** The DOM id a note's entry on Overview carries, which "notes: #3" links to. */

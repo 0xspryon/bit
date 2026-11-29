@@ -61,7 +61,7 @@
       clearInterval(timer);
     };
   });
-  const ago = (at: number): string => agoText(at, now, whenText);
+  const ago = (at: number): string => agoText(at, now);
 
   /** A chat as the design names it: by its title, else "goal chat" — never a session id. */
   const chatName = (title: string | null): string =>
