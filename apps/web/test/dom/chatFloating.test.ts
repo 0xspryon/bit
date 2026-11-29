@@ -334,11 +334,19 @@ describe("a capped dock keeps its header and Send in view (bug-forge A fix 1, L3
     expect(getComputedStyle(head).position).toBe("sticky");
     expect(getComputedStyle(head).top).toBe("0px");
     expect(getComputedStyle(foot).position).toBe("sticky");
-    expect(getComputedStyle(foot).bottom).toBe("0px");
     // The box itself is what scrolls, so that is what they stick to.
     const afloat = target.querySelector(".floating-composer.afloat.docked");
     if (afloat === null) throw new Error("no docked box");
     expect(getComputedStyle(afloat).overflowY).toBe("auto");
+    /*
+     * A sticky foot sticks to the scroller's padding edge, so it is pulled down by the box's
+     * bottom padding to sit on the window's edge: nothing of the dock shows in a strip under
+     * it (bug-forge C2 fix 1, L4). Read as the rule writes it (happy-dom does not resolve
+     * `calc`), against the padding it must cancel.
+     */
+    const padding = getComputedStyle(afloat).paddingBottom;
+    expect(padding).toBe("14px");
+    expect(getComputedStyle(foot).bottom).toBe(`calc(-1 * ${padding})`);
   });
 });
 
