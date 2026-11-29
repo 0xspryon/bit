@@ -126,6 +126,11 @@ interface FakeSession {
   systemPrompt: string | undefined;
   /** What `createSession` was handed as its directory: its cwd (goal port W1). */
   directory: string | undefined;
+  /**
+   * A call the harness reports as returned (aborted) when the session is interrupted, as Pi
+   * does when its process is ended (bug-forge B fix 1, live).
+   */
+  abortOnInterrupt?: string | undefined;
   /** Its answer to a wind-down request (slice 6d), or none when `windDownSilent`. */
   windDownAnswer: string;
   windDownSilent: boolean;
@@ -352,8 +357,25 @@ const fakeHarness = () => {
       }),
     // Like both harnesses: a turn it interrupted ends `interrupted`.
     interruptSession: (id) =>
-      Effect.sync(() => {
-        session(id).outcome = "interrupted";
+      Effect.gen(function* () {
+        const held = session(id);
+        held.outcome = "interrupted";
+        if (held.abortOnInterrupt !== undefined) {
+          yield* PubSub.publish(held.events, {
+            type: "test",
+            sequence: undefined,
+            at: Date.now(),
+            outcome: undefined,
+            detail: {
+              _tag: "toolResult",
+              callId: held.abortOnInterrupt,
+              tool: "Bash",
+              output: "aborted",
+              failed: true,
+            },
+          });
+          yield* Effect.sleep("30 millis");
+        }
         return true;
       }),
     endSession: (ref) => {
@@ -5322,6 +5344,8 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
   test("SIGTERM mid-wind-down: the shutdown records the server's stop and the call in flight; the restart's chain step, history, view and resume brief say so", async () => {
     const first = newWorld();
     const { intentId, started } = await busyAndAsked(first);
+    // Its harness reports the loop it aborts as returned (Pi, live): still uncertain.
+    first.fake.session(started.harnessSessionId).abortOnInterrupt = "c-loop";
     // The server stops: its shutdown settles the run, and drives no chain step.
     await first.runtime.dispose();
     const second = newWorld(first.base);

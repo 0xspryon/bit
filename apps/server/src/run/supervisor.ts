@@ -1773,7 +1773,12 @@ const make = Effect.fnUntraced(function* (options?: {
           Effect.suspend(() => {
             if (entry.outcome !== undefined) report.narrated = entry.outcome;
             let callsMoved = false;
-            if (report.openCalls !== undefined) {
+            // Frozen once the server starts closing or a force-stop began (bug-forge B fix 1,
+            // live): what was in flight then stays uncertain, even when the harness then
+            // reports the call it aborted as returned — Pi does, as its process is ended.
+            const frozen =
+              closing || supervised.get(attemptId)?.forceStopping === true;
+            if (report.openCalls !== undefined && !frozen) {
               if (entry.detail._tag === "toolCall") {
                 report.openCalls.set(
                   entry.detail.callId,
