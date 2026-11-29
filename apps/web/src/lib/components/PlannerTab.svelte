@@ -24,17 +24,22 @@
    * is stopped, or on the round's heading when Plan next is not offered — never the page.
    * Not yet: the T9 opening preview.
    */
-  import {
-    bareToolName,
-    bitMcpServerName,
-    goalNeverStarted,
-    steerNotDeliveredWords,
-  } from "@bit/contracts";
+  import { goalNeverStarted, steerNotDeliveredWords } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
-  import { IconCheck, IconClose, IconLock, IconPlay } from "../icons";
+  import {
+    IconAngleRight,
+    IconCheck,
+    IconClose,
+    IconLock,
+    IconPlay,
+  } from "../icons";
+  import { applyPlace, pathOf } from "../place";
+  import { routedInApp } from "../placeLink";
   import Button from "./Button.svelte";
+  import ChatShell from "./ChatShell.svelte";
   import CopyButton from "./CopyButton.svelte";
+  import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import Markdown from "./Markdown.svelte";
   import { whenText, workersText } from "../goalFormat";
   import { carriedLine, notesCarried } from "../plannerChannels";
@@ -56,6 +61,12 @@
   let { app }: { app: App } = $props();
 
   const view = new PlannerView(() => app);
+  /** A9 H3's foot: every planner session, on Agent sessions. */
+  let sessionsPlace = $derived({
+    kind: "section" as const,
+    targetId: app.viewTargetId,
+    section: "agent-sessions" as const,
+  });
   const number = new Intl.NumberFormat();
   /** How often a running round and its open stage are re-read. */
   const REFRESH_MS = 2500;
@@ -268,30 +279,72 @@
     else roundHeading?.focus();
   };
 
-  /** A stage's tool, without bit's MCP namespacing (`bit-<round>-s<n>`). */
-  let serverName = $derived(
-    selected === undefined || stage === undefined
-      ? ""
-      : bitMcpServerName(`${selected.roundId}-s${String(stage.stage)}`),
-  );
-  const itemLabel = (kind: string, raw: string | null): string => {
-    const toolName =
-      raw === null ? null : (bareToolName(raw, serverName) ?? raw);
-    switch (kind) {
-      case "turn.reply":
-        return "Reply";
-      case "turn.thinking":
-        return "Thinking";
-      case "tool.call":
-        return toolName === null ? "Tool call" : `Called ${toolName}`;
-      case "tool.result":
-        return toolName === null ? "Tool result" : `${toolName} answered`;
-      case "turn.other":
-        return "Message";
-      default:
-        return kind;
-    }
-  };
+  /**
+   * The open stage's transcript as `ChatShell` draws it (bug-forge C2, A9 H3): the stage's
+   * replay, read again every few seconds while it runs, cut into the chat's turns. No
+   * composer: the planner can't be prompted, which the tab's own foot says.
+   */
+  const stageChat = readOnlyChat({
+    label: "The stage's transcript",
+    empty: () =>
+      view.narration?.key === stageKey && view.narration.state === "ready"
+        ? view.narration.value.note
+        : "Reading its transcript…",
+    groups: () => {
+      const narration =
+        view.narration?.key === stageKey && view.narration.state === "ready"
+          ? view.narration.value
+          : undefined;
+      return readOnlyGroups({
+        replay:
+          narration === undefined
+            ? undefined
+            : {
+                view: {
+                  source: narration.source,
+                  // Said once, by the stage's own lead: no note over its words.
+                  note: narration.source === "harness" ? "" : narration.note,
+                  truncated: narration.truncated,
+                  items: narration.items,
+                  queued: [],
+                  question: null,
+                  at: Date.now(),
+                  continuation: "fresh",
+                },
+                floor: 0,
+              },
+        live: [],
+        conversationId: stageKey,
+        routeOf: () => null,
+        working: stage?.status === "running",
+        agent: "planner",
+      });
+    },
+    turn: () => ({
+      working: stage?.status === "running",
+      background: false,
+      stopping: false,
+    }),
+    words: {
+      working: "The stage is working.",
+      copyReply: "Copy the stage's reply",
+      stopTurn: "",
+      stopBackground: "",
+      messageLabel: "",
+      sendLabel: "",
+      sendTitle: "",
+      sendQueuedTitle: "",
+      countTitle: "",
+      questionsAsked: (count: number) =>
+        count === 1
+          ? "The stage asks a question"
+          : `The stage asks ${String(count)} questions`,
+    },
+    footer: () => ({
+      agent: stage === undefined ? "Planner" : stageLabel(stage),
+      model: stage === undefined ? "" : stageModel(stage, app.harnesses),
+    }),
+  });
 </script>
 
 <section class="planner" aria-labelledby="planner-heading">
@@ -381,36 +434,57 @@
               type="button"
               class={["round", chosen && "chosen"]}
               data-round-id={round.roundId}
+              title={roundStartedBy(round) === ""
+                ? undefined
+                : `Started by ${roundStartedBy(round)}`}
               aria-current={chosen ? "true" : undefined}
               onclick={() => {
                 view.pickRound(round.roundId);
               }}
             >
               <span class="round-head">
+                <span class="round-icon" aria-hidden="true">
+                  {#if round.status === "running"}
+                    <span class="live-dot"></span>
+                  {:else if round.status === "interrupted" || round.status === "failed"}
+                    <IconClose width="11" height="11" />
+                  {:else}
+                    <IconCheck width="11" height="11" />
+                  {/if}
+                </span>
                 <span class="round-name">Round {round.number}</span>
                 <span class={["round-status", round.status]}
                   >{roundEndWord(round)}</span
                 >
                 <span class="when">{whenText(round.startedAt)}</span>
               </span>
-              <span class="strip" aria-hidden="true">
-                {#if round.stages.length === 0}
-                  <span class="segment done"></span>
-                {:else}
-                  {#each round.stages as each (each.stage)}
-                    <span class={["segment", each.status]}></span>
-                  {/each}
-                {/if}
+              <span class="round-line">
+                <span class="strip" aria-hidden="true">
+                  {#if round.stages.length === 0}
+                    <span class="segment done"></span>
+                  {:else}
+                    {#each round.stages as each (each.stage)}
+                      <span class={["segment", each.status]}></span>
+                    {/each}
+                  {/if}
+                </span>
+                <span class="round-shape">{roundShape(round)}</span>
               </span>
-              {#if roundStartedBy(round) !== ""}
-                <!-- What started it (slice 6c, A9 H3). -->
-                <span class="round-trigger">{roundStartedBy(round)}</span>
+              {#if round.nothingNew === true}
+                <span class="round-line">
+                  <span class="nothing-new">Nothing new</span>
+                  <span class="round-progress quiet"
+                    >{roundProgress(round).replace(
+                      /^Nothing new(,| ·) /u,
+                      "",
+                    )}</span
+                  >
+                </span>
+              {:else}
+                <span class="round-line round-progress"
+                  >{roundProgress(round)}</span
+                >
               {/if}
-              <span class="round-shape">{roundShape(round)}</span>
-              <span
-                class={["round-progress", round.nothingNew === true && "quiet"]}
-                >{roundProgress(round)}</span
-              >
             </button>
           </li>
         {/each}
@@ -431,6 +505,18 @@
         </p>
       {/if}
     {/if}
+    <!-- A9 H3: every planner session, on Agent sessions. -->
+    <p class="side-foot">
+      <a
+        href={pathOf(sessionsPlace)}
+        onclick={(event) => {
+          if (!routedInApp(event)) return;
+          event.preventDefault();
+          void applyPlace(app, sessionsPlace);
+        }}>All planner sessions</a
+      >
+      <span>· in Agent sessions</span>
+    </p>
   </aside>
 
   <div class="detail">
@@ -489,17 +575,19 @@
           </div>
         {/if}
         {#if inFlight?.roundId === selected.roundId}
-          <Button
-            variant="danger"
-            size="sm"
-            ariaLabel={`Stop round ${String(selected.number)}`}
-            loading={app.roundStopping === selected.roundId}
-            onclick={() => void stop(selected.roundId)}
-          >
-            <span class="with-icon"
-              ><span class="stop-glyph" aria-hidden="true"></span>Stop round</span
+          <span class="stop-round"
+            ><Button
+              variant="outline"
+              size="sm"
+              ariaLabel={`Stop round ${String(selected.number)}`}
+              loading={app.roundStopping === selected.roundId}
+              onclick={() => void stop(selected.roundId)}
             >
-          </Button>
+              <span class="with-icon"
+                ><span class="stop-glyph" aria-hidden="true"></span>Stop round</span
+              >
+            </Button></span
+          >
         {/if}
       </div>
       {#if app.roundStopDetail !== ""}
@@ -570,8 +658,13 @@
           tabindex="-1"
           onkeydown={onStepKey}
         >
-          {#each stages as each (each.stage)}
+          {#each stages as each, at (each.stage)}
             {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each)}`}
+            {#if at > 0}
+              <span class="chev" aria-hidden="true"
+                ><IconAngleRight width="10" height="10" /></span
+              >
+            {/if}
             {@const chosen = each.stage === stage?.stage}
             <button
               type="button"
@@ -611,48 +704,41 @@
             aria-labelledby="stage-tab-{panel}"
           >
             {#if panel === "transcript"}
-              <p class="marker">{stageMarker(stage, stages)}</p>
-              {#if stage.kind === "challenger" && stage.brief !== ""}
-                <p class="brief">Its brief: “{stage.brief}”</p>
-              {/if}
+              <!--
+                The stage's session in the chat's look (bug-forge C2, A9 H3): the same thread,
+                tool rows and thinking as the goal chat and the attempt page, read-only. The
+                marker says what the stage was given; a challenger's brief sits under it.
+              -->
               {#if stage.status === "skipped" && stage.failure !== null}
                 <p class="skipped" role="status">
                   Skipped: {stage.failure.replace(/\.+$/, "")}. The chain
                   carried on.
                 </p>
               {/if}
-              {#if view.narration?.key === stageKey}
-                {#if view.narration.state === "failed"}
-                  <p class="error">{view.narration.detail}</p>
-                {:else if view.narration.state === "ready"}
-                  {#if view.narration.value.items.length === 0}
-                    <!-- A waiting or unreached stage's note is the server's, in its own words;
-                         a skipped one's reason is the line above, so it is not said twice. -->
-                    {#if stage.status !== "skipped"}
-                      <p class="hint">{view.narration.value.note}</p>
-                    {/if}
-                  {:else}
-                    <ol class="items">
-                      {#each view.narration.value.items as item (item.id)}
-                        <li class={["item", item.kind.replace(".", "-")]}>
-                          <span class="item-label"
-                            >{itemLabel(item.kind, item.toolName)}</span
-                          >
-                          {#if item.kind === "turn.reply"}
-                            <div class="reply">
-                              <Markdown text={item.body} />
-                            </div>
-                          {:else if item.body !== ""}
-                            <pre class="body">{item.body}</pre>
-                          {/if}
-                        </li>
-                      {/each}
-                    </ol>
-                    <p class="note">{view.narration.value.note}</p>
-                  {/if}
-                {:else}
-                  <p class="hint" role="status">Reading its transcript…</p>
-                {/if}
+              {#if view.narration?.key === stageKey && view.narration.state === "failed"}
+                <p class="error">{view.narration.detail}</p>
+              {:else}
+                <div class="stage-thread">
+                  <ChatShell
+                    session={stageChat}
+                    id="stage-transcript"
+                    rootClass="stage-chat"
+                  >
+                    {#snippet separator()}
+                      <div class="lead">
+                        <p class="marker">
+                          <span>{stageMarker(stage, stages)}</span>
+                        </p>
+                        {#if stage.kind === "challenger" && stage.brief !== ""}
+                          <p class="brief">
+                            <span class="brief-label">Its brief:</span>
+                            “{stage.brief}”
+                          </p>
+                        {/if}
+                      </div>
+                    {/snippet}
+                  </ChatShell>
+                </div>
               {/if}
             {:else if panel === "drafts"}
               {#if roundDrafts === undefined}
@@ -814,7 +900,8 @@
   .planner {
     display: grid;
     flex: 1;
-    grid-template-columns: clamp(240px, 26%, 320px) minmax(0, 1fr);
+    /* A9 H3: a 340px round list on the deep background. */
+    grid-template-columns: clamp(260px, 30%, 340px) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
@@ -823,15 +910,39 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    border-right: 1px solid var(--border-muted);
+    border-right: 1px solid var(--border-base);
+    background: var(--bg-deep);
   }
   .side-head {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px 10px;
-    padding: 12px 14px;
-    border-bottom: 1px solid var(--border-muted);
+    gap: 8px;
+    padding: 12px;
+  }
+  .side-head .hint {
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
+  }
+  /* A9 H3's foot: a link to every planner session, on Agent sessions. */
+  .side-foot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    min-height: 41px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border-top: 1px solid var(--border-muted);
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .side-foot a {
+    color: var(--text-muted);
+    font-size: 12px;
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
   }
   .side-note {
     display: flex;
@@ -870,14 +981,14 @@
     font-size: 12px;
     color: var(--state-fg-danger);
   }
+  /* A9 H3's rounds: plain rows, the chosen one on the layer. */
   .rounds {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 6px;
     min-height: 0;
     margin: 0;
-    padding: 10px;
+    padding: 0 6px;
     overflow: auto;
     list-style: none;
   }
@@ -886,20 +997,20 @@
     flex-direction: column;
     gap: 5px;
     width: 100%;
-    padding: 9px 10px;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    background: var(--bg-layer-01);
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     color: var(--text-base);
     text-align: left;
     font: inherit;
     cursor: pointer;
   }
   .round:hover {
-    background: var(--bg-layer-02);
+    background: var(--overlay-hover);
   }
   .round.chosen {
-    border-color: var(--border-focus);
+    background: var(--bg-layer-01);
   }
   .round:focus-visible,
   .step:focus-visible,
@@ -909,39 +1020,72 @@
   }
   .round-head {
     display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 2px 8px;
+    align-items: center;
+    gap: 8px;
+  }
+  .round-icon {
+    display: inline-flex;
+    flex: none;
+    justify-content: center;
+    width: 11px;
+    color: var(--icon-muted);
+  }
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--running-fg);
   }
   .round-name {
     white-space: nowrap;
-    font: 600 13px/var(--lh-compact) var(--font-sans);
+    font: 530 13px/18px var(--font-sans);
   }
   .round-status {
-    font-size: 11px;
+    font: 400 12px/16px var(--font-sans);
     color: var(--text-muted);
+  }
+  .round-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-left: 19px;
+  }
+  .nothing-new {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-sans);
+    white-space: nowrap;
   }
   .round-status.running {
     color: var(--running-fg);
   }
   .when {
     margin-left: auto;
-    font-size: 11px;
+    font: 400 11px/16px var(--font-mono);
     color: var(--text-faint);
     white-space: nowrap;
   }
+  /* A9 H3's strip: 140px of 4px segments; done muted, running green (decision 6). */
   .strip {
     display: flex;
+    flex: none;
     gap: 3px;
+    width: 140px;
   }
   .segment {
     flex: 1;
-    height: 5px;
-    border-radius: 3px;
-    background: var(--bg-layer-03, var(--border-base));
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border-base);
   }
   .segment.done {
-    background: var(--state-fg-success);
+    background: var(--icon-muted);
   }
   .segment.running {
     background: var(--running-fg);
@@ -968,17 +1112,19 @@
       animation: none;
     }
   }
-  .round-shape,
-  .round-trigger,
-  .round-progress {
-    font-size: 12px;
-    color: var(--text-muted);
+  .round-shape {
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
+    white-space: nowrap;
   }
   .round-progress {
-    color: var(--text-base);
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
   }
   .round-progress.quiet {
+    padding: 0;
     color: var(--text-muted);
+    font-family: var(--font-sans);
   }
   .detail {
     display: flex;
@@ -986,6 +1132,15 @@
     gap: 10px;
     min-width: 0;
     min-height: 0;
+  }
+  /* A9 H3: Stop round is a pill, not a danger button. */
+  .stop-round :global(.btn) {
+    min-height: 28px;
+    padding: 0 11px;
+    border-color: var(--border-strong);
+    border-radius: 14px;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
   }
   .toolbar {
     display: flex;
@@ -1002,7 +1157,7 @@
   }
   h3 {
     margin: 0;
-    font: 600 14px/var(--lh-compact) var(--font-sans);
+    font: 530 13px/18px var(--font-sans);
   }
   h3:focus-visible {
     border-radius: 3px;
@@ -1071,12 +1226,20 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  /* A9 H3's stepper: 200px stages with a chevron between, under a rule. */
   .stepper {
     display: flex;
     flex: none;
+    align-items: center;
     gap: 6px;
-    padding: 0 20px 4px;
+    padding: 0 20px 12px;
+    border-bottom: 1px solid var(--border-muted);
     overflow-x: auto;
+  }
+  .chev {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-faint);
   }
   /*
    * A step gives way down to its minimum before the stepper scrolls: its pill line ellipses
@@ -1084,22 +1247,26 @@
    */
   .step {
     display: flex;
-    flex: 0 1 auto;
-    align-items: flex-start;
-    gap: 8px;
+    flex: 0 1 200px;
+    align-items: center;
+    gap: 10px;
     min-width: 170px;
-    padding: 7px 9px;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    background: var(--bg-layer-01);
+    padding: 8px 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-muted);
+    border-radius: 7px;
+    background: transparent;
     color: var(--text-base);
     text-align: left;
     font: inherit;
     cursor: pointer;
   }
+  .step:hover {
+    background: var(--overlay-hover);
+  }
   .step.chosen {
-    border-color: var(--border-focus);
-    background: var(--bg-layer-02);
+    border-color: var(--border-strong);
+    background: var(--bg-layer-01);
   }
   .step.skipped {
     border-style: dashed;
@@ -1143,16 +1310,16 @@
     opacity: 0.5;
   }
   .step-name {
-    font: 600 12px/var(--lh-compact) var(--font-sans);
+    font: 500 13px/18px var(--font-sans);
   }
   .step-definition {
-    font: 12px/var(--lh-compact) var(--font-mono);
+    font: 400 11px/16px var(--font-mono);
     color: var(--text-muted);
   }
   /* Wraps rather than cuts (goal port D1): at 1024 a step is 170px, and "Claude Code ›
      Claude Haiku 4.5 (full access) · done" ended "Claude Code › Clau…". */
   .step-model {
-    font-size: 11px;
+    font: 400 11px/16px var(--font-mono);
     color: var(--text-faint);
     overflow-wrap: anywhere;
   }
@@ -1193,19 +1360,54 @@
     padding: 4px 20px 16px;
     overflow: auto;
   }
+  /* A9 H3: the stage's thread fills the panel, its own scroller. */
+  .stage-thread {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    margin: 0 -20px -16px;
+  }
+  .stage-thread :global(.stage-chat) {
+    flex: 1;
+    min-height: 0;
+  }
+  /* The lead of the thread: the marker as a centred mono line between rules, then the brief. */
+  .lead {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 0 8px;
+  }
   .marker {
-    font-size: 12px;
-    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+    text-align: center;
+  }
+  .marker::before,
+  .marker::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border-muted);
   }
   .brief {
-    font-size: 12px;
-    font-style: italic;
+    margin: 0;
+    padding-left: 12px;
+    border-left: 2px solid var(--border-strong);
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .brief-label {
+    font-weight: 500;
   }
   .skipped {
     font-size: 12px;
     color: var(--state-fg-warning, var(--text-muted));
   }
-  .items,
   .drafts {
     display: flex;
     flex-direction: column;
@@ -1214,53 +1416,23 @@
     padding: 0;
     list-style: none;
   }
-  .item {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 6px 8px;
-    border-left: 2px solid var(--border-base);
-  }
-  .item.turn-thinking {
-    color: var(--text-muted);
-  }
-  .item.tool-call,
-  .item.tool-result {
-    border-left-color: var(--state-border-info, var(--border-base));
-  }
-  .item-label {
-    font: 530 11px/var(--lh-compact) var(--font-sans);
-    color: var(--text-faint);
-  }
-  .body,
   .briefing {
     margin: 0;
-    max-height: 260px;
-    overflow: auto;
-    font: 12px/1.45 var(--font-mono);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .briefing {
     max-height: 520px;
     padding: 10px;
+    overflow: auto;
     border: 1px solid var(--border-base);
     border-radius: var(--radius-md);
     background: var(--bg-layer-01);
+    font: 12px/1.45 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .briefing-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-  }
-  .reply {
-    font-size: 13px;
-    min-width: 0;
-  }
-  .note {
-    font-size: 11px;
-    color: var(--text-faint);
   }
   .draft {
     display: flex;

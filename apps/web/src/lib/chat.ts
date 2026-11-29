@@ -44,6 +44,7 @@ import type {
   LiveUsage,
   MessageAttachmentView,
 } from "@bit/contracts";
+import { shownToolName } from "@bit/contracts";
 import { NARRATION_FIELD_MAX, QUESTION_TOOL_NAMES } from "@bit/contracts";
 import { dispositionLabel } from "./goalFormat";
 
@@ -990,7 +991,9 @@ const isToolRow = (row: ChatRow): boolean =>
 /** The name a tool row's line gives it: the call's reduced name, as its signature does. */
 const toolRowName = (row: ChatRow): string => {
   const call = row.proposedBy ?? row.item;
-  return call.toolName ?? call.tool ?? call.headline;
+  // A replay the server did not reduce (a planner stage's) still says it bare (bug-forge C2):
+  // `mcp__bit-<round>-s3__record_round` is `record_round`, as the live row says it.
+  return shownToolName(call.toolName ?? call.tool ?? call.headline);
 };
 
 /**

@@ -292,19 +292,18 @@ describe("the round list says what started each round (slice 6c, goal port B1)",
       });
     await app.loadPlanRounds("goal_1");
     await settle();
+    // What started each round is the row's title (bug-forge C2: A9 H3 draws no line for it).
     const rounds = [...document.querySelectorAll(".rounds .round")].map(
-      (each) => text(each),
+      (each) => `${each.getAttribute("title") ?? ""} ${text(each)}`,
     );
     expect(rounds[0]).toContain("Intent completed · int_8, int_9");
     expect(rounds[1]).toContain("Heartbeat");
     expect(rounds[1]).toContain(
-      "Nothing new, work still in flight · 1 of 2 toward Not met",
+      "Nothing new work still in flight · 1 of 2 toward Not met",
     );
     // A round from before rounds recorded it says nothing about it.
     expect(
-      document
-        .querySelectorAll(".rounds .round")[2]
-        ?.querySelector(".round-trigger"),
+      document.querySelectorAll(".rounds .round")[2]?.getAttribute("title"),
     ).toBeNull();
     const refusal = text(document.querySelector(".loop-refusal") ?? undefined);
     expect(refusal).toContain("Plan automatically could not start a round");
@@ -345,7 +344,8 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(rounds[0]).toContain("Round 2");
     expect(rounds[0]).toContain("3 stages · 1 skipped");
     expect(rounds[0]).toContain("1 of 3 promoted · 1 closed");
-    expect(rounds[1]).toContain("Nothing new · 1 of 2 toward Not met");
+    // A9 H3: the "Nothing new" chip, then the streak.
+    expect(rounds[1]).toContain("Nothing new 1 of 2 toward Not met");
     expect(
       [...document.querySelectorAll(".rounds .round")][0]?.querySelectorAll(
         ".segment",
