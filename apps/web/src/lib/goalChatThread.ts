@@ -129,6 +129,8 @@ const openedByBit = (
         ...first.subject,
         opener: true,
         working: latest && working,
+        // The turn runs from bit's message, so its footer says how long it took.
+        startedAt: first.rows[0].item.at,
       },
       prose:
         first.prose._tag === "replayed"
