@@ -1062,6 +1062,49 @@ describe("intents", () => {
     });
   }
 
+  test("while the open goal winds down, a round settling re-reads it, so its agents' count moves; with no wind-down it does not (slice 6d)", async () => {
+    const winding = {
+      windDown: {
+        why: "paused" as const,
+        startedAt: AT,
+        agents: 2,
+        deadlineAt: AT + 300_000,
+      },
+      status: "paused" as const,
+    };
+    const settledItem = (sequence: number) =>
+      liveItem({
+        id: `record:e${String(sequence)}`,
+        sequence,
+        kind: "plan.round.settled",
+        attemptId: null,
+        headline: "Planner round settled",
+      });
+    for (const [goal, more] of [
+      [winding, 1],
+      [{}, 0],
+    ] as const) {
+      const { app, fake } = open();
+      fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
+      fake.onHarnesses = () => ok([harnessInstance()]);
+      fake.onGoals = (_baseUrl, targetId) =>
+        ok({ goals: [goalView({ targetId, goalId: "goal_1", ...goal })] });
+      fake.onGoal = (_baseUrl, targetId) =>
+        ok(goalView({ targetId, goalId: "goal_1", ...goal }));
+      await signIn(app);
+      app.openTarget("acme-corp");
+      await settle();
+      app.openGoal("goal_1");
+      await settle();
+      fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+      await settle();
+      const before = fake.countOf("goal");
+      fake.watch.send(settledItem(9));
+      await settle();
+      expect(fake.countOf("goal")).toBe(before + more);
+    }
+  });
+
   test("a goal status item re-reads only its own goal, and words alone re-read nothing", async () => {
     const [, fake] = await onGoal([{ intentId: "intent-a" }]);
     fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));

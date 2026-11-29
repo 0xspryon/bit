@@ -4742,6 +4742,50 @@ describe("the wind-down of a running worker (slice 6d)", () => {
     }
   });
 
+  test("a force-stop with no call in flight records none: a call that returned is not uncertain", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).windDownSilent = true;
+      await Bun.sleep(30);
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolCall",
+        callId: "c-1",
+        tool: "Bash",
+        input: JSON.stringify({ command: "curl /done" }),
+      });
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolResult",
+        callId: "c-1",
+        tool: "Bash",
+        output: "200",
+        failed: false,
+      });
+      await Bun.sleep(30);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.forceStop(started.attemptId),
+        ),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.force_stopped_at).not.toBeNull();
+      expect(row?.uncertain_call).toBeNull();
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("a positive result recorded during the wind-down completes the intent, as always", async () => {
     const world = newWorld();
     try {

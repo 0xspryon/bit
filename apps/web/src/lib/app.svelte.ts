@@ -7145,11 +7145,12 @@ export class App {
   #refreshGoalStatusFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
     if (this.openGoalId === "") return;
-    // While the open goal winds down (slice 6d), each attempt or round that settles changes
-    // how many of its agents are left, so the goal is read again then too.
+    // While the open goal winds down (slice 6d), a round that settles changes how many of
+    // its agents are left, so the goal is read again then too. (An attempt settling already
+    // re-reads it, with its intents.)
     const windingDown =
       this.openGoalView?.windDown != null &&
-      (frame.kind === "run.settled" || frame.kind === "plan.round.settled");
+      frame.kind === "plan.round.settled";
     const moved =
       frame.kind === "goal.ended" ||
       frame.goalStatus?.goalId === this.openGoalId ||
