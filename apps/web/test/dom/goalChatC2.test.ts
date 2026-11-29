@@ -394,6 +394,43 @@ describe("what a goal chat's replay says about itself", () => {
     expect(thread).not.toContain("neither a record nor a stated failure");
   });
 
+  test("a request row headed by a long question cuts it to one line, the whole question on hover (fix 2, N1)", async () => {
+    const question =
+      "STUBBORN: run this one foreground shell command and wait for it:\nfor i in $(seq 1 150); do curl -s http://127.0.0.1:4698/; done\nthen run it again, twice more.";
+    await openChat({
+      replay: {
+        items: [
+          replayItem(0, "turn.operator", "Ask the worker.", {
+            goalId: "goal_1",
+          }),
+          replayItem(
+            1,
+            "intent.chain",
+            "Messaged a worker, with your approval.",
+            {
+              goalId: "goal_1",
+              origin: "record",
+              headline: question,
+            },
+          ),
+        ],
+      },
+    });
+    for (const each of document.querySelectorAll<HTMLButtonElement>(
+      ".chat-shell button[aria-expanded='false']",
+    ))
+      click(each);
+    await settle();
+    const line = document.querySelector<HTMLElement>(
+      ".chat-shell .sig.one-line .headline-line",
+    );
+    expect(line).not.toBeNull();
+    expect(line?.getAttribute("title")).toBe(question);
+    expect(text(document.querySelector(".chat-shell"))).toContain(
+      "Messaged a worker, with your approval.",
+    );
+  });
+
   test("a replay read while the harness held nothing yet, with rows since, carries no 'holds nothing' note (R7)", async () => {
     await openChat({
       replay: {

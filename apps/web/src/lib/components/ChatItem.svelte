@@ -407,7 +407,12 @@
       title={call?.callId == null ? undefined : `call ${call.callId}`}
     >
       <span class="visually-hidden">{item.origin}</span>
-      <div class="sig mono">
+      <div
+        class={[
+          "sig mono",
+          call === null && item.kind !== "tool.result" && "one-line",
+        ]}
+      >
         {#if call !== null}
           <MarkedText text={callSignature(call)} code />
         {:else if item.kind === "tool.result"}
@@ -418,7 +423,16 @@
         {:else}
           <span class="what">{rowLabel(item)}</span>
           <!-- bit's own line says "bit" once (goal port P4, L3). -->
-          {#if !isBitLine(item)}<MarkedText text={item.headline} code />{/if}
+          <!--
+            One line, the whole of it on hover (bug-forge C2 fix 2, N1): a record's headline
+            can be an intent's whole question, several lines long, and the same question
+            heads every row about that intent. The body under it says what happened.
+          -->
+          {#if !isBitLine(item)}<span
+              class="headline-line"
+              title={item.headline}
+              ><MarkedText text={item.headline} code /></span
+            >{/if}
         {/if}
       </div>
       {#if call === null && item.kind !== "tool.result" && item.body !== ""}
@@ -1046,6 +1060,21 @@
   .ret {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+  .sig.one-line {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .sig.one-line .what {
+    flex: none;
+  }
+  .headline-line {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .what {
     margin-right: 6px;
