@@ -26,6 +26,7 @@ import { Schema } from "effect";
 import { SteerUrgency } from "./conversationTurn";
 import { LiveItem } from "./live";
 import { MessageAttachmentView } from "./messageUpload";
+import { ModelOptionSelection } from "./modelOption";
 import { PendingQuestion } from "./question";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -318,6 +319,12 @@ export const GoalSessionView = Schema.Struct({
   harnessSessionId: Schema.String,
   harnessInstanceId: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  /**
+   * What its model is set to, as recorded (bug-forge C2 fix 1, the goal chat's pill): the
+   * options its last opening or switch named, sorted by id; empty for the model's own
+   * default. The pill reads it back with {@link model}. Absent from a server before it.
+   */
+  modelOptions: Schema.optionalKey(Schema.Array(ModelOptionSelection)),
   openedAt: EpochMillis,
   /** The last time a message went to it, or its opening. */
   lastActiveAt: EpochMillis,

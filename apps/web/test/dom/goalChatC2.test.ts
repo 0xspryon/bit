@@ -10,11 +10,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type {
-  GoalConversationView,
-  GoalSessionView,
-  GoalView,
-  PendingQuestion,
+import {
+  ConversationModelRefused,
+  type GoalConversationView,
+  type GoalSessionView,
+  type GoalView,
+  type PendingQuestion,
 } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
@@ -25,7 +26,9 @@ import {
   FakeServer,
   goalConversationView,
   goalView,
+  harnessInstance,
   ok,
+  refused,
   replayItem,
 } from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
@@ -93,10 +96,13 @@ const openChat = async (
     readonly sessions?: readonly GoalSessionView[];
     /** The replay's answer, over the default operator message and reply. */
     readonly replay?: Partial<GoalConversationView>;
+    /** Whether the server configures the default Claude Code instance. */
+    readonly harnesses?: boolean;
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const goal = over.goal ?? goalView({ goalId: "goal_1", status: "running" });
   const fake = new FakeServer();
+  if (over.harnesses === true) fake.onHarnesses = () => ok([harnessInstance()]);
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
   fake.onGoalSessions = (_b, _t, goalId) =>
@@ -243,7 +249,7 @@ describe("the goal chat in the shared thread (A9 H2)", () => {
     await openChat({
       goal: goalView({
         goalId: "goal_1",
-        status: "completed",
+        status: "completed_met",
         startedAt: AT,
       }),
     });
@@ -308,5 +314,133 @@ describe("what a goal chat's replay says about itself", () => {
     const thread = text(document.querySelector(".chat-shell"));
     expect(thread).toContain("Changing another account is critical.");
     expect(thread).not.toContain("holds nothing for this conversation yet");
+  });
+});
+
+/**
+ * The composer's model pill (bug-forge C2 fix 1, A9 H2c): the session's harness › model ›
+ * thinking, switched on `switchGoalModel` from its next message, read back from the answer.
+ */
+describe("the goal chat's model pill", () => {
+  const pill = (): HTMLButtonElement | null =>
+    document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="This session\'s harness, model and thinking"]',
+    );
+  const dialogRows = (selector: string): HTMLButtonElement[] => [
+    ...([...document.querySelectorAll('[role="dialog"]')]
+      .at(-1)
+      ?.querySelectorAll<HTMLButtonElement>(selector) ?? []),
+  ];
+  const confirmButton = (): HTMLButtonElement | undefined =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+      /Use for this session|Switching…/.test(text(each)),
+    );
+
+  test("it reads back what the session runs: harness, model and level", async () => {
+    await openChat({
+      harnesses: true,
+      sessions: [
+        sessionView({
+          model: "claude-opus-5",
+          modelOptions: [{ id: "effort", value: "high" }],
+        }),
+      ],
+    });
+    const chip = pill();
+    expect(chip).not.toBeNull();
+    expect(text(chip)).toContain("Claude Code");
+    expect(text(chip)).toContain("claude-opus-5");
+    expect(text(chip)).toContain("High");
+  });
+
+  test("a switch sends the model and its level together for this session, and the pill and the line follow the answer", async () => {
+    const { fake } = await openChat({
+      harnesses: true,
+      sessions: [sessionView({ model: "claude-sonnet-5" })],
+    });
+    click(pill() as HTMLButtonElement);
+    await settle();
+    const opus = dialogRows(".model-row").find((row) =>
+      text(row).startsWith("claude-opus-5"),
+    );
+    click(opus as HTMLButtonElement);
+    await settle();
+    const high = dialogRows(".option-row").find((row) => text(row) === "High");
+    click(high as HTMLButtonElement);
+    await settle();
+    click(confirmButton() as HTMLButtonElement);
+    for (let index = 0; index < 4; index += 1) await settle();
+
+    const call = fake.calls.find((each) => each.method === "switchGoalModel");
+    expect(JSON.stringify(call?.args.slice(1))).toBe(
+      JSON.stringify([
+        "acme-corp",
+        "goal_1",
+        "goal_1",
+        {
+          model: "claude-opus-5",
+          modelOptions: [{ id: "effort", value: "high" }],
+        },
+      ]),
+    );
+    expect(text(pill())).toContain("claude-opus-5");
+    expect(text(pill())).toContain("High");
+    expect(text(document.querySelector(".chat-shell .stack"))).toContain(
+      "Now on claude-opus-5",
+    );
+    // The dialog closed on the answer.
+    expect(confirmButton()).toBeUndefined();
+  });
+
+  test("a refused switch says why in the error dialog, and the pill stays on the session's model", async () => {
+    const { fake } = await openChat({
+      harnesses: true,
+      sessions: [sessionView({ model: "claude-sonnet-5" })],
+    });
+    fake.onSwitchGoalModel = () =>
+      refused(
+        new ConversationModelRefused({
+          reason: "harness_unreachable",
+          detail:
+            "the harness did not clearly answer, so the session may not have moved",
+        }),
+      );
+    click(pill() as HTMLButtonElement);
+    await settle();
+    click(
+      dialogRows(".model-row").find((row) =>
+        text(row).startsWith("claude-opus-5"),
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    click(confirmButton() as HTMLButtonElement);
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(text()).toContain("Model not switched");
+    expect(text()).toContain("did not clearly answer");
+    expect(text(pill())).toContain("claude-sonnet-5");
+  });
+
+  test("a new session's pill is held and shows what its first message opens on", async () => {
+    const { app } = await openChat({ harnesses: true });
+    app.startNewGoalSession();
+    await settle();
+    expect(pill()).toBeNull();
+    const held = document.querySelector(
+      '.chat-shell .strip [title^="What this session\'s first message opens it on"]',
+    );
+    expect(held).not.toBeNull();
+    expect(text(held)).toContain("Claude Code");
+  });
+
+  test("an ended goal's session pill is held: the server would refuse the switch", async () => {
+    await openChat({
+      harnesses: true,
+      goal: goalView({ goalId: "goal_1", status: "ended", startedAt: AT }),
+      sessions: [sessionView({ model: "claude-sonnet-5" })],
+    });
+    expect(pill()).toBeNull();
+    expect(text(document.querySelector(".chat-shell .strip"))).toContain(
+      "claude-sonnet-5",
+    );
   });
 });

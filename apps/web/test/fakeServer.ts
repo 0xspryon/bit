@@ -1659,6 +1659,26 @@ export class FakeServer implements ServerClient {
       changed: true,
     });
 
+  /** A goal-agent session's switch, taken live: {@link onSwitchImporterModel}'s twin. */
+  onSwitchGoalModel: (
+    ...args: Parameters<ServerClient["switchGoalModel"]>
+  ) => Answer<"switchGoalModel"> = (
+    _baseUrl,
+    _targetId,
+    goalId,
+    _session,
+    draft,
+  ) =>
+    ok({
+      conversationId: goalId,
+      harnessInstanceId: "claude-code",
+      model: draft.model,
+      modelOptions: [...(draft.modelOptions ?? [])],
+      droppedModelOptionIds: [],
+      applied: "live",
+      changed: true,
+    });
+
   /**
    * What is running in one import's session (A6 U6), by default read the way the turn watch
    * read it before U6: a turn runs while {@link onScopeImport} says the import is `running`
@@ -2167,6 +2187,9 @@ export class FakeServer implements ServerClient {
     this.record("switchImporterModel", args, () =>
       this.onSwitchImporterModel(...args),
     );
+
+  switchGoalModel = (...args: Parameters<ServerClient["switchGoalModel"]>) =>
+    this.record("switchGoalModel", args, () => this.onSwitchGoalModel(...args));
 
   answerImporterQuestion = (
     ...args: Parameters<ServerClient["answerImporterQuestion"]>

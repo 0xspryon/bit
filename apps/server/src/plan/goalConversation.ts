@@ -620,6 +620,7 @@ const sessionView = (
   harnessSessionId: row.harnessSessionId,
   harnessInstanceId: row.harnessInstanceId,
   model: row.model,
+  modelOptions: row.modelOptions ?? [],
   openedAt: row.openedAt,
   lastActiveAt: row.lastActiveAt,
   endedAt: row.endedAt ?? null,

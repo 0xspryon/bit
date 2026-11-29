@@ -26,6 +26,7 @@
   import Button from "./Button.svelte";
   import ChatShell from "./ChatShell.svelte";
   import ContextMeter from "./ContextMeter.svelte";
+  import GoalModelPicker from "./GoalModelPicker.svelte";
   import GoalSessionPicker from "./GoalSessionPicker.svelte";
   import { setNoteContext } from "../plannerChannels";
   import type {
@@ -105,6 +106,13 @@
         text: app.goalAnswerNoticeShown,
         tone: "alert",
         kind: "refusal",
+      });
+    // What a model switch did, under the session it was for (fix 1).
+    if (app.goalModelNoticeShown !== "")
+      out.push({
+        key: "model",
+        text: app.goalModelNoticeShown,
+        tone: "status",
       });
     if (app.goalSessionNote !== "")
       out.push({ key: "session", text: app.goalSessionNote, tone: "status" });
@@ -296,6 +304,10 @@
     />
   </div>
   <ChatShell {session} id="goal" rootClass="goal-thread" floating>
+    {#snippet strip()}
+      <!-- A9 H2c: the session's harness › model › thinking (fix 1). -->
+      <GoalModelPicker {app} />
+    {/snippet}
     {#snippet controls()}
       {#if app.goalAwaiting && question === undefined}
         <!--

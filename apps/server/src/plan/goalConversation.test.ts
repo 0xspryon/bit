@@ -2423,6 +2423,16 @@ describe("switching a goal conversation's model", () => {
       modelOptions: [{ id: "effort", value: "high" }],
       droppedModelOptionIds: ["thinking"],
     });
+    // The picker's row reads it back: the session's model and its options (bug-forge C2
+    // fix 1, the goal chat's pill).
+    const listed = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.sessions({ targetId: TARGET, goalId: GOAL }),
+      ),
+    );
+    expect(
+      listed.sessions.map((each) => [each.model, each.modelOptions]),
+    ).toEqual([["scripted/model", [{ id: "effort", value: "high" }]]]);
 
     const other = await switching(first.runtime, "scripted/other");
     expect(other._tag).toBe("Success");

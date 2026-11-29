@@ -124,6 +124,7 @@ import {
   type ModelMemory,
 } from "./modelMemory";
 import { modelDescriptorsIn, modelNameIn } from "./modelNames";
+import { switchedNotice } from "./conversationChat";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
@@ -1250,6 +1251,27 @@ export class App {
     if (newest !== undefined) return newest;
     return this.openGoalId === "" ? undefined : this.openGoalId;
   });
+
+  /**
+   * The goal chat's model switch (bug-forge C2 fix 1, the composer's pill): the goal-agent
+   * session whose switch is with the server, the refusal of one not yet dismissed, and the
+   * line said under the box once one is accepted — each kept with its session, so another
+   * session on screen shows none of them.
+   */
+  goalModelSwitching = $state<string | undefined>(undefined);
+  goalModelFailure = $state<
+    { readonly session: string; readonly notice: ErrorNotice } | undefined
+  >(undefined);
+  goalModelNotice = $state<
+    { readonly session: string; readonly text: string } | undefined
+  >(undefined);
+  /** {@link goalModelNotice}'s text when its session is the one shown, else "". */
+  goalModelNoticeShown = $derived(
+    this.goalModelNotice !== undefined &&
+      this.goalModelNotice.session === this.goalChatSession
+      ? this.goalModelNotice.text
+      : "",
+  );
 
   /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
   goalAnswerNoticeShown = $derived(
@@ -2726,6 +2748,8 @@ export class App {
     // Kept across a switch between the goal's sessions, where it shows under its own one
     // only (slice 6b); gone with the goal.
     this.goalAnswerNotice = undefined;
+    this.goalModelNotice = undefined;
+    this.goalModelFailure = undefined;
     this.goalSessionId = undefined;
     this.goalSessionAccepted = "";
     this.goalNewSession = false;
@@ -3751,6 +3775,103 @@ export class App {
   showGoalTab(tab: GoalTab) {
     if (this.openGoalId === "") return;
     this.openGoalTab = tab;
+  }
+
+  /**
+   * Moves the open goal-agent session onto another model of its harness (bug-forge C2 fix 1,
+   * A9 H2's composer pill), on the server's `switchGoalModel` route: one call with the model
+   * and its options together. The harness is the session's for good.
+   *
+   * A live session takes it from its next model call, a dormant one has its record changed
+   * for the next message to reopen on; either way the pill reads back the server's answer,
+   * and the line under the box says which happened (`switchedNotice`). A refusal opens the
+   * error dialog with the server's sentence and the sessions are read again, so the pill is
+   * the server's record, not this tab's guess.
+   */
+  async switchGoalModel(
+    model: string,
+    modelOptions: readonly ModelOptionSelection[] | undefined,
+  ): Promise<boolean> {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    const session = this.goalChatSession;
+    const view = this.goalChatSessionView;
+    if (targetId === "" || goalId === "" || session === undefined) return false;
+    if (view === undefined || view.harnessInstanceId === null) return false;
+    if (this.goalModelSwitching !== undefined) return false;
+    this.goalModelSwitching = session;
+    if (this.goalModelFailure?.session === session)
+      this.goalModelFailure = undefined;
+    if (this.goalModelNotice?.session === session)
+      this.goalModelNotice = undefined;
+    try {
+      const call = await this.client.switchGoalModel(
+        this.serverUrl,
+        targetId,
+        goalId,
+        session,
+        {
+          model,
+          ...(modelOptions === undefined ? {} : { modelOptions }),
+        },
+      );
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId)
+        return false;
+      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return false;
+      }
+      if (call._tag !== "Ok") {
+        this.goalModelFailure = {
+          session,
+          notice: {
+            title: "Model not switched",
+            sentence:
+              call._tag === "Unreachable"
+                ? "No server answered at this address."
+                : this.#refusalText(
+                    call.error as object,
+                    "The server refused the switch.",
+                  ),
+          },
+        };
+        void this.loadGoalSessions(goalId);
+        return false;
+      }
+      const switched = call.value;
+      const instanceId = switched.harnessInstanceId;
+      this.goalModelNotice = {
+        session,
+        text: switchedNotice({
+          switched,
+          previous: view.model ?? "",
+          working: this.goalAwaiting,
+          agent: "goal agent",
+          name: (each) => modelNameIn(this.harnesses, { instanceId }, each),
+          descriptors: (each) =>
+            modelDescriptorsIn(this.harnesses, { instanceId }, each),
+        }),
+      };
+      this.goalSessions = this.goalSessions.map((each) =>
+        each.goalSessionId === session
+          ? {
+              ...each,
+              harnessInstanceId: instanceId,
+              model: switched.model,
+              modelOptions: [...switched.modelOptions],
+            }
+          : each,
+      );
+      return true;
+    } finally {
+      if (this.goalModelSwitching === session)
+        this.goalModelSwitching = undefined;
+    }
+  }
+
+  /** Puts away the open session's refused switch. */
+  dismissGoalModelFailure() {
+    this.goalModelFailure = undefined;
   }
 
   /** Reads the open goal's goal-agent sessions for the picker (slice 6a, A9 H2b). */
