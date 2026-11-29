@@ -5360,7 +5360,8 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
     await until(
       () =>
         onStore(first, (store) => store.loadAttempt(started.attemptId, TARGET)),
-      (row) => row?.wind_down_open_calls?.includes("/after-the-request") ?? false,
+      (row) =>
+        row?.wind_down_open_calls?.includes("/after-the-request") ?? false,
     );
     // The process is killed: no finalizer runs. Its file is what a snapshot taken now holds.
     const killed = mkdtempSync(join(tmpdir(), "bit-chain-killed-"));
@@ -5455,7 +5456,9 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
       );
       expect(history.join("\n")).not.toContain("the server stopped");
       const view = await attemptView(world, intentId);
-      expect(view?.windDown?.refused).toContain("the harness would not take it");
+      expect(view?.windDown?.refused).toContain(
+        "the harness would not take it",
+      );
     } finally {
       await world.runtime.dispose();
     }
@@ -5530,7 +5533,11 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
       );
       expect(
         (await onStore(world, (store) => store.pauseHeld(intentId)))?.pick,
-      ).toEqual({ instanceId: null, model: "picked-by-hand", modelOptions: null });
+      ).toEqual({
+        instanceId: null,
+        model: "picked-by-hand",
+        modelOptions: null,
+      });
       await pauseGoal(world, false);
       const resumed = await world.run(
         Effect.flatMap(RunSupervisor, (runs) =>

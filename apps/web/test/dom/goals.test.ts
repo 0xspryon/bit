@@ -690,7 +690,9 @@ describe("the goal page (A9)", () => {
     );
     expect(fresh).not.toContain("Paused: no new planner rounds");
     const paused = await words(PAUSED, "overview");
-    expect(paused).toContain("Paused: no new planner rounds or attempts start.");
+    expect(paused).toContain(
+      "Paused: no new planner rounds or attempts start.",
+    );
     // Nothing winds down: the hint says no wrap-up happened (bug-forge B fix 1, N2).
     expect(paused).toContain(
       "Resume carries on the work the pause held; the goal chat stays open.",
@@ -758,7 +760,9 @@ describe("the goal page (A9)", () => {
     });
     await open([resumed], { goal: resumed.goalId, tab: "overview" });
     const words = text();
-    expect(words).toContain("Resumed · 2 agents still winding down · 0:44 left");
+    expect(words).toContain(
+      "Resumed · 2 agents still winding down · 0:44 left",
+    );
     expect(words).not.toContain("Pausing");
     expect(words).toContain("Running · winding down");
   });

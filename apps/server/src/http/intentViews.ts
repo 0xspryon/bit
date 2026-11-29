@@ -635,8 +635,7 @@ const intentViewOf = (
                 forceStoppedAt: row.force_stopped_at,
                 uncertainCall: row.uncertain_call,
                 // How its run ended (bug-forge B fix 1): null while it still runs.
-                end:
-                  row.status === "running" ? null : windDownEndOfRow(row),
+                end: row.status === "running" ? null : windDownEndOfRow(row),
                 refused: row.wind_down_refused,
               },
         failure: row.failure,

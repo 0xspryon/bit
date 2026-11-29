@@ -588,9 +588,9 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(words).toContain("Force-stopped");
     expect(words).toContain("Goal ended");
     expect(words).toContain("In flight when it was stopped, outcome unknown:");
-    expect(
-      text(details?.querySelector(".uncertain-calls li") ?? null),
-    ).toBe("Bash: curl -s http://lab/slow");
+    expect(text(details?.querySelector(".uncertain-calls li") ?? null)).toBe(
+      "Bash: curl -s http://lab/slow",
+    );
     // Said once: for the paused attempt, not for the one its goal's end stopped.
     expect(
       words.split("The intent keeps its place for the next attempt."),
