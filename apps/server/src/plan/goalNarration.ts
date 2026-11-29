@@ -134,6 +134,14 @@ const FRAMING_NOTE =
  * operator needs it whether the prose came back or not: this conversation is readable at
  * best and is not continuable.
  */
+/**
+ * A goal-agent session whose transcript the harness no longer has, in one sentence (bug-forge
+ * C2 fix 1, L5): the next message reopens it as a fresh conversation (`goalConversation.ts`,
+ * "a resume when the harness still holds it, else a fresh one").
+ */
+const goneNote = (displayName: string): string =>
+  `${displayName} no longer has this conversation; your next message starts a new one.`;
+
 const RESTART_NOTE =
   " This conversation was opened by a server process that is no longer running, so nothing can be said to it: its agent's authority died with that process. Your next message starts a new conversation, and the agent in it will not have read any of this.";
 
@@ -267,8 +275,10 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       harnessSessionId: sessionId,
       live,
       source: "forgotten",
+      // One sentence (bug-forge C2 fix 1, L5): the next message reopens a session the
+      // harness no longer has as a fresh one, which is all the operator needs to know.
       note: deleted
-        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`
+        ? goneNote(displayName)
         : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${restart}`,
     });
   }
@@ -288,7 +298,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       source: live ? "pending" : "forgotten",
       note: live
         ? `${displayName} holds nothing for this conversation yet. What the agent says will appear here as it says it.`
-        : `${displayName} no longer has anything under session ${sessionId}: this conversation's transcript is gone. Harnesses delete their own transcripts after a while — Claude Code after about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`,
+        : goneNote(displayName),
     });
   }
 

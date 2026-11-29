@@ -338,7 +338,9 @@
 </script>
 
 {#snippet bubble(group: ChatGroup<Subject>)}
-  {#if group.subject.message === null}
+  {#if group.subject.message === null && group.subject.opener === true}
+    <!-- bit opened the session: its own row heads the turn (fix 1, L5), no seam. -->
+  {:else if group.subject.message === null}
     <!--
       What came before the first message this page can see: a hairline and a few faint
       words, as D4 draws the seam between what scrolled away and what is here.

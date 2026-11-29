@@ -2030,8 +2030,10 @@ describe("what the replay says when there is nothing to show", () => {
      */
     expect(view.source).toBe("forgotten");
     expect(view.live).toBe(false);
-    expect(view.note).toContain("transcript is gone");
-    expect(view.note).not.toContain("still holds");
+    // In one sentence (bug-forge C2 fix 1, L5).
+    expect(view.note).toBe(
+      "Scripted harness no longer has this conversation; your next message starts a new one.",
+    );
 
     await second.runtime.dispose();
   });

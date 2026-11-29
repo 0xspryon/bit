@@ -11,6 +11,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import type {
+  GoalConversationView,
   GoalSessionView,
   GoalView,
   PendingQuestion,
@@ -90,6 +91,8 @@ const openChat = async (
     readonly goal?: GoalView;
     readonly question?: PendingQuestion | null;
     readonly sessions?: readonly GoalSessionView[];
+    /** The replay's answer, over the default operator message and reply. */
+    readonly replay?: Partial<GoalConversationView>;
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const goal = over.goal ?? goalView({ goalId: "goal_1", status: "running" });
@@ -115,6 +118,7 @@ const openChat = async (
             goalId,
           }),
         ],
+        ...over.replay,
       }),
     );
   const app = new App(fake, new FakeCountdown());
@@ -233,5 +237,76 @@ describe("the goal chat in the shared thread (A9 H2)", () => {
     expect(text(document.querySelector(".chat-shell .stack"))).toContain(
       "The goal is paused: no new rounds or attempts start. This chat stays open.",
     );
+  });
+
+  test("an ended goal's chat keeps its box and says so in one line (R6)", async () => {
+    await openChat({
+      goal: goalView({
+        goalId: "goal_1",
+        status: "completed",
+        startedAt: AT,
+      }),
+    });
+    expect(document.getElementById("goal-message")).not.toBeNull();
+    expect(text(document.querySelector(".chat-shell .stack"))).toContain(
+      "This goal is over. This chat stays open",
+    );
+  });
+});
+
+/**
+ * The replay's notes, short and true (bug-forge C2 fix 1, L5, R7).
+ */
+describe("what a goal chat's replay says about itself", () => {
+  test("a chat bit opened (Answer) starts with bit's message as its first turn, not under 'earlier in this session' (L5)", async () => {
+    await openChat({
+      replay: {
+        items: [
+          replayItem(
+            0,
+            "turn.other",
+            "bit asked the goal agent to answer the planner's question #1: “Is bob a test account?”",
+            { goalId: "goal_1", headline: "bit" },
+          ),
+          replayItem(1, "turn.reply", "Which applies to bob?", {
+            goalId: "goal_1",
+          }),
+        ],
+      },
+    });
+    const thread = text(document.querySelector(".chat-shell"));
+    expect(thread).toContain("bit asked the goal agent to answer");
+    expect(thread).toContain("Which applies to bob?");
+    expect(thread).not.toContain("earlier in this session");
+    expect(thread).not.toContain("not held anywhere");
+    expect(document.querySelector(".chat-shell .earlier")).toBeNull();
+  });
+
+  test("records with no message before them still sit under 'earlier in this session' when bit did not open the session", async () => {
+    await openChat({
+      replay: {
+        items: [
+          replayItem(0, "turn.reply", "From before this page could see.", {
+            goalId: "goal_1",
+          }),
+          replayItem(1, "turn.operator", "Can Worker 1 try one write?", {
+            goalId: "goal_1",
+          }),
+        ],
+      },
+    });
+    expect(document.querySelector(".chat-shell .earlier")).not.toBeNull();
+  });
+
+  test("a replay read while the harness held nothing yet, with rows since, carries no 'holds nothing' note (R7)", async () => {
+    await openChat({
+      replay: {
+        source: "pending",
+        note: "Claude Code holds nothing for this conversation yet. What the agent says will appear here as it says it.",
+      },
+    });
+    const thread = text(document.querySelector(".chat-shell"));
+    expect(thread).toContain("Changing another account is critical.");
+    expect(thread).not.toContain("holds nothing for this conversation yet");
   });
 });

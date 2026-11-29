@@ -43,6 +43,13 @@ export interface ThreadTurn {
   /** The operator's words, or `null` on the "earlier in this session" group. */
   readonly message: string | null;
   /**
+   * True on a leading group that is bit's own opening of the session, not words from
+   * earlier in it (bug-forge C2 fix 1, L5): a goal chat opened by Answer starts with bit's
+   * message, which heads the first turn as its `bit` row. No "earlier in this session"
+   * seam over it, and no note saying its words are held nowhere. Absent is false.
+   */
+  readonly opener?: boolean;
+  /**
    * The files the message carried (A6 U13): the server's answer's while it is this tab's,
    * the transcript's after a reload. Absent, or empty, on a message with none.
    */

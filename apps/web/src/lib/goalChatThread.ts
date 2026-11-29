@@ -15,7 +15,7 @@
  */
 import type { GoalConversationView } from "@bit/contracts";
 
-import type { GoalChatView } from "./chat";
+import { isBitLine, type GoalChatView } from "./chat";
 import {
   buildConversationChat,
   type ConversationGroup,
@@ -68,10 +68,55 @@ export const goalThreadGroups = (
     truncated: conversation?.truncated ?? false,
     items,
   };
-  return buildConversationChat({
+  const groups = buildConversationChat({
     history,
     items: [],
     working,
     agent: "goal agent",
   });
+  return openedByBit(groups, working);
+};
+
+/**
+ * A session bit opened (Answer, a planner question) as its first turn (bug-forge C2 fix 1,
+ * L5): the leading group starts with bit's own message, so it is not "earlier in this
+ * session" and its words are not held nowhere — they are right there, under the `bit` row.
+ * Its prose is the turn's: replayed words with no note, the agent working on it, or a reply
+ * not come yet.
+ */
+const openedByBit = (
+  groups: readonly ConversationGroup[],
+  working: boolean,
+): readonly ConversationGroup[] => {
+  const first = groups[0];
+  if (
+    first === undefined ||
+    first.key !== "earlier" ||
+    first.rows[0] === undefined ||
+    !isBitLine(first.rows[0].item)
+  ) {
+    return groups;
+  }
+  const spoke = first.rows.length > 1;
+  const latest = groups.length === 1;
+  return [
+    {
+      ...first,
+      subject: {
+        ...first.subject,
+        opener: true,
+        working: latest && working,
+      },
+      prose:
+        first.prose._tag === "replayed"
+          ? first.prose
+          : spoke || !latest
+            ? { _tag: "live" }
+            : {
+                _tag: "pending",
+                note: "The goal agent has not answered yet.",
+              },
+    },
+    ...groups.slice(1),
+  ];
 };
