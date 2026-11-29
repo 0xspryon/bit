@@ -124,7 +124,9 @@ describe("closed by planner (A9 H4d2)", () => {
     expect(words).toContain(
       "“Attempts 1 and 2 of the billing summary test exactly this.” — Main agent.",
     );
-    expect(words).toContain("not a test result of this intent");
+    expect(words).toContain(
+      "— Main agent. Under: customer and partner accounts, lab, read-only. This is the planner's call, not a test result of this intent.",
+    );
     expect(
       [...(box?.querySelectorAll("button") ?? [])].map((each) => text(each)),
     ).toEqual(["Reopen"]);

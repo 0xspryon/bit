@@ -422,9 +422,11 @@
           : `${String(closure.attemptIds.length)} attempts`}</strong
       >
       <p>
-        “{closure.reason}” — Main agent{closedInRound}. {#if closure.conditions !== ""}Under:
-          {closure.conditions}.
-        {/if}This is the planner's call, not a test result of this intent.
+        “{closure.reason}” — Main agent{closedInRound}.{closure.conditions ===
+        ""
+          ? ""
+          : ` Under: ${closure.conditions}.`} This is the planner's call, not a test
+        result of this intent.
         {#if canReopen}<em>Reopen</em> makes it eligible, so a worker tests it — for
           example under other conditions.{/if}
       </p>
