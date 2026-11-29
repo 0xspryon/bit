@@ -287,7 +287,12 @@
       if (query === "") return true;
       return (
         intent.question.toLowerCase().includes(query) ||
-        (intent.addressesDimension ?? "").toLowerCase().includes(query)
+        (intent.addressesDimension ?? "").toLowerCase().includes(query) ||
+        (intent.addressesDimension === null
+          ? false
+          : dimensionWords(intent.addressesDimension)
+              .toLowerCase()
+              .includes(query))
       );
     }),
   );
@@ -313,6 +318,22 @@
       app.liveRecoveries.some((recovery) => recovery.attemptId === newest)
     );
   };
+
+  /**
+   * A dimension an intent addresses, in the worker's words (bug-forge C1 fix 1, L5): the
+   * goal's observations name each untested dimension's sentence by its address, as the
+   * briefing does. Until they are read — or for one not found — its short address.
+   */
+  const dimensionWords = (address: string): string =>
+    dimensionChoices.find((choice) => choice.address === address)?.text ??
+    dimensionShort(address);
+  $effect(() => {
+    const goalId = app.openGoalId;
+    if (goalId === "" || app.goalObservationsState !== "idle") return;
+    if (!app.intents.some((intent) => intent.addressesDimension !== null))
+      return;
+    untrack(() => void app.loadGoalObservations(goalId));
+  });
 
   /** The status filter's entries (H4): All statuses, a rule, then every status. */
   let filterItems = $derived<readonly MenuItem[]>([
@@ -549,9 +570,11 @@
                           >{[
                             ...new Set(intent.anchoredTo.map(anchorShort)),
                           ].join(", ")}</span
-                        >{/if}{intent.addressesDimension === null
-                        ? ""
-                        : ` · ${dimensionShort(intent.addressesDimension)}`}
+                        >{/if}{#if intent.addressesDimension !== null}{" · "}<span
+                          class="dimension"
+                          title={intent.addressesDimension}
+                          >{dimensionWords(intent.addressesDimension)}</span
+                        >{/if}
                     </span>
                   </span>
                 </button>

@@ -253,3 +253,58 @@ describe("the goal page's frame (A9 H1)", () => {
     expect(children.at(-1)).toBe("New intent");
   });
 });
+
+describe("a row's dimension reads as its words (bug-forge C1 fix 1, L5)", () => {
+  test("the untested dimension it addresses is the worker's sentence, its address on hover", async () => {
+    const address = "obs_000005_att_1#u2";
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "i-dim",
+            question: "Does the admin page accept an account from the body?",
+            anchoredTo: ["obs_000005_att_1"],
+            addressesDimension: address,
+          }),
+        ],
+      });
+    fake.onGoalObservations = () =>
+      ok({
+        observations: [
+          {
+            observationId: "obs_000005_att_1",
+            intentId: "i-other",
+            testedClaim: "The summary route checks the account.",
+            resultLine: null,
+            outcome: "negative",
+            untestedDimensions: [
+              { address: "obs_000005_att_1#u1", text: "rate limits" },
+              { address, text: "access rules" },
+            ],
+            attemptId: "att_1",
+            assets: [],
+          },
+        ],
+      });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "intents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    await settle();
+    const anchor = document.querySelector('tr[data-intent="i-dim"] .anchor');
+    expect(text(anchor)).toBe("obs_000005 · access rules");
+    expect(anchor?.querySelector(".dimension")?.getAttribute("title")).toBe(
+      address,
+    );
+  });
+});
