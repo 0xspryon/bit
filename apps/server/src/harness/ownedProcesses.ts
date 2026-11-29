@@ -294,7 +294,7 @@ const signalVerified = (
  *
  * Known limit: a process that leaves the tree *and* has no tracked parent when it is first
  * looked for — reparented before a refresh saw it, say — is not reached. A cgroup per CLI
- * would contain everything; that is an operator decision, not this file's.
+ * contains everything (`userScopes.ts`), and is used instead of this wherever it can be.
  */
 export interface ProcessTree {
   /** Re-reads procfs: drops what has gone or been recycled, adds what appeared under it. */
@@ -336,7 +336,9 @@ export interface TreeLook {
  * signalling what is found. A tool that detaches itself before the tree is next read — its
  * own session via `setsid`, a plugin's sync process, anything reparented within the 1 s
  * refresh — can escape, and nothing here limits what an escaped process does. Proper V2: a
- * cgroup per CLI, so everything it starts is contained and killed together.
+ * cgroup per CLI, so everything it starts is contained and killed together — which is what
+ * Pi and Claude Code sessions now get when the user manager can give one (`userScopes.ts`);
+ * this tracker is their fallback without it.
  */
 /**
  * Starts tracking `root`, which must have just been spawned by this process: its identity

@@ -6229,6 +6229,8 @@ export const claudeCodeHarness = (
           );
           if (outcome === "survived") return "survived" as const;
           if (record.cli === cli) record.cli = undefined;
+          // Here as well as in the exit handler, which skips a CLI no longer `record.cli`.
+          yield* released(cli);
           forgetIfFinished(record);
           return "gone" as const;
         });
