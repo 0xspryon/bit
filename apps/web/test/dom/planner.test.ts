@@ -293,6 +293,104 @@ describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => 
   });
 });
 
+/**
+ * A running stage with nothing replayed yet (bug-forge C2 fix 1, L3): H3's marker and the
+ * challenger's brief over one short line, never the shell's empty heading or the harness's
+ * "From Pi, which may delete it…" note.
+ */
+describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
+  const RUNNING: PlanRoundView = planRoundView({
+    roundId: "rnd_3",
+    number: 3,
+    status: "running",
+    endedAt: null,
+    stages: [
+      stage({ stage: 1 }),
+      stage({
+        stage: 2,
+        definitionId: "challenger-boundary",
+        brief: "Try the account boundary.",
+        status: "running",
+        endedAt: null,
+        drafts: 0,
+        given: { drafts: 1, suggestions: 0 },
+      }),
+      stage({
+        stage: 3,
+        kind: "main",
+        definitionId: "main-agent",
+        brief: "",
+        status: "waiting",
+        ran: null,
+        startedAt: null,
+        endedAt: null,
+        harnessSessionId: null,
+        drafts: 0,
+      }),
+    ],
+  });
+  const empty = (roundId: string) =>
+    roundNarration({
+      roundId,
+      items: [],
+      note: "From Pi, which may delete it. This round narrated nothing that can be shown: everything it holds is the prompt we sent and 0 empty messages.",
+    });
+
+  test("its lead and brief, then only that nothing has come yet", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(
+      text(document.querySelector("#stage-panel .marker") ?? undefined),
+    ).toContain("Challenger 2");
+    expect(panel).toContain("Its brief: “Try the account boundary.”");
+    expect(panel).toContain("Nothing yet.");
+    expect(panel).not.toContain("which may delete it");
+    expect(panel).not.toContain("The stage's transcript");
+  });
+
+  test("a finished stage that narrated nothing says so in one line, without the harness's note", async () => {
+    const { fake } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));
+    click(button("Challenger 1"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Its brief: “Narrow each draft.”");
+    expect(panel).toContain("This stage narrated nothing that can be shown.");
+    expect(panel).not.toContain("which may delete it");
+  });
+
+  test("a running stage's words carry no harness note over them", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          source: "pending",
+          note: "From Pi, which may delete it: this session is still being written.",
+          items: [
+            replayItem(0, "turn.reply", "Reading the account routes.", {
+              roundId,
+            }),
+          ],
+        }),
+      );
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Reading the account routes.");
+    expect(panel).not.toContain("which may delete it");
+  });
+});
+
 describe("the round list says what started each round (slice 6c, goal port B1)", () => {
   test("Heartbeat, Intent completed with its intents, Plan next; a nothing-new round with work in flight says so; a round the loop could not start is named", async () => {
     const { app, fake } = await openPlanner();

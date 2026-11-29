@@ -284,12 +284,28 @@
    * replay, read again every few seconds while it runs, cut into the chat's turns. No
    * composer: the planner can't be prompted, which the tab's own foot says.
    */
+  /**
+   * What a stage with nothing to show says, under its lead (bug-forge C2 fix 1, L3): short,
+   * and never the harness's "From Pi, which may delete it…" note, which C1 took out of the
+   * chats. A running stage is read again every few seconds, so it says only that nothing
+   * has come yet; a finished one that narrated nothing says so in one line. A session that
+   * is gone or was never held keeps the server's sentence, which is all it has to show.
+   */
+  let stageEmpty = $derived.by((): string => {
+    const narration =
+      view.narration?.key === stageKey && view.narration.state === "ready"
+        ? view.narration.value
+        : undefined;
+    if (narration === undefined) return "Reading its transcript…";
+    if (stage?.status === "running") return "Nothing yet.";
+    return narration.source === "harness"
+      ? "This stage narrated nothing that can be shown."
+      : narration.note;
+  });
+
   const stageChat = readOnlyChat({
     label: "The stage's transcript",
-    empty: () =>
-      view.narration?.key === stageKey && view.narration.state === "ready"
-        ? view.narration.value.note
-        : "Reading its transcript…",
+    empty: () => stageEmpty,
     groups: () => {
       const narration =
         view.narration?.key === stageKey && view.narration.state === "ready"
@@ -302,8 +318,13 @@
             : {
                 view: {
                   source: narration.source,
-                  // Said once, by the stage's own lead: no note over its words.
-                  note: narration.source === "harness" ? "" : narration.note,
+                  // Said once, by the stage's own lead: no note over its words, and
+                  // none over a running stage's (fix 1, L3).
+                  note:
+                    narration.source === "harness" ||
+                    stage?.status === "running"
+                      ? ""
+                      : narration.note,
                   truncated: narration.truncated,
                   items: narration.items,
                   queued: [],
@@ -719,6 +740,15 @@
               {/if}
               {#if view.narration?.key === stageKey && view.narration.state === "failed"}
                 <p class="error">{view.narration.detail}</p>
+              {:else if stageChat.groups.length === 0}
+                <!--
+                  Nothing to show yet, or nothing at all: the lead H3 draws over a running
+                  stage, then one short line (fix 1, L3) — not the shell's empty heading.
+                -->
+                <div class="stage-empty">
+                  {@render lead()}
+                  <p class="hint" role="status">{stageEmpty}</p>
+                </div>
               {:else}
                 <div class="stage-thread">
                   <ChatShell
@@ -727,21 +757,24 @@
                     rootClass="stage-chat"
                   >
                     {#snippet separator()}
-                      <div class="lead">
-                        <p class="marker">
-                          <span>{stageMarker(stage, stages)}</span>
-                        </p>
-                        {#if stage.kind === "challenger" && stage.brief !== ""}
-                          <p class="brief">
-                            <span class="brief-label">Its brief:</span>
-                            “{stage.brief}”
-                          </p>
-                        {/if}
-                      </div>
+                      {@render lead()}
                     {/snippet}
                   </ChatShell>
                 </div>
               {/if}
+              {#snippet lead()}
+                <div class="lead">
+                  <p class="marker">
+                    <span>{stageMarker(stage, stages)}</span>
+                  </p>
+                  {#if stage.kind === "challenger" && stage.brief !== ""}
+                    <p class="brief">
+                      <span class="brief-label">Its brief:</span>
+                      “{stage.brief}”
+                    </p>
+                  {/if}
+                </div>
+              {/snippet}
             {:else if panel === "drafts"}
               {#if roundDrafts === undefined}
                 <p class="hint" role="status">
@@ -1372,6 +1405,16 @@
   .stage-thread :global(.stage-chat) {
     flex: 1;
     min-height: 0;
+  }
+  /* A stage with nothing to show: its lead and one line, in the thread's column. */
+  .stage-empty {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 16px 0;
   }
   /* The lead of the thread: the marker as a centred mono line between rules, then the brief. */
   .lead {
