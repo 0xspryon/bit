@@ -622,6 +622,78 @@ describe("the goal chat's model pill", () => {
       "claude-sonnet-5",
     );
   });
+  test("a Pi GLM reply read back after its session is no longer live is named from its own instance's catalogue, not another's that lists the same id (bug-forge D fix 1, L4)", async () => {
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    // A z.ai Claude Code instance listed first, whose unlabelled entry reports the same id.
+    fake.onHarnesses = () =>
+      ok([
+        harnessInstance({
+          instanceId: "cc-zai",
+          displayName: "Claude Code z.ai",
+          isDefault: true,
+          defaultModel: "sonnet",
+          models: [{ id: "sonnet", reportedAs: "glm-5.3-flash" }],
+        }),
+        harnessInstance({
+          instanceId: "pi-zai",
+          driver: "pi",
+          displayName: "Pi",
+          isDefault: false,
+          defaultModel: "zai/glm-5.3-flash",
+          models: [{ id: "zai/glm-5.3-flash", label: "GLM-5.3 Flash" }],
+        }),
+      ]);
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onGoalSessions = (_b, _t, goalId) =>
+      ok({
+        goalId,
+        sessions: [
+          sessionView({
+            harnessInstanceId: "pi-zai",
+            model: "zai/glm-5.3-flash",
+            live: false,
+          }),
+        ],
+      });
+    fake.onGoalConversation = (_b, targetId, goalId) =>
+      ok(
+        goalConversationView({
+          targetId,
+          goalId,
+          source: "harness",
+          live: false,
+          harnessSessionId: "ses_goal",
+          question: null,
+          items: [
+            replayItem(0, "turn.operator", "Which worker is stuck?", {
+              goalId,
+            }),
+            replayItem(1, "turn.reply", "Worker 2 waits on a login.", {
+              goalId,
+              model: "glm-5.3-flash",
+            }),
+          ],
+        }),
+      );
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "chat");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    expect(
+      [...document.querySelectorAll(".chat-shell .foot-text")].map((each) =>
+        text(each).replace(/ · \d+s$/, ""),
+      ),
+    ).toEqual(["Goal agent · GLM-5.3 Flash"]);
+  });
+
   test("an ended session's pill is held, with its model: the server would refuse the switch (fix 2, L4)", async () => {
     await openChat({
       harnesses: true,

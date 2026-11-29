@@ -176,6 +176,14 @@
 
   /** The model the agent's turns ran on, as its label, for the turn footer. */
   let runtime = $derived(app.goalAgentRuntime);
+  /** The instance a reply's model is named from: the live turn's, else the session's row's. */
+  let footerHome = $derived(
+    runtime !== undefined
+      ? { instanceId: runtime.instanceId }
+      : app.goalChatSessionView?.harnessInstanceId != null
+        ? { instanceId: app.goalChatSessionView.harnessInstanceId }
+        : undefined,
+  );
 
   const WORDS = {
     working: "The goal agent is working.",
@@ -234,14 +242,11 @@
                 { instanceId: runtime.instanceId },
                 runtime.modelId,
               ),
-        name: (model: string) =>
-          modelNameIn(
-            app.harnesses,
-            runtime === undefined
-              ? undefined
-              : { instanceId: runtime.instanceId },
-            model,
-          ),
+        // The session's own harness instance first (bug-forge D fix 1, L4): the live turn's,
+        // else the one its row recorded — so a reply read back after the session is no
+        // longer live is named from its own catalogue ("GLM-5.3 Flash" on Pi), not from the
+        // first other instance that happens to list the same id.
+        name: (model: string) => modelNameIn(app.harnesses, footerHome, model),
       };
     },
     sentNowTitle: "",
