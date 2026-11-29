@@ -74,6 +74,14 @@ const CLOSED = intentView({
   intentId: "int_2",
   question: "Does the billing page read the account from the URL path?",
   status: "closed_by_planner",
+  // As `close_draft` writes it: the promotion's note is the closure's reason.
+  promotion: {
+    roundId: "rnd_4",
+    draftId: "drf_2",
+    note: "Attempts 1 and 2 of the billing summary test exactly this.",
+    approvalReason: null,
+    approvalBy: null,
+  },
   closure: {
     roundId: "rnd_4",
     attemptIds: ["att_7", "att_6"],
@@ -130,6 +138,20 @@ describe("closed by planner (A9 H4d2)", () => {
     expect(
       [...(box?.querySelectorAll("button") ?? [])].map((each) => text(each)),
     ).toEqual(["Reopen"]);
+  });
+
+  test("the reason is said once, in the box, not again on the Generated in line (fix 2, nit)", async () => {
+    const { app } = await open();
+    app.intentExpanded = "int_2";
+    await settle();
+    const words = text(details("int_2"));
+    expect(
+      words.split("Attempts 1 and 2 of the billing summary test exactly this.")
+        .length - 1,
+    ).toBe(1);
+    expect(
+      text(details("int_2")?.querySelector(".generated") ?? null),
+    ).not.toContain("billing summary");
   });
 
   test("lists each cited attempt with its outcome, conditions, intent and Transcript ↗, and no ids", async () => {

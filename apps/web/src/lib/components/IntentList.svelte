@@ -925,7 +925,7 @@
     gap: 8px;
   }
 
-  /* H4's table: grid columns 1fr · 200 · 72 · 56, rows at least 58px. */
+  /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56, rows at least 58px. */
   /* The table scrolls under its header row; the footer stays at the tab's foot (H4). */
   .scroller {
     flex: 1;
@@ -946,8 +946,13 @@
   .col-status {
     width: 200px;
   }
+  /*
+   * H4 draws this column 72px, which its uppercase header ("ATTEMPTS", about 58px at 11px
+   * with the tracking) does not fit inside 12px padding each side: 84px keeps it whole
+   * (bug-forge C1 fix 2, nit).
+   */
   .col-attempts {
-    width: 72px;
+    width: 84px;
   }
   .col-actions {
     width: 56px;

@@ -379,7 +379,9 @@
   <p class="generated">
     <span class="faint">Generated in</span>
     <span class="mono strong">{generatedIn}</span>
-    {#if intent.promotion?.note != null && intent.promotion.note !== ""}
+    <!-- A closed draft's note is its closure's reason (`close_draft` stores both), which the
+         Closed by planner box below quotes: said once, there (bug-forge C1 fix 2, nit). -->
+    {#if intent.promotion?.note != null && intent.promotion.note !== "" && !(intent.status === "closed_by_planner" && intent.closure?.reason === intent.promotion.note)}
       <span class="faint">· {intent.promotion.note}</span>
     {/if}
     {#if intent.status === "claimed" && intent.claimedByAttemptId !== null}
@@ -1347,14 +1349,16 @@
   }
   /*
    * Tablet width (L6): the fixed columns of an attempt row give the worker's pill room
-   * before it has to be cut; what is cut is whole on hover.
+   * before it has to be cut; what is cut is whole on hover. The chip's column keeps room for
+   * its longest fixed label, "? Outcome unknown" (127 px) and "No result recorded" (fix 2,
+   * L2): the pill is what gives way.
    */
   @container (max-width: 820px) {
     .label {
       width: 68px;
     }
     .chip-cell {
-      width: 112px;
+      width: 134px;
     }
     .time {
       width: 44px;

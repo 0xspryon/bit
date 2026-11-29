@@ -3,6 +3,11 @@
    * An attempt's chip (bug-forge C1, A9 H4b/H4g): 22px, pill-round, the attempt's state in
    * a word or two with a mark. Running is green (bug-forge 6), with its pulsing dot; the next
    * worker still to come is a dashed **Queued** chip; every settled state is neutral.
+   *
+   * **Its words fit, and are cut only as a last resort** (bug-forge C1 fix 2, L2): the
+   * columns it sits in are wide enough for every fixed label, and a free-text one (a
+   * planner's stop reason) that is not ends in an ellipsis, whole on hover. The hover title
+   * is set only while the words are cut, so a chip that fits says nothing twice.
    */
   import type { AttemptChipKind } from "../goalFormat";
   import { IconClock, IconClose, IconPause, IconStop } from "../icons";
@@ -14,6 +19,22 @@
     label: string;
     kind: AttemptChipKind | "queued";
   } = $props();
+
+  /**
+   * Gives the label a title while, and only while, it is cut. Reads `label`, so it is
+   * attached again when the label changes.
+   */
+  const titleWhenCut = (node: HTMLElement) => {
+    const check = () => {
+      if (node.scrollWidth > node.clientWidth) node.title = label;
+      else node.removeAttribute("title");
+    };
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(check);
+    observer.observe(node);
+    return () => observer.disconnect();
+  };
 </script>
 
 <span class={["chip", kind]}>
@@ -36,7 +57,7 @@
       <IconClose width="9" height="9" />
     {/if}
   </span>
-  {label}
+  <span class="words" {@attach titleWhenCut}>{label}</span>
 </span>
 
 <style>
@@ -54,6 +75,11 @@
     color: var(--text-muted);
     font: 500 11px/16px var(--font-sans);
     white-space: nowrap;
+    overflow: hidden;
+  }
+  /* The label's own box, so the ellipsis applies: a flex item's bare text never ellipses. */
+  .words {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
