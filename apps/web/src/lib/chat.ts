@@ -1164,9 +1164,9 @@ const callWriteId = (
   switch (call.toolName) {
     case "add_scope_entry":
       return stringField(result?.output ?? null, "entry_id");
-    case "record_imported_asset":
-    // The goal agent's worker writes (bug-forge C2 fix 1, M1): the record of a critical
+    // The goal agent's worker writes too (bug-forge C2 fix 1, M1): the record of a critical
     // action asked for, or of a message sent at once, carries the call's `operation_id`.
+    case "record_imported_asset":
     case "message_worker":
     case "request_worker_stop":
       return stringField(call.input, "operation_id");
