@@ -87,7 +87,7 @@
   <div class="overview">
     <div class="title-row">
       <h1 class="title">{title}</h1>
-      <CopyButton text={title} label="Copy the goal's title" />
+      <CopyButton text={title} label="Copy the goal's title" words="Copy" />
     </div>
 
     <section aria-labelledby="goal-actions">
@@ -133,6 +133,7 @@
             <IconFlag width="12" height="12" />
             End goal…
           </Button>
+          <span class="divider" aria-hidden="true"></span>
           <Button
             variant="outline"
             size="sm"
@@ -323,20 +324,23 @@
   .overview {
     display: flex;
     flex-direction: column;
-    gap: 28px;
+    gap: 24px;
     max-width: 960px;
   }
   .title-row {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 24px;
+    gap: 16px;
   }
   .title {
+    flex: 1;
+    min-width: 0;
     margin: 0;
-    max-width: 860px;
     color: var(--text-base);
-    font: 600 18px/27px var(--font-sans);
+    font: 530 18px/27px var(--font-sans);
+    letter-spacing: -0.005em;
+    text-wrap: pretty;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
@@ -355,7 +359,30 @@
   .actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
+  }
+  /* A9 H1's goal actions: 32px, the label in the text colour, a rule before the two not
+     built yet, which are drawn faint. */
+  .actions :global(.btn) {
+    min-height: 32px;
+    padding: 0 11px;
+    gap: 7px;
+    border-color: var(--border-base);
+    border-radius: 6px;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+  }
+  .actions :global(.btn[aria-disabled="true"]) {
+    border-color: var(--border-muted);
+    color: var(--text-faint);
+    opacity: 0.45;
+  }
+  .divider {
+    width: 1px;
+    height: 20px;
+    margin: 0 4px;
+    background: var(--border-base);
   }
   .record {
     display: flex;

@@ -21,7 +21,13 @@
   import { tick } from "svelte";
 
   import Button from "./Button.svelte";
-  import { IconAngleDown, IconCheck, IconClose, IconHelp } from "../icons";
+  import {
+    IconAngleDown,
+    IconCheck,
+    IconClose,
+    IconComment,
+    IconHelp,
+  } from "../icons";
   import { whenText } from "../goalFormat";
   import {
     agoText,
@@ -249,6 +255,7 @@
 {#if channels !== undefined && channels.notes.length > 0}
   <section class="channel" aria-labelledby="planner-notes">
     <header class="head">
+      <IconComment width="13" height="13" aria-hidden="true" />
       <h2 id="planner-notes">Notes to the planner</h2>
       {#if notes.waiting.length > 0}
         <!-- On a goal that is over, nothing waits any more: they were never resolved. -->
@@ -357,20 +364,23 @@
     border-radius: 10px;
     background: var(--bg-layer-01);
   }
+  /* A9 H1's card head: 40px on the deep background, the icon, the title, the count. */
   .head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px 8px 14px;
-    border-bottom: 1px solid var(--border-base);
+    gap: 10px;
+    min-height: 40px;
+    padding: 4px 10px 4px 14px;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--border-muted);
     background: var(--bg-deep);
-    color: var(--icon-base);
+    color: var(--icon-muted);
   }
   h2 {
     margin: 0;
     color: var(--text-base);
-    font: 600 13px/18px var(--font-sans);
+    font: 500 13px/18px var(--font-sans);
   }
   .sub {
     color: var(--text-muted);
@@ -393,19 +403,13 @@
   .chevron.open {
     transform: rotate(180deg);
   }
+  /* A9 H1: the count beside the heading, plain mono; open questions in warning. */
   .chip {
-    display: inline-block;
-    padding: 1px 6px;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-sm);
-    background: var(--bg-layer-01);
     color: var(--text-muted);
-    font: 600 10px/var(--lh-tight) var(--font-mono);
+    font: 500 12px/16px var(--font-mono);
     white-space: nowrap;
   }
   .chip[data-tint="warning"] {
-    border-color: var(--state-border-warning);
-    background: var(--state-bg-warning);
     color: var(--state-fg-warning);
   }
   .rows {

@@ -304,13 +304,13 @@
     <div class="about">
       <h3><label for="settings-not-met-after">End as not met</label></h3>
       {#if showGoalAgent}
-        <!-- T1's single line. -->
-        <p>A stage skipped for quota still counts.</p>
+        <!-- T1's single line; its quota clause is left out: quotas are not built. -->
+        <p>Rounds in which the whole chain found nothing new.</p>
       {:else}
         <p>
           Nothing new: no stage drafted an intent, the main agent said there is
           no useful next action, and no observation arrived since the previous
-          such round. A stage skipped for quota still counts.
+          such round.
         </p>
       {/if}
     </div>
@@ -495,13 +495,11 @@
       <div class="about">
         <h3 id="settings-plan-automatically-name">Plan automatically</h3>
         <p>
-          Start a planner round ten minutes after the last one ended, and when
-          an intent reaches an outcome; start open intents by themselves.
+          Start a planner round when an intent settles and ten minutes after the
+          last one, and start open intents by themselves.
         </p>
         <p class="plan-auto-off">
-          Open intents start by themselves only while this is on. With it off
-          they wait for your Run, and an open intent waiting counts as work in
-          flight: rounds are never idle, so "End as not met" never counts.
+          Off: open intents wait for your Run, and End as not met never counts.
         </p>
       </div>
       <div class="control">

@@ -245,6 +245,14 @@
   .strip a {
     color: var(--text-base);
   }
+  /* A9 H6: the two actions on one line each, never wrapped. */
+  .strip :global(.btn) {
+    min-height: 28px;
+    white-space: nowrap;
+    border-color: var(--border-base);
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+  }
   .grow {
     flex: 1;
   }
