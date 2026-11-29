@@ -344,3 +344,87 @@ describe("the surfaces that word a model take the rule", () => {
     expect(crumbLabel(meter)).toBe("Session context · session gone");
   });
 });
+
+/**
+ * A model as a session reports it, named as the catalogue spells it (bug-forge C2 fix 1,
+ * N4): a goal chat's or a stage's footer said `claude-haiku-4-5-20251001` where every pill
+ * says `claude-haiku-4-5`.
+ */
+describe("a reported spelling of a catalogue model", () => {
+  test("the dated id is said as the catalogue's own, with or without its instance", () => {
+    expect(
+      modelNameIn(
+        HARNESSES,
+        { instanceId: "claude-code" },
+        "claude-haiku-4-5-20251001",
+      ),
+    ).toBe("claude-haiku-4-5");
+    expect(modelNameIn(HARNESSES, undefined, "claude-haiku-4-5-20251001")).toBe(
+      "claude-haiku-4-5",
+    );
+  });
+
+  test("a provider-prefixed one too, and one the catalogue does not list stays as given", () => {
+    expect(
+      modelDisplayName(HARNESSES[0]?.models, "anthropic/claude-sonnet-5"),
+    ).toBe("claude-sonnet-5");
+    expect(modelNameIn(HARNESSES, undefined, "gpt-9-unknown")).toBe(
+      "gpt-9-unknown",
+    );
+  });
+
+  test("a turn's footer names the reported model as the catalogue does", () => {
+    const group = {
+      key: "turn:1",
+      subject: {
+        message: "go",
+        number: 1,
+        at: 0,
+        working: false,
+        queued: false,
+        sentNow: false,
+        startedAt: 0,
+        midBlock: false,
+      },
+      prose: { _tag: "live" },
+      rows: [
+        {
+          key: "r1",
+          item: {
+            _tag: "item",
+            id: "replay:1",
+            origin: "activity",
+            sequence: null,
+            kind: "turn.reply",
+            at: 1_000,
+            attemptId: null,
+            roundId: null,
+            goalId: "goal_1",
+            importId: null,
+            headline: "Reply",
+            body: "done",
+            tool: null,
+            toolName: null,
+            input: null,
+            output: null,
+            callId: null,
+            outcome: null,
+            model: "claude-haiku-4-5-20251001",
+          },
+          proposedBy: null,
+          result: null,
+          write: null,
+          summary: null,
+        },
+      ],
+    } as unknown as ChatGroup<ThreadTurn>;
+    expect(
+      turnFooterText(group, {
+        agent: "Goal agent",
+        model: "claude-haiku-4-5",
+        name: (model) =>
+          modelNameIn(HARNESSES, { instanceId: "claude-code" }, model),
+      }),
+    ).toBe("Goal agent · claude-haiku-4-5 · 1s");
+  });
+});

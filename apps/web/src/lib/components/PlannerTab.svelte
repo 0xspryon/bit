@@ -42,6 +42,7 @@
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import Markdown from "./Markdown.svelte";
   import { ageText, whenText, workersText } from "../goalFormat";
+  import { modelNameIn } from "../modelNames";
   import { carriedLine, notesCarried } from "../plannerChannels";
   import {
     PlannerView,
@@ -364,6 +365,16 @@
     footer: () => ({
       agent: stage === undefined ? "Planner" : stageLabel(stage),
       model: stage === undefined ? "" : stageModel(stage, app.harnesses),
+      // A turn's own model, as the session reported it, by its label (fix 1, N4).
+      name: (model: string) =>
+        modelNameIn(
+          app.harnesses,
+          {
+            instanceId:
+              stage?.ran?.instanceId ?? stage?.requested.harness ?? null,
+          },
+          model,
+        ),
     }),
   });
 </script>

@@ -26,6 +26,7 @@
   import AttemptChip from "../components/AttemptChip.svelte";
   import type { ThreadTurn } from "../chatShell";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
+  import { modelNameIn } from "../modelNames";
   import type { ConversationReplayView } from "../conversationChat";
   import {
     attemptChip,
@@ -156,6 +157,13 @@
     footer: () => ({
       agent: "Worker",
       model: attempt?.pill.model ?? "",
+      // A turn's own model, as the session reported it, by its label (fix 1, N4).
+      name: (model: string) =>
+        modelNameIn(
+          app.harnesses,
+          { instanceId: attempt?.pill.harness ?? null },
+          model,
+        ),
     }),
   });
 

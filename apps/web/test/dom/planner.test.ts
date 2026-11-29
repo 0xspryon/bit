@@ -293,6 +293,33 @@ describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => 
   });
 });
 
+describe("a stage's turn footer names its model by its label (bug-forge C2 fix 1, N4)", () => {
+  test("the model the session reported, dated, reads as the catalogue's label", async () => {
+    const { fake } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          items: [
+            replayItem(0, "turn.reply", "Promoted one draft.", {
+              roundId,
+              model: "claude-opus-5-20260101",
+            }),
+          ],
+        }),
+      );
+    click(button("Challenger 1"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    click(button("Main agent"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const foot = text(
+      document.querySelector("#stage-panel .foot-text") ?? undefined,
+    );
+    expect(foot).toContain("Claude Opus 5");
+    expect(foot).not.toContain("20260101");
+  });
+});
+
 /**
  * A running stage with nothing replayed yet (bug-forge C2 fix 1, L3): H3's marker and the
  * challenger's brief over one short line, never the shell's empty heading or the harness's
