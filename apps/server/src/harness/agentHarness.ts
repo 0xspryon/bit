@@ -808,6 +808,21 @@ export type NarrationDetail =
       readonly status: number | null;
       readonly error: string;
     }
+  | {
+      /**
+       * A message bit delivered into the session, published by bit itself the moment the
+       * harness took it (bug-forge C3, A12 W2): what a watched worker transcript draws live as
+       * a message bubble. Never a harness's own entry, and never stored by bit: the harness's
+       * transcript holds the message, and a replay draws it from there.
+       *
+       * `sender` names who sent it — the operator, the goal chat or the planner — and `text`
+       * is what the bubble shows: the operator's words, or the sender's line (`Planner: …`).
+       */
+      readonly _tag: "sent";
+      readonly sender: "operator" | "goal_chat" | "planner";
+      readonly text: string;
+      readonly messageId: string;
+    }
   | { readonly _tag: "opaque" };
 
 /**

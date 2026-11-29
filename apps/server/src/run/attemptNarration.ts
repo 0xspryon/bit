@@ -16,12 +16,125 @@
  */
 import { Duration, Effect } from "effect";
 
-import { bitMessagePieces } from "@bit/prompts";
+import {
+  bitMessagePieces,
+  GOAL_CHAT_SENDER,
+  PLANNER_SENDER,
+  senderMessageOf,
+  type BitMessageKind,
+} from "@bit/prompts";
 import type { LiveItem, RoundNarrationSource } from "@bit/contracts";
 
-import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
+import {
+  SESSION_NOT_FOUND_TAG,
+  type MessageEntry,
+} from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
-import { projectReplay } from "./liveTranscript";
+import { projectReplay, type ReplayUserAs } from "./liveTranscript";
+
+/**
+ * The messages that open an attempt: a trigger pointing at `bit_read_task` (or, before goal
+ * port slice F, the whole brief). Not drawn (A12 W1: no start marker); the `read_task` call
+ * that follows shows the task.
+ */
+const OPENINGS: ReadonlySet<BitMessageKind> = new Set([
+  "worker-attempt",
+  "worker-handoff",
+  "worker-resume",
+]);
+
+/**
+ * A worker session's `user` entries, one per message, each classified for the replay
+ * (bug-forge C3, A12 W2):
+ *
+ * - the operator's words (an `operator-message`'s text after its tag) — a bubble, "You";
+ * - a goal agent's or a planner's message — a bubble, its sender's line (`Goal chat: …`,
+ *   `Planner: …`) as its text, the same bubble as the operator's;
+ * - the opening trigger — not drawn;
+ * - bit's own requests (the handoff summary request, the end_attempt reminder, a wind-down
+ *   request, a task revision) — a line of bit's, by its framing, as before.
+ *
+ * Claude Code stores steers taken together as one entry: each message in it becomes an entry
+ * of its own, in order, with the entry's time.
+ */
+export const attemptUserEntries = (
+  stored: readonly MessageEntry[],
+): {
+  readonly entries: readonly MessageEntry[];
+  readonly classify: (entry: MessageEntry) => ReplayUserAs;
+} => {
+  const how = new Map<MessageEntry, ReplayUserAs>();
+  const entries: MessageEntry[] = [];
+  const push = (
+    entry: MessageEntry,
+    text: string,
+    as: ReplayUserAs,
+    keepIds: boolean,
+  ) => {
+    const { messageIds, ...rest } = entry;
+    const made: MessageEntry = {
+      ...rest,
+      text,
+      ...(keepIds && messageIds !== undefined ? { messageIds } : {}),
+    };
+    how.set(made, as);
+    entries.push(made);
+  };
+  for (const entry of stored) {
+    if (entry.type !== "user" || entry.marker !== undefined) {
+      entries.push(entry);
+      continue;
+    }
+    const pieces = bitMessagePieces(entry.text);
+    if (!pieces.some((piece) => piece.kind === "bit")) {
+      // No tag at all: not bit's words, so the operator's (none is sent that way today).
+      push(entry, entry.text, { as: "message", headline: "You" }, true);
+      continue;
+    }
+    let first = true;
+    let operatorNext = false;
+    for (const piece of pieces) {
+      const keep = first;
+      first = false;
+      if (piece.kind === "other") {
+        if (piece.text.trim() === "") continue;
+        // An operator-message's own words follow its tag.
+        push(
+          entry,
+          piece.text,
+          operatorNext
+            ? { as: "message", headline: "You" }
+            : { as: "bit" },
+          keep,
+        );
+        operatorNext = false;
+        continue;
+      }
+      operatorNext = piece.messageKind === "operator-message";
+      if (operatorNext || OPENINGS.has(piece.messageKind)) continue;
+      const line = senderMessageOf(piece.framing);
+      if (line !== undefined) {
+        push(
+          entry,
+          line,
+          {
+            as: "message",
+            headline: line.startsWith(`${GOAL_CHAT_SENDER}: `)
+              ? GOAL_CHAT_SENDER
+              : PLANNER_SENDER,
+          },
+          keep,
+        );
+        continue;
+      }
+      push(entry, piece.framing, { as: "bit" }, keep);
+    }
+  }
+  return {
+    entries,
+    classify: (entry) => how.get(entry) ?? { as: "bit" },
+  };
+};
 
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
@@ -126,22 +239,12 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
           `${displayName} no longer has anything under this attempt's session: its transcript is gone. Harnesses delete their own transcripts after a while, so this is the normal answer for an older attempt.`,
         );
   }
-  // bit's messages read by their framing, as a round's steers do: the tag is bit's envelope.
-  const entries = fetched.success.map((entry) => {
-    const pieces = entry.type === "user" ? bitMessagePieces(entry.text) : [];
-    if (!pieces.some((piece) => piece.kind === "bit")) return entry;
-    return {
-      ...entry,
-      text: pieces
-        .map((piece) => (piece.kind === "bit" ? piece.framing : piece.text))
-        .join("\n"),
-    };
-  });
+  const { entries, classify } = attemptUserEntries(fetched.success);
   const { items } = projectReplay({
     entries,
     subject: { _tag: "attempt", attemptId: input.attemptId },
     harnessSessionId: sessionId,
-    users: "bit",
+    users: classify,
     fallbackAt: Date.now(),
   });
   /*

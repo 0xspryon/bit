@@ -2687,6 +2687,35 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * The operator's message to a running worker (bug-forge C3, A12 W2): handed to the
+       * supervisor, which delivers it into the attempt's session and stores nothing of it.
+       * An attempt this target does not hold is `AttemptNotFound`; one that runs nowhere
+       * here, or winds down, a typed refusal. Nothing on this path logs the words.
+       */
+      messageAttempt: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const attempt = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.loadAttempt(params.attemptId, row.targetId),
+        ).pipe(Effect.orDie);
+        if (attempt === undefined) {
+          return yield* new AttemptNotFound({
+            targetId: row.targetId,
+            attemptId: params.attemptId,
+          });
+        }
+        const sent = yield* supervisor.operatorMessage({
+          targetId: row.targetId,
+          attemptId: params.attemptId,
+          message: payload.message,
+        });
+        return {
+          attemptId: params.attemptId,
+          sentAt: sent.sentAt,
+          delivered: sent.delivered,
+        };
+      }),
+
+      /**
        * One page of this target's long-running agent sessions, of every kind that has an
        * index (A7 U8b).
        *

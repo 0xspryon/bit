@@ -23,6 +23,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   unlinkSync,
 } from "node:fs";
@@ -60,7 +62,8 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
-import { callerScopeOf, type ObservationStore } from "../persistence/store";
+import { callerScopeOf, ObservationStore } from "../persistence/store";
+import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
 import { AttemptSettlements, LoopSignals, type LoopSignal } from "./steering";
@@ -5859,6 +5862,23 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       const rows = await attemptsOf(world, intentId);
       expect(rows[0]?.handoff_state).toBe("stored");
       expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+      // read_attempt says how its worker ended it, and its result is the verdict.
+      const wire = attemptWire(rows[0]!, 1, []);
+      expect(wire.result).toBe("inconclusive");
+      expect(wire.ended_by_worker).toMatchObject({
+        verdict: "inconclusive",
+        reason: "Twelve routes refuse it; two do not.",
+        handoff_summary: SUMMARY,
+      });
+      // The planner's briefing names the verdict and its reason under the completed intent.
+      const briefing = await onStore(world, (store) =>
+        buildGoalBriefing("goal-1").pipe(
+          Effect.provideService(ObservationStore, store),
+        ),
+      );
+      expect(briefing.rendered).toContain(
+        `${started.attemptId} ended by its worker: inconclusive — Twelve routes refuse it; two do not.`,
+      );
     } finally {
       await world.runtime.dispose();
     }
@@ -6214,3 +6234,175 @@ const onStoreAt = async <A, E>(
     await world.runtime.dispose();
   }
 };
+
+/* ── The operator's message to a running worker (bug-forge C3, A12 W2) ────────── */
+
+const messageWorker = (
+  world: World,
+  attemptId: string,
+  message: string,
+  targetId: string = TARGET,
+) =>
+  world.run(
+    Effect.result(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.operatorMessage({ targetId, attemptId, message }),
+      ),
+    ),
+  );
+
+/** Everything the process printed while `body` ran: what a log line would hold. */
+const printedWhile = async (body: () => Promise<void>): Promise<string> => {
+  const printed: string[] = [];
+  const keep =
+    (original: (...args: unknown[]) => void) =>
+    (...args: unknown[]) => {
+      printed.push(args.map((arg) => Bun.inspect(arg)).join(" "));
+      original(...args);
+    };
+  const saved = {
+    log: console.log,
+    info: console.info,
+    warn: console.warn,
+    error: console.error,
+    debug: console.debug,
+  };
+  console.log = keep(saved.log);
+  console.info = keep(saved.info);
+  console.warn = keep(saved.warn);
+  console.error = keep(saved.error);
+  console.debug = keep(saved.debug);
+  try {
+    await body();
+  } finally {
+    Object.assign(console, saved);
+  }
+  return printed.join("\n");
+};
+
+describe("the operator's message to a running worker (bug-forge C3, A12 W2)", () => {
+  const WORDS = "C3-OPERATOR-WORDS: try PATCH /api/v2/invoices/inv_8812/memo first.";
+
+  test("goes into the running attempt's session on top of its step, as a live bubble, and is stored nowhere — not in the database, not in a log line", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // The live stream, from now on.
+      const live = world.runtime.runPromise(
+        Effect.flatMap(RunNarrations, (narrations) =>
+          Stream.runHead(
+            Stream.filter(
+              narrations.subscribe({ attemptId: started.attemptId }),
+              (item) => item.entry.detail._tag === "sent",
+            ),
+          ),
+        ),
+      );
+      await Bun.sleep(20);
+      let sent: Awaited<ReturnType<typeof messageWorker>> | undefined;
+      const printed = await printedWhile(async () => {
+        sent = await messageWorker(world, started.attemptId, WORDS);
+      });
+      expect(sent?._tag).toBe("Success");
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      const delivered = prompts.at(-1);
+      expect(splitKind(delivered?.text ?? "")).toBe("operator-message");
+      expect(delivered?.text.endsWith(`\n\n${WORDS}`)).toBe(true);
+      expect(delivered?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      const bubble = await live;
+      expect(bubble._tag === "Some" && bubble.value.entry.detail).toMatchObject({
+        _tag: "sent",
+        sender: "operator",
+        text: WORDS,
+      });
+      // The worker keeps its claim: the intent is still its, and it runs on.
+      expect((await intentOf(world, intentId))?.status).toBe("claimed");
+      await observe(world, started.attemptId, "inconclusive");
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      // Nothing of the words was written anywhere bit keeps things, or printed — though
+      // the send itself was logged, so the capture did see the log lines.
+      expect(printed).toContain("the operator messaged a worker attempt");
+      expect(printed).not.toContain("C3-OPERATOR-WORDS");
+      await world.runtime.dispose();
+      const base = world.base;
+      const files = ["hunt.sqlite", "hunt.sqlite-wal", "hunt.sqlite-shm"]
+        .map((name) => join(base, "fleet", "targets", TARGET, name))
+        .filter((path) => existsSync(path));
+      expect(files.length).toBeGreaterThan(0);
+      for (const path of files)
+        expect(readFileSync(path).includes("C3-OPERATOR-WORDS")).toBe(false);
+      const control = join(base, "fleet");
+      for (const name of readdirSync(control).filter((each) =>
+        each.includes("sqlite"),
+      ))
+        expect(
+          readFileSync(join(control, name)).includes("C3-OPERATOR-WORDS"),
+        ).toBe(false);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("is refused, sending nothing, for a finished attempt, one of another target, and one winding down", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const before = world.fake.session(started.harnessSessionId).prompts
+        .length;
+      // Another target names it: nothing runs under it there.
+      const elsewhere = await messageWorker(
+        world,
+        started.attemptId,
+        WORDS,
+        "other-target",
+      );
+      expect(
+        elsewhere._tag === "Failure" ? elsewhere.failure.reason : "sent",
+      ).toBe("not_running");
+      // Winding down: its goal's Pause reached it.
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      const winding = await messageWorker(world, started.attemptId, WORDS);
+      expect(
+        winding._tag === "Failure" ? winding.failure.reason : "sent",
+      ).toBe("winding_down");
+      // Finished: nothing runs under it any more.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows[0]?.status !== "running",
+      );
+      await until(
+        () => world.run(Effect.flatMap(RunSupervisor, (s) => s.running)),
+        (running) => running.length === 0,
+      );
+      const finished = await messageWorker(world, started.attemptId, WORDS);
+      expect(
+        finished._tag === "Failure" ? finished.failure.reason : "sent",
+      ).toBe("not_running");
+      const prompts = world.fake.session(started.harnessSessionId).prompts;
+      // Only the wind-down request went in after the opening.
+      expect(prompts.length).toBe(before + 1);
+      expect(prompts.some((prompt) => prompt.text.includes(WORDS))).toBe(false);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});

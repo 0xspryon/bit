@@ -163,7 +163,11 @@ import {
   attemptSteerMessage,
   attemptStopMessage,
   endAttemptReminderMessage,
+  GOAL_CHAT_SENDER,
   goalAgentWorkerMessage,
+  operatorWorkerMessage,
+  PLANNER_SENDER,
+  senderLine,
   handoffBriefText,
   renderScopeBlock,
   resumeAfterPauseBriefText,
@@ -180,6 +184,7 @@ import { workerTask } from "../agent/taskContent";
 import { optionalBitSkills } from "../skills/skillStore";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
+import { AttemptMessageRefused } from "@bit/contracts";
 import {
   AttemptSettlements,
   AttemptSteerRefused,
@@ -772,6 +777,22 @@ export class RunSupervisor extends Context.Service<
       input: GoalWorkerMessageInput,
     ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
     /**
+     * The operator's message into a running attempt, from its page (bug-forge C3, A12 W2):
+     * delivered as the goal agent's is — preemptive, under the attempt's lock, so it lands
+     * at the worker's next step boundary on top of its current step — and **never stored**:
+     * no row, no event, no log line with its words. A page watching the attempt gets it as a
+     * live item; the harness's transcript holds it after. Refused while the attempt winds
+     * down, once its turn is over, or when nothing runs under it here.
+     */
+    readonly operatorMessage: (input: {
+      readonly targetId: string;
+      readonly attemptId: string;
+      readonly message: string;
+    }) => Effect.Effect<
+      { readonly sentAt: number; readonly delivered: boolean },
+      AttemptMessageRefused
+    >;
+    /**
      * The startup half of "the chain survives a restart": every intent whose chain is
      * waiting on a settled attempt is driven on from its stored position. Each target comes
      * with its workspace and the sessions' title.
@@ -942,6 +963,13 @@ export class RunSupervisor extends Context.Service<
           new AttemptSteerRefused({
             reason: "not_running",
             detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
+          }),
+        ),
+      operatorMessage: (input) =>
+        Effect.fail(
+          new AttemptMessageRefused({
+            reason: "not_running",
+            detail: `attempt ${input.attemptId} is not running here: this server has no agent harness, so nothing was sent`,
           }),
         ),
       resumeChains: () => Effect.succeed(0),
@@ -4370,6 +4398,12 @@ const make = Effect.fnUntraced(function* (options?: {
             });
           }
           held.steered = true;
+          yield* publishSent(
+            held,
+            "planner",
+            senderLine(PLANNER_SENDER, input.message),
+            input.messageId,
+          );
           // Then record: only a steer the harness took is on the attempt and in the round's
           // stream.
           const recorded = yield* Effect.result(
@@ -4479,6 +4513,12 @@ const make = Effect.fnUntraced(function* (options?: {
             });
           }
           held.steered = true;
+          yield* publishSent(
+            held,
+            "goal_chat",
+            senderLine(GOAL_CHAT_SENDER, input.message),
+            input.messageId,
+          );
           // Then record: only a message the harness took is on the attempt.
           const recorded = yield* Effect.result(
             store.recordAttemptGoalMessage({
@@ -4519,6 +4559,92 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
     );
   });
+
+  /**
+   * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
+   * the bubble a watched worker transcript draws. Published only, never stored.
+   */
+  const publishSent = (
+    held: Supervised,
+    sender: "operator" | "goal_chat" | "planner",
+    text: string,
+    messageId: string,
+  ): Effect.Effect<void> =>
+    narrations.publish({
+      targetId: held.targetId,
+      subject: { _tag: "attempt", attemptId: held.attemptId },
+      harnessSessionId: held.harnessSessionId,
+      entry: {
+        type: "bit",
+        sequence: undefined,
+        at: Date.now(),
+        outcome: undefined,
+        detail: { _tag: "sent", sender, text, messageId },
+      },
+    });
+
+  const operatorMessage: RunSupervisor["Service"]["operatorMessage"] =
+    Effect.fn("RunSupervisor.operatorMessage")(function* (input) {
+      const held = supervised.get(input.attemptId);
+      if (held === undefined || held.targetId !== input.targetId) {
+        return yield* new AttemptMessageRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this server, so there is no worker to message; nothing was sent`,
+        });
+      }
+      return yield* held.lock.withPermit(
+        Effect.gen(function* () {
+          if (held.windingDown !== undefined || held.forceStopping) {
+            return yield* new AttemptMessageRefused({
+              reason: "winding_down",
+              detail: `attempt ${input.attemptId} is winding down because its goal was ${held.windingDown?.why ?? "paused"}; it takes no more messages, and nothing was sent`,
+            });
+          }
+          if (
+            held.ending ||
+            !held.started ||
+            held.stopRequested ||
+            held.plannerStopping
+          ) {
+            return yield* new AttemptMessageRefused({
+              reason: "finishing",
+              detail: `attempt ${input.attemptId} is ${held.started ? "ending" : "still starting"}, so the message could not reach its worker; nothing was sent`,
+            });
+          }
+          const messageId = derivedMessageId(
+            `${input.attemptId}/operator`,
+            String(Date.now()),
+          );
+          // Preemptive, as the goal agent's and the planner's are: on top of the current step.
+          const accepted = yield* Effect.result(
+            held.harness.prompt(
+              held.harnessSessionId,
+              operatorWorkerMessage(input.message),
+              { _tag: "steer", urgency: "preemptive", messageId },
+            ),
+          );
+          if (accepted._tag === "Failure") {
+            // The harness's sentence only: never the operator's words.
+            yield* Effect.logWarning(
+              "a harness would not take the operator's message into a running attempt",
+              { attemptId: input.attemptId, detail: accepted.failure.message },
+            );
+            return yield* new AttemptMessageRefused({
+              reason: "not_delivered",
+              detail: `the harness did not take the message: ${accepted.failure.message}; nothing was sent`,
+            });
+          }
+          held.steered = true;
+          const sentAt = Date.now();
+          yield* publishSent(held, "operator", input.message, messageId);
+          yield* Effect.logInfo("the operator messaged a worker attempt", {
+            attemptId: input.attemptId,
+            delivered: accepted.success.delivered,
+          });
+          return { sentAt, delivered: accepted.success.delivered };
+        }),
+      );
+    });
 
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
     "RunSupervisor.resumeChains",
@@ -4725,6 +4851,13 @@ const make = Effect.fnUntraced(function* (options?: {
               )
               .pipe(Effect.timeout(askTimeout)),
           );
+          if (delivered._tag === "Success")
+            yield* publishSent(
+              held,
+              "planner",
+              senderLine(PLANNER_SENDER, input.message),
+              input.messageId,
+            );
           if (delivered._tag === "Failure") {
             yield* Effect.logWarning(
               "a harness would not take a planner's stop message; the attempt is stopped anyway",
@@ -5055,6 +5188,7 @@ const make = Effect.fnUntraced(function* (options?: {
     resume,
     steer,
     goalMessage,
+    operatorMessage,
     resumeChains,
     plannerStop,
     active: Effect.sync(() => {
