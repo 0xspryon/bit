@@ -1,86 +1,64 @@
 <script lang="ts">
   /**
-   * The goal conversation: tell the agent what you want, watch it work, steer the planner.
+   * The goal conversation (A9 H2–H2e): tell the goal agent what you want, watch it work,
+   * answer what it asks, and pass ideas to the planner through it.
    *
-   * **The surface an operator actually opens**, and the only one on this page with a box to
-   * type in: a planner round's prompt is not the operator's to write (the Planner tab shows
-   * each stage's message read-only), but the goal agent is *who the operator is talking
-   * to*. It is a {@link Chat} with its own separator, count, footnote and composer.
+   * **The same chat used everywhere else** (bug-forge C2, H2's note): `ChatShell` draws it —
+   * the operator's bubble, the agent's prose, its tool rows and thinking, the turn footer,
+   * the floating composer and the question dock in the composer's slot — over the goal's
+   * own conversation builder (`chat.ts`), cut into turns by `goalChatThread.ts`. The goal
+   * chat used to draw the older ledger-style rows; the importer's chat and the attempt
+   * transcript page already drew this one.
    *
-   * ## What it is honest about, because nothing here is stored
+   * Above the transcript, H2's bar: the session picker with its `+` (H2b) on the left, the
+   * goal agent's context meter on the right.
    *
-   * Not one word of this conversation is persisted (the goal and planner flow's decisions
-   * 14 and 15). Three consequences are on screen rather than in a comment:
+   * **Goal chats are never ended by Pause or End** (bug-forge B, the operator's decision): a
+   * paused or ended goal's chat keeps its composer, and a short line above it says so. Only
+   * a session ended from the picker, or a link to a session the goal does not have, closes
+   * the box, with the reason in its place.
    *
-   * - **The replayed block is labelled as the harness's copy**, which it may delete. That
-   *   is `Chat`'s rendering of {@link RoundProse}, and the sentence comes from the server.
-   * - **What you have typed in this tab is this tab's.** `chat.ts` mints those rows
-   *   locally; a reload loses them and the harness's own copy brings them back as `user`
-   *   entries. They are marked `activity`, which is the truth: not part of the record.
-   * - **A restart ends a conversation.** The server says so on the turn that opens a new
-   *   one, and {@link App.goalSessionNote} is where that sentence goes — above the
-   *   composer, where the operator is looking, rather than in a toast that disappears.
-   *
-   * ## Operator and agent are distinguishable without colour
-   *
-   * A row's own label says which it is — "You" on a minted turn, "Reply" on the agent's
-   * narration — and {@link ChatItem} carries the record/activity marker as a word. The
-   * composer's own strip is the only colour on this surface and it is the submit button,
-   * which is the same `--bg-inverse` every primary action in this app uses. Nothing here
-   * relies on a hue to tell two speakers apart.
+   * Nothing of the conversation is stored by bit: the replay is the harness's copy, and what
+   * this tab sent is this tab's until the harness's copy brings it back (`chat.ts`).
    */
   import { goalIsOpen } from "@bit/contracts";
 
   import Button from "./Button.svelte";
-  import Chat from "./Chat.svelte";
-  import ComposerTray from "./ComposerTray.svelte";
+  import ChatShell from "./ChatShell.svelte";
   import ContextMeter from "./ContextMeter.svelte";
-  import ErrorDialog from "./ErrorDialog.svelte";
   import GoalSessionPicker from "./GoalSessionPicker.svelte";
-  import QuestionDock from "./QuestionDock.svelte";
-  import { tick } from "svelte";
-  import { composing } from "../composing";
   import { setNoteContext } from "../plannerChannels";
-  import type { ChatQuestion } from "../chatShell";
-  import { IconArrowUp, IconPlus } from "../icons";
-  import { setAttachmentLoader } from "../attachmentFiles";
-  import { panelFileDrop, filesOfPaste } from "../composerFiles.svelte";
-  import { whenText } from "../goalFormat";
-  import { goalUsageScope, type MeterFact } from "../chat";
+  import type {
+    ChatComposerSource,
+    ChatQuestion,
+    ChatSession,
+    ComposerNotice,
+    ThreadTurn,
+  } from "../chatShell";
+  import { goalThreadGroups } from "../goalChatThread";
+  import type { MeterFact } from "../chat";
+  import { modelNameIn, provenanceModelIn } from "../modelNames";
   import type { App } from "../app.svelte";
-  import { provenanceModelIn } from "../modelNames";
 
   let { app }: { app: App } = $props();
 
-  let groups = $derived(app.goalConversationChat.groups);
   let goal = $derived(app.openGoalView);
   /**
    * Whether the goal is still open. An ended goal's chat still takes messages (bug-forge B,
    * the operator's decision 2: goal chats are never ended by End or completion): the operator
    * talks the result over with the goal agent, whose writes the server refuses and whose
-   * reads still work. The box stays, with a line saying so.
+   * reads still work.
    */
   let goalOpen = $derived(goal === undefined || goalIsOpen(goal.status));
   /**
-   * An ended goal-agent session takes no message either (slice 6a): the picker ended it, so
-   * its credential is gone. New session, or another session, is where to talk.
+   * An ended goal-agent session takes no message (slice 6a): the picker ended it, so its
+   * credential is gone. New session, or another session, is where to talk.
    */
   let sessionEnded = $derived(
     !app.goalNewSession && app.goalChatSessionView?.state === "ended",
   );
   let active = $derived(!sessionEnded && !app.goalSessionMissing);
-  /**
-   * Words, or files: a message of files alone is let through to Send, which refuses it in
-   * the dialog with the reason (A6 U13) rather than leaving the arrow dead without one.
-   */
-  let canSend = $derived(
-    active &&
-      (app.goalMessage.trim() !== "" || app.goalFiles.items.length > 0) &&
-      !app.goalSending,
-  );
 
-  // Attachment chips in this chat's turns ask this target's server for their files.
-  setAttachmentLoader((path) => app.loadUploadedFile(path));
   // A note card's state and its "Overview" link (goal-loop slice 4b; fix 1, M1): the state is
   // the goal's channels' as they stand now.
   setNoteContext({
@@ -92,12 +70,9 @@
   });
 
   /**
-   * The question the goal agent waits on, in A7-Q's dock (goal-loop slice 4b): drawn in the
-   * composer's slot while it waits — "Send this note to the planner?", an answer's
-   * confirmation. Esc dismisses it (the agent is told the operator declined) and gives the
-   * box back. Edit first on a note puts the note in the box (`App.answerGoalQuestion`).
-   * V2(slice 6): the goal chat moves onto the shared shell, which brings the importer's
-   * re-check of a dismissal the harness did not answer.
+   * The question the goal agent waits on, in A7-Q's dock (goal-loop slice 4b, A9 H2/H2e): a
+   * critical action ("The goal agent needs your approval"), "Send this note to the planner?",
+   * an answer's confirmation. Esc dismisses it and gives the box back.
    */
   let question = $derived<ChatQuestion | undefined>(
     app.goalQuestion === undefined || !active
@@ -112,69 +87,164 @@
           dismissRefusal: () => app.dismissGoalQuestionRefusal(),
         },
   );
-  let dock = $state<ReturnType<typeof QuestionDock> | undefined>(undefined);
-  let dockArea = $state<HTMLElement | undefined>(undefined);
-  /** Whether focus was in the dock, so the box takes it back when the dock goes. */
-  let dockHadFocus = false;
-  let questionId = $derived(question?.pending.questionId);
-  $effect(() => {
-    const id = questionId;
-    if (id === undefined) {
-      if (dockHadFocus) {
-        dockHadFocus = false;
-        void tick().then(() =>
-          document.getElementById("goal-message")?.focus(),
-        );
-      }
-      return;
-    }
-    // A question arriving takes focus only from the box or from nowhere, never from
-    // elsewhere on the page the operator is using.
-    const active = document.activeElement;
-    if (
-      active === null ||
-      active === document.body ||
-      active.id === "goal-message"
+
+  /** The short lines above the box: a refusal, the server's note on a send, the goal's state. */
+  let notices = $derived.by<readonly ComposerNotice[]>(() => {
+    const out: ComposerNotice[] = [];
+    if (app.goalSendDetail !== "")
+      out.push({
+        key: "send",
+        text: app.goalSendDetail,
+        tone: "alert",
+        kind: "refusal",
+      });
+    // Only under the session whose answer it was (slice 6b).
+    if (app.goalAnswerNoticeShown !== "")
+      out.push({
+        key: "answer",
+        text: app.goalAnswerNoticeShown,
+        tone: "alert",
+        kind: "refusal",
+      });
+    if (app.goalSessionNote !== "")
+      out.push({ key: "session", text: app.goalSessionNote, tone: "status" });
+    // A9 H2: after a restart the session is dormant, and the next message reopens it.
+    else if (
+      app.goalConversation !== undefined &&
+      !app.goalConversation.live &&
+      app.goalConversation.items.length > 0
     )
-      void tick().then(() => dock?.focus());
+      out.push({
+        key: "dormant",
+        text: "This server no longer holds this session: your next message reopens it.",
+        tone: "status",
+      });
+    // Goal chats outlive Pause and End (bug-forge B): said once, above the box.
+    if (goal !== undefined && goal.status === "paused")
+      out.push({
+        key: "goal",
+        text: "The goal is paused: no new rounds or attempts start. This chat stays open.",
+        tone: "status",
+      });
+    else if (!goalOpen)
+      out.push({
+        key: "goal",
+        text: "This goal is over. This chat stays open: its agent can talk it over and read what was recorded, and anything it would change is refused.",
+        tone: "status",
+      });
+    return out;
   });
-  function onDockKey(event: KeyboardEvent): void {
-    if (event.key !== "Escape" || event.defaultPrevented || composing(event))
-      return;
-    event.preventDefault();
-    question?.dismiss?.();
-  }
 
-  /** True while files are dragged over the composer, which says it will take them. */
-  let dropping = $state(false);
-  const fileDrop = panelFileDrop({
-    accepting: () => active,
-    take: (files) => app.goalFiles.add(files),
-    dropping: (over) => (dropping = over),
-  });
-  /** The `+`, which focus returns to when an intake refusal's dialog closes. */
-  let attachButton = $state<HTMLButtonElement | undefined>(undefined);
   /**
-   * The sentence about the read itself, kept apart from a conversation saying it has no
-   * prose.
-   *
-   * {@link App.goalConversationDetail} is only set when no server answered or the server
-   * refused the request outright. A conversation the harness has forgotten is a
-   * *successful* read and says so on its own separator, which is why that case never
-   * reaches here.
+   * The box, or why there is none: an ended session and a session the goal does not have
+   * close it with their reason in its place.
    */
-  /** The conversation's read failing, as an alert over the thread. */
-  let detail = $derived(app.goalConversationDetail);
+  let composer = $derived.by<ChatComposerSource>(() => {
+    if (app.goalSessionMissing)
+      return {
+        closed:
+          "This session doesn't exist on this goal, so there is nothing to show or send to. Pick one of the goal's sessions above, or start a new one with +.",
+      };
+    if (sessionEnded)
+      return {
+        closed:
+          "This session was ended from the picker, so it takes no further message. What was said is above for as long as the harness keeps it. Open another session, or start a new one with +.",
+      };
+    return {
+      get draft() {
+        return app.goalMessage;
+      },
+      set draft(value: string) {
+        app.goalMessage = value;
+      },
+      files: app.goalFiles,
+      sending: app.goalSending,
+      blocked: false,
+      placeholder: "Message the goal agent…",
+      send: () => void app.sendGoalMessage(),
+      notices,
+    };
+  });
+
+  /** The model the agent's turns ran on, as its label, for the turn footer. */
+  let runtime = $derived(app.goalAgentRuntime);
+
+  const WORDS = {
+    working: "The goal agent is working.",
+    copyReply: "Copy the goal agent's reply",
+    stopTurn: "",
+    stopBackground: "",
+    messageLabel: "Message the goal agent",
+    sendLabel: "Send to the goal agent",
+    sendTitle: "Send to the goal agent",
+    sendQueuedTitle:
+      "Send to the goal agent, queued: it reads this once it is done with what it is doing",
+    countTitle: "Characters in this message",
+    questionsAsked: (count: number) =>
+      count === 1
+        ? "The goal agent asks a question"
+        : `The goal agent asks ${String(count)} questions`,
+  };
+
+  const session: ChatSession<ThreadTurn> = {
+    get label() {
+      return "Goal conversation";
+    },
+    get empty() {
+      return app.goalNewSession
+        ? "A new session starts empty, but the goal agent still has the goal, its intents and the briefing; only the conversation is fresh."
+        : "Nobody has talked to this goal's agent yet. Say what you want investigated; it reads, steers and passes ideas to the planner, and it never drafts intents itself.";
+    },
+    get groups() {
+      return goalThreadGroups(app.goalConversationChat, app.goalAwaiting);
+    },
+    get note() {
+      return "";
+    },
+    get connection() {
+      // The conversation's read failing, said over the thread.
+      return app.goalConversationDetail;
+    },
+    get turn() {
+      return { working: app.goalAwaiting, background: false, stopping: false };
+    },
+    get composer() {
+      return composer;
+    },
+    get question() {
+      return question;
+    },
+    words: WORDS,
+    get footer() {
+      return {
+        agent: "Goal agent",
+        model:
+          runtime === undefined
+            ? ""
+            : modelNameIn(
+                app.harnesses,
+                { instanceId: runtime.instanceId },
+                runtime.modelId,
+              ),
+        name: (model: string) =>
+          modelNameIn(
+            app.harnesses,
+            runtime === undefined
+              ? undefined
+              : { instanceId: runtime.instanceId },
+            model,
+          ),
+      };
+    },
+    sentNowTitle: "",
+    loadFile: (path) => app.loadUploadedFile(path),
+  };
 
   /**
-   * What the context panel can say about this conversation, and only what it can.
-   *
-   * The session comes from the replay — which is also the thing that says whether this
-   * process still holds it — and the harness and model come from the last turn this tab
-   * sent, because that is the only answer that names them (`app.goalAgentRuntime`). A
-   * conversation this tab has only *read* therefore shows its session and not its model,
-   * which is the honest state: the model behind somebody else's session is not knowable
-   * from here, and the harness's default is not an answer to it.
+   * What the context panel can say about this conversation: its session from the replay,
+   * its harness and model from the last turn this tab sent (`app.goalAgentRuntime`), and how
+   * much of it the harness still holds. A conversation this tab has only read shows its
+   * session and not its model, which is the honest state.
    */
   let meterFacts = $derived<readonly MeterFact[]>([
     ...(app.goalConversation?.harnessSessionId == null
@@ -185,29 +255,20 @@
             value: app.goalConversation.harnessSessionId,
           },
         ]),
-    ...(app.goalAgentRuntime === undefined
+    ...(runtime === undefined
       ? []
       : [
-          { term: "Harness", value: app.goalAgentRuntime.instanceId },
+          { term: "Harness", value: runtime.instanceId },
           {
             term: "Model",
             value: provenanceModelIn(
               app.harnesses,
-              app.goalAgentRuntime.instanceId,
-              app.goalAgentRuntime.providerId,
-              app.goalAgentRuntime.modelId,
+              runtime.instanceId,
+              runtime.providerId,
+              runtime.modelId,
             ),
           },
         ]),
-    /*
-     * The brief's "message counts", with the value saying what it counts.
-     *
-     * The harness's **replayed** copy, which is the only count this application has: not a
-     * word of the conversation is stored (rulings 4 and decision 14), so nothing knows how
-     * many turns it really had — only how many the harness still holds. The operator's own
-     * unreplayed turns are deliberately not added in: they are this tab's, they are gone on
-     * a reload, and a single number covering both would be a count of two different things.
-     */
     ...(app.goalConversation === undefined
       ? []
       : [
@@ -221,254 +282,27 @@
           },
         ]),
   ]);
-
-  function submit(event: Event): void {
-    event.preventDefault();
-    if (!canSend) return;
-    void app.sendGoalMessage();
-  }
-
-  /**
-   * The file input behind the `+`: a native file control cannot be opened without a real
-   * `<input>`, so it is visually hidden and stays in the accessibility tree with its label.
-   *
-   * **Cleared as soon as it has handed its files over.** A file input does not fire `change`
-   * when the same file is picked twice in a row, so an operator who removed a file from the
-   * tray and picked it again would otherwise get nothing.
-   */
-  let picker = $state<HTMLInputElement | undefined>(undefined);
-
-  function chosen(
-    event: Event & { currentTarget: EventTarget & HTMLInputElement },
-  ): void {
-    const files = [...(event.currentTarget.files ?? [])];
-    event.currentTarget.value = "";
-    app.goalFiles.add(files);
-  }
-
-  /** A paste of files alone attaches them; a paste with text in it is a paste of the text. */
-  function onpaste(event: ClipboardEvent): void {
-    const files = filesOfPaste(event);
-    if (files.length === 0) return;
-    event.preventDefault();
-    app.goalFiles.add(files);
-  }
-
-  /**
-   * Enter sends; Shift+Enter is a newline.
-   *
-   * The convention every chat composer uses, and the reason it is worth the handler: a
-   * multi-line directive is the normal case here — the agent is told to say things in full
-   * sentences — so a textarea that could not take a newline would be the wrong control, and
-   * one that needed the mouse to send would be the wrong habit.
-   */
-  function onkeydown(event: KeyboardEvent): void {
-    if (event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
-    if (!canSend) return;
-    void app.sendGoalMessage();
-  }
 </script>
 
-<!--
-  A drag of files anywhere over the conversation is its own (U13 review 1): dropped on the
-  box or beside it, the files go into the tray, and never into a `file://` tab. The wrapper
-  takes no box of its own (`display: contents`); events still bubble through it.
--->
-<div
-  class="drop-area"
-  ondragover={fileDrop.ondragover}
-  ondragleave={fileDrop.ondragleave}
-  ondrop={fileDrop.ondrop}
-  role="presentation"
->
-  <!-- The session picker above the transcript (A9 H2b, goal-loop slice 6a). -->
+<div class="goal-chat">
+  <!-- H2's bar: the session picker and its + (H2b), the context meter at the right. -->
   <div class="session-bar">
     <GoalSessionPicker {app} />
+    <span class="spacer"></span>
+    <ContextMeter
+      meter={app.goalContextMeter}
+      label="Goal agent context"
+      facts={meterFacts}
+    />
   </div>
-  <Chat
-    label="Goal conversation"
-    {groups}
-    floating
-    composerResting={question === undefined &&
-      app.goalMessage.split("\n").length <= 3}
-    questionDocked={question !== undefined}
-    readonly={!active}
-    count={app.goalTurns.length === 0
-      ? ""
-      : `${String(app.goalTurns.length)} sent from this tab`}
-    note={app.goalSessionNote}
-    {detail}
-    empty={app.goalNewSession
-      ? "A new session starts empty, but the goal agent still has the goal, its intents and the briefing; only the conversation is fresh."
-      : "Nobody has talked to this goal's agent yet. Say what you want investigated and it will steer the planner; it cannot create intents itself."}
-  >
-    {#snippet separator(group)}
-      <!--
-      The heading. Everything in it is a fact the server stated: which session this is, and
-      whether this process is still holding it. A conversation whose words came back from a
-      session nobody holds is readable and not continuable, and that is the one thing a
-      reader must not have to infer.
-    -->
-      <span class="sep-title">Goal agent</span>
-      {#if group.subject.conversation?.harnessSessionId}
-        <span
-          class="sep-id mono"
-          title="Harness session {group.subject.conversation.harnessSessionId}"
-          >{group.subject.conversation.harnessSessionId}</span
-        >
-        <span class="sep-when"
-          >read {whenText(group.subject.conversation.at)}</span
-        >
-      {/if}
-      {#if group.subject.conversation !== undefined && !group.subject.conversation.live}
-        <span class="chip">not this process's</span>
-      {/if}
-      {#if group.subject.awaiting}
-        <span class="chip" data-tint="warning">waiting</span>
-      {/if}
-    {/snippet}
-
-    {#snippet meter()}
-      <ContextMeter
-        meter={app.goalContextMeter}
-        label="Goal agent context"
-        facts={meterFacts}
-      />
-    {/snippet}
-
-    {#snippet composer()}
-      {#if question !== undefined}
-        <!-- A7-Q's dock in the box's slot, while the goal agent waits on the operator. -->
-        <div
-          class="dock"
-          bind:this={dockArea}
-          role="presentation"
-          onkeydown={onDockKey}
-          onfocusin={() => (dockHadFocus = true)}
-          onfocusout={(event) => {
-            if (
-              event.relatedTarget instanceof Node &&
-              !dockArea?.contains(event.relatedTarget)
-            )
-              dockHadFocus = false;
-          }}
-        >
-          {#key question.pending.questionId}
-            <QuestionDock bind:this={dock} {question} />
-          {/key}
-        </div>
-      {:else}
-        <!--
-      Files come in three ways (A6 U13): dropped on the box, pasted into it, or picked with
-      the `+`. The box says it will take a drop while one is over it.
-    -->
-        <form class={["box", dropping && "dropping"]} onsubmit={submit}>
-          <label class="visually-hidden" for="goal-message"
-            >Say something to this goal's agent</label
-          >
-          <!-- The files this message will carry, above the words and inside the border. -->
-          {#if app.goalFiles.items.length > 0}
-            <div class="tray-slot">
-              <ComposerTray files={app.goalFiles} disabled={app.goalSending} />
-            </div>
-          {/if}
-          <textarea
-            id="goal-message"
-            rows="3"
-            placeholder="What should be investigated next?"
-            bind:value={app.goalMessage}
-            disabled={app.goalSending}
-            {onkeydown}
-            {onpaste}></textarea>
-          <div class="strip">
-            <span class="hint">
-              It steers the planner; it cannot create intents itself. Enter
-              sends, Shift+Enter for a new line.
-            </span>
-            <label class="visually-hidden" for="goal-attach"
-              >Attach files to this message</label
-            >
-            <input
-              bind:this={picker}
-              id="goal-attach"
-              class="visually-hidden"
-              type="file"
-              multiple
-              disabled={app.goalSending}
-              onchange={chosen}
-            />
-            <button
-              bind:this={attachButton}
-              class="square attach"
-              type="button"
-              disabled={app.goalSending}
-              aria-label="Attach files to this message"
-              title="Attach files to this message: drop or paste them here, or pick them"
-              onclick={() => picker?.click()}
-            >
-              <IconPlus width="14" height="14" />
-            </button>
-            <button
-              class="square submit"
-              type="submit"
-              disabled={!canSend}
-              aria-label="Send to the goal agent"
-              title="Send to the goal agent"
-            >
-              {#if app.goalSending}
-                <span class="spinner" aria-hidden="true"></span>
-              {:else}
-                <IconArrowUp width="14" height="14" />
-              {/if}
-            </button>
-          </div>
-        </form>
-      {/if}
-      {#if app.goalSendDetail !== ""}
-        <p class="error" role="alert">{app.goalSendDetail}</p>
-      {/if}
-      {#if app.goalAnswerNoticeShown !== ""}
-        <!-- Only under the session whose answer it was (slice 6b). -->
-        <p class="error" role="alert">{app.goalAnswerNoticeShown}</p>
-      {/if}
-    {/snippet}
-
+  <ChatShell {session} id="goal" rootClass="goal-thread" floating>
     {#snippet controls()}
-      {#if app.goalSessionMissing}
-        <!-- A link naming a session this goal does not have (fix 1). -->
-        <p class="hint" role="status">
-          This session doesn't exist on this goal, so there is nothing to show
-          or send to. Pick one of the goal's sessions above, or start a new one
-          with +.
-        </p>
-      {:else if sessionEnded}
-        <!-- An ended session (slice 6a): its credential is revoked; another session talks. -->
-        <p class="hint">
-          This session was ended: its harness session ended and its credential
-          was revoked, so it takes no further message. What was said is above
-          for as long as the harness keeps it. Open another session, or start a
-          new one with +.
-        </p>
-      {:else if !goalOpen && !app.goalAwaiting}
-        <!-- An ended goal's chat stays open (bug-forge B): said once, under the box. -->
-        <p class="hint">
-          This goal has ended. Its agent can still talk it over with you and
-          read what was recorded; anything it would change or start is refused.
-        </p>
-      {:else if app.goalAwaiting}
+      {#if app.goalAwaiting && question === undefined}
         <!--
-        V2(chat): the goal chat has no Stop and no "Send now" (A6 U6 gives them to the
-        importer only). This page knows a turn of the goal agent is running only as "a message
-        of this tab's has had no reply yet" (`goalAwaiting`) and watches nothing on the server,
-        so a turn the harness opened itself, or background work, is invisible here, and every
-        message goes `queued`. The server has both halves already (`stopGoalTurn`, and
-        `urgency` on `GoalMessageDraft`). V2 gives the goal conversation the importer's
-        activity read (`ConversationActivity`, polled while it runs, started by its live
-        words) and draws `ImporterChat`'s Stop pill and Send now over its composer.
-      -->
-        <span class="pulse" aria-hidden="true"></span>
-        <span class="status" role="status">Waiting for the agent…</span>
+          V2(chat): no Stop or Send now for the goal agent yet; this page knows a turn runs
+          only as "a message of this tab's has had no reply yet". Re-read asks the harness's
+          copy again.
+        -->
         <Button
           size="sm"
           variant="quiet"
@@ -478,225 +312,32 @@
         </Button>
       {/if}
     {/snippet}
-  </Chat>
+  </ChatShell>
 </div>
 
-{#if question?.refusal !== undefined}
-  <!-- An answer or a dismissal the server refused (A7-Q, in the goal chat). -->
-  <ErrorDialog
-    {...question.refusal}
-    opener={dockArea?.isConnected === true ? dockArea : null}
-    ondismiss={() => question?.dismissRefusal?.()}
-  />
-{/if}
-
-{#if app.goalFiles.refusal !== undefined}
-  <!-- A file the composer would not take, or a message refused for its files (A6 U13). -->
-  <ErrorDialog
-    {...app.goalFiles.refusal}
-    opener={attachButton ?? null}
-    ondismiss={() => app.goalFiles.dismiss()}
-  />
-{/if}
-
 <style>
-  /* The picker above, the transcript filling the rest, the composer floating over it. */
-  .drop-area {
+  /* The bar on top, the thread filling the rest, the composer floating over it (H2c). */
+  .goal-chat {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
     min-height: 0;
   }
+  /* A9 H2: 44px, the picker at the left and the meter at the right, a rule under it. */
   .session-bar {
     display: flex;
-    align-items: center;
     flex: none;
-  }
-  .dock {
-    flex: 1;
-    min-width: 0;
-  }
-  /* The separator's own type. Its layout — the rule above it — belongs to {@link Chat}. */
-  .sep-title {
-    font: 600 12px/var(--lh-compact) var(--font-sans);
-    color: var(--text-base);
-  }
-  .sep-id {
-    max-width: 24ch;
-    overflow: hidden;
-    font-size: 10px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .sep-when {
-    font-size: 11px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .chip {
-    display: inline-block;
-    padding: 1px 6px;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-sm);
-    background: var(--bg-layer-01);
-    color: var(--text-muted);
-    font: 600 10px/var(--lh-tight) var(--font-sans);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-  }
-  .chip[data-tint="warning"] {
-    border-color: var(--state-border-warning);
-    background: var(--state-bg-warning);
-    color: var(--state-fg-warning);
-  }
-  /*
-   * One container with the control strip inside its border, which is {@link ComposeBox}'s
-   * arrangement and is deliberately the same: these are the only two places in this app
-   * where something is submitted, and two different-looking composers would read as two
-   * different kinds of action.
-   */
-  .box {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    flex-direction: column;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    background: var(--bg-layer-01);
-  }
-  textarea {
-    width: 100%;
-    padding: 10px 12px;
-    border: 0;
-    border-radius: var(--radius-md) var(--radius-md) 0 0;
-    background: transparent;
-    color: var(--text-base);
-    /* 16px, so iOS and Android do not zoom the page on focus at tablet widths. */
-    font: 400 16px/24px var(--font-sans);
-    resize: vertical;
-  }
-  textarea:disabled {
-    opacity: 0.55;
-  }
-  textarea:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: -2px;
-  }
-  /* The files this message will carry, inside the border above the words (A6 U13). */
-  .tray-slot {
-    padding: 10px 12px 0;
-  }
-  /* A drag of files over the box: it says it will take them. */
-  .box.dropping {
-    border-style: dashed;
-    border-color: var(--border-focus);
-  }
-  .strip {
-    display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    /* 44px, the minimum comfortable target height, like the run composer's strip. */
     min-height: 44px;
-    padding: 0 8px 0 12px;
+    padding: 6px var(--edge, 32px) 6px 20px;
+    border-bottom: 1px solid var(--border-base);
   }
-  .hint {
+  .spacer {
     flex: 1;
-    min-width: 0;
-    font-size: 11px;
-    line-height: var(--lh-compact);
-    color: var(--text-muted);
   }
-  .square {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-  }
-  .submit {
-    background: var(--bg-inverse);
-    color: var(--text-inverse);
-  }
-  /*
-   * Quiet beside the submit button, which is the only coloured thing on this surface. An
-   * attach is a step towards a message rather than the action itself, and two filled
-   * buttons in one strip would read as two ways to send.
-   */
-  .attach {
-    background: transparent;
-    color: var(--text-muted);
-  }
-  .attach:hover:not(:disabled) {
-    background: var(--bg-layer-02);
-    color: var(--text-base);
-  }
-  .attach:focus-visible,
-  .submit:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: 1px;
-  }
-  .attach:disabled,
-  .submit:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  .spinner {
-    width: 12px;
-    height: 12px;
-    border: 2px solid currentColor;
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
-  }
-  /* The same pulse the run strip uses, and `aria-hidden` for the same reason: it is a
-     second rendering of what the sentence beside it already says. */
-  .pulse {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--text-muted);
-    animation: pulse 1.6s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    0%,
-    100% {
-      opacity: 0.35;
-    }
-    50% {
-      opacity: 1;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .pulse {
-      animation: none;
-      opacity: 0.7;
-    }
-  }
-  .status {
-    font-size: 12px;
-    color: var(--text-base);
-  }
-  .error {
-    margin: 0;
-    font-size: 12px;
-    line-height: var(--lh-compact);
-    color: var(--state-fg-danger);
+  .goal-chat :global(.goal-thread) {
+    flex: 1;
+    min-height: 0;
   }
 </style>

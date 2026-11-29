@@ -838,9 +838,10 @@ describe("the goal agent's own half of the chat", () => {
     expect(html).toContain("<form");
     expect(html).toContain("<textarea");
     expect(html).toContain("Send to the goal agent");
+    expect(html).toContain('placeholder="Message the goal agent…"');
     // The ruling, on the screen as well as in the toolkit: an operator reading this knows
     // why asking for an intent produces a steer rather than a row.
-    expect(html).toContain("cannot create intents itself");
+    expect(html).toContain("it never drafts intents itself");
   });
 
   test("a goal nobody has talked to says so instead of showing an empty conversation", async () => {
@@ -870,21 +871,16 @@ describe("the goal agent's own half of the chat", () => {
         );
     });
 
-    expect(html).toContain("Goal agent");
-    expect(html).toContain("ses_goal_1");
     expect(html).toContain("One round has run.");
-    // The cost decision 14 accepted, said rather than hidden.
-    expect(html).toContain("may delete it");
     // The operator's own half of it comes back from the harness as a `user` entry, which is
-    // the only reason a reload is not one-sided.
-    expect(html).toContain("what is happening?");
-    // A panel, so each replayed row is a ledger row with its kind, the operator's included:
-    // the same `ChatItem` rows a live conversation draws (A6 F10).
-    expect(
-      [...html.matchAll(/<span class="kind mono[^"]*">([^<]*)</g)].map(
-        (match) => match[1],
-      ),
-    ).toEqual(["You", "Reply"]);
+    // the only reason a reload is not one-sided: drawn as their bubble (bug-forge C2, A9 H2).
+    expect(html.replace(/<!--.*?-->/g, "")).toMatch(
+      /<div class="bubble[^"]*">what is happening\?<\/div>/,
+    );
+    // The turn's footer names the goal agent, as every chat's footer names its agent.
+    expect(html).toContain("Goal agent");
+    // No long note over words the harness did answer with (bug-forge C1/C2).
+    expect(html).not.toContain("may delete it");
   });
 
   test("a conversation this process no longer holds is marked, not silently shown", async () => {
@@ -905,10 +901,12 @@ describe("the goal agent's own half of the chat", () => {
     });
 
     expect(html).toContain("earlier words");
-    // Readable and not continuable, which are two facts: a chip rather than a colour, so a
-    // monochrome display carries it too.
-    expect(html).toContain("not this process's");
-    expect(html).toContain("no longer running");
+    // Readable and dormant (A9 H2: "your next message reopens it"), said in a line above the
+    // box rather than by a colour, and not as the server's long note.
+    expect(html).toContain(
+      "This server no longer holds this session: your next message reopens it.",
+    );
+    expect(html).not.toContain("no longer running");
   });
 
   test("an ended goal's chat keeps its composer, with a line saying the goal has ended (bug-forge B: goal chats are never ended by End or completion)", async () => {
@@ -932,7 +930,7 @@ describe("the goal agent's own half of the chat", () => {
     // says what the agent can no longer do.
     expect(html).toContain("<textarea");
     expect(html.replace(/\s+/g, " ")).toContain(
-      "This goal has ended. Its agent can still talk it over with you and read what was recorded; anything it would change or start is refused.",
+      "This goal is over. This chat stays open: its agent can talk it over and read what was recorded, and anything it would change is refused.",
     );
     expect(html).not.toContain("has no authority left");
   });
@@ -961,7 +959,7 @@ describe("the goal agent's own half of the chat", () => {
           }),
         );
     });
-    expect(html).toContain("ses_live");
+    expect(html).toContain("steering the planner");
 
     // The count rides the panel, so it needs a model call to open a panel at all.
     fake.watch.send(liveOpened({ from: 0, latest: 0 }));
@@ -1032,11 +1030,10 @@ describe("the goal agent's own half of the chat", () => {
      * per-component hash — and anchored on the word boundary so the surrounding
      * `class="items …"` list is not counted as a row.
      */
+    // The thread's rows (bug-forge C2: the goal chat draws the shared thread): one `<li>`
+    // each in a turn's list. The operator's message is its turn's bubble, not a row.
     const rowCount = (html: string): number =>
-      [...html.matchAll(/class="item\s/g)].length -
-      // Less the replayed operator message every case here starts from (`withLive`), which
-      // is a row of its own since the replay draws through `ChatItem` (A6 F10).
-      1;
+      [...html.matchAll(/<li class="(?!group)/g)].length;
 
     test("a steer is one row, carrying the record and the call it came from", async () => {
       const { html } = await withLive([
@@ -1057,14 +1054,10 @@ describe("the goal agent's own half of the chat", () => {
         }),
       ]);
 
-      // One row, where this shipped as two.
+      // One row, where this shipped as two: the record took the call's place.
       expect(rowCount(html)).toBe(1);
-      expect(html).toContain("recorded");
-      // The record's sentence, and the record's own durable id beside the harness's local
-      // call id — which is the pair the collapsed row exists to show.
+      expect(html).toContain('data-origin="record"');
       expect(html).toContain("a directive was delivered");
-      expect(html).toContain("record:evt-steer");
-      expect(html).toContain("call toolu_steer");
     });
 
     test("a goal ending is one row too", async () => {
@@ -1088,7 +1081,7 @@ describe("the goal agent's own half of the chat", () => {
 
       expect(rowCount(html)).toBe(1);
       expect(html).toContain("this goal was ended: met");
-      expect(html).toContain("recorded");
+      expect(html).toContain('data-origin="record"');
     });
 
     test("a wake is one row with no write chip, because its record is the round's", async () => {
@@ -1102,7 +1095,8 @@ describe("the goal agent's own half of the chat", () => {
         }),
       ]);
 
-      expect(rowCount(html)).toBe(1);
+      // One tool run, folded as the thread folds every run of calls.
+      expect([...html.matchAll(/class="run[\s"]/g)]).toHaveLength(1);
       expect(html).toContain("wake_planner");
       expect(html).not.toContain(">pending<");
       expect(html).not.toContain(">unresolved<");
@@ -1117,10 +1111,13 @@ describe("the goal agent's own half of the chat", () => {
 
     // The label, as a word: "You" on the minted turn, and the activity marker that says it
     // is not part of the record.
-    expect(html).toContain("You");
-    expect(html).toContain("look at the lockout path");
-    expect(html).toContain("activity");
-    expect(html).toContain("Waiting for the agent");
+    // The operator's words are their bubble, said "You" beside its time; the agent's turn
+    // is still to come, said as the agent working.
+    expect(html.replace(/<!--.*?-->/g, "")).toMatch(
+      /<div class="bubble[^"]*">look at the lockout path<\/div>/,
+    );
+    expect(html).toContain("You ·");
+    expect(html).toContain("The goal agent is working.");
   });
 
   test("the composer offers a file control: a real input behind the `+` (A6 U13)", async () => {
@@ -1244,6 +1241,6 @@ describe("the goal agent's own half of the chat", () => {
 
     // The composer stays whole, its attach control with it.
     expect(html).toContain('type="file"');
-    expect(html).toContain("This goal has ended");
+    expect(html).toContain("This chat stays open");
   });
 });

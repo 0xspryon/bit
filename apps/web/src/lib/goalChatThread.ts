@@ -1,0 +1,71 @@
+/**
+ * The goal chat as the shared chat thread draws it (bug-forge C2, A9 H2–H2e).
+ *
+ * The goal conversation's own builder (`chat.ts`, {@link buildGoalConversation}) keeps doing
+ * the goal-specific half: which live items are this goal session's, the replay/live floor,
+ * and this tab's sent turns placed among them and cancelled against the replay. It answers
+ * one group holding the whole conversation in order, operator rows included.
+ *
+ * This module hands that one ordered list to the shared turn builder
+ * ({@link buildConversationChat}), which cuts it at each operator row into turns — the
+ * operator's bubble, then what the agent did and said — exactly as the importer's chat and
+ * the attempt transcript page are cut. `ChatShell` then draws the goal chat with the same
+ * thread, message, tool-row, thinking and footer components as every other chat (A9 H2: "The
+ * Chat tab mounts the same chat used everywhere else").
+ */
+import type { GoalConversationView } from "@bit/contracts";
+
+import type { GoalChatView } from "./chat";
+import {
+  buildConversationChat,
+  type ConversationGroup,
+  type ConversationHistory,
+} from "./conversationChat";
+
+/**
+ * Where the goal conversation's words came from, as the shared builder's history source.
+ *
+ * `absent` (nobody has talked to this goal) with rows on screen is this tab's first message
+ * going out: the rows are the conversation. Not read yet with rows on screen is the live feed
+ * arriving before the replay: drawn as it comes, not as "loading".
+ */
+const sourceOf = (
+  conversation: GoalConversationView | undefined,
+  rows: number,
+): ConversationHistory["source"] => {
+  if (conversation === undefined) return rows > 0 ? "harness" : "loading";
+  if (conversation.source === "absent" && rows > 0) return "harness";
+  return conversation.source;
+};
+
+/**
+ * The goal conversation cut into turns, one per operator message, for `ChatShell`.
+ *
+ * `working` is whether the goal agent still owes an answer ({@link App.goalAwaiting}): the
+ * newest turn shows the agent working while it does.
+ */
+export const goalThreadGroups = (
+  view: GoalChatView,
+  working: boolean,
+): readonly ConversationGroup[] => {
+  const group = view.groups[0];
+  if (group === undefined) return [];
+  const conversation = group.subject.conversation;
+  const items = group.rows.map((row) => row.item);
+  const source = sourceOf(conversation, items.length);
+  const history: ConversationHistory = {
+    source,
+    // No note over words the harness did answer with: "From Claude Code, which may delete
+    // it…" is one of the long explanatory notes the design leaves out (bug-forge C1). A
+    // conversation with no words keeps its sentence, which is all it has to show.
+    note: source === "harness" ? "" : (conversation?.note ?? ""),
+    truncated: conversation?.truncated ?? false,
+    items,
+  };
+  return buildConversationChat({
+    history,
+    items: [],
+    working,
+    agent: "goal agent",
+  });
+};
