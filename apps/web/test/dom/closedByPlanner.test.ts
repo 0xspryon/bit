@@ -6,12 +6,18 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { GoalView, IntentView } from "@bit/contracts";
+import type { GoalView, IntentView, PlanRoundView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, intentView, ok } from "../fakeServer";
+import {
+  FakeServer,
+  goalView,
+  intentView,
+  ok,
+  planRoundView,
+} from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -99,12 +105,15 @@ const REJECTED = intentView({
 
 const open = async (
   over: Partial<GoalView> = {},
+  rounds: readonly PlanRoundView[] = [],
+  closed: IntentView = CLOSED,
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
+  fake.onGoalRounds = () => ok({ rounds: [...rounds] });
   const goal = goalView({ goalId: "goal_1", status: "running", ...over });
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
-  fake.onIntents = () => ok({ intents: [TESTED, CLOSED, REJECTED] });
+  fake.onIntents = () => ok({ intents: [TESTED, closed, REJECTED] });
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -138,6 +147,25 @@ describe("closed by planner (A9 H4d2)", () => {
     expect(
       [...(box?.querySelectorAll("button") ?? [])].map((each) => text(each)),
     ).toEqual(["Reopen"]);
+  });
+
+  /** Review 2's survivors W13 and W15 (fix 2, L3): the closing round is named, by number, twice. */
+  test("names the closing round on the Generated in line and in the box's credit", async () => {
+    // With no promotion, as a draft closed before it was ever promoted: the round is the
+    // closure's.
+    const { app } = await open(
+      {},
+      [planRoundView({ roundId: "rnd_4", number: 4 })],
+      { ...CLOSED, promotion: null },
+    );
+    app.intentExpanded = "int_2";
+    await settle();
+    expect(
+      text(details("int_2")?.querySelector(".generated") ?? null),
+    ).toContain("Generated in Round 4 · Main agent");
+    expect(
+      text(details("int_2")?.querySelector(".box.closed") ?? null),
+    ).toContain("— Main agent, round 4. Under:");
   });
 
   test("the reason is said once, in the box, not again on the Generated in line (fix 2, nit)", async () => {

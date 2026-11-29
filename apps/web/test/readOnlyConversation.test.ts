@@ -269,6 +269,23 @@ describe("a finished attempt reloaded (bug-forge C1 fix 1, M2)", () => {
     expect(ids).not.toContain("record:evt-900");
   });
 
+  /** Review 2's W01 (fix 2, L3): a record committed in the same millisecond as an item goes before it. */
+  test("a record tied in time with an item is placed before it", () => {
+    const groups = readOnlyGroups({
+      replay: { view: replayed, floor: 10 },
+      conversationId: ATTEMPT,
+      routeOf: (item: LiveItem) => item.attemptId,
+      working: false,
+      agent: "worker",
+      live: [],
+      records: [
+        record(9, "observation.recorded", "Observation recorded", 5_000),
+      ],
+    });
+    const ids = order(groups);
+    expect(ids.indexOf("record:evt-9")).toBeLessThan(ids.indexOf("replay:3"));
+  });
+
   test("a record both the server read and the live window hold is drawn once", () => {
     const groups = readOnlyGroups({
       replay: { view: replayed, floor: 10 },

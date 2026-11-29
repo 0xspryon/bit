@@ -220,6 +220,15 @@ describe("unknown and reconciled attempts are said where the work is", () => {
     await settle();
     expect(app.openGoalTab).toBe("intents");
     expect(app.intentExpanded).toBe("intent-lost");
+    // With that attempt in view, not just its intent (review 2's W14, fix 2 L3): its card
+    // takes focus.
+    for (let frame = 0; frame < 5; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await settle();
+    }
+    expect(document.activeElement?.getAttribute("data-attempt")).toBe(
+      "att_lost",
+    );
   });
 
   test("Overview says nothing when nothing needs a look", async () => {
@@ -436,5 +445,28 @@ describe("the Goals list follows the record", () => {
     );
     await settle();
     expect(goalsTimer(clock)).toBeUndefined();
+  });
+});
+
+/** Review 2's survivors W03 and W10 (bug-forge C1 fix 2, L3). */
+describe("an unknown outcome is said without the intents or the recovery row", () => {
+  test("Overview takes the server's count while the intents do not show it (W03)", async () => {
+    await open({
+      tab: "overview",
+      goal: { unknownOutcomes: 1 },
+      intents: [SETTLED],
+    });
+    expect(text(document.querySelector("section.check"))).toContain(
+      "Outcome unknown on 1 intent",
+    );
+  });
+
+  test("an uncertain newest attempt with no recovery row still says how it stands (W10)", async () => {
+    const { app } = await open({ tab: "intents", recoveries: [] });
+    app.intentExpanded = "intent-lost";
+    await settle();
+    expect(
+      text(document.querySelector('[data-attempt="att_lost"] .recovery-line')),
+    ).toContain("bit could not learn how this attempt ended.");
   });
 });
